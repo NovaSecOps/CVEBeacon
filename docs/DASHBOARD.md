@@ -89,6 +89,16 @@ findings says **No affected findings recorded for this inventory.** The chart
 uses the same inventory, scan, and stale-data states as the first three cards;
 it does not show bars or zero counts when the data cannot be checked.
 
+Below it, **Coverage warnings by week** shows the latest scan recorded in each
+of the last 12 weeks. Each point is the count of assets whose result was marked
+needs review or coverage unknown. Weeks without a scan are left as gaps instead
+of being drawn as zero. A failed run is labelled **Incomplete** and is not
+plotted as a count. These are counts, not percentages of the inventory; a
+change to the inventory can change them. With no scan in the window the chart
+says **No scan recorded in the last 12 weeks.** If the state database cannot be
+read it says **Could not check** and shows no points or zeros. With no
+inventory it uses the same state as the other Home inventory cards.
+
 When no inventory is configured, the first three cards explain that inventory
 is needed. When no scan is recorded, they say so instead of showing zero. A
 partly read or unreadable inventory source shows **Could not check** for all
