@@ -10,6 +10,7 @@ from threading import RLock
 import time
 
 from .errors import CVEBeaconError
+from .state import StateStore, coverage_week_keys
 HOME_CACHE_EXTENSION = "dashboard_home_metrics_cache"
 HOME_CACHE_SECONDS = 30
 ALERT_DESCRIPTION = (
@@ -312,6 +313,138 @@ def _severity_chart(data: dict, inventory_state: str, *, freshness: str) -> dict
     return chart
 
 
+_COVERAGE_CHART_DESCRIPTION = (
+    "Each point is the latest scan recorded in that week; the count includes assets marked "
+    "needs review or coverage unknown."
+)
+_COVERAGE_CHART_NOTE = "A change to the inventory can change these counts."
+
+
+def _coverage_path(points: list[dict]) -> str:
+    return " ".join(
+        f"{'M' if index == 0 else 'L'} {point['x']} {point['y']}"
+        for index, point in enumerate(points)
+    )
+
+
+def _coverage_chart(inventory_configured: bool, *, state_store, now: datetime) -> dict:
+    chart = {
+        "id": "home-coverage-chart",
+        "title": "Coverage warnings by week",
+        "description": _COVERAGE_CHART_DESCRIPTION,
+        "state": "could_not_check",
+        "state_message": "Could not check.",
+        "view_box": "0 0 420 280",
+        "headers": ["Week", "Latest run", "Coverage warnings (count)"],
+        "numeric_columns": [2],
+        "table_label": "Coverage warnings by week values",
+        "rows": [],
+        "points": [],
+        "segments": [],
+        "ticks": [],
+        "note": _COVERAGE_CHART_NOTE,
+        "empty_message": None,
+        "plot_left": 36,
+        "plot_right": 404,
+        "plot_top": 52,
+        "plot_bottom": 216,
+        "max_value": 1,
+    }
+    if not inventory_configured:
+        chart["state"] = "not_configured"
+        chart["state_message"] = "Add inventory to see these numbers."
+        return chart
+    if state_store is None:
+        return chart
+    try:
+        runs = state_store.coverage_runs_by_week(now=now)
+    except (CVEBeaconError, OSError, sqlite3.Error, ValueError):
+        return chart
+    if not runs:
+        chart["state"] = "no_scan_recorded"
+        chart["state_message"] = "No scan recorded in the last 12 weeks."
+        return chart
+
+    keys = coverage_week_keys(now)
+    by_week = {}
+    for row in runs:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("week"), str)
+            or row.get("week") not in keys
+            or row.get("status") not in {"completed", "failed"}
+            or type(row.get("coverage_unknown_count")) is not int
+            or row["coverage_unknown_count"] < 0
+            or row["week"] in by_week
+        ):
+            return chart
+        by_week[row["week"]] = row
+
+    counts = [
+        by_week[key]["coverage_unknown_count"]
+        if key in by_week and by_week[key]["status"] == "completed"
+        else None
+        for key in keys
+    ]
+    max_value = max((count for count in counts if count is not None), default=0) or 1
+    span = chart["plot_bottom"] - chart["plot_top"]
+    step = (chart["plot_right"] - chart["plot_left"]) / max(len(keys) - 1, 1)
+
+    points = []
+    for index, key in enumerate(keys):
+        row = by_week.get(key)
+        point = {
+            "week": key,
+            "short_label": f"W{key[-2:]}",
+            "x": round(chart["plot_left"] + step * index, 1),
+            "status": row["status"] if row else "missing",
+            "count": None,
+            "incomplete": False,
+            "y": None,
+        }
+        if row is not None and row["status"] == "completed":
+            point["count"] = row["coverage_unknown_count"]
+            point["y"] = round(
+                chart["plot_bottom"] - (point["count"] / max_value) * span, 1
+            )
+        elif row is not None:
+            point["incomplete"] = True
+        points.append(point)
+
+    segments = []
+    segment = []
+    for point in points:
+        if point["count"] is None:
+            if len(segment) >= 2:
+                segments.append(_coverage_path(segment))
+            segment = []
+        else:
+            segment.append(point)
+    if len(segment) >= 2:
+        segments.append(_coverage_path(segment))
+
+    for point in points:
+        if point["status"] == "completed":
+            cells = [point["week"], "Finished", point["count"]]
+        elif point["status"] == "failed":
+            cells = [point["week"], "Incomplete", "Incomplete"]
+        else:
+            continue
+        chart["rows"].append({"label": point["week"], "cells": cells})
+
+    chart.update({
+        "state": "available",
+        "points": points,
+        "segments": segments,
+        "ticks": [
+            {"value": 0, "y": chart["plot_bottom"]},
+            {"value": max_value, "y": chart["plot_top"]},
+        ],
+        "max_value": max_value,
+    })
+    return chart
+
+
 def build_home_context(
     config,
     data: dict,
@@ -319,10 +452,13 @@ def build_home_context(
     *,
     inventory_configured: bool,
     links: dict[str, str],
+    state_store=None,
     now: datetime | None = None,
 ) -> dict:
     """Build five Home cards from the existing scan aggregation and Watch rows."""
     now = now or datetime.now(timezone.utc)
+    if state_store is None and inventory_configured:
+        state_store = StateStore(config.database_path)
     latest = data.get("latest")
     scan_error = bool(data.get("home_scan_error"))
     inventory_source_incomplete = bool(
@@ -474,6 +610,9 @@ def build_home_context(
         "cards": cards,
         "secondary": _secondary_metrics(data, inventory_state, freshness=freshness),
         "severity_chart": _severity_chart(data, inventory_state, freshness=freshness),
+        "coverage_chart": _coverage_chart(
+            inventory_configured, state_store=state_store, now=now
+        ),
         "inventory_state": inventory_state,
         "scan_error": scan_error,
         "inventory_incomplete": inventory_source_incomplete,
@@ -513,6 +652,9 @@ def unavailable_home_context(*, inventory_configured: bool, watch_enabled: bool,
         ],
         "severity_chart": _severity_chart(
             {}, "not_configured" if not inventory_configured else "could_not_check", freshness=""
+        ),
+        "coverage_chart": _coverage_chart(
+            inventory_configured, state_store=None, now=datetime.now(timezone.utc)
         ),
         "inventory_state": "not_configured" if not inventory_configured else "could_not_check",
         "scan_error": True,

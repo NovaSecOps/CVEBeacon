@@ -1,6 +1,6 @@
-"""Home severity chart counts, states and accessible markup."""
+"""Home severity and coverage chart counts, states and accessible markup."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 import hashlib
 import json
@@ -10,6 +10,7 @@ import pytest
 
 from cvebeacon import dashboard, dashboard_setup
 from cvebeacon.config import load_config
+from cvebeacon.errors import StateError
 from cvebeacon.models import Applicability as A, Asset, Finding, QueryResult, Vulnerability, utc_now
 from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
@@ -322,3 +323,324 @@ def test_severity_chart_svg_ids_accessibility_table_and_no_inline_markup(tmp_pat
     assert "default-src 'none'; style-src 'self'; script-src 'self'" in client.get("/").headers[
         "Content-Security-Policy"
     ]
+
+
+def insert_run(
+    database_path,
+    *,
+    run_id,
+    completed_at,
+    status="completed",
+    asset_count=1,
+    coverage_unknown_count=0,
+):
+    store = StateStore(database_path)
+    store.initialize()
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO runs"
+            "(run_id,started_at,completed_at,status,asset_count,finding_count,coverage_unknown_count)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (
+                run_id,
+                completed_at,
+                completed_at,
+                status,
+                asset_count,
+                0,
+                coverage_unknown_count,
+            ),
+        )
+
+
+def coverage_chart_fragment(page):
+    marker = 'id="home-coverage-chart-card"'
+    if marker not in page:
+        return ""
+    start = page.rfind("<section", 0, page.index(marker))
+    end = page.find("</section>", page.index(marker)) + len("</section>")
+    return page[start:end]
+
+
+class CoverageChartMarkup(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = []
+        self.images = []
+        self.title_ids = set()
+        self.desc_ids = set()
+        self.point_values = []
+        self.point_x = []
+        self.week_labels = []
+        self.point_count = 0
+        self.line_paths = []
+        self.tables = []
+        self.table_rows = None
+        self.in_tbody = False
+        self.current_row = None
+        self.current_cell = None
+        self.capture_class = None
+        self.capture_text = []
+        self.capture_x = None
+        self.style_attribute = False
+        self.style_element = False
+        self.inline_scripts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.ids.append(attrs["id"])
+        if tag == "svg" and attrs.get("role") == "img":
+            self.images.append(attrs)
+        if tag == "title" and attrs.get("id"):
+            self.title_ids.add(attrs["id"])
+        if tag == "desc" and attrs.get("id"):
+            self.desc_ids.add(attrs["id"])
+        if any(name.lower() == "style" for name, _ in attrs.items()):
+            self.style_attribute = True
+        if tag == "style":
+            self.style_element = True
+        if tag == "script" and "src" not in attrs:
+            self.inline_scripts.append(attrs)
+        classes = attrs.get("class", "").split()
+        if tag == "text" and {"home-chart-point-value", "home-chart-incomplete"} & set(classes):
+            self.capture_class = "point"
+            self.capture_text = []
+            self.capture_x = attrs.get("x")
+        if tag == "text" and "home-chart-week" in classes:
+            self.capture_class = "week"
+            self.capture_text = []
+        if tag == "circle" and "home-chart-point" in classes:
+            self.point_count += 1
+        if tag == "path" and "home-chart-line" in classes:
+            self.line_paths.append(attrs.get("d", ""))
+        if tag == "table":
+            self.table_rows = []
+        elif tag == "tbody":
+            self.in_tbody = True
+        elif tag == "tr" and self.in_tbody:
+            self.current_row = []
+        elif tag in {"td", "th"} and self.current_row is not None:
+            self.current_cell = []
+
+    def handle_data(self, data):
+        if self.capture_class:
+            self.capture_text.append(data)
+        if self.current_cell is not None:
+            self.current_cell.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "text" and self.capture_class == "point":
+            self.point_values.append("".join(self.capture_text).strip())
+            self.point_x.append(self.capture_x)
+            self.capture_class = None
+        elif tag == "text" and self.capture_class == "week":
+            self.week_labels.append("".join(self.capture_text).strip())
+            self.capture_class = None
+        elif tag in {"td", "th"} and self.current_cell is not None:
+            self.current_row.append("".join(self.current_cell).strip())
+            self.current_cell = None
+        elif tag == "tr" and self.current_row is not None:
+            self.table_rows.append(self.current_row)
+            self.current_row = None
+        elif tag == "tbody":
+            self.in_tbody = False
+        elif tag == "table" and self.table_rows is not None:
+            self.tables.append(self.table_rows)
+            self.table_rows = None
+
+
+def test_coverage_runs_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
+    database = tmp_path / "state.db"
+    insert_run(database, run_id="week-older", completed_at="2026-11-23T08:00:00+00:00",
+               coverage_unknown_count=5)
+    insert_run(database, run_id="week-newer", completed_at="2026-11-25T08:00:00+00:00",
+               coverage_unknown_count=2)
+    insert_run(database, run_id="tie-a", completed_at="2026-11-18T08:00:00+00:00",
+               coverage_unknown_count=4)
+    insert_run(database, run_id="tie-b", completed_at="2026-11-18T08:00:00+00:00",
+               coverage_unknown_count=6)
+
+    now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+    rows = StateStore(database).coverage_runs_by_week(now=now)
+
+    assert [row["week"] for row in rows] == ["2026-46", "2026-47"]
+    assert rows[0]["completed_at"] == "2026-11-18T08:00:00+00:00"
+    assert rows[0]["status"] == "completed"
+    assert rows[0]["asset_count"] == 1
+    assert rows[0]["coverage_unknown_count"] == 6
+    assert rows[1]["coverage_unknown_count"] == 2
+    # 2026-45 had no run, so it is absent rather than present as zero.
+    assert "2026-45" not in {row["week"] for row in rows}
+
+
+def test_coverage_runs_exclude_a_run_thirteen_weeks_old(tmp_path):
+    database = tmp_path / "state.db"
+    now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+    for offset in range(12):
+        insert_run(
+            database,
+            run_id=f"week-{offset}",
+            completed_at=(now - timedelta(weeks=offset)).isoformat(),
+            coverage_unknown_count=offset,
+        )
+    insert_run(
+        database,
+        run_id="too-old",
+        completed_at=(now - timedelta(weeks=13)).isoformat(),
+        coverage_unknown_count=99,
+    )
+
+    rows = StateStore(database).coverage_runs_by_week(now=now)
+
+    assert len(rows) == 12
+    assert rows[0]["week"] == "2026-36"
+    assert rows[-1]["week"] == "2026-47"
+    assert "2026-34" not in {row["week"] for row in rows}
+    assert 99 not in {row["coverage_unknown_count"] for row in rows}
+
+
+def test_coverage_chart_marks_a_failed_run_incomplete_and_not_as_a_count(tmp_path):
+    config, client = make_home(tmp_path)
+    now = utc_now()
+    insert_run(config.database_path, run_id="current", completed_at=now.isoformat(),
+               coverage_unknown_count=3)
+    insert_run(config.database_path, run_id="failed", completed_at=(now - timedelta(weeks=1)).isoformat(),
+               status="failed", coverage_unknown_count=7)
+    insert_run(config.database_path, run_id="older", completed_at=(now - timedelta(weeks=3)).isoformat(),
+               coverage_unknown_count=1)
+
+    chart = coverage_chart_fragment(client.get("/").text)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert parser.point_values == ["1", "Incomplete", "3"]
+    assert parser.point_count == 2
+    rows = parser.tables[0]
+    assert [row[-1] for row in rows] == ["1", "Incomplete", "3"]
+    assert any("Incomplete" in row for row in rows)
+    assert "7" not in parser.point_values
+
+
+def test_coverage_chart_leaves_a_visible_gap_for_a_week_without_a_run(tmp_path):
+    config, client = make_home(tmp_path)
+    now = utc_now()
+    insert_run(config.database_path, run_id="current", completed_at=now.isoformat(),
+               coverage_unknown_count=2)
+    insert_run(config.database_path, run_id="two-weeks", completed_at=(now - timedelta(weeks=2)).isoformat(),
+               coverage_unknown_count=4)
+
+    chart = coverage_chart_fragment(client.get("/").text)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert parser.point_values == ["4", "2"]
+    assert parser.point_count == 2
+    assert len(parser.week_labels) == 12
+    assert parser.line_paths == []
+    assert float(parser.point_x[1]) - float(parser.point_x[0]) > 50
+    assert "0" not in parser.point_values
+
+
+def test_coverage_chart_empty_window_says_no_scan_in_the_last_twelve_weeks(tmp_path):
+    _, client = make_home(tmp_path)
+
+    chart = coverage_chart_fragment(client.get("/").text)
+
+    assert "No scan recorded in the last 12 weeks." in chart
+    assert "<svg" not in chart
+    assert "home-chart-point-value" not in chart
+    assert "<circle" not in chart
+
+
+def test_coverage_chart_database_error_says_could_not_check_without_points_or_zeros(
+    tmp_path, monkeypatch
+):
+    config, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0500", 8.0)])])
+
+    def unreadable(_store, *, now=None):
+        raise StateError("private coverage database detail")
+
+    monkeypatch.setattr(StateStore, "coverage_runs_by_week", unreadable)
+    page = client.get("/")
+
+    assert page.status_code == 200
+    chart = coverage_chart_fragment(page.text)
+    assert "Could not check" in chart
+    assert "<svg" not in chart
+    assert "home-chart-point-value" not in chart
+    assert "<circle" not in chart
+    assert "private coverage database detail" not in page.text
+
+
+def test_coverage_chart_without_inventory_uses_the_home_inventory_state(tmp_path):
+    _, client = make_home(tmp_path, inventory=False, watch_enabled=True)
+
+    chart = coverage_chart_fragment(client.get("/").text)
+
+    assert "Add inventory to see these numbers." in chart
+    assert "<svg" not in chart
+    assert "home-chart-point-value" not in chart
+
+
+def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
+    config, client = make_home(tmp_path)
+    now = utc_now()
+    for weeks_ago, count in ((0, 3), (1, 2), (2, 1)):
+        insert_run(
+            config.database_path,
+            run_id=f"run-{weeks_ago}",
+            completed_at=(now - timedelta(weeks=weeks_ago)).isoformat(),
+            coverage_unknown_count=count,
+        )
+
+    page = client.get("/").text
+    chart = coverage_chart_fragment(page)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert len(parser.images) == 1
+    image = parser.images[0]
+    assert image.get("id") == "home-coverage-chart"
+    assert image.get("aria-labelledby", "").split() == [
+        "home-coverage-chart-title",
+        "home-coverage-chart-desc",
+    ]
+    assert "home-coverage-chart-title" in parser.title_ids
+    assert "home-coverage-chart-desc" in parser.desc_ids
+    page_parser = CoverageChartMarkup()
+    page_parser.feed(page)
+    assert len(page_parser.ids) == len(set(page_parser.ids))
+    assert "home-severity-chart" in page_parser.ids
+    assert "home-coverage-chart" in page_parser.ids
+    assert "Week" in chart and "Coverage warnings (count)" in chart
+    assert parser.point_values == ["1", "2", "3"]
+    assert [row[-1] for row in parser.tables[0]] == ["1", "2", "3"]
+    assert len(parser.line_paths) == 1
+    assert len(parser.week_labels) == 12
+    assert "Each point is the latest scan recorded in that week; the count includes " \
+        "assets marked needs review or coverage unknown." in chart
+    assert "A change to the inventory can change these counts." in chart
+    assert "<details" in chart and "<details open" not in chart
+    assert "<caption>" in chart
+    assert not parser.style_attribute
+    assert not parser.style_element
+    assert not parser.inline_scripts
+
+
+def test_coverage_chart_data_uses_the_cached_home_context(tmp_path, monkeypatch):
+    _, client = make_home(tmp_path)
+    original = StateStore.coverage_runs_by_week
+    calls = 0
+
+    def counted(store, *, now=None):
+        nonlocal calls
+        calls += 1
+        return original(store, now=now)
+
+    monkeypatch.setattr(StateStore, "coverage_runs_by_week", counted)
+    assert client.get("/").status_code == 200
+    assert client.get("/").status_code == 200
+    assert calls == 1

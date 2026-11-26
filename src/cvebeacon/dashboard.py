@@ -493,6 +493,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 app.extensions["dashboard_watch"]["store"],
                 inventory_configured=inventory_configured,
                 links=links,
+                state_store=store,
             )
             return data, home
 

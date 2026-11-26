@@ -18,11 +18,36 @@
 <table>
 <caption>{{ chart.title }} values</caption>
 <thead><tr>{% for header in chart.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
-<tbody>{% for row in chart.rows %}<tr>{% for cell in row.cells %}{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td class="num">{{ cell }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody>
+<tbody>{% for row in chart.rows %}<tr>{% for cell in row.cells %}{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td{% if not chart.numeric_columns or loop.index0 in chart.numeric_columns %} class="num"{% endif %}>{{ cell }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody>
 </table>
 {% endcall %}
 </details>
 {% endif %}
+{% endmacro %}
+
+{# Weekly line chart: weeks without a run stay empty, and failed runs are not counts. #}
+{% macro weekly_coverage_line(chart) %}
+{% call chart_frame(chart) %}
+<text class="home-chart-axis-title" x="12" y="29">Coverage warnings (count)</text>
+{% for tick in chart.ticks %}
+<line class="home-chart-grid" x1="{{ chart.plot_left }}" y1="{{ tick.y }}" x2="{{ chart.plot_right }}" y2="{{ tick.y }}" />
+<text class="home-chart-tick" x="{{ chart.plot_left - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end">{{ tick.value }}</text>
+{% endfor %}
+{% for segment in chart.segments %}
+<path class="home-chart-line" d="{{ segment }}" />
+{% endfor %}
+{% for point in chart.points %}
+{% if point.count is not none %}
+<circle class="home-chart-point" cx="{{ point.x }}" cy="{{ point.y }}" r="4" />
+<text class="home-chart-point-value" x="{{ point.x }}" y="{{ point.y - 9 }}" text-anchor="middle">{{ point.count }}</text>
+{% elif point.incomplete %}
+<text class="home-chart-incomplete" x="{{ point.x }}" y="{{ chart.plot_bottom - 8 }}" text-anchor="start" transform="rotate(-90 {{ point.x }} {{ chart.plot_bottom - 8 }})">Incomplete</text>
+{% endif %}
+<text class="home-chart-tick home-chart-week" x="{{ point.x }}" y="{{ chart.plot_bottom + 18 }}" text-anchor="middle">{{ point.short_label }}</text>
+{% endfor %}
+<line class="home-chart-axis" x1="{{ chart.plot_left }}" y1="{{ chart.plot_bottom }}" x2="{{ chart.plot_right }}" y2="{{ chart.plot_bottom }}" />
+<text class="home-chart-axis-label" x="{{ (chart.plot_left + chart.plot_right) / 2 }}" y="{{ chart.plot_bottom + 46 }}" text-anchor="middle">Week</text>
+{% endcall %}
 {% endmacro %}
 
 {# Horizontal count bars use the shared accessible SVG/table frame above. #}
