@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Sequence
 
@@ -18,10 +18,33 @@ from .models import Finding, QueryResult, HealthStatus
 from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
+COVERAGE_WEEKS = 12
 
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _coverage_week_start(value: datetime) -> datetime:
+    value = _utc(value)
+    return (value - timedelta(days=value.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+
+def coverage_week_keys(now: datetime | None = None) -> list[str]:
+    """Return the week keys of the rolling coverage window, oldest first."""
+    start = _coverage_week_start(now or datetime.now(timezone.utc))
+    return [
+        (start - timedelta(weeks=offset)).strftime("%Y-%W")
+        for offset in range(COVERAGE_WEEKS - 1, -1, -1)
+    ]
 
 
 def material_fingerprint(finding: Finding) -> str:
@@ -81,6 +104,19 @@ class StateStore:
             return connection
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"cannot open state database {self.path}: {exc}") from exc
+
+    def _connect_readonly(self) -> sqlite3.Connection:
+        try:
+            connection = sqlite3.connect(
+                f"{self.path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=30,
+            )
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            return connection
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            raise StateError(f"cannot read state database {self.path}: {exc}") from exc
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -466,6 +502,35 @@ class StateStore:
             }
             db.rollback()
             return snapshot
+
+    def coverage_runs_by_week(
+        self, *, now: datetime | None = None
+    ) -> list[dict[str, object]]:
+        """Return the latest run in each week of the rolling 12-week window."""
+        now = _utc(now or datetime.now(timezone.utc))
+        window_start = _coverage_week_start(now) - timedelta(weeks=COVERAGE_WEEKS - 1)
+        with closing(self._connect_readonly()) as db:
+            rows = db.execute(
+                """
+                SELECT week, completed_at, status, asset_count, coverage_unknown_count
+                FROM (
+                    SELECT strftime('%Y-%W', completed_at) AS week,
+                           completed_at, status, asset_count, coverage_unknown_count,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY strftime('%Y-%W', completed_at)
+                               ORDER BY datetime(completed_at) DESC, run_id DESC
+                           ) AS week_position
+                    FROM runs
+                    WHERE datetime(completed_at) >= datetime(?)
+                      AND datetime(completed_at) <= datetime(?)
+                )
+                WHERE week_position = 1
+                ORDER BY datetime(completed_at), week
+                LIMIT ?
+                """,
+                (window_start.isoformat(), now.isoformat(), COVERAGE_WEEKS),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()
