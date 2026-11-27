@@ -167,9 +167,10 @@ Exports wait until unreadable client inventories are replaced or removed.
 Host exposure lookups are off by default and need two explicit switches. The
 operator enables `sources.shodan_internetdb_enabled` under
 **Configuration → Sources**. Then, on a client's **Host exposure** page (linked
-from the client page while the operator switch is on), a user with
-`manage_web_assets` can enable lookups for that client after ticking the
-disclosure acknowledgement.
+from the client page while the operator switch is on and the client has an
+allowlist), a user with `manage_web_assets` can enable lookups for that client
+after ticking the disclosure acknowledgement for the displayed disclosure
+version.
 
 The disclosure states that the public IP addresses of the client's allowlisted
 web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
@@ -177,18 +178,32 @@ locally; client names and inventory are never sent. Shodan returns open ports,
 product CPEs, tags and CVE IDs it has recorded for each IP. Check
 [Shodan's terms of use](https://www.shodan.io/terms) for your use case.
 
-Lookups use only the client's attested web allowlist and send only public
-unicast addresses. Private, loopback, link-local, multicast, reserved,
-carrier-grade NAT, documentation and unique-local addresses are refused. A run
-checks at most 32 hosts and 64 addresses, caches each address for 24 hours, and
-can be started with **Run lookup now** or after a successful web detection run.
-Normal inventory scans do not run host lookups. Turning the operator switch off
-hides the per-client control and stops scheduled lookups even if clients remain
-opted in. The results page shows open ports, CPEs, tags and CVE IDs labelled
-"Reported by Shodan InternetDB; unverified". The results are informational: they
-never create inventory rows, findings or alerts. Enabling, disabling and each
-run are recorded in the chained audit log with the client, actor, time,
-disclosure version and counts, never with IP addresses or hostnames.
+Lookups use only the client's currently attested web allowlist and send only
+public unicast addresses. Private, loopback, link-local, multicast, reserved,
+carrier-grade NAT, documentation and unique-local addresses are refused, as are
+scoped IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms,
+site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
+checks at most 32 hosts and 64 addresses, retries each address at most once,
+has one 60-second deadline, and caches each address for 24 hours. It can be
+started with **Run lookup now** or after a successful web detection run. Normal
+inventory scans do not run host lookups.
+
+Consent is stored in the dashboard account database, in the same transaction as
+its audit row; the cached results file cannot grant consent. The operator switch
+and consent are re-read before every DNS lookup and every HTTP attempt, including
+retries. Turning either off, or changing the disclosure version, cancels the run
+without further requests. Turning the operator switch off hides the per-client
+control, stops scheduled lookups even if clients remain opted in, and leaves the
+stored results and last-run time visible. Shodan documents `200` and `422`
+responses; a `404` is treated locally as "no data". The results page shows open
+ports, CPEs, tags and CVE IDs labelled "Reported by Shodan InternetDB;
+unverified". The results are informational: they never create inventory rows,
+findings or alerts. Enabling, disabling and each run are recorded in the chained
+audit log with the client, actor, time, disclosure version and counts, never
+with IP addresses or hostnames. A run-start row is written before any DNS or
+HTTP request; if it cannot be written, nothing is sent. Malformed stored results
+are shown as unreadable. Deleting a client must revoke its consent and remove
+its stored results.
 
 ## 5. First scan
 
