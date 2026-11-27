@@ -42,6 +42,8 @@ euvd_enabled = true
 cisa_kev_enabled = true
 eu_kev_enabled = true
 epss_enabled = true
+# Opt-in Shodan InternetDB host exposure lookups. Off by default.
+shodan_internetdb_enabled = false
 nvd_api_key_env = "NVD_API_KEY"
 # nvd_api_key_file = "secrets/nvd-api-key"
 minimum_request_interval = 6

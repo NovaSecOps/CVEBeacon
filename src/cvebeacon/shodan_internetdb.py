@@ -1,0 +1,549 @@
+"""Opt-in Shodan InternetDB host exposure lookups for allowlisted web hosts.
+
+The feature is off unless the operator enables ``sources.shodan_internetdb_enabled``
+and each client explicitly acknowledges the disclosure. It sends only public
+unicast addresses resolved from that client's saved web allowlist.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import ipaddress
+import json
+import logging
+from pathlib import Path
+import re
+import socket
+import threading
+from urllib.parse import quote
+
+from .config import AppConfig
+from .errors import CVEBeaconError, ConfigurationError, SourceError
+from .http import HttpClient
+from .web_assets import client_key, directories, read_allowlist, replace_bytes
+from .web_endpoints import canonical_endpoint
+from .web_inventory import decode_json, read_bytes
+from .watch.users import UserStore
+
+LOG = logging.getLogger("cvebeacon")
+
+SOURCE = "shodan-internetdb"
+DISCLOSURE_VERSION = "1"
+DISCLOSURE_TEXT = (
+    "The public IP addresses of this client's allowlisted web hosts are sent to "
+    "internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and "
+    "inventory are never sent. Shodan returns open ports, product CPEs, tags and CVE IDs "
+    "it has recorded for each IP. Check Shodan's terms of use for your use case."
+)
+TERMS_URL = "https://www.shodan.io/terms"
+MAX_HOSTS = 32
+MAX_ADDRESSES_PER_HOST = 4
+MAX_ADDRESSES = 64
+RESOLVER_RESULTS = 16
+DNS_TIMEOUT = 5.0
+CACHE_AGE = timedelta(hours=24)
+MAX_RESPONSE_BYTES = 64 * 1024
+RESPONSE_FIELDS = {"ip", "ports", "cpes", "hostnames", "tags", "vulns"}
+MAX_PORTS = 1024
+MAX_CPES = 1024
+MAX_HOSTNAMES = 1024
+MAX_TAGS = 1024
+MAX_VULNS = 4096
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+_CVE = re.compile(r"CVE-\d{4}-\d{4,}\Z")
+
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+_REFUSED = (
+    # IPv4 private, loopback, link-local, carrier-grade NAT, documentation,
+    # benchmarking, multicast and reserved space.
+    ipaddress.ip_network("0.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.0.0.0/24"),
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+    ipaddress.ip_network("224.0.0.0/4"),
+    ipaddress.ip_network("240.0.0.0/4"),
+    # IPv6 unspecified, loopback, mapped/compatible, NAT64, discard-only,
+    # documentation, unique-local, link-local and multicast space.
+    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::ffff:0:0/96"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("100::/64"),
+    ipaddress.ip_network("2001:db8::/32"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("ff00::/8"),
+)
+
+_STATE_KEYS = {
+    "client", "enabled", "enabled_at", "enabled_by", "disabled_at", "disabled_by",
+    "disclosure_version", "last_run", "last_error", "hosts", "results",
+}
+_RESULT_KEYS = {"ip", "queried_at", "status", "ports", "cpes", "hostnames", "tags", "vulns", "detail"}
+
+
+@dataclass(frozen=True, slots=True)
+class LookupSummary:
+    client: str
+    hosts: int
+    addresses: int
+    queried: int
+    cached: int
+    results: int
+    errors: int
+    truncated_hosts: int
+    truncated_addresses: int
+
+
+def state_path(config: AppConfig, client: str) -> Path:
+    assets, _ = directories(config)
+    return assets / f"{client_key(client)}.exposure.json"
+
+
+def default_state(client: str) -> dict:
+    return {
+        "client": client,
+        "enabled": False,
+        "enabled_at": "",
+        "enabled_by": "",
+        "disabled_at": "",
+        "disabled_by": "",
+        "disclosure_version": "",
+        "last_run": "",
+        "last_error": "",
+        "hosts": [],
+        "results": [],
+    }
+
+
+def _text(value, limit: int) -> bool:
+    return (isinstance(value, str) and len(value) <= limit
+            and _CONTROL.search(value) is None)
+
+
+def _timestamp(value) -> str:
+    return value if isinstance(value, str) and len(value) <= 64 and _CONTROL.search(value) is None else ""
+
+
+def _optional_text(value) -> bool:
+    return isinstance(value, str) and len(value) <= 256 and _CONTROL.search(value) is None
+
+
+def _valid_result(item) -> bool:
+    if not isinstance(item, dict) or set(item) != _RESULT_KEYS:
+        return False
+    if not _text(item["ip"], 64) or not _timestamp(item["queried_at"]):
+        return False
+    if item["status"] not in {"ok", "no-data", "error"} or not _optional_text(item["detail"]):
+        return False
+    if any(not isinstance(item[name], list) for name in ("ports", "cpes", "hostnames", "tags", "vulns")):
+        return False
+    return (
+        all(type(port) is int and 1 <= port <= 65535 for port in item["ports"])
+        and all(_valid_cpe(value) for value in item["cpes"])
+        and all(_valid_text(value, 253) for value in item["hostnames"])
+        and all(_valid_text(value, 64) for value in item["tags"])
+        and all(_valid_vuln(value) for value in item["vulns"])
+    )
+
+
+def _valid_host(item) -> bool:
+    return (isinstance(item, dict) and set(item) == {"host", "addresses"}
+            and _text(item["host"], 253)
+            and isinstance(item["addresses"], list)
+            and all(_text(address, 64) for address in item["addresses"]))
+
+
+def read_state(config: AppConfig, client: str) -> dict:
+    path = state_path(config, client)
+    try:
+        data = read_bytes(path)
+    except FileNotFoundError:
+        return default_state(client)
+    try:
+        document = decode_json(data)
+    except (ValueError, CVEBeaconError) as exc:
+        raise ConfigurationError("The saved Shodan exposure state could not be read") from exc
+    if (not isinstance(document, dict) or set(document) != _STATE_KEYS
+            or not _text(document.get("client"), 253)
+            or client_key(document["client"]) != client_key(client)
+            or not isinstance(document.get("enabled"), bool)
+            or not all(_optional_text(document.get(name)) for name in (
+                "enabled_at", "enabled_by", "disabled_at", "disabled_by",
+                "disclosure_version", "last_run", "last_error"))
+            or not isinstance(document.get("hosts"), list)
+            or not all(_valid_host(item) for item in document["hosts"])
+            or not isinstance(document.get("results"), list)
+            or not all(_valid_result(item) for item in document["results"])):
+        raise ConfigurationError("The saved Shodan exposure state is invalid")
+    if document["enabled"] and document["disclosure_version"] != DISCLOSURE_VERSION:
+        raise ConfigurationError("The saved Shodan exposure consent is no longer current")
+    return document
+
+
+def _write_state(config: AppConfig, client: str, document: dict) -> None:
+    path = state_path(config, client)
+    data = (json.dumps(document, ensure_ascii=True, allow_nan=False, sort_keys=True) + "\n").encode("ascii")
+    replace_bytes(path, data)
+
+
+def _utc(now: datetime | None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def is_enabled(config: AppConfig, client: str) -> bool:
+    if not config.sources.shodan_internetdb_enabled:
+        return False
+    try:
+        return read_state(config, client)["enabled"]
+    except (CVEBeaconError, OSError, ValueError):
+        return False
+
+
+def _audit(config: AppConfig, event: str, client: str, actor: str, **detail) -> None:
+    """Append a chained audit row; no address or hostname is ever included."""
+    users = UserStore(config.watch.users_database)
+    try:
+        if not users.dashboard_accounts():
+            return
+        stamp = _utc(None).isoformat()
+        payload = {"client": client, "key": client_key(client), "at": stamp, **detail}
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        with users.transaction() as db:
+            users._append_audit(db, f"{event}:{text}", actor, stamp, actor=actor)
+    except (CVEBeaconError, OSError, ValueError):
+        # A scheduled lookup must not fail because the audit store is absent.
+        LOG.warning("Could not record the Shodan exposure audit entry")
+
+
+def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
+                acknowledged: bool = False, now: datetime | None = None) -> dict:
+    if enabled and not config.sources.shodan_internetdb_enabled:
+        raise ConfigurationError(
+            "Shodan InternetDB host lookups are disabled by the operator"
+        )
+    if enabled and not acknowledged:
+        raise ConfigurationError(
+            "Acknowledge the host lookup disclosure before enabling this client"
+        )
+    document = read_state(config, client)
+    stamp = _utc(now).isoformat()
+    if enabled:
+        if document["enabled"] and document["disclosure_version"] == DISCLOSURE_VERSION:
+            return document
+        document.update(
+            enabled=True, enabled_at=stamp, enabled_by=actor,
+            disabled_at="", disabled_by="", disclosure_version=DISCLOSURE_VERSION,
+        )
+        _write_state(config, client, document)
+        _audit(config, "shodan_exposure_enable", client, actor,
+               disclosure=DISCLOSURE_VERSION, acknowledged=True)
+        return document
+    if not document["enabled"]:
+        return document
+    document.update(enabled=False, disabled_at=stamp, disabled_by=actor)
+    _write_state(config, client, document)
+    _audit(config, "shodan_exposure_disable", client, actor,
+           disclosure=document.get("disclosure_version") or DISCLOSURE_VERSION)
+    return document
+
+
+def _literal(value: str):
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return None
+
+
+def resolve_addresses(host: str, timeout: float = DNS_TIMEOUT) -> tuple[str, ...]:
+    """Resolve one allowlisted host with a bounded wait and result count."""
+    literal = _literal(host)
+    if literal is not None:
+        return (literal,)
+    results: list[str] = []
+    errors: list[bool] = []
+
+    def worker():
+        try:
+            for family, _, _, _, address in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+                if family not in {socket.AF_INET, socket.AF_INET6}:
+                    continue
+                value = address[0].split("%", 1)[0]
+                if value not in results:
+                    results.append(value)
+                    if len(results) >= RESOLVER_RESULTS:
+                        break
+        except OSError:
+            errors.append(True)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise SourceError(SOURCE, "DNS resolution timed out")
+    if errors or not results:
+        raise SourceError(SOURCE, "DNS resolution failed")
+    return tuple(results)
+
+
+def public_address(value: str) -> str | None:
+    """Return the canonical public unicast address, or None when it must not be sent."""
+    text = str(value).strip()
+    if not text or len(text) > 128:
+        return None
+    text = text.split("%", 1)[0]
+    try:
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address):
+        if any(address in network for network in _NAT64):
+            return None
+        if address.ipv4_mapped is not None:
+            return None
+        if int(address) >> 32 == 0:
+            return None
+        if address.sixtofour is not None:
+            return str(address) if public_address(str(address.sixtofour)) else None
+    if any(address in network for network in _REFUSED):
+        return None
+    if not address.is_global:
+        return None
+    return str(address)
+
+
+def _allowlisted_hosts(config: AppConfig, client: str) -> tuple[list[str], int]:
+    allowlist, _ = read_allowlist(_allowlist_path(config, client), client)
+    hosts, seen = [], set()
+    for entry in allowlist["assets"]:
+        try:
+            _, host, _, _ = canonical_endpoint(entry)
+        except (ValueError, TypeError):
+            continue
+        key = host.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        hosts.append(host)
+    return hosts[:MAX_HOSTS], max(0, len(hosts) - MAX_HOSTS)
+
+
+def _allowlist_path(config: AppConfig, client: str) -> Path:
+    assets, _ = directories(config)
+    return assets / f"{client_key(client)}.json"
+
+
+def resolve_client(config: AppConfig, key: str) -> str:
+    """Return the client label for a web-assets key, from the allowlist or profiles."""
+    if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise KeyError(key)
+    assets, _ = directories(config)
+    path = assets / f"{key}.json"
+    if path.exists() or path.is_symlink():
+        document = decode_json(read_bytes(path))
+        if (isinstance(document, dict) and _text(document.get("client"), 253)
+                and client_key(document["client"]) == key):
+            from .web_assets import client_label
+            return client_label(document["client"])
+    from .managed_inventory import profiles
+    for profile in profiles(config.inventory_directory, config.watch.users_database):
+        if client_key(profile["name"]) == key:
+            return profile["name"]
+    raise KeyError(key)
+
+
+def _bounded_list(document: dict, name: str, limit: int, validator) -> list:
+    value = document[name]
+    if not isinstance(value, list) or len(value) > limit:
+        raise SourceError(SOURCE, "InternetDB returned an invalid response")
+    result, seen = [], set()
+    for item in value:
+        if not validator(item):
+            raise SourceError(SOURCE, "InternetDB returned an invalid response")
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def _valid_text(value, limit: int) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit and _CONTROL.search(value) is None
+
+
+def _valid_cpe(value) -> bool:
+    return _valid_text(value, 512) and value.startswith("cpe:")
+
+
+def _valid_vuln(value) -> bool:
+    return isinstance(value, str) and _CVE.fullmatch(value) is not None
+
+
+def _no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON number")
+
+
+def parse_response(ip: str, body: bytes) -> dict:
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise SourceError(SOURCE, "InternetDB response exceeded the size limit")
+    try:
+        text = body.decode("utf-8")
+    except UnicodeError as exc:
+        raise SourceError(SOURCE, "InternetDB returned an invalid response") from exc
+    try:
+        document = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant)
+    except (ValueError, TypeError) as exc:
+        raise SourceError(SOURCE, "InternetDB returned invalid JSON") from exc
+    if not isinstance(document, dict) or set(document) != RESPONSE_FIELDS:
+        raise SourceError(SOURCE, "InternetDB returned an invalid response")
+    try:
+        returned = str(ipaddress.ip_address(document["ip"]))
+    except (ValueError, TypeError):
+        raise SourceError(SOURCE, "InternetDB returned an invalid response") from None
+    if returned != ip:
+        raise SourceError(SOURCE, "InternetDB returned a different address")
+    ports = _bounded_list(document, "ports", MAX_PORTS,
+                          lambda value: type(value) is int and 1 <= value <= 65535)
+    cpes = _bounded_list(document, "cpes", MAX_CPES, _valid_cpe)
+    hostnames = _bounded_list(document, "hostnames", MAX_HOSTNAMES,
+                              lambda value: _valid_text(value, 253))
+    tags = _bounded_list(document, "tags", MAX_TAGS, lambda value: _valid_text(value, 64))
+    vulns = _bounded_list(document, "vulns", MAX_VULNS, _valid_vuln)
+    return {"status": "ok", "ports": sorted(ports), "cpes": cpes, "hostnames": hostnames,
+            "tags": tags, "vulns": vulns, "detail": ""}
+
+
+def fetch(http, ip: str) -> dict:
+    url = f"https://internetdb.shodan.io/{quote(ip, safe=':')}"
+    try:
+        body = b"".join(http.stream_bytes(url, source=SOURCE, byte_cap=MAX_RESPONSE_BYTES))
+    except SourceError as exc:
+        if exc.status_code == 404:
+            return {"status": "no-data", "ports": [], "cpes": [], "hostnames": [],
+                    "tags": [], "vulns": [], "detail": ""}
+        raise
+    return parse_response(ip, body)
+
+
+def _fresh(value: str, now: datetime) -> bool:
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    age = now - moment.astimezone(timezone.utc)
+    return timedelta(0) <= age <= CACHE_AGE
+
+
+def _error_summary(exc: CVEBeaconError) -> str:
+    return str(exc)[:200] if str(exc) else "lookup failed"
+
+
+def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
+               now: datetime | None = None, actor: str = "web-detect") -> LookupSummary:
+    """Resolve, filter, cache and query the allowlisted hosts for one client."""
+    if not config.sources.shodan_internetdb_enabled:
+        raise ConfigurationError("Shodan InternetDB host lookups are disabled by the operator")
+    document = read_state(config, client)
+    if not document["enabled"]:
+        raise ConfigurationError("Shodan InternetDB host lookups are not enabled for this client")
+    hosts, truncated_hosts = _allowlisted_hosts(config, client)
+    moment = _utc(now)
+    resolve = resolve_addresses if resolver is None else resolver
+    host_rows, unique, seen = [], [], set()
+    truncated_addresses = 0
+    for host in hosts:
+        try:
+            values = tuple(resolve(host))
+        except (OSError, CVEBeaconError, ValueError):
+            values = ()
+        addresses = []
+        for value in values:
+            canonical = public_address(value)
+            if canonical is None:
+                continue
+            if canonical not in addresses:
+                addresses.append(canonical)
+            if len(addresses) >= MAX_ADDRESSES_PER_HOST:
+                break
+        if len(addresses) >= MAX_ADDRESSES_PER_HOST and len(values) > MAX_ADDRESSES_PER_HOST:
+            truncated_addresses += 1
+        host_rows.append({"host": host, "addresses": addresses})
+        for address in addresses:
+            if address not in seen:
+                if len(unique) >= MAX_ADDRESSES:
+                    truncated_addresses += 1
+                    continue
+                seen.add(address)
+                unique.append(address)
+    previous = {item["ip"]: item for item in document["results"]}
+    results, queried, cached, errors = [], 0, 0, 0
+    owned = http is None
+    client_http = HttpClient(config.http) if owned else http
+    try:
+        for ip in unique:
+            old = previous.get(ip)
+            if old is not None and old["status"] in {"ok", "no-data"} and _fresh(old["queried_at"], moment):
+                results.append(old)
+                cached += 1
+                continue
+            queried += 1
+            try:
+                result = fetch(client_http, ip)
+            except (CVEBeaconError, OSError, ValueError) as exc:
+                errors += 1
+                result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
+                          "tags": [], "vulns": [], "detail": _error_summary(exc)}
+            result.update(ip=ip, queried_at=moment.isoformat())
+            results.append(result)
+    finally:
+        if owned:
+            client_http.close()
+    document.update(
+        client=client,
+        hosts=host_rows,
+        results=results,
+        last_run=moment.isoformat(),
+        last_error=("Some lookups failed" if errors else ""),
+    )
+    _write_state(config, client, document)
+    summary = LookupSummary(
+        client=client, hosts=len(hosts), addresses=len(unique), queried=queried,
+        cached=cached, results=sum(item["status"] == "ok" for item in results),
+        errors=errors, truncated_hosts=truncated_hosts,
+        truncated_addresses=truncated_addresses,
+    )
+    _audit(config, "shodan_exposure_run", client, actor,
+           addresses=summary.addresses, queried=summary.queried,
+           results=summary.results, errors=summary.errors)
+    return summary
+
+
+def scheduled_run(config: AppConfig, client: str, *, actor: str = "web-detect") -> LookupSummary | None:
+    """Run after a web detection only when both switches allow it."""
+    if not is_enabled(config, client):
+        return None
+    return run_lookup(config, client, actor=actor)

@@ -95,6 +95,7 @@ HELP = {
     "inventory_sync": "Default for Web assets clients. Off tracks missing products, review proposes other changes, and auto adds and updates automatically.",
     "inventory_auto_remove": "Allow automatic removal in Auto mode. Disabled by default, so products that go missing stay in the inventory.",
     "removal_grace_days": "Days to wait after two complete misses when automatic removal is enabled. Use zero for immediate removal.",
+    "shodan_internetdb_enabled": "Send allowlisted public web host addresses to internetdb.shodan.io for clients that opt in. Off by default.",
     "to": "Comma-separated email addresses or a list. Spaces and duplicate addresses are removed.",
     "cc": "Optional copy recipients, separated by commas or entered as a list.",
     "bcc": "Optional hidden-copy recipients, separated by commas or entered as a list.",
@@ -132,6 +133,7 @@ _BASE_FIELD_LABELS = {
     "sources.cisa_kev_enabled": "CISA known-exploited list",
     "sources.eu_kev_enabled": "EU known-exploited list",
     "sources.epss_enabled": "EPSS exploit scores",
+    "sources.shodan_internetdb_enabled": "Shodan InternetDB host exposure lookups",
     "sources.nvd_api_key_env": "NVD API key (environment variable)",
     "sources.nvd_api_key_file": "NVD API key (file)",
     "sources.minimum_request_interval": "Minimum time between requests (seconds)",
@@ -342,6 +344,10 @@ def metadata(path, key, default, kind, *, channel_type=None):
         help_text = "Environment variable name, never its secret contents. Changing references requires manage_secrets."
     elif key.endswith("_file"):
         help_text = "Owner-only secret file reference. Path changes require an administrator; contents are never displayed."
+    elif key == "shodan_internetdb_enabled":
+        help_text = ("Send the public IP addresses of allowlisted web hosts to internetdb.shodan.io "
+                     "for clients that opt in. Keep this off unless that disclosure is acceptable. "
+                     "Off by default.")
     elif key.endswith("_enabled"):
         help_text = "Enable this vulnerability source."
     elif not help_text:

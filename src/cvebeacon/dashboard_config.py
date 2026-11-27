@@ -225,7 +225,7 @@ SECTIONS = {
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
 BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
-                  "compress", "inventory_auto_remove"}
+                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
@@ -240,7 +240,8 @@ COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition"
 _SESSION_SAFE_TABLES = {
     "watch": {"enabled", "sources", "initial", "backfill_days", "overlap_minutes", "language"},
     "sources": {"osv_enabled", "nvd_enabled", "cve_enabled", "euvd_enabled", "cisa_kev_enabled",
-                "eu_kev_enabled", "epss_enabled", "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
+                "eu_kev_enabled", "epss_enabled", "shodan_internetdb_enabled",
+                "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
     "inventory": {"path", "format", "worksheet", "header_row", "records_path", "delimiter", "encoding", "web_snapshots", "managed"},
     "web": {"inventory_sync", "removal_grace_days", "inventory_auto_remove"},
     "http": {"connect_timeout", "read_timeout", "retries", "backoff_seconds", "user_agent"},

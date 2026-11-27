@@ -104,6 +104,7 @@ class SourceConfig:
     cisa_kev_enabled: bool = True
     eu_kev_enabled: bool = True
     epss_enabled: bool = True
+    shodan_internetdb_enabled: bool = False
     nvd_api_key_env: str = "NVD_API_KEY"
     nvd_api_key_file: Path | None = None
     minimum_request_interval: float = 6.0
@@ -541,6 +542,7 @@ def load_config(
             cisa_kev_enabled=_boolean(source_data, "cisa_kev_enabled", True),
             eu_kev_enabled=_boolean(source_data, "eu_kev_enabled", True),
             epss_enabled=_boolean(source_data, "epss_enabled", True),
+            shodan_internetdb_enabled=_boolean(source_data, "shodan_internetdb_enabled", False),
             nvd_api_key_env=nvd_api_key_env.strip(),
             nvd_api_key_file=nvd_api_key_file,
             minimum_request_interval=_positive_number(
