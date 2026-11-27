@@ -2,28 +2,34 @@
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+import copy
 import html
 import json
 import os
 import re
+import time
 
+import httpx
 import pytest
 
 from cvebeacon import dashboard, dashboard_exposure, shodan_internetdb, web_assets
-from cvebeacon.config import load_config
-from cvebeacon.errors import ConfigurationError, SourceError
+from cvebeacon.config import HttpConfig, load_config
+from cvebeacon.errors import ConfigurationError, SourceError, StateError
+from cvebeacon.launching import child_environment
 from cvebeacon.managed_inventory import client_key as managed_client_key
+from cvebeacon.passwords import hash_password_value
 from cvebeacon.state import StateStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
-from test_dashboard_accounts import PASSWORD, csrf, login
+from test_dashboard_accounts import PASSWORD, csrf, login, submit
 
 PUBLIC = "8.8.8.8"
 PUBLIC_TWO = "1.1.1.1"
 DISCLOSURE = shodan_internetdb.DISCLOSURE_TEXT
+AUTHORIZED_AT = "2020-01-01T00:00:00Z"
 
 
-def make_config(tmp_path, *, enabled):
+def make_config(tmp_path, *, enabled, include_key=True):
     path = tmp_path / "config.toml"
     lines = [
         "[inventory]",
@@ -34,24 +40,32 @@ def make_config(tmp_path, *, enabled):
         "directory='reports'",
         "[sources]",
         *[f"{name}_enabled=false" for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss", "osv")],
-        f"shodan_internetdb_enabled = {'true' if enabled else 'false'}",
     ]
+    if include_key:
+        lines.append(f"shodan_internetdb_enabled = {'true' if enabled else 'false'}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     (tmp_path / "inventory.csv").write_text(
         "asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
     return load_config(path)
 
 
-def save_sites(config, hosts=("example.invalid",)):
-    path, _ = web_assets.paths(config, "Acme")
-    web_assets.save_allowlist(path, {
-        "client": "Acme",
-        "assets": [
-            {"hostname": host, "scheme": "https", "port": 443, "path": "/"}
-            for host in hosts
-        ],
-    })
+def save_entries(config, entries, client="Acme"):
+    path, _ = web_assets.paths(config, client)
+    web_assets.save_allowlist(path, {"client": client, "assets": entries})
     return path
+
+
+def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_AT, expires_at=None):
+    entries = []
+    for host in hosts:
+        entry = {
+            "hostname": host, "scheme": "https", "port": 443, "path": "/",
+            "authorized_by": "admin", "authorized_at": authorized_at,
+        }
+        if expires_at is not None:
+            entry["expires_at"] = expires_at
+        entries.append(entry)
+    return save_entries(config, entries)
 
 
 def make_client_profile(client, name="Acme"):
@@ -62,20 +76,55 @@ def make_client_profile(client, name="Acme"):
     return managed_client_key(name)
 
 
+def ensure_admin(config):
+    users = UserStore(config.watch.users_database)
+    if not users.dashboard_accounts():
+        users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    return users
+
+
+def enable(config, client="Acme", *, acknowledged=True, now=None, version=None):
+    ensure_admin(config)
+    return shodan_internetdb.set_enabled(
+        config, client, True, actor="admin", acknowledged=acknowledged, now=now,
+        disclosure_version=version,
+    )
+
+
+def consent(config, client="Acme"):
+    return UserStore(config.watch.users_database).exposure_consent(
+        web_assets.client_key(client))
+
+
+def set_global(config, enabled):
+    path = config.config_path
+    text = path.read_text(encoding="utf-8")
+    replacement = f"shodan_internetdb_enabled = {'true' if enabled else 'false'}"
+    if "shodan_internetdb_enabled" in text:
+        text = re.sub(r"^shodan_internetdb_enabled\s*=.*$", replacement, text, flags=re.MULTILINE)
+    else:
+        text = text.rstrip("\n") + "\n" + replacement + "\n"
+    path.write_text(text, encoding="utf-8")
+
+
 class FakeHttp:
     """A bounded fake of HttpClient.stream_bytes; no real transport is used."""
 
-    def __init__(self, responses=None, *, fail=None, oversize=False, slow=False):
+    def __init__(self, responses=None, *, fail=None, oversize=False, slow=False,
+                 before_request=None):
         self.responses = responses or {}
         self.fail = fail
         self.oversize = oversize
         self.slow = slow
+        self.before_request = before_request
         self.requests = []
 
     def close(self):
         pass
 
-    def stream_bytes(self, url, *, source, byte_cap):
+    def stream_bytes(self, url, *, source, byte_cap, **kwargs):
+        if self.before_request is not None:
+            self.before_request()
         ip = url.rsplit("/", 1)[-1]
         self.requests.append(ip)
         if self.slow:
@@ -93,6 +142,60 @@ class FakeHttp:
             raise SourceError(source, "source response exceeded the size limit")
         for start in range(0, len(data), 7):
             yield data[start:start + 7]
+
+
+def mock_http(handler, **overrides):
+    settings = dict(connect_timeout=5.0, read_timeout=5.0, retries=1, backoff_seconds=0.0)
+    settings.update(overrides)
+    return shodan_internetdb.HttpClient(
+        HttpConfig(**settings),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+
+def ok_body(ip=PUBLIC, **overrides):
+    body = {"ip": ip, "ports": [443], "cpes": ["cpe:/a:example:widget"],
+            "hostnames": ["example.invalid"], "tags": ["web"], "vulns": []}
+    body.update(overrides)
+    return body
+
+
+def valid_result(ip=PUBLIC, **overrides):
+    result = {
+        "ip": ip, "queried_at": "2026-01-01T00:00:00+00:00", "status": "ok",
+        "ports": [443], "cpes": ["cpe:/a:example:widget"],
+        "hostnames": ["example.invalid"], "tags": ["web"], "vulns": [],
+        "detail": "",
+    }
+    result.update(overrides)
+    return result
+
+
+def valid_state(client="Acme", *, hosts=None, results=None):
+    return {
+        "client": client,
+        "last_run": "2026-01-01T00:00:00+00:00",
+        "last_status": "ok",
+        "last_error": "",
+        "hosts": hosts if hosts is not None else [
+            {"host": "example.invalid", "addresses": [PUBLIC]}
+        ],
+        "results": results if results is not None else [valid_result()],
+    }
+
+
+def write_state_document(config, document, client="Acme"):
+    shodan_internetdb._write_state(config, client, document)
+
+
+def write_raw_state(config, data: bytes, client="Acme"):
+    path = shodan_internetdb.state_path(config, client)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path.parent, 0o700)
+    path.write_bytes(data)
+    if os.name == "posix":
+        os.chmod(path, 0o600)
 
 
 @pytest.fixture
@@ -123,13 +226,8 @@ def on_app(tmp_path):
     app.extensions["dashboard_jobs"].shutdown()
 
 
-def enable(config, client, *, acknowledged=True, now=None):
-    return shodan_internetdb.set_enabled(
-        config, "Acme", True, actor="admin", acknowledged=acknowledged, now=now)
-
-
 def test_both_switches_default_off(tmp_path, monkeypatch):
-    config = make_config(tmp_path, enabled=False)
+    config = make_config(tmp_path, enabled=False, include_key=False)
     assert config.sources.shodan_internetdb_enabled is False
     called = []
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda *a, **k: called.append("dns") or ())
@@ -156,7 +254,8 @@ def test_global_off_hides_control_and_refuses_actions(off_app, monkeypatch):
     assert "Host exposure" not in detail.text
     token = csrf(client)
     response = client.post(f"/web-assets/{web_key}/exposure", data={
-        "csrf": token, "action": "enable", "acknowledge": "yes"})
+        "csrf": token, "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION})
     assert response.status_code == 400
     response = client.post(f"/web-assets/{web_key}/exposure", data={
         "csrf": token, "action": "run"})
@@ -186,7 +285,7 @@ def test_on_shows_disclosure_and_link_but_per_client_off_sends_nothing(on_app, m
     assert calls == []
 
 
-def test_enable_requires_csrf_permission_and_acknowledgement(on_app, monkeypatch):
+def test_enable_requires_csrf_permission_acknowledgement_and_version(on_app, monkeypatch):
     config, users, _, client = on_app
     web_key = web_assets.client_key("Acme")
     url = f"/web-assets/{web_key}/exposure"
@@ -197,20 +296,35 @@ def test_enable_requires_csrf_permission_and_acknowledgement(on_app, monkeypatch
     users.save_role("web-view", {"view"}, authorization=proof)
     users.edit_user("reader", role="web-view", disabled=False, authorization=proof)
     login(client)
-    assert client.post(url, data={"csrf": csrf(client), "action": "enable", "acknowledge": "yes"}).status_code == 403
+    assert client.post(url, data={
+        "csrf": csrf(client), "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION}).status_code == 403
     login(client, "admin")
+    page = client.get(url)
+    assert f'name="disclosure_version" value="{shodan_internetdb.DISCLOSURE_VERSION}"' in page.text
     response = client.post(url, data={"csrf": csrf(client), "action": "enable"})
     assert response.status_code == 400
+    response = client.post(url, data={
+        "csrf": csrf(client), "action": "enable", "acknowledge": "yes",
+        "disclosure_version": "0"})
+    assert response.status_code == 400
+    assert "disclosure changed" in response.text
+    assert consent(config) is None
+    response = client.post(url, data={
+        "csrf": csrf(client), "action": "enable",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION})
+    assert response.status_code == 400
     assert "Acknowledge" in response.text
-    assert not shodan_internetdb.read_state(config, "Acme")["enabled"]
-    response = client.post(url, data={"csrf": csrf(client), "action": "enable", "acknowledge": "yes"})
+    assert consent(config) is None
+    response = client.post(url, data={
+        "csrf": csrf(client), "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION})
     assert response.status_code == 303
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["enabled"] is True
-    assert state["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION
-    assert state["enabled_by"] == "admin"
-    if os.name == "posix":
-        assert shodan_internetdb.state_path(config, "Acme").stat().st_mode & 0o777 == 0o600
+    row = consent(config)
+    assert row["enabled"] is True
+    assert row["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION
+    assert row["actor"] == "admin"
+    assert not shodan_internetdb.state_path(config, "Acme").exists()
     entries = users.audit_entries()
     entry = next(item for item in entries if item.action.startswith("shodan_exposure_enable:"))
     assert entry.username == "admin" and entry.actor == "admin" and entry.at
@@ -221,11 +335,11 @@ def test_enable_requires_csrf_permission_and_acknowledgement(on_app, monkeypatch
 def test_disable_is_audited(on_app):
     config, users, _, client = on_app
     web_key = web_assets.client_key("Acme")
-    enable(config, client=None)
+    enable(config)
     response = client.post(f"/web-assets/{web_key}/exposure", data={
         "csrf": csrf(client), "action": "disable"})
     assert response.status_code == 303
-    assert shodan_internetdb.read_state(config, "Acme")["enabled"] is False
+    assert consent(config)["enabled"] is False
     entry = next(item for item in users.audit_entries()
                  if item.action.startswith("shodan_exposure_disable:"))
     assert entry.actor == "admin"
@@ -235,30 +349,45 @@ def test_disable_is_audited(on_app):
 def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, monkeypatch):
     config, users, _, client = on_app
     before = state_dump(config)
-    enable(config, client=None)
+    enable(config)
+    audits_seen = []
     fake = FakeHttp({PUBLIC: (200, {
         "ip": PUBLIC, "ports": [80, 443], "cpes": ["cpe:/a:example:widget"],
-        "hostnames": ["example.invalid"], "tags": ["web"], "vulns": ["CVE-2025-1234"]})})
-    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host: (PUBLIC,))
+        "hostnames": ["example.invalid"], "tags": ["web"], "vulns": ["CVE-2025-1234"]})},
+        before_request=lambda: audits_seen.append(
+            [entry.action for entry in users.audit_entries()]))
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
     web_key = web_assets.client_key("Acme")
     response = client.post(f"/web-assets/{web_key}/exposure", data={
         "csrf": csrf(client), "action": "run"})
     assert response.status_code == 303, response.text
     assert fake.requests == [PUBLIC]
+    assert any(any(action.startswith("shodan_exposure_run_start:") for action in actions)
+               for actions in audits_seen)
     assert state_dump(config) == before
-    entry = next(item for item in users.audit_entries()
-                 if item.action.startswith("shodan_exposure_run:"))
-    assert entry.actor == "admin"
-    assert '"addresses": 1' in entry.action and '"results": 1' in entry.action
-    assert PUBLIC not in entry.action and "example.invalid" not in entry.action
+    entries = [item for item in users.audit_entries()
+               if item.action.startswith("shodan_exposure_")]
+    starts = [item for item in entries if item.action.startswith("shodan_exposure_run_start:")]
+    runs = [item for item in entries if item.action.startswith("shodan_exposure_run:")]
+    assert len(starts) == 1 and len(runs) == 1
+    assert '"status": "started"' in starts[0].action
+    assert '"status": "ok"' in runs[0].action and '"addresses": 1' in runs[0].action
+    assert '"results": 1' in runs[0].action and '"errors": 0' in runs[0].action
+    for item in entries:
+        columns = " ".join(str(value) for value in (
+            item.action, item.username, item.actor or "", item.at,
+            item.os_account or "", item.host or "", item.chain))
+        assert PUBLIC not in columns and "example.invalid" not in columns
+        assert item.chain
+    assert "Acme" in runs[0].action
 
 
 def test_cache_second_run_within_a_day_makes_no_request(on_app, monkeypatch):
     config, _, _, _ = on_app
-    enable(config, client=None)
+    enable(config)
     fake = FakeHttp()
-    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host: (PUBLIC,))
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
     first = shodan_internetdb.run_lookup(config, "Acme", http=fake,
                                          now=datetime(2026, 1, 1, 12, tzinfo=timezone.utc))
     assert first.queried == 1 and len(fake.requests) == 1
@@ -269,6 +398,21 @@ def test_cache_second_run_within_a_day_makes_no_request(on_app, monkeypatch):
     assert len(fake.requests) == 1
 
 
+def test_changed_dns_answer_is_queried_and_replaces_the_stored_address(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    fake = FakeHttp()
+    answers = iter((PUBLIC, PUBLIC_TWO))
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (next(answers),))
+    first = shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    second = shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    assert first.queried == 1 and second.queried == 1
+    assert fake.requests == [PUBLIC, PUBLIC_TWO]
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["hosts"][0]["addresses"] == [PUBLIC_TWO]
+    assert [item["ip"] for item in state["results"]] == [PUBLIC_TWO]
+
+
 @pytest.mark.parametrize("address", [
     "10.0.0.1", "172.16.0.1", "192.168.0.1", "127.0.0.1", "127.1.2.3",
     "169.254.1.1", "224.0.0.1", "239.1.1.1", "0.0.0.0", "240.0.0.1",
@@ -276,21 +420,85 @@ def test_cache_second_run_within_a_day_makes_no_request(on_app, monkeypatch):
     "198.18.0.1", "198.51.100.1", "203.0.113.1",
     "::", "::1", "::ffff:8.8.8.8", "::8.8.8.8", "64:ff9b::808:808",
     "64:ff9b:1::808:808", "100::1", "2001:db8::1", "2001:10::1",
-    "fc00::1", "fd12:3456::1", "fe80::1", "ff02::1",
+    "fe80::1", "fe80::1%eth0", "ff02::1",
+    "fec0::1", "4000::1", "2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "2002:0a00:0001::1",
 ])
 def test_refused_addresses_are_never_sent(address):
     assert shodan_internetdb.public_address(address) is None
 
 
 @pytest.mark.parametrize("address", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111",
-                                     "2002:808:808::1"])
+                                     "2002:808:808::1", "2a00:1450::1"])
 def test_public_unicast_addresses_are_accepted(address):
     assert shodan_internetdb.public_address(address) is not None
 
 
+@pytest.mark.parametrize("address", [
+    "fe80::1%eth0", "fec0::1", "4000::1", "2001::1", "64:ff9b::808:808",
+    "64:ff9b:1::808:808", "::ffff:8.8.8.8", "::8.8.8.8", "2002:0a00:0001::1",
+])
+def test_refused_resolved_addresses_make_no_request(tmp_path, monkeypatch, address):
+    config = make_config(tmp_path, enabled=True)
+    save_sites(config)
+    enable(config)
+    fake = FakeHttp()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=fake, resolver=lambda host: (address,))
+    assert fake.requests == []
+    assert summary.addresses == 0
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["hosts"][0]["addresses"] == []
+
+
+@pytest.mark.parametrize("entry", [
+    {"hostname": "example.invalid", "scheme": "https", "port": 443, "path": "/"},
+    {"hostname": "example.invalid", "scheme": "https", "port": 443, "path": "/",
+     "authorized_by": "admin"},
+    {"hostname": "example.invalid", "scheme": "https", "port": 443, "path": "/",
+     "authorized_by": "admin", "authorized_at": "2999-01-01T00:00:00Z"},
+    {"hostname": "example.invalid", "scheme": "https", "port": 443, "path": "/",
+     "authorized_by": "admin", "authorized_at": "2019-01-01T00:00:00Z",
+     "expires_at": "2020-01-01T00:00:00Z"},
+    {"hostname": "example.invalid", "scheme": "https", "port": 443, "path": "/",
+     "authorized_by": "admin", "authorized_at": "2019-01-01T00:00:00Z",
+     "expires_at": "2018-01-01T00:00:00Z"},
+])
+def test_missing_future_or_expired_attestation_makes_no_request(tmp_path, entry):
+    config = make_config(tmp_path, enabled=True)
+    save_entries(config, [entry])
+    enable(config)
+    calls = []
+    fake = FakeHttp()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=fake,
+        resolver=lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
+    assert calls == [] and fake.requests == []
+    assert summary.hosts == 0
+    assert shodan_internetdb.read_state(config, "Acme")["hosts"] == []
+
+
+def test_resolver_drops_scoped_and_nonzero_scope_addresses(monkeypatch):
+    import socket as socket_module
+
+    def getaddrinfo(host, port, type=None):
+        return [
+            (socket_module.AF_INET6, 1, 6, "", ("2001:4860::8888", 0, 0, 7)),
+            (socket_module.AF_INET6, 1, 6, "", ("2001:4860::8844", 0, 0, 0)),
+            (socket_module.AF_INET6, 1, 6, "", ("fe80::1%eth0", 0, 0, 1)),
+            (socket_module.AF_INET, 1, 6, "", ("8.8.8.8", 0)),
+        ]
+
+    monkeypatch.setattr(socket_module, "getaddrinfo", getaddrinfo)
+    assert shodan_internetdb.resolve_addresses("host.example") == (
+        "2001:4860::8844", "8.8.8.8")
+    with pytest.raises(SourceError):
+        shodan_internetdb.resolve_addresses("fe80::1%eth0")
+
+
 def test_mixed_resolution_sends_only_public_addresses(on_app):
     config, _, _, _ = on_app
-    enable(config, client=None)
+    enable(config)
     fake = FakeHttp()
     shodan_internetdb.run_lookup(
         config, "Acme", http=fake,
@@ -302,8 +510,12 @@ def test_mixed_resolution_sends_only_public_addresses(on_app):
 
 def test_caps_bound_hosts_addresses_and_requests(tmp_path):
     config = make_config(tmp_path, enabled=True)
-    save_sites(config, hosts=[f"host{i}.example.invalid" for i in range(40)])
-    enable(config, client=None)
+    save_entries(config, [
+        {"hostname": f"host{i}.example.invalid", "scheme": "https", "port": 443,
+         "path": "/", "authorized_by": "admin", "authorized_at": AUTHORIZED_AT}
+        for i in range(40)
+    ])
+    enable(config)
     fake = FakeHttp()
     def resolve(host):
         number = int(re.search(r"\d+", host)[0])
@@ -318,7 +530,7 @@ def test_caps_bound_hosts_addresses_and_requests(tmp_path):
 
 def test_fake_responses_404_malformed_oversize_and_slow_are_safe(on_app):
     config, _, _, _ = on_app
-    enable(config, client=None)
+    enable(config)
     cases = [
         (FakeHttp({"8.8.8.1": (404, None)}), "no-data", "8.8.8.1"),
         (FakeHttp({"8.8.8.2": (200, b"{not json")}), "error", "8.8.8.2"),
@@ -334,6 +546,7 @@ def test_fake_responses_404_malformed_oversize_and_slow_are_safe(on_app):
 
 @pytest.mark.parametrize("body", [
     b'{"ip":"8.8.4.4","ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}',
+    b'{"ip":134744072,"ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}',
     b'{"ip":"8.8.8.8","ports":[],"cpes":[],"hostnames":[],"tags":[]}',
     b'{"ip":"8.8.8.8","ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[],"extra":1}',
     b'{"ip":"8.8.8.8","ports":[true],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}',
@@ -357,12 +570,12 @@ def test_response_size_limit_is_enforced():
 
 def test_results_page_labels_escapes_and_links_known_cves(on_app, monkeypatch):
     config, _, _, client = on_app
-    enable(config, client=None)
+    enable(config)
     fake = FakeHttp({PUBLIC: (200, {
         "ip": PUBLIC, "ports": [443], "cpes": ["cpe:/a:example:<script>alert(1)</script>"],
         "hostnames": ["example.invalid"], "tags": ["<b>web</b>"],
         "vulns": ["CVE-2025-1234"]})})
-    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host: (PUBLIC,))
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
     monkeypatch.setattr(dashboard_exposure, "known_cves", lambda config, ids: {"CVE-2025-1234"})
     web_key = web_assets.client_key("Acme")
@@ -382,13 +595,13 @@ def test_scheduled_run_requires_both_switches(on_app, monkeypatch):
     off_config = replace(config, sources=replace(config.sources, shodan_internetdb_enabled=False))
     calls = []
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
-                        lambda host: calls.append("dns") or (PUBLIC,))
+                        lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient",
                         lambda config: calls.append("http") or FakeHttp())
     assert shodan_internetdb.scheduled_run(off_config, "Acme") is None
     assert shodan_internetdb.scheduled_run(config, "Acme") is None
     assert calls == []
-    enable(config, client=None)
+    enable(config)
     assert shodan_internetdb.scheduled_run(off_config, "Acme") is None
     assert calls == []
     summary = shodan_internetdb.scheduled_run(config, "Acme")
@@ -400,7 +613,7 @@ def test_web_detection_hook_runs_only_when_opted_in(monkeypatch, tmp_path):
     from cvebeacon import web_inventory_sync
     config = make_config(tmp_path, enabled=True)
     save_sites(config)
-    enable(config, client=None)
+    enable(config)
     calls = []
     monkeypatch.setattr(shodan_internetdb, "scheduled_run",
                         lambda config, client, actor="web-detect": calls.append(client))
@@ -413,6 +626,483 @@ def test_web_detection_hook_runs_only_when_opted_in(monkeypatch, tmp_path):
     monkeypatch.setattr(web_inventory_sync, "detection_finished", lambda *a, **k: None)
     assert web_assets.run_detection(config, "Acme") == 0
     assert calls == ["Acme"]
+
+
+@pytest.mark.parametrize("error", [
+    SourceError("shodan-internetdb", "failure"),
+    RecursionError("nested"),
+    RuntimeError("raw secret text"),
+    ValueError("/private/path"),
+])
+def test_web_hook_maps_every_error_without_changing_detection(monkeypatch, tmp_path, error):
+    from cvebeacon import web_inventory_sync
+    config = make_config(tmp_path, enabled=True)
+    save_sites(config)
+    enable(config)
+    finished = []
+    monkeypatch.setattr(shodan_internetdb, "scheduled_run",
+                        lambda config, client, actor="web-detect": (_ for _ in ()).throw(error))
+    monkeypatch.setattr(web_assets, "companion_command", lambda *a, **k: ["python", "-c", ""])
+    class Child:
+        def wait(self, timeout=None):
+            return 0
+    monkeypatch.setattr(web_assets.subprocess, "Popen", lambda *a, **k: Child())
+    monkeypatch.setattr(web_inventory_sync, "detection_started", lambda *a, **k: None)
+    monkeypatch.setattr(web_inventory_sync, "detection_finished",
+                        lambda *a, **k: finished.append(a))
+    assert web_assets.run_detection(config, "Acme") == 0
+    assert len(finished) == 1
+
+
+def test_legacy_json_consent_is_ignored_and_cannot_enable(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    document = valid_state()
+    document.update(enabled=True, disclosure_version="1")
+    write_state_document(config, document)
+    assert shodan_internetdb.read_state(config, "Acme")["client"] == "Acme"
+    calls = []
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
+                        lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
+    fake = FakeHttp()
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    assert caught.value.code == "consent-required"
+    assert calls == [] and fake.requests == []
+
+
+def test_consent_requires_an_account_store(tmp_path):
+    config = make_config(tmp_path, enabled=True)
+    save_sites(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.set_enabled(
+            config, "Acme", True, actor="admin", acknowledged=True,
+            disclosure_version=shodan_internetdb.DISCLOSURE_VERSION)
+    assert caught.value.code == "accounts-required"
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme")
+    assert caught.value.code == "accounts-required"
+
+
+def test_consent_and_its_audit_row_share_one_transaction(on_app, monkeypatch):
+    config, users, _, _ = on_app
+    original = UserStore._append_audit
+
+    def fail(*args, **kwargs):
+        raise StateError("audit unavailable")
+
+    monkeypatch.setattr(UserStore, "_append_audit", fail)
+    with pytest.raises(StateError):
+        shodan_internetdb.set_enabled(
+            config, "Acme", True, actor="admin", acknowledged=True,
+            disclosure_version=shodan_internetdb.DISCLOSURE_VERSION)
+    monkeypatch.setattr(UserStore, "_append_audit", original)
+    assert consent(config) is None
+
+
+def test_consent_write_rechecks_permission_in_the_transaction(on_app):
+    config, users, _, _ = on_app
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role("limited", {"view"}, authorization=proof)
+    users.edit_user("reader", role="limited", disabled=False, authorization=proof)
+    with pytest.raises(ConfigurationError):
+        shodan_internetdb.set_enabled(
+            config, "Acme", True, actor="reader", acknowledged=True,
+            disclosure_version=shodan_internetdb.DISCLOSURE_VERSION)
+    assert consent(config) is None
+
+
+def test_older_disclosure_version_is_inactive_and_re_enableable(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    monkeypatch.setattr(shodan_internetdb, "DISCLOSURE_VERSION", "2")
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.set_enabled(
+            config, "Acme", True, actor="admin", acknowledged=True,
+            disclosure_version="1")
+    assert caught.value.code == "stale-disclosure"
+    row = shodan_internetdb.set_enabled(
+        config, "Acme", True, actor="admin", acknowledged=True,
+        disclosure_version="2")
+    assert row["enabled"] is True and row["disclosure_version"] == "2"
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_switch_off_before_dns_stops_before_any_work(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    original = consent(config)
+    set_global(config, False)
+    calls = []
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
+                        lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
+    fake = FakeHttp()
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    assert caught.value.code == "operator-disabled"
+    assert calls == [] and fake.requests == []
+    assert consent(config) == original
+
+
+def test_revoke_before_run_stops_before_any_work(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+    calls = []
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
+                        lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
+    fake = FakeHttp()
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    assert caught.value.code == "consent-required"
+    assert calls == [] and fake.requests == []
+
+
+def test_switch_off_between_dns_and_http_cancels_the_run(on_app):
+    config, users, _, _ = on_app
+    enable(config)
+    fake = FakeHttp()
+    seen = []
+
+    def resolve(host):
+        seen.append(consent(config))
+        set_global(config, False)
+        return (PUBLIC,)
+
+    summary = shodan_internetdb.run_lookup(config, "Acme", http=fake, resolver=resolve)
+    assert summary.status == "cancelled"
+    assert fake.requests == []
+    assert consent(config)["enabled"] is True
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "cancelled"
+    assert state["last_error"] == "cancelled"
+    run = next(item for item in users.audit_entries()
+               if item.action.startswith("shodan_exposure_run:"))
+    assert '"status": "cancelled"' in run.action
+
+
+def test_revoke_between_dns_and_http_cancels_the_run(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    fake = FakeHttp()
+
+    def resolve(host):
+        shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+        return (PUBLIC,)
+
+    summary = shodan_internetdb.run_lookup(config, "Acme", http=fake, resolver=resolve)
+    assert summary.status == "cancelled"
+    assert fake.requests == []
+    assert consent(config)["enabled"] is False
+
+
+def test_switch_off_during_retry_makes_no_second_request(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    requests = []
+
+    def handler(request):
+        requests.append(dict(request.headers))
+        set_global(config, False)
+        return httpx.Response(500, headers={"Retry-After": "0"})
+
+    http = mock_http(handler)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
+    assert summary.status == "cancelled"
+    assert len(requests) == 1
+    assert consent(config)["enabled"] is True
+
+
+def test_request_headers_are_fixed_cookieless_and_retried_at_most_once(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    requests = []
+
+    def handler(request):
+        requests.append(dict(request.headers))
+        if len(requests) == 1:
+            return httpx.Response(500, headers={"Set-Cookie": "session=leak; Path=/"})
+        return httpx.Response(200, json=ok_body())
+
+    transport = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        cookies={"ambient": "cookie"},
+        headers={"User-Agent": "deployment-identifying-agent"},
+    )
+    http = shodan_internetdb.HttpClient(
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=3, backoff_seconds=0.0),
+        client=transport,
+    )
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
+    assert summary.queried == 1 and summary.errors == 0
+    assert len(requests) == 2
+    for headers in requests:
+        assert headers == {
+            "host": "internetdb.shodan.io",
+            "connection": "keep-alive",
+            "user-agent": "CVEBeacon",
+            "accept": "application/json",
+            "accept-encoding": "identity",
+        }
+    assert "cookie" not in requests[1]
+
+
+def test_slow_trickle_stops_at_the_absolute_deadline(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'{"ip":"8.8.8.8",'
+            time.sleep(0.2)
+            yield b'"ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}'
+
+    def handler(request):
+        return httpx.Response(200, stream=Trickle())
+
+    http = mock_http(handler)
+    started = time.monotonic()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.05)
+    assert time.monotonic() - started < 1.0
+    assert summary.status == "partial"
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "deadline"
+
+
+def test_retry_backoff_does_not_pass_the_deadline(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(500, headers={"Retry-After": "30"})
+
+    http = mock_http(handler, backoff_seconds=30.0)
+    started = time.monotonic()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.05)
+    assert time.monotonic() - started < 1.0
+    assert len(requests) == 1
+    assert summary.status == "partial"
+
+
+def test_compressed_and_nested_and_integer_ip_responses_are_isolated(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    nested = b"[" * 70 + b"]" * 70
+    cases = [
+        ({"Content-Encoding": "gzip"}, b"not actually gzip", "unsupported-encoding"),
+        ({}, nested, "invalid-response"),
+        ({}, json.dumps(ok_body(ip=134744072)).encode(), "invalid-response"),
+    ]
+    for index, (headers, body, code) in enumerate(cases):
+        def handler(request, headers=headers, body=body):
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json", **headers},
+                stream=httpx.ByteStream(body),
+            )
+        http = mock_http(handler)
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http,
+            resolver=lambda host, address=f"8.8.8.{index + 1}": (address,))
+        assert summary.errors == 1
+        result = shodan_internetdb.read_state(config, "Acme")["results"][0]
+        assert result["status"] == "error"
+        assert result["detail"] == code
+
+
+def test_dns_slower_than_the_deadline_starts_no_http(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+
+    def resolve(host):
+        time.sleep(0.2)
+        return (PUBLIC,)
+
+    fake = FakeHttp()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=fake, resolver=resolve, timeout=0.05)
+    assert summary.status == "partial"
+    assert fake.requests == []
+
+
+def test_run_start_audit_failure_blocks_dns_and_http(on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+    calls = []
+
+    def fail():
+        raise StateError("audit unavailable")
+
+    monkeypatch.setattr(UserStore, "transaction", lambda self: fail())
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
+                        lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
+    fake = FakeHttp()
+    with pytest.raises(StateError):
+        shodan_internetdb.run_lookup(config, "Acme", http=fake)
+    assert calls == [] and fake.requests == []
+
+
+def test_results_file_lives_beside_the_allowlists_in_its_own_directory(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    shodan_internetdb.run_lookup(
+        config, "Acme", http=FakeHttp(), resolver=lambda host: (PUBLIC,))
+    path = shodan_internetdb.state_path(config, "Acme")
+    allowlist, _ = web_assets.paths(config, "Acme")
+    assert path.parent.name == "web-exposure"
+    assert allowlist.parent.name == "web-assets"
+    assert path.exists() and allowlist.exists()
+    assert path.parent != allowlist.parent
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda document: document.update(last_status=[]),
+    lambda document: document.update(last_status={"bad": "enum"}),
+    lambda document: document["results"][0].update(status=["ok"]),
+    lambda document: document["results"][0].update(status="unknown"),
+    lambda document: document["results"][0].update(ip="not-an-ip"),
+    lambda document: document["results"][0].update(ip="10.0.0.1"),
+    lambda document: document["results"][0].update(queried_at="2026-01-01T00:00:00"),
+    lambda document: document["results"][0].update(detail="raw exception text"),
+    lambda document: document["hosts"][0].update(addresses=["10.0.0.1"]),
+    lambda document: document["results"][0].update(ip=PUBLIC_TWO),
+    lambda document: document["results"].append(valid_result()),
+    lambda document: document["results"][0].update(ports=list(range(1, 1026))),
+    lambda document: document["hosts"][0].update(addresses=[PUBLIC, PUBLIC]),
+    lambda document: document["hosts"].append(
+        {"host": "Example.Invalid", "addresses": [PUBLIC_TWO]}),
+    lambda document: document.update(last_error="Traceback /private/path"),
+    lambda document: document.update(extra="field"),
+    lambda document: document.update(client="Other"),
+])
+def test_malformed_results_are_rejected(tmp_path, mutate):
+    config = make_config(tmp_path, enabled=True)
+    document = copy.deepcopy(valid_state())
+    mutate(document)
+    write_state_document(config, document)
+    with pytest.raises(ConfigurationError):
+        shodan_internetdb.read_state(config, "Acme")
+
+
+def test_unreadable_results_are_reported_and_do_not_block_a_fresh_run(on_app, monkeypatch):
+    config, _, _, client = on_app
+    enable(config)
+    write_raw_state(config, b"{not json")
+    web_key = web_assets.client_key("Acme")
+    page = client.get(f"/web-assets/{web_key}/exposure")
+    assert page.status_code == 200
+    assert "stored results unreadable" in page.text
+    fake = FakeHttp()
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
+    summary = shodan_internetdb.scheduled_run(config, "Acme")
+    assert summary is not None and summary.queried == 1
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["results"][0]["ip"] == PUBLIC
+
+
+def test_oversized_results_file_is_unreadable_not_fatal(on_app):
+    config, _, _, client = on_app
+    enable(config)
+    write_raw_state(config, b" " * (shodan_internetdb.EXPOSURE_FILE_LIMIT + 1))
+    page = client.get(f"/web-assets/{web_assets.client_key('Acme')}/exposure")
+    assert page.status_code == 200
+    assert "stored results unreadable" in page.text
+
+
+def test_last_run_stays_visible_while_the_global_switch_is_off(on_app):
+    config, _, _, client = on_app
+    enable(config)
+    fake = FakeHttp()
+    shodan_internetdb.run_lookup(
+        config, "Acme", http=fake, resolver=lambda host: (PUBLIC,),
+        now=datetime(2026, 5, 1, 12, tzinfo=timezone.utc))
+    set_global(config, False)
+    page = client.get(f"/web-assets/{web_assets.client_key('Acme')}/exposure")
+    assert page.status_code == 200
+    assert "Host lookups are off" in page.text
+    assert "2026-05-01" in page.text
+    assert PUBLIC in page.text
+
+
+def test_client_page_hides_the_link_without_an_allowlist(on_app):
+    config, _, _, client = on_app
+    key = make_client_profile(client, name="Beta")
+    page = client.get(f"/watch/clients/{key}?name=Beta")
+    assert page.status_code == 200
+    assert "Host exposure" not in page.text
+
+
+def test_manage_only_account_cannot_render_results(on_app, monkeypatch):
+    config, users, _, client = on_app
+    enable(config)
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role("manage-only", {"manage_web_assets"}, authorization=proof)
+    users.edit_user("reader", role="manage-only", disabled=False, authorization=proof)
+    monkeypatch.setattr(
+        shodan_internetdb, "run_lookup",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            shodan_internetdb.ExposureError("consent-required", "consent required")),
+    )
+    login(client)
+    url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    assert client.get(url).status_code == 403
+    response = client.post(url, data={"csrf": csrf(client), "action": "run"})
+    assert response.status_code == 403
+    assert PUBLIC not in response.text
+
+
+def test_actions_never_render_raw_exception_text(on_app, monkeypatch):
+    config, _, _, client = on_app
+    enable(config)
+
+    def fail(*args, **kwargs):
+        raise ValueError("/private/path and a secret token")
+
+    monkeypatch.setattr(shodan_internetdb, "run_lookup", fail)
+    response = client.post(
+        f"/web-assets/{web_assets.client_key('Acme')}/exposure",
+        data={"csrf": csrf(client), "action": "run"})
+    assert response.status_code == 400
+    assert "/private/path" not in response.text
+    assert "secret token" not in response.text
+    assert "could not be completed" in response.text
+
+
+def test_shared_password_mode_cannot_read_retained_results(tmp_path, monkeypatch):
+    config = make_config(tmp_path, enabled=True)
+    save_sites(config)
+    write_state_document(config, valid_state())
+    monkeypatch.setenv(config.dashboard.password_hash_env, hash_password_value(PASSWORD))
+    app = dashboard.create_app(config)
+    client = app.test_client()
+    try:
+        assert submit(client, "/login", password=PASSWORD).status_code == 303
+        response = client.get(
+            f"/web-assets/{web_assets.client_key('Acme')}/exposure")
+        assert response.status_code == 403
+        assert PUBLIC not in response.text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_proxy_environment_passes_all_proxy_to_the_child(tmp_path, monkeypatch):
+    config = make_config(tmp_path, enabled=True)
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example:8080")
+    monkeypatch.setenv("all_proxy", "http://proxy.example:8080")
+    environment = child_environment(config)
+    assert environment["ALL_PROXY"] == "http://proxy.example:8080"
+    assert environment["all_proxy"] == "http://proxy.example:8080"
 
 
 def state_dump(config):

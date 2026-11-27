@@ -13,7 +13,7 @@ import stat
 import subprocess
 import sys
 
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import ConfigurationError
 from .identity import validate_client_name
 from .launching import child_environment
 from .private_storage import private_directory, private_file
@@ -199,6 +199,8 @@ def run_detection(config, client, *, plan=False):
             from . import shodan_internetdb
             try:
                 shodan_internetdb.scheduled_run(config, document["client"])
-            except (CVEBeaconError, OSError, ValueError):
+            except Exception:
+                # An optional lookup must never change the already-determined
+                # detection result, its output or the process exit status.
                 LOG.warning("Skipped the scheduled Shodan exposure lookup after web detection")
     return code

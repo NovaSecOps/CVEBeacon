@@ -42,6 +42,7 @@ from cvebeacon.errors import InventoryValidationError
 from cvebeacon.identity import normalize_asset, validate_client_name
 from cvebeacon.models import Asset
 from cvebeacon.web_assets import RUN_TIMEOUT, RUN_TIMEOUT_REASON
+from cvebeacon.web_attestation import validate_attestation
 from cvebeacon.web_endpoints import (VISIBLE_PATH as _PATH, canonical_endpoint,
                                     endpoint_hostname as _hostname, endpoint_port as _port)
 from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, valid_sync_identity, web_asset_id
@@ -49,7 +50,7 @@ from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, valid_sync_identity, web_as
 from . import __version__, webrules
 from .contract import (ExtensionError, MAX_BYTES, MAX_RECORDS, MAX_TEXT, _atomic, _regular,
                        canonical_records, decode_json, json_bytes, label, output_lock,
-                       read_bytes, read_snapshot, timestamp, utc_now, write_snapshot)
+                       read_bytes, read_snapshot, utc_now, write_snapshot)
 from .webrules import REVIEW_ONLY_VENDORS, Resource, detect, package_url, page_from
 
 CONNECT_TIMEOUT = 5.0
@@ -293,17 +294,6 @@ def _client(value: object) -> str:
         raise ExtensionError(f"invalid client label: {exc}") from exc
 
 
-def _bounded_text(value: object, field: str, *, maximum: int = 256, required: bool = True) -> str:
-    if not isinstance(value, str):
-        raise ExtensionError(f"{field} must be text")
-    text = value.strip()
-    if required and not text:
-        raise ExtensionError(f"{field} is required")
-    if len(text) > maximum or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in text):
-        raise ExtensionError(f"{field} must be bounded text without control characters")
-    return text
-
-
 def _boolean(entry: dict, field: str, default: bool) -> bool:
     value = entry.get(field, default)
     if type(value) is not bool:
@@ -316,15 +306,6 @@ def _endpoint(entry: dict) -> Endpoint:
         return Endpoint(*canonical_endpoint(entry))
     except ValueError as exc:
         raise ExtensionError(str(exc)) from exc
-
-
-def _timestamp(value: object, field: str) -> datetime:
-    if not isinstance(value, str):
-        raise ExtensionError(f"{field} must be an ISO 8601 UTC timestamp")
-    try:
-        return timestamp(value)
-    except ExtensionError as exc:
-        raise ExtensionError(f"{field} must be an ISO 8601 UTC timestamp") from exc
 
 
 _ALLOWED_CONFIG = {"client", "ca_bundle", "assets"}
@@ -374,17 +355,10 @@ def load_allowlist(path: Path, *, client: str, now: datetime | None = None) -> A
         if unknown:
             raise ExtensionError(f"asset {index} contains unknown fields: " + ", ".join(sorted(unknown)))
         endpoint = _endpoint(raw)
-        authorized_by = _bounded_text(raw.get("authorized_by"), f"asset {index} authorized_by")
-        authorized_at = _timestamp(raw.get("authorized_at"), f"asset {index} authorized_at")
-        if authorized_at > current:
-            raise ExtensionError(f"asset {index} authorized_at is in the future")
-        expires_at = None
-        if "expires_at" in raw:
-            expires_at = _timestamp(raw["expires_at"], f"asset {index} expires_at")
-            if expires_at <= authorized_at:
-                raise ExtensionError(f"asset {index} expires_at must be after authorized_at")
-            if expires_at <= current:
-                raise ExtensionError(f"asset {index} authorisation has expired")
+        try:
+            authorized_by, authorized_at, expires_at = validate_attestation(raw, index, current)
+        except ValueError as exc:
+            raise ExtensionError(str(exc)) from exc
         allow_redirects = _boolean(raw, "allow_redirects", True)
         max_redirects = raw.get("max_redirects", DEFAULT_REDIRECTS)
         if type(max_redirects) is not int or not 0 <= max_redirects <= MAX_REDIRECTS:

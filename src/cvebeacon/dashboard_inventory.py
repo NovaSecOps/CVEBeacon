@@ -273,6 +273,10 @@ def create_blueprint(config):
             web_asset_count=web_asset_count,
             web_key=web_assets.client_key(profile["name"]),
             shodan_enabled=config.sources.shodan_internetdb_enabled,
+            exposure_link=bool(
+                config.sources.shodan_internetdb_enabled
+                and g.accounts and "view" in g.permissions and web_asset_count
+            ),
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,

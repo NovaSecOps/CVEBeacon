@@ -18,7 +18,7 @@
 {% endif %}
 {{ link_button('Back to Clients', url_for('watch.clients'), kind='secondary') }}
 <a class="btn btn-secondary btn-small" href="{{ url_for('web.index', client=profile.name) }}">Web assets{% if web_asset_count is not none %} · {{ web_asset_count }} authorised site{{ '' if web_asset_count == 1 else 's' }}{% endif %}</a>
-{% if shodan_enabled %}<a class="btn btn-secondary btn-small" href="{{ url_for('web_exposure.index', key=web_key) }}">Host exposure</a>{% endif %}
+{% if exposure_link %}<a class="btn btn-secondary btn-small" href="{{ url_for('web_exposure.index', key=web_key) }}">Host exposure</a>{% endif %}
 <a class="btn btn-secondary btn-small" href="{{ url_for('tech_report.index', client=profile.name) }}">Technology report</a>
 {% endcall %}
 

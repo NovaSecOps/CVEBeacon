@@ -18,7 +18,7 @@ def child_environment(config) -> dict[str, str]:
         "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
         "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
-        "http_proxy", "https_proxy", "no_proxy",
+        "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
     }
 
     def references(value):

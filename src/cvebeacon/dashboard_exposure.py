@@ -9,14 +9,31 @@ from flask import Blueprint, abort, g, redirect, render_template, request, url_f
 from . import shodan_internetdb
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import CVEBeaconError
 from .watch.store import WatchStore
+from .watch.users import UserStore
 
 RESULT_MESSAGES = {
     "enabled": "Shodan InternetDB host lookups are enabled for this client.",
     "disabled": "Shodan InternetDB host lookups are disabled for this client.",
     "ran": "The host lookup finished.",
 }
+ERROR_MESSAGES = {
+    "operator-disabled": "Shodan InternetDB host lookups are disabled by the operator.",
+    "acknowledgement-required": (
+        "Acknowledge the host lookup disclosure before enabling this client."
+    ),
+    "stale-disclosure": (
+        "The disclosure changed. Review the current disclosure and acknowledge it again."
+    ),
+    "consent-required": (
+        "Shodan InternetDB host lookups are not enabled for this client."
+    ),
+    "accounts-required": (
+        "Host lookups require the dashboard account store and an enabled account."
+    ),
+}
+ACTION_ERROR = "The host lookup action could not be completed. Review the settings and try again."
 
 
 def known_cves(config, identifiers):
@@ -49,14 +66,38 @@ def create_blueprint(config):
         except (CVEBeaconError, OSError, ValueError, KeyError):
             abort(404)
 
-    def render(client, *, error=None, status=200, notice=None):
-        global_enabled = config.sources.shodan_internetdb_enabled
+    def render(client, *, key, error=None, status=200, notice=None):
+        require_accounts()
+        if "view" not in g.permissions:
+            abort(403)
+        global_enabled = shodan_internetdb.live_global_enabled(config)
         state = shodan_internetdb.default_state(client)
         state_error = None
         try:
             state = shodan_internetdb.read_state(config, client)
         except (CVEBeaconError, OSError, ValueError):
-            state_error = "The saved Shodan exposure state could not be read. Check the private files."
+            state_error = (
+                "The saved exposure state could not be read; stored results unreadable. "
+                "Check the private files."
+            )
+        accounts_available = False
+        accounts_error = None
+        consent = None
+        try:
+            users = UserStore(config.watch.users_database)
+            accounts_available = users.dashboard_accounts()
+            if accounts_available:
+                consent = users.exposure_consent(key)
+        except (CVEBeaconError, OSError, ValueError):
+            accounts_error = (
+                "The dashboard account store is unavailable; host lookup consent "
+                "cannot be read or changed."
+            )
+        enabled = bool(
+            consent
+            and consent["enabled"]
+            and consent["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION
+        )
         results = {item["ip"]: item for item in state["results"]}
         groups = [
             {"host": row["host"], "addresses": [
@@ -70,9 +111,12 @@ def create_blueprint(config):
         return render_template(
             "web_exposure.html",
             client=client,
-            key=shodan_internetdb.client_key(client),
+            key=key,
             global_enabled=global_enabled,
-            enabled=state["enabled"],
+            accounts_available=accounts_available,
+            accounts_error=accounts_error,
+            consent=consent,
+            enabled=enabled,
             disclosure_text=shodan_internetdb.DISCLOSURE_TEXT,
             disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
             terms_url=shodan_internetdb.TERMS_URL,
@@ -91,40 +135,37 @@ def create_blueprint(config):
     @blueprint.route("/<key>/exposure", methods=["GET", "POST"])
     @requires("view", post="manage_web_assets")
     def index(key):
+        require_accounts()
         client = client_for(key)
         error = None
         notice = RESULT_MESSAGES.get(_text(request.args, "result", limit=20))
         if request.method == "GET":
-            return render(client, notice=notice)
-        require_accounts()
+            return render(client, key=key, notice=notice)
         action = _text(request.form, "action", required=True)
         try:
             if action == "enable":
-                if not config.sources.shodan_internetdb_enabled:
-                    raise ConfigurationError(
-                        "Shodan InternetDB host lookups are disabled by the operator"
-                    )
+                version = _text(request.form, "disclosure_version", required=True, limit=16)
                 if _text(request.form, "acknowledge", limit=8) != "yes":
-                    raise ConfigurationError(
-                        "Acknowledge the host lookup disclosure before enabling this client"
+                    raise shodan_internetdb.ExposureError(
+                        "acknowledgement-required",
+                        "Acknowledge the host lookup disclosure before enabling this client",
                     )
                 shodan_internetdb.set_enabled(
-                    config, client, True, actor=g.user.username, acknowledged=True
+                    config, client, True, actor=g.user.username, acknowledged=True,
+                    disclosure_version=version,
                 )
                 return redirect(url_for(".index", key=key, result="enabled"), code=303)
             if action == "disable":
                 shodan_internetdb.set_enabled(config, client, False, actor=g.user.username)
                 return redirect(url_for(".index", key=key, result="disabled"), code=303)
             if action == "run":
-                if not config.sources.shodan_internetdb_enabled:
-                    raise ConfigurationError(
-                        "Shodan InternetDB host lookups are disabled by the operator"
-                    )
                 shodan_internetdb.run_lookup(config, client, actor=g.user.username)
                 return redirect(url_for(".index", key=key, result="ran"), code=303)
             abort(400)
-        except (CVEBeaconError, OSError, ValueError) as exc:
-            error = str(exc) or "The host lookup action could not be completed."
-        return render(client, error=error, status=400)
+        except shodan_internetdb.ExposureError as exc:
+            error = ERROR_MESSAGES.get(exc.code, ACTION_ERROR)
+        except (CVEBeaconError, OSError, ValueError):
+            error = ACTION_ERROR
+        return render(client, key=key, error=error, status=400)
 
     return blueprint
