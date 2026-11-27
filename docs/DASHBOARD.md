@@ -389,10 +389,13 @@ unreadable" and does not block a fresh permitted run. The `web-exposure/`
 directory and files keep the same owner-only requirements as the allowlist.
 
 The chained audit records `shodan_exposure_enable`, `shodan_exposure_disable`,
-a run-start row before any egress, and a completion row. They contain the client
-and its key, the actor and time, the acknowledged disclosure version, and the
-number of addresses, requests, results and errors with fixed error codes. They
-never contain IP addresses or hostnames. If the run-start audit row cannot be
+a run-start row before any egress, and a completion row. Run rows identify the
+client by its opaque web key rather than its label, and keep the machine host
+column. They also contain the actor and time, the acknowledged disclosure
+version, and the number of addresses, requests, results and errors with fixed
+error codes. They never contain IP addresses or hostnames. A run also stops
+with status `cancelled` if the account-store path, the state path or the
+allowlist revision changes, or if the host's attestation expires. If the run-start audit row cannot be
 written, no DNS or HTTP request is made. Shodan's InternetDB data is free for
 non-commercial use and updated about once a week; review
 [Shodan's terms of use](https://www.shodan.io/terms) for your use case.
