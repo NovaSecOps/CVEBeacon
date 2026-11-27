@@ -73,7 +73,7 @@ RESULT_ERROR_CODES = frozenset({
     "request-failed", "invalid-response", "response-too-large",
     "unsupported-encoding", "lookup-failed",
 })
-LAST_ERROR_CODES = RESULT_ERROR_CODES | {"cancelled", "deadline"}
+LAST_ERROR_CODES = RESULT_ERROR_CODES | {"cancelled", "deadline", "storage-failed"}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 _CVE = re.compile(r"CVE-\d{4}-\d{4,}\Z")
 
@@ -186,9 +186,12 @@ def _aware_timestamp(value) -> bool:
         return False
     try:
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+        if moment.tzinfo is None:
+            return False
+        moment.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
         return False
-    return moment.tzinfo is not None
+    return True
 
 
 def _canonical_public_ip(value) -> str | None:
@@ -212,6 +215,19 @@ def _hashable(value):
     return value
 
 
+def _wire_size(item: dict) -> int:
+    """UTF-8 size of the six InternetDB wire fields for one cached result."""
+    payload = {name: item[name] for name in RESPONSE_FIELDS}
+    try:
+        data = json.dumps(
+            payload, ensure_ascii=False, allow_nan=False, sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError):
+        return MAX_RESPONSE_BYTES + 1
+    return len(data)
+
+
 def _valid_result(item) -> bool:
     if not isinstance(item, dict) or set(item) != _RESULT_KEYS:
         return False
@@ -219,18 +235,24 @@ def _valid_result(item) -> bool:
         return False
     if item["status"] not in RESULT_STATUSES or not _optional_text(item["detail"]):
         return False
+    populated = any(item[name] for name in RESPONSE_FIELDS - {"ip"})
     if item["status"] == "error":
-        if item["detail"] not in RESULT_ERROR_CODES:
+        if item["detail"] not in RESULT_ERROR_CODES or populated:
+            return False
+    elif item["status"] == "no-data":
+        if item["detail"] or populated:
             return False
     elif item["detail"]:
         return False
-    return (
+    if not (
         _unique_valid(item["ports"], lambda value: type(value) is int and 1 <= value <= 65535, MAX_PORTS)
         and _unique_valid(item["cpes"], _valid_cpe, MAX_CPES)
         and _unique_valid(item["hostnames"], lambda value: _valid_text(value, 253), MAX_HOSTNAMES)
         and _unique_valid(item["tags"], lambda value: _valid_text(value, 64), MAX_TAGS)
         and _unique_valid(item["vulns"], _valid_vuln, MAX_VULNS)
-    )
+    ):
+        return False
+    return _wire_size(item) <= MAX_RESPONSE_BYTES
 
 
 def _valid_host(item) -> bool:
@@ -266,12 +288,26 @@ def _valid_state(document: dict, client: str) -> bool:
     last_run = document.get("last_run", "")
     last_status = document.get("last_status", "")
     last_error = document.get("last_error", "")
+    if (not isinstance(last_run, str) or not isinstance(last_status, str)
+            or not isinstance(last_error, str) or not _optional_text(last_status)
+            or not _optional_text(last_error)):
+        return False
     if last_run:
         if not _aware_timestamp(last_run) or last_status not in STATUSES:
             return False
-    elif last_status:
+    elif last_status or last_error:
         return False
     if last_error and last_error not in LAST_ERROR_CODES:
+        return False
+    if last_status == "ok" and last_error:
+        return False
+    if last_status == "cancelled" and last_error != "cancelled":
+        return False
+    if last_status == "partial" and (
+        last_error not in LAST_ERROR_CODES or last_error == "cancelled"
+    ):
+        return False
+    if last_status == "" and last_error:
         return False
     return True
 
@@ -294,6 +330,8 @@ def read_state(config: AppConfig, client: str) -> dict:
         valid = False
     if not valid:
         raise ConfigurationError("The saved Shodan exposure state is invalid")
+    for name in _LEGACY_STATE_KEYS:
+        document.pop(name, None)
     for name in _STATE_OPTIONAL:
         document.setdefault(name, "")
     return document
@@ -302,7 +340,14 @@ def read_state(config: AppConfig, client: str) -> dict:
 def _write_state(config: AppConfig, client: str, document: dict) -> None:
     path = state_path(config, client)
     private_directory(path.parent, owner_only=True)
-    data = (json.dumps(document, ensure_ascii=True, allow_nan=False, sort_keys=True) + "\n").encode("ascii")
+    data = json.dumps(
+        document, ensure_ascii=False, allow_nan=False, sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    if len(data) > EXPOSURE_FILE_LIMIT:
+        raise ConfigurationError(
+            "The saved Shodan exposure state would exceed the size limit"
+        )
     replace_bytes(path, data)
 
 
@@ -494,13 +539,21 @@ def public_address(value: str) -> str | None:
     return str(address)
 
 
-def _allowlisted_hosts(config: AppConfig, client: str, now: datetime) -> tuple[list[str], int]:
-    allowlist, _ = read_allowlist(_allowlist_path(config, client), client)
-    hosts, seen = [], set()
+@dataclass(frozen=True)
+class _AllowlistSnapshot:
+    revision: str
+    expiries: dict[str, datetime | None]
+
+
+def _allowlisted_hosts(
+    config: AppConfig, client: str, now: datetime,
+) -> tuple[list[str], int, _AllowlistSnapshot]:
+    allowlist, revision = read_allowlist(_allowlist_path(config, client), client)
+    hosts, expiries, seen = [], {}, set()
     for index, entry in enumerate(allowlist["assets"]):
         try:
             _, host, _, _ = canonical_endpoint(entry)
-            validate_attestation(entry, index, now)
+            _, _, expires_at = validate_attestation(entry, index, now)
         except (ValueError, TypeError):
             continue
         key = host.casefold()
@@ -508,7 +561,13 @@ def _allowlisted_hosts(config: AppConfig, client: str, now: datetime) -> tuple[l
             continue
         seen.add(key)
         hosts.append(host)
-    return hosts[:MAX_HOSTS], max(0, len(hosts) - MAX_HOSTS)
+        expiries[key] = expires_at
+    selected = hosts[:MAX_HOSTS]
+    snapshot = _AllowlistSnapshot(
+        revision,
+        {host.casefold(): expiries[host.casefold()] for host in selected},
+    )
+    return selected, max(0, len(hosts) - MAX_HOSTS), snapshot
 
 
 def _allowlist_path(config: AppConfig, client: str) -> Path:
@@ -621,24 +680,54 @@ def fetch(http, ip: str, *, guard=None, deadline: float | None = None) -> dict:
 def _fresh(value: str, now: datetime) -> bool:
     try:
         moment = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        age = now - moment.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError, OSError):
         return False
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    age = now - moment.astimezone(timezone.utc)
     return timedelta(0) <= age <= CACHE_AGE
 
 
-def _guard(config: AppConfig, client: str, users: UserStore) -> None:
-    """Fail closed unless the live switch and authoritative consent still allow work."""
+def _guard(
+    config: AppConfig,
+    client: str,
+    users: UserStore,
+    snapshot: _AllowlistSnapshot,
+    address_hosts: dict[str, list[str]],
+    clock,
+    *,
+    host: str | None = None,
+    address: str | None = None,
+) -> None:
+    """Fail closed unless every live authorisation still permits this dispatch."""
     try:
-        if not load_config(config.config_path).sources.shodan_internetdb_enabled:
+        live = load_config(config.config_path)
+        if not live.sources.shodan_internetdb_enabled:
+            raise _Cancelled()
+        if Path(live.watch.users_database).resolve() != Path(config.watch.users_database).resolve():
+            raise _Cancelled()
+        if state_path(live, client).resolve() != state_path(config, client).resolve():
             raise _Cancelled()
         if not consent_active(config, client, users=users):
             raise _Cancelled()
+        _, revision = read_allowlist(_allowlist_path(config, client), client)
+        if revision != snapshot.revision:
+            raise _Cancelled()
+        keys = ()
+        if host is not None:
+            keys = (host.casefold(),)
+        elif address is not None:
+            keys = address_hosts.get(address, ())
+        moment = clock()
+        if any(
+            snapshot.expiries.get(key) is not None
+            and snapshot.expiries[key] <= moment
+            for key in keys
+        ):
+            raise _Cancelled()
     except _Cancelled:
         raise
-    except (CVEBeaconError, OSError, ValueError):
+    except (CVEBeaconError, OSError, ValueError, TypeError):
         raise _Cancelled() from None
 
 
@@ -665,10 +754,14 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         # Corrupt cached results must never block a fresh permitted run.
         document = default_state(client)
     moment = _utc(now)
-    hosts, truncated_hosts = _allowlisted_hosts(config, client, moment)
-    expires = monotonic() + max(0.0, float(timeout))
+    started = monotonic()
+
+    def clock() -> datetime:
+        return moment + timedelta(seconds=max(0.0, monotonic() - started))
+
+    hosts, truncated_hosts, snapshot = _allowlisted_hosts(config, client, moment)
+    expires = started + max(0.0, float(timeout))
     _audit_row(config, "shodan_exposure_run_start", actor, {
-        "client": document["client"] if document["client"] else client,
         "key": client_key(client),
         "hosts": len(hosts),
         "disclosure": DISCLOSURE_VERSION,
@@ -684,24 +777,32 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
     else:
         resolve = resolver
     host_rows, unique, seen = [], [], set()
+    address_hosts: dict[str, list[str]] = {}
     truncated_addresses = 0
     status = "ok"
-    partial = False
     deadline_hit = False
     results, queried, cached, errors = [], 0, 0, 0
     codes: set[str] = set()
-    guard = lambda: _guard(config, client, users)
+
+    def guard(host=None, address=None):
+        _guard(
+            config, client, users, snapshot, address_hosts, clock,
+            host=host, address=address,
+        )
+
     try:
         for host in hosts:
             if monotonic() >= expires:
-                partial = deadline_hit = True
+                deadline_hit = True
                 break
-            guard()
+            guard(host=host)
             try:
                 values = tuple(resolve(host))
             except _Cancelled:
                 raise
             except Exception:
+                errors += 1
+                codes.add("lookup-failed")
                 values = ()
             addresses = []
             for value in values:
@@ -710,6 +811,9 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     continue
                 if canonical not in addresses:
                     addresses.append(canonical)
+                    owners = address_hosts.setdefault(canonical, [])
+                    if host.casefold() not in owners:
+                        owners.append(host.casefold())
                 if len(addresses) >= MAX_ADDRESSES_PER_HOST:
                     break
             if len(addresses) >= MAX_ADDRESSES_PER_HOST and len(values) > MAX_ADDRESSES_PER_HOST:
@@ -729,9 +833,9 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         try:
             for ip in unique:
                 if monotonic() >= expires:
-                    partial = deadline_hit = True
+                    deadline_hit = True
                     break
-                guard()
+                guard(address=ip)
                 old = previous.get(ip)
                 if old is not None and old["status"] in {"ok", "no-data"} and _fresh(old["queried_at"], moment):
                     results.append(old)
@@ -739,12 +843,16 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     continue
                 queried += 1
                 try:
-                    result = fetch(client_http, ip, guard=guard, deadline=expires)
+                    result = fetch(
+                        client_http, ip,
+                        guard=lambda ip=ip: guard(address=ip),
+                        deadline=expires,
+                    )
                 except _Cancelled:
                     raise
                 except _LookupFailure as exc:
                     if monotonic() >= expires:
-                        partial = deadline_hit = True
+                        deadline_hit = True
                         break
                     errors += 1
                     codes.add(exc.code)
@@ -752,7 +860,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                               "tags": [], "vulns": [], "detail": exc.code}
                 except Exception:
                     if monotonic() >= expires:
-                        partial = deadline_hit = True
+                        deadline_hit = True
                         break
                     errors += 1
                     codes.add("lookup-failed")
@@ -767,13 +875,12 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         status = "cancelled"
         codes = {"cancelled"}
     else:
-        if partial:
+        if deadline_hit:
             status = "partial"
+            codes.add("deadline")
         elif errors:
             status = "partial"
 
-    if status == "ok" and errors:
-        status = "partial"
     last_error = ""
     if status == "cancelled":
         last_error = "cancelled"
@@ -789,26 +896,41 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         last_status=status,
         last_error=last_error,
     )
-    _write_state(config, client, document)
+    storage_failed = False
+    try:
+        _write_state(config, client, document)
+    except (CVEBeaconError, OSError, ValueError, TypeError):
+        storage_failed = True
+        errors += 1
+        codes.add("storage-failed")
+        if status != "cancelled":
+            status = "partial"
     summary = LookupSummary(
         client=client, hosts=len(hosts), addresses=len(unique), queried=queried,
         cached=cached, results=sum(item["status"] == "ok" for item in results),
         errors=errors, truncated_hosts=truncated_hosts,
         truncated_addresses=truncated_addresses, status=status,
     )
-    _audit_row(config, "shodan_exposure_run", actor, {
-        "client": client,
-        "key": client_key(client),
-        "status": summary.status,
-        "hosts": summary.hosts,
-        "addresses": summary.addresses,
-        "queried": summary.queried,
-        "cached": summary.cached,
-        "results": summary.results,
-        "errors": summary.errors,
-        "codes": sorted(codes),
-        "disclosure": DISCLOSURE_VERSION,
-    }, users=users, required=False)
+    try:
+        _audit_row(config, "shodan_exposure_run", actor, {
+            "key": client_key(client),
+            "status": summary.status,
+            "hosts": summary.hosts,
+            "addresses": summary.addresses,
+            "queried": summary.queried,
+            "cached": summary.cached,
+            "results": summary.results,
+            "errors": summary.errors,
+            "codes": sorted(codes),
+            "disclosure": DISCLOSURE_VERSION,
+        }, users=users, required=True)
+    except (CVEBeaconError, OSError, ValueError, TypeError) as exc:
+        raise ExposureError(
+            "audit-failed",
+            "The host lookup could not be recorded",
+        ) from exc
+    if storage_failed:
+        LOG.warning("Could not write the Shodan exposure results for this run")
     return summary
 
 
