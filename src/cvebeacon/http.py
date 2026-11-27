@@ -107,6 +107,15 @@ class HttpClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def _bounded_timeout(self, remaining: float) -> httpx.Timeout:
+        """Every HTTPX phase may use no more time than the absolute budget."""
+        return httpx.Timeout(
+            connect=min(self.config.connect_timeout, remaining),
+            read=min(self.config.read_timeout, remaining),
+            write=min(self.config.read_timeout, remaining),
+            pool=min(self.config.connect_timeout, remaining),
+        )
+
     def _pace(self, key: str, interval: float) -> None:
         if interval <= 0:
             return
@@ -275,6 +284,10 @@ class HttpClient:
                 raise SourceError(source, "source deadline exceeded")
             self.requests += 1
             self._pace(source, minimum_interval)
+            remaining = None if deadline is None else deadline - self._monotonic()
+            if remaining is not None and remaining <= 0:
+                raise SourceError(source, "source deadline exceeded")
+            timeout = None if remaining is None else self._bounded_timeout(remaining)
             if counter is not None:
                 counter[0] += 1
             if clear_cookies:
@@ -287,8 +300,10 @@ class HttpClient:
                     params=params,
                     headers=headers,
                     follow_redirects=False,
-                    **({} if remaining is None else {"timeout": remaining}),
+                    **({} if timeout is None else {"timeout": timeout}),
                 ) as response:
+                    if deadline is not None and self._monotonic() >= deadline:
+                        raise SourceError(source, "source deadline exceeded")
                     if response_headers is not None:
                         response_headers.update(dict(response.headers))
                     if response.status_code == 304 and allow_not_modified:
@@ -333,6 +348,8 @@ class HttpClient:
                                 )
                             yielded = True
                             yield chunk
+                        if deadline is not None and self._monotonic() >= deadline:
+                            raise SourceError(source, "source deadline exceeded")
                         return
                     if (
                         response.status_code not in RETRYABLE_STATUS
