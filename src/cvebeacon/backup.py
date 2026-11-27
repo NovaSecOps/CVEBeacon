@@ -44,6 +44,7 @@ from .snapshot import (
     sync_file,
 )
 from .watch.channels import SecretRef
+from .watch.users import invalidate_exposure_consents
 
 BACKUP_MANIFEST = "manifest.json"
 BACKUP_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[0-9]{1,4})?")
@@ -996,7 +997,19 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
         created: list[Path] = []
         try:
             items, created = _stage_restore(backup.path, manifest, config, skip_roles)
+            users_targets = {
+                Path(config.watch.users_database).resolve(),
+                Path(restored.watch.users_database).resolve(),
+            }
             try:
+                stamp = datetime.now(timezone.utc).isoformat()
+                for item in items:
+                    if item.kind == "database" and (
+                        item.reference == "users" or item.target in users_targets
+                    ):
+                        invalidate_exposure_consents(
+                            item.temporary, actor="backup-restore", at=stamp,
+                        )
                 for item in items:
                     _replace_staged(item)
                 from .update_state import migrate

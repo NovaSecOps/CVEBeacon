@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cvebeacon import backup, cli, dashboard, snapshot
+from cvebeacon import backup, cli, dashboard, shodan_internetdb, snapshot, web_assets
 from cvebeacon.config import BackupConfig
 from cvebeacon.dashboard_jobs import JobStore, build_command
 from cvebeacon.locking import LOCK_NAME, RunLock
@@ -249,6 +249,74 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path):
     with sqlite3.connect(safety.path / state_row["backup"]) as db:
         assert db.execute("SELECT value FROM backup_sentinel").fetchone()[0] == "state changed"
     assert (safety.path / "config.toml").read_text(encoding="utf-8").endswith("# local change\n")
+
+
+def test_restore_invalidates_enabled_exposure_consent(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key = web_assets.client_key("Acme")
+    shodan_internetdb.set_enabled(
+        config, "Acme", True, actor="admin", acknowledged=True,
+        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+    )
+    assert UserStore(config.watch.users_database).exposure_consent(key)["enabled"] is True
+    created = backup.create(config)
+    assert backup.verify(config, created.id).id == created.id
+    shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+    assert UserStore(config.watch.users_database).exposure_consent(key)["enabled"] is False
+    assert cli.main([
+        "--config", str(config.config_path), "backup", "restore", created.id, "--yes",
+    ]) == 0
+    restored = UserStore(config.watch.users_database)
+    assert restored.exposure_consent(key)["enabled"] is False
+    assert restored.verify_audit() is None
+    entries = [item for item in restored.audit_entries()
+               if item.action.startswith("shodan_exposure_disable:")]
+    assert entries[-1].actor == "backup-restore"
+    assert backup.verify(config, created.id).id == created.id
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or ("8.8.8.8",),
+    )
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http") or SimpleNamespace(),
+    )
+    web_assets.save_allowlist(
+        web_assets.paths(config, "Acme")[0],
+        {"client": "Acme", "assets": [{
+            "hostname": "example.invalid", "scheme": "https", "port": 443,
+            "path": "/", "authorized_by": "admin",
+            "authorized_at": "2020-01-01T00:00:00Z",
+        }]},
+    )
+    assert shodan_internetdb.scheduled_run(config, "Acme") is None
+    assert calls == []
+
+
+def test_restore_migrates_an_older_account_store_without_consent(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    with sqlite3.connect(config.watch.users_database) as db:
+        db.execute("DROP TABLE cb_exposure_consent")
+        db.commit()
+    created = backup.create(config)
+    backup.restore(config, created.id)
+    restored = UserStore(config.watch.users_database)
+    assert restored.verify_audit() is None
+    with sqlite3.connect(config.watch.users_database) as db:
+        row = db.execute(
+            "SELECT 1 FROM sqlite_master "
+            "WHERE type='table' AND name='cb_exposure_consent'"
+        ).fetchone()
+    assert row is not None
 
 
 def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch):

@@ -241,6 +241,106 @@ def audit_name(value: object) -> str:
     return text
 
 
+def append_audit_row(
+    db: sqlite3.Connection,
+    action: str,
+    username: str,
+    at: str,
+    account: str | None = None,
+    host: str | None = None,
+    actor: str | None = None,
+) -> int:
+    """Insert one chained audit row into an already-open database."""
+    account = account or os_account()
+    host = host or host_name()
+    cursor = db.execute(
+        "INSERT INTO cb_user_audit("
+        "action,username,actor,at,os_account,host,chain) "
+        "VALUES (?,?,?,?,?,?,'')",
+        (action, username, actor, at, account, host),
+    )
+    row_id = int(cursor.lastrowid)
+    previous = db.execute(
+        "SELECT chain FROM cb_user_audit WHERE id<? ORDER BY id DESC LIMIT 1",
+        (row_id,),
+    ).fetchone()
+    values = {
+        "id": row_id,
+        "action": action,
+        "username": username,
+        "at": at,
+        "os_account": account,
+        "host": host,
+    }
+    if actor is not None:
+        values["actor"] = actor
+    db.execute(
+        "UPDATE cb_user_audit SET chain=? WHERE id=?",
+        (chain_hash(previous["chain"] if previous else "", values), row_id),
+    )
+    return row_id
+
+
+def invalidate_exposure_consents(path: Path, *, actor: str, at: str) -> int:
+    """Disable every enabled host-exposure consent in a staged account store.
+
+    A restore installs a staged copy that has already been verified against the
+    backup manifest. Each invalidation and its chained audit entry share one
+    transaction. A database created before the consent table simply returns
+    zero rows and is left for the normal migration after installation.
+    """
+    try:
+        with closing(sqlite3.connect(path, timeout=30)) as db:
+            db.row_factory = sqlite3.Row
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='cb_exposure_consent'"
+            ).fetchone()
+            if table is None:
+                return 0
+            columns = {
+                str(row["name"])
+                for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
+            }
+            if not {
+                "client_key", "client", "enabled", "actor", "at",
+                "disclosure_version",
+            } <= columns:
+                return 0
+            rows = db.execute(
+                "SELECT client_key,client,disclosure_version "
+                "FROM cb_exposure_consent WHERE enabled=1 ORDER BY client_key"
+            ).fetchall()
+            if not rows:
+                return 0
+            with db:
+                for row in rows:
+                    db.execute(
+                        "UPDATE cb_exposure_consent "
+                        "SET enabled=0, actor=?, at=? WHERE client_key=?",
+                        (actor, at, row["client_key"]),
+                    )
+                    payload = json.dumps(
+                        {
+                            "client": str(row["client"]),
+                            "key": str(row["client_key"]),
+                            "at": at,
+                            "disclosure": str(row["disclosure_version"]),
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                    append_audit_row(
+                        db, f"shodan_exposure_disable:{payload}", actor, at,
+                        actor=actor,
+                    )
+            return len(rows)
+    except sqlite3.Error as exc:
+        raise StateError(
+            f"cannot invalidate restored host exposure consent: {exc}"
+        ) from exc
+
+
 # Closing any raw descriptor of a database can drop every POSIX record lock
 # this process holds on it, including another instance's SQLite transaction.
 # Reuse inode pins and leave cleanup to process exit, even after a failed open.
@@ -1626,34 +1726,9 @@ class UserStore:
         host: str | None = None,
         actor: str | None = None,
     ) -> int:
-        account = account or os_account()
-        host = host or host_name()
-        cursor = db.execute(
-            "INSERT INTO cb_user_audit("
-            "action,username,actor,at,os_account,host,chain) "
-            "VALUES (?,?,?,?,?,?,'')",
-            (action, username, actor, at, account, host),
+        return append_audit_row(
+            db, action, username, at, account=account, host=host, actor=actor,
         )
-        row_id = int(cursor.lastrowid)
-        previous = db.execute(
-            "SELECT chain FROM cb_user_audit WHERE id<? ORDER BY id DESC LIMIT 1",
-            (row_id,),
-        ).fetchone()
-        values = {
-            "id": row_id,
-            "action": action,
-            "username": username,
-            "at": at,
-            "os_account": account,
-            "host": host,
-        }
-        if actor is not None:
-            values["actor"] = actor
-        db.execute(
-            "UPDATE cb_user_audit SET chain=? WHERE id=?",
-            (chain_hash(previous["chain"] if previous else "", values), row_id),
-        )
-        return row_id
 
     def latest_inventory_upload(self, client_key: str, client: str) -> tuple[str, str] | None:
         """Read the actor and time of the last inventory change for this client."""
