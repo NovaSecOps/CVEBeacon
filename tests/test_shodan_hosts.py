@@ -963,6 +963,9 @@ def test_results_file_lives_beside_the_allowlists_in_its_own_directory(on_app):
     assert allowlist.parent.name == "web-assets"
     assert path.exists() and allowlist.exists()
     assert path.parent != allowlist.parent
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.parametrize("mutate", [
