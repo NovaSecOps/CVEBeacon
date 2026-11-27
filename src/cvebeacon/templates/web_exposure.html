@@ -1,0 +1,103 @@
+{% extends 'base.html' %}
+{% set nav_active = 'watch.clients' %}
+{% from 'ui.html' import badge, button, card, callout, empty_state, link_button, page_header, table_wrap %}
+{% block title %}{{ client }} · Host exposure · CVEBeacon{% endblock %}
+{% block content %}
+{% call page_header(client ~ ' host exposure', 'Optional Shodan InternetDB results for this client’s allowlisted web hosts. Results are informational and unverified.') %}
+{{ link_button('Web assets', url_for('web.index', client=client), kind='secondary') }}
+{{ link_button('Back to Clients', url_for('watch.clients'), kind='secondary') }}
+{% endcall %}
+
+{% if notice %}{% call callout('success') %}<p>{{ notice }}</p>{% endcall %}{% endif %}
+{% if error %}{% call callout('danger', 'Host lookup action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
+{% if state_error %}{% call callout('warning', 'Saved exposure state needs attention') %}<p>{{ state_error }}</p>{% endcall %}{% endif %}
+
+{% if not global_enabled %}
+{% call callout('warning', 'Host lookups are off') %}
+<p>Shodan InternetDB host lookups are disabled by the operator. This client’s setting is inactive and no hostnames are resolved and no addresses are sent. The per-client control is hidden until the operator enables the global setting.</p>
+{% endcall %}
+{% endif %}
+
+{% if global_enabled %}
+{% call card('Consent and run') %}
+{% if not enabled %}
+<p>{{ disclosure_text }}</p>
+<p class="help">Shodan’s <a href="{{ terms_url }}" rel="noopener noreferrer">terms of use</a> apply. Enabling this client is recorded in the audit log with the consent version.</p>
+{% if can_manage and not state_error %}
+<form method="post" class="stack" action="{{ url_for('web_exposure.index', key=key) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="action" value="enable">
+  <label for="acknowledge"><input id="acknowledge" type="checkbox" name="acknowledge" value="yes" required> I have read the disclosure above and agree to send this client’s allowlisted public web host addresses to Shodan InternetDB.</label>
+  <div class="form-actions">{{ button('Enable host lookups for this client') }}</div>
+</form>
+{% else %}
+<p class="help">Enabling or disabling host lookups requires the <code>manage_web_assets</code> permission.</p>
+{% endif %}
+{% else %}
+<p>This client is opted in, with consent version {{ disclosure_version }}. The last run was {{ watch_stamp(state.last_run) if state.last_run else 'not recorded' }}.</p>
+<p class="help">At most {{ max_hosts }} allowlisted hosts and {{ max_addresses }} public addresses are checked per run. Each address is cached for {{ cache_hours }} hours. Only public unicast addresses are sent; private, loopback, link-local, multicast, reserved, carrier-grade NAT, documentation and unique-local addresses are refused.</p>
+{% if state.last_error %}<p class="help">{{ state.last_error }}. The failed addresses are retried on the next run.</p>{% endif %}
+{% if can_manage %}
+<div class="form-actions">
+<form method="post" action="{{ url_for('web_exposure.index', key=key) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="action" value="run">
+  {{ button('Run lookup now') }}
+</form>
+<form method="post" action="{{ url_for('web_exposure.index', key=key) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="action" value="disable">
+  {{ button('Disable host lookups for this client', kind='secondary') }}
+</form>
+</div>
+{% endif %}
+{% endif %}
+{% endcall %}
+{% endif %}
+
+{% call card('Latest results', 'Reported by Shodan InternetDB; unverified. These results do not create inventory rows, findings or alerts.') %}
+{% if not state.last_run %}
+{{ empty_state('No host lookup has run', 'Enable host lookups and choose Run lookup now, or run web detection after opting in.') }}
+{% elif not groups %}
+<p>No allowlisted web hosts were available for the last run. Add an attested site on <a href="{{ url_for('web.index', client=client) }}">Web assets</a>.</p>
+{% else %}
+{% for group in groups %}
+<h3 class="break">{{ group.host }}</h3>
+{% if group.addresses %}
+{% call table_wrap('Shodan InternetDB results for ' ~ group.host) %}
+<table>
+  <thead><tr><th scope="col">Public IP address</th><th scope="col">Status</th><th scope="col">Open ports</th><th scope="col">CPEs</th><th scope="col">Tags</th><th scope="col">CVE IDs</th><th scope="col">Shodan hostnames</th></tr></thead>
+  <tbody>
+  {% for entry in group.addresses %}
+  <tr>
+    <th scope="row">{{ entry.ip }}</th>
+    {% if entry.result and entry.result.status == 'ok' %}
+    <td>{{ badge('Reported', 'info') }}</td>
+    <td>{% if entry.result.ports %}{{ entry.result.ports|join(', ') }}{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td>{% if entry.result.cpes %}<ul>{% for cpe in entry.result.cpes %}<li class="break"><code>{{ cpe }}</code></li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td>{% if entry.result.tags %}{% for tag in entry.result.tags %}{{ badge(tag) }} {% endfor %}{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td>{% if entry.result.vulns %}<ul>{% for cve in entry.result.vulns %}<li>{% if cve in known_cves %}<a href="{{ url_for('watch.cve', cve_id=cve) }}">{{ cve }}</a>{% else %}<span>{{ cve }}</span>{% endif %}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td>{% if entry.result.hostnames %}<ul>{% for name in entry.result.hostnames %}<li class="break">{{ name }}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    {% elif entry.result and entry.result.status == 'no-data' %}
+    <td>{{ badge('No data', 'neutral') }}</td>
+    <td colspan="5"><span class="muted">Shodan InternetDB has no record for this address.</span></td>
+    {% elif entry.result and entry.result.status == 'error' %}
+    <td>{{ badge('Lookup failed', 'warning') }}</td>
+    <td colspan="5"><span class="muted">The lookup failed and was not cached. It is retried on the next run.</span></td>
+    {% else %}
+    <td>{{ badge('Not queried', 'neutral') }}</td>
+    <td colspan="5"><span class="muted">No result is stored for this address.</span></td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endcall %}
+{% else %}
+<p class="muted">No public unicast address was resolved for this host.</p>
+{% endif %}
+{% endfor %}
+<p class="muted">Reported by Shodan InternetDB; unverified. Shodan data is updated about once a week and is not a live scan.</p>
+{% endif %}
+{% endcall %}
+{% endblock %}

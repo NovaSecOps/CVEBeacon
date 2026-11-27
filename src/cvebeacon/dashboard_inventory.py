@@ -271,6 +271,8 @@ def create_blueprint(config):
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, upload=upload,
             web_asset_count=web_asset_count,
+            web_key=web_assets.client_key(profile["name"]),
+            shodan_enabled=config.sources.shodan_internetdb_enabled,
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,

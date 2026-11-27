@@ -327,6 +327,56 @@ audit entries. If a result path is a directory, move that directory out of
 Normal scans preserve the client label in assets and
 in **Affected clients** alert lines.
 
+#### Host exposure (Shodan InternetDB)
+
+Shodan InternetDB host exposure lookups are optional and use two independent
+switches, both off by default:
+
+1. The operator switch `sources.shodan_internetdb_enabled` under
+   **Configuration → Sources** (`edit_sources`).
+2. A per-client opt-in on the client's **Host exposure** page, linked from the
+   client page at `/watch/clients/<key>` only while the operator switch is on.
+   Enabling requires `manage_web_assets`, a CSRF token and a checkbox
+   acknowledging the disclosure.
+
+Before enabling, the page shows exactly what is sent:
+
+> The public IP addresses of this client's allowlisted web hosts are sent to
+> internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and
+> inventory are never sent. Shodan returns open ports, product CPEs, tags and CVE
+> IDs it has recorded for each IP. Check Shodan's terms of use for your use case.
+
+The hosts come only from the client's saved web-assets allowlist. DNS resolution
+is local and bounded, at most 32 hosts and 64 public addresses per run, with at
+most four addresses per host. Only public unicast addresses are sent; private,
+loopback, link-local, multicast, reserved, carrier-grade NAT, documentation and
+unique-local ranges are refused. Each address is requested at most once per
+24 hours through the existing bounded HTTP client, using
+`GET https://internetdb.shodan.io/<ip>`. A 404 means Shodan has no data for that
+address. Responses are size-limited and strictly validated.
+
+Run the lookup with **Run lookup now**, or let it run after a successful
+`web-detect` web run for clients that opted in. Normal inventory scans do not
+run host lookups. If the operator switch is off, the per-client control is
+hidden, stored results are shown as inactive and no DNS resolution or Shodan
+request is made.
+
+Results are informational only and are labelled "Reported by Shodan InternetDB;
+unverified". They never create inventory rows, findings or alerts. CVE IDs link
+to the local CVE detail page when that CVE exists in the watch database. The
+latest result per client is stored in
+`<data>/web-assets/<client-key>.exposure.json` with owner-only permissions. The
+`web-assets/` directory and files keep the same owner-only requirements as the
+allowlist.
+
+The chained audit records `shodan_exposure_enable`, `shodan_exposure_disable`
+and `shodan_exposure_run` entries. They contain the client and its key, the
+actor and time, the acknowledged disclosure version, and the number of
+addresses, requests and results. They never contain IP addresses or hostnames.
+Shodan's InternetDB data is free for non-commercial use and updated about once a
+week; review [Shodan's terms of use](https://www.shodan.io/terms) for your use
+case.
+
 ### Technology report
 
 Open **Technology report** from **Detected products** on **Web assets** or from

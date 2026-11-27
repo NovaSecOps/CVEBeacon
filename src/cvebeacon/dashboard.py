@@ -696,6 +696,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app.register_blueprint(create_web_blueprint(config))
     from .dashboard_tech_report import create_blueprint as create_tech_report_blueprint
     app.register_blueprint(create_tech_report_blueprint(config))
+    from .dashboard_exposure import create_blueprint as create_exposure_blueprint
+    app.register_blueprint(create_exposure_blueprint(config))
     from .dashboard_inventory import create_blueprint as create_inventory_blueprint
     app.register_blueprint(create_inventory_blueprint(config))
     from .dashboard_update import create_blueprint as create_update_blueprint

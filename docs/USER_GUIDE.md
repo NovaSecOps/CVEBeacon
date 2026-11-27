@@ -162,6 +162,34 @@ separate exchange manifest. Run `cvebeacon inventory validate` or
 with a warning and a duplicate asset ID across inventories prevents the scan.
 Exports wait until unreadable client inventories are replaced or removed.
 
+### Optional Shodan host exposure
+
+Host exposure lookups are off by default and need two explicit switches. The
+operator enables `sources.shodan_internetdb_enabled` under
+**Configuration → Sources**. Then, on a client's **Host exposure** page (linked
+from the client page while the operator switch is on), a user with
+`manage_web_assets` can enable lookups for that client after ticking the
+disclosure acknowledgement.
+
+The disclosure states that the public IP addresses of the client's allowlisted
+web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
+locally; client names and inventory are never sent. Shodan returns open ports,
+product CPEs, tags and CVE IDs it has recorded for each IP. Check
+[Shodan's terms of use](https://www.shodan.io/terms) for your use case.
+
+Lookups use only the client's attested web allowlist and send only public
+unicast addresses. Private, loopback, link-local, multicast, reserved,
+carrier-grade NAT, documentation and unique-local addresses are refused. A run
+checks at most 32 hosts and 64 addresses, caches each address for 24 hours, and
+can be started with **Run lookup now** or after a successful web detection run.
+Normal inventory scans do not run host lookups. Turning the operator switch off
+hides the per-client control and stops scheduled lookups even if clients remain
+opted in. The results page shows open ports, CPEs, tags and CVE IDs labelled
+"Reported by Shodan InternetDB; unverified". The results are informational: they
+never create inventory rows, findings or alerts. Enabling, disabling and each
+run are recorded in the chained audit log with the client, actor, time,
+disclosure version and counts, never with IP addresses or hostnames.
+
 ## 5. First scan
 
 Run a complete monitoring scan and create an XLSX report:
