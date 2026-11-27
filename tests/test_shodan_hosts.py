@@ -971,6 +971,7 @@ def test_results_file_lives_beside_the_allowlists_in_its_own_directory(on_app):
 @pytest.mark.parametrize("mutate", [
     lambda document: document.update(last_status=[]),
     lambda document: document.update(last_status={"bad": "enum"}),
+    lambda document: document.pop("last_status"),
     lambda document: document["results"][0].update(status=["ok"]),
     lambda document: document["results"][0].update(status="unknown"),
     lambda document: document["results"][0].update(ip="not-an-ip"),

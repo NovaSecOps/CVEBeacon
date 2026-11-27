@@ -266,9 +266,10 @@ def _valid_state(document: dict, client: str) -> bool:
     last_run = document.get("last_run", "")
     last_status = document.get("last_status", "")
     last_error = document.get("last_error", "")
-    if last_run and not _aware_timestamp(last_run):
-        return False
-    if last_status not in ("", *STATUSES):
+    if last_run:
+        if not _aware_timestamp(last_run) or last_status not in STATUSES:
+            return False
+    elif last_status:
         return False
     if last_error and last_error not in LAST_ERROR_CODES:
         return False
@@ -295,8 +296,6 @@ def read_state(config: AppConfig, client: str) -> dict:
         raise ConfigurationError("The saved Shodan exposure state is invalid")
     for name in _STATE_OPTIONAL:
         document.setdefault(name, "")
-    if document["last_run"] and not document["last_status"]:
-        document["last_status"] = "ok"
     return document
 
 
