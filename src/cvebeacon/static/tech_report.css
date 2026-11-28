@@ -112,10 +112,13 @@ form.tech-report-filters {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
   }
   .report-tech-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .report-tech-meta { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: .9rem; }
+  .report-tech-card-head strong { min-width: 0; overflow-wrap: anywhere; }
+  .report-tech-meta { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: .9rem; overflow-wrap: anywhere; }
   .report-tech-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-2) 0 0; }
   .report-tech-card .tech-report-row-facts { margin-top: var(--space-3); }
   .report-tech-card .tech-report-cves { margin-top: var(--space-3); }
+  .report-site-group > summary { min-width: 0; }
+  .report-site-group > summary .group-title { min-width: 0; overflow-wrap: anywhere; }
 }
 
 /* Printing: drop controls and let the grouped tables use the page width. */

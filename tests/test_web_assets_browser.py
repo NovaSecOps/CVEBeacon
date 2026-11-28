@@ -393,6 +393,36 @@ FLAT_WIDTH_HARNESS = finish_script("""
 """)
 
 
+LONG_WIDTH_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    function longest(selector) {
+      var lengths = Array.prototype.map.call(document.querySelectorAll(selector), function (item) {
+        return item.textContent.length;
+      });
+      return Math.max.apply(null, lengths);
+    }
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            site: longest('.report-site-group .group-title'),
+            technology: longest('.report-tech-card-head strong')});
+  });
+""")
+
+
+def test_report_page_does_not_scroll_with_long_unbroken_values(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    name = "W" * 200
+    site = "S" * 200 + ".example"
+    seed(config, [product("web-long", site, name, versions=("W" * 200,))])
+    result = report(dump_dom(render_report_page(tmp_path, client, {}, LONG_WIDTH_HARNESS),
+                             width=380, height=800))
+    assert result["site"] == len(site)
+    assert result["technology"] == len(name)
+    assert result["client"] <= 640
+    assert result["width"] == result["client"]
+
+
 def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
