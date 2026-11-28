@@ -340,9 +340,9 @@ Unavailable
 {% endif %}
 {% else %}
 {% if report['total_technologies'] %}
-{{ empty_state('No technologies match this report', 'No saved technologies match these filters. Clear the filters or choose a wider time window.', reset_url, 'Clear filters') }}
+{{ empty_state('No technologies match this report', 'No saved technologies match these filters. Clear the filters or choose a wider time window.', none if printable else reset_url, none if printable else 'Clear filters') }}
 {% else %}
-{{ empty_state('No detected technologies yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', url_for('web.detection', client=report.client), 'Open Detection') }}
+{{ empty_state('No detected technologies yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', none if printable else url_for('web.detection', client=report.client), none if printable else 'Open Detection') }}
 {% endif %}
 {% endif %}
 {% endif %}

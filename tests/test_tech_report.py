@@ -872,6 +872,18 @@ def test_valid_long_saved_label_renders_without_a_managed_key(tmp_path):
         app.extensions["dashboard_jobs"].shutdown()
 
 
+def test_printable_empty_states_are_text_only(seeded):
+    filtered = page(seeded, print="1", filters="1", site="b.example", category="web-server").text
+    assert "No technologies match this report" in filtered
+    state = filtered.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
+    assert "<a " not in state and "Clear filters" not in state
+
+    empty = seeded[1].get(PAGE, query_string={"client": "Unknown", "print": "1"}).text
+    assert "No detected technologies yet" in empty
+    state = empty.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
+    assert "<a " not in state and "Open Detection" not in state
+
+
 def test_report_chooser_get_does_not_create_web_storage(tmp_path):
     config = write_config(tmp_path, inventory=False)
     app = create_app(config)
