@@ -401,7 +401,7 @@ def create_blueprint(config):
         site_groups = _site_groups(result["technologies"], open_site=result["filters"]["site"],
                                    printable=printable)
         custom_end = "end" in request.args
-        chips = _filter_chips(result, args, custom_end=custom_end)
+        chips = _filter_chips(result, {**args, "view": view}, custom_end=custom_end)
         active_filters = _active_filter_count(result, custom_end=custom_end)
         reset_args = {"client": result["client"]}
         if view != "site":

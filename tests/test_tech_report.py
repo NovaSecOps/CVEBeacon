@@ -761,6 +761,21 @@ def test_filter_chips_remove_one_filter_and_keep_exports(seeded):
         assert "view" not in export_query
 
 
+def test_filter_chip_keeps_the_current_view(seeded):
+    text = page(seeded, view="tech", site="a.example", severity="high").text
+    chips = dict((unescape(label).split('<span')[0].strip(), unescape(href)) for href, label in re.findall(
+        r'<a class="filter-chip" href="([^"]+)">(.*?)</a>', text))
+    site_url = chips["Site: a.example"]
+    query = parse_qs(urlsplit(site_url).query)
+    assert query["view"] == ["tech"]
+    assert "site" not in query and query["severity"] == ["high"]
+    followed = seeded[1].get(site_url)
+    assert followed.status_code == 200
+    assert '<table class="tech-report-table tech-report-flat-table">' in followed.text
+    assert '<option value="high" selected>' in followed.text
+    assert "report-site-group" not in followed.text
+
+
 def test_xlsx_by_site_counts_all_matching_cves_before_the_detail_cap(seeded, monkeypatch):
     monkeypatch.setattr(tech_report, "EXPORT_CVES", 2)
     book = load_workbook(BytesIO(export(seeded, "xlsx", site="a.example").data))
