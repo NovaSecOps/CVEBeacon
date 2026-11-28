@@ -298,7 +298,7 @@ Unavailable
 </form>
 </details>
 
-<p class="summary-line">{% if report['total_technologies'] %}Showing {{ summary['technologies'] }} of {{ report['total_technologies'] }} technologies at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}.{% else %}No saved technologies for this client.{% endif %}{% if report['rows_capped'] %} Showing the first {{ page_rows }}; refine the filters.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
+<p class="summary-line">{% if report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} technologies{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved technologies for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
 
 {% if filter_chips %}
 <ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ reset_url }}">Clear all</a></li></ul>
@@ -316,7 +316,7 @@ Unavailable
 {% endif %}
 {% if report.rows_capped or report.cves_capped %}
 {% call callout('info') %}
-{% if report.rows_capped %}<p>The page shows the first {{ page_rows }} technology rows. XLSX and JSON include all matching technologies.</p>{% endif %}
+{% if report.rows_capped %}<p>Showing the first {{ report['technologies'] | length }} of {{ summary['technologies'] }} matching technology rows at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}. XLSX and JSON include all matching technologies.</p>{% endif %}
 {% if report.cves_capped %}<p>The page shows up to {{ page_cves }} CVEs per technology row.{% if not report.findings_capped %} Counts include all matching CVEs.{% endif %}</p>{% endif %}
 {% endcall %}
 {% endif %}

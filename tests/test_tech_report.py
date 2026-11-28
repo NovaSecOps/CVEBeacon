@@ -515,6 +515,8 @@ def test_report_limits_keep_counts_and_export_all_technologies(seeded, monkeypat
     response = page(seeded)
     assert "Showing the first" in response.text and "Counts include all matching CVEs" in response.text
     assert response.text.count('scope="row"') == 2 and "CVEs (3)" in response.text
+    assert "Showing 2 of 6 technologies." in response.text
+    assert "Showing the first 2 of 6 matching technology rows at 3 sites." in response.text
     assert id_for(1) in response.text and id_for(2) not in response.text
     result = export(seeded)
     assert result.headers["X-CVEBeacon-Report-Truncated"] == "true"
