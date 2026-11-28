@@ -644,7 +644,7 @@ def parse_response(ip: str, body: bytes) -> dict:
 
 def _request_failure_code(exc: SourceError) -> str:
     message = str(exc).casefold()
-    if "compressed response" in message:
+    if "compressed response" in message or "unsupported content encoding" in message:
         return "unsupported-encoding"
     if "size limit" in message:
         return "response-too-large"
@@ -660,7 +660,7 @@ def fetch(http, ip: str, *, guard=None, deadline: float | None = None) -> dict:
             byte_cap=MAX_RESPONSE_BYTES,
             headers=REQUEST_HEADERS,
             max_retries=MAX_RETRIES,
-            before_request=guard,
+            before_attempt=guard,
             deadline=deadline,
             clear_cookies=True,
             identity_only=True,

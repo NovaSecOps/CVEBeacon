@@ -1,165 +1,78 @@
 {% extends 'base.html' %}
-{% from 'ui.html' import page_header, card, callout, empty_state, definition_list, table_wrap, button, severity_badge %}
+{% set nav_active = 'web.index' %}
 {% block title %}Web assets · CVEBeacon{% endblock %}
-{% macro asset_fields(entry, document, prefix) %}
-<div class="field"><label for="{{ prefix }}-hostname">Hostname</label><input id="{{ prefix }}-hostname" name="hostname" value="{{ entry.get('hostname', '') }}" required maxlength="256"><p class="help">The site address without https://, for example shop.example.com.</p></div>
-<div class="field"><label for="{{ prefix }}-scheme">Scheme</label><select name="scheme" id="{{ prefix }}-scheme">{% for scheme in ['https','http'] %}<option {% if entry.get('scheme', 'https') == scheme %}selected{% endif %}>{{ scheme }}</option>{% endfor %}</select><p class="help">Use https unless the site only offers http.</p></div>
-<div class="field"><label for="{{ prefix }}-port">Port</label><input id="{{ prefix }}-port" name="port" type="number" min="1" max="65535" value="{{ entry.get('port', 443) }}" required><p class="help">Usually 443 for https and 80 for http.</p></div>
-<div class="field"><label for="{{ prefix }}-path">Starting path</label><input id="{{ prefix }}-path" name="path" value="{{ entry.get('path', '/') }}" maxlength="2048" required><p class="help">Start from / unless the site lives in a subfolder.</p></div>
-<div class="field"><label for="{{ prefix }}-expires">Expiry <span class="optional">(optional)</span></label><input id="{{ prefix }}-expires" name="expires_at" value="{{ entry.get('expires_at', '') }}" placeholder="2027-11-01T00:00:00Z"><p class="help">Use ISO 8601 UTC, for example 2027-11-01T00:00:00Z. Leave blank for no expiry. The date must be in the future.</p></div>
-<div class="field field-check"><input id="{{ prefix }}-redirects" name="allow_redirects" type="checkbox" value="yes" {% if entry.get('allow_redirects', true) %}checked{% endif %}><label for="{{ prefix }}-redirects">Allow redirects to listed hosts and ports</label></div>
-<div class="field"><label for="{{ prefix }}-max-redirects">Maximum redirects</label><input id="{{ prefix }}-max-redirects" name="max_redirects" type="number" min="0" max="10" value="{{ entry.get('max_redirects', 2) }}" required><p class="help">0 to 10. Each redirect must stay on a listed host and port.</p></div>
-<div class="field field-check"><input id="{{ prefix }}-private" name="allow_private_address" type="checkbox" value="yes" {% if entry.get('allow_private_address') %}checked{% endif %}><label for="{{ prefix }}-private">I authorise access to private addresses for this asset (including loopback)</label><p class="help">Only tick this if the client has approved checking an internal address.</p></div>
-{% if current_user.is_admin %}<div class="field"><label for="{{ prefix }}-ca">Client CA bundle path <span class="optional">(optional)</span></label><input id="{{ prefix }}-ca" name="ca_bundle" value="{{ document.get('ca_bundle', '') }}"><p class="help">Changing the client CA bundle renews authorisation on every saved entry.</p></div>{% else %}<input type="hidden" name="ca_bundle" value="{{ document.get('ca_bundle', '') }}">{% endif %}
-<div class="field field-check"><input id="{{ prefix }}-attest" name="attest" type="checkbox" value="yes" required><label for="{{ prefix }}-attest">I attest that this client authorises observation of this asset and the selected redirect and address policy.</label></div>
-{% endmacro %}
-{% macro conf_badge(klass, label) %}<span class="badge badge-{{ 'conf-' ~ klass if klass in ['high', 'medium', 'low'] else 'neutral' }}">{{ label }}</span>{% endmacro %}
-{% macro cve_cell(cve) %}{% if cve.state == 'found' %}{{ severity_badge(cve.level) }} <a href="{{ url_for('findings', asset=cve.asset) }}">{{ cve.count }} CVE{{ '' if cve.count == 1 else 's' }}</a>{% elif cve.state == 'clear' %}<span class="muted">No CVEs found yet</span>{% elif cve.state == 'unavailable' %}<span class="muted">Unavailable</span>{% else %}<span class="muted">Not monitored</span>{% endif %}{% endmacro %}
-{% macro filter_fields(flt) %}{% for level in flt.conf | sort %}<input type="hidden" name="conf" value="{{ level }}">{% endfor %}<input type="hidden" name="version" value="{{ flt.version }}"><input type="hidden" name="inv" value="{{ flt.inv }}"><input type="hidden" name="rep" value="{{ flt.rep }}"><input type="hidden" name="category" value="{{ flt.category }}"><input type="hidden" name="site" value="{{ flt.site }}"><input type="hidden" name="tech" value="{{ flt.tech }}">{% endmacro %}
-{% macro reported_cell(item) %}{% if item.mark %}<div>{{ watch_stamp(item.mark.reported_at) }}</div><div class="muted">by {{ item.mark.by }}</div>{% if item.mark.note %}<div class="muted">{{ item.mark.note }}</div>{% endif %}{% if item.rep == 'changed' %}<div><span class="badge badge-warning">Changed since reported</span></div><div class="muted">Reported with {{ item.mark.version or 'no version' }}</div>{% endif %}{% else %}<span class="muted">Not reported</span>{% endif %}{% endmacro %}
-{% macro quick_forms(actions_list, client) %}{% for quick in actions_list %}<form method="post" class="web-quick-form" action="{{ url_for('web.inventory_preview') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="filtered">{% for level in quick.levels %}<input type="hidden" name="conf" value="{{ level }}">{% endfor %}<button class="btn btn-secondary" type="submit">{{ quick.label }} ({{ quick.count }})</button></form>{% endfor %}{% endmacro %}
-{% from 'web_assets_import_card.html' import notice as import_notice, import_card with context %}
+{% block head %}<script src="{{ url_for('static', filename='web-assets.js') }}" defer></script>{% endblock %}
+{% from 'ui.html' import callout, card, stat_grid, stat, task_list %}
+{% from '_web_assets_chooser.html' import client_chooser with context %}
+{% set section = {'page': 'overview', 'endpoint': 'web.index', 'description': section_description,
+                  'primary_action': section_primary_action, 'primary_url': section_primary_url,
+                  'primary_label': section_primary_label} %}
 {% block content %}
-{{ page_header('Web assets', 'Record the websites a client has authorised you to check, then look for software on them. Detection is manual and results are hints for review.') }}
-{% if error %}{% call callout('danger', 'That web asset change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
-{% if added and client %}{% call callout('success', 'Products added') %}<p>Added {{ added }} product{{ '' if added == 1 else 's' }} to {{ client }}'s inventory. The next scan checks {{ 'it' if added == 1 else 'them' }} for CVEs. <a href="{{ url_for('client_inventory.detail', key=client_key, name=client) }}">Open the client's inventory</a>.</p>{% endcall %}{% endif %}
-{% if marked is not none and client %}{% call callout('success', 'Report marks saved') %}<p>Marked {{ marked }} technolog{{ 'y' if marked == 1 else 'ies' }} as reported.</p>{% endcall %}{% endif %}
-{% if withdrawn is not none and client %}{% call callout('success', 'Report marks withdrawn') %}<p>Withdrew {{ withdrawn }} report mark{{ '' if withdrawn == 1 else 's' }}.</p>{% endcall %}{% endif %}
-{% if client %}{{ import_notice() }}{% endif %}
-{% if not available %}{% call callout('warning', 'Web detection is not available') %}<p>{{ notice }} The saved list below can still be viewed and edited, but detection buttons stay disabled until the optional Extensions package is installed.</p>{% endcall %}{% endif %}
+{% include '_web_assets_section.html' %}
 
-{% call card('Choose a client', 'Open a client to see their saved sites, or type a client name to start.') %}
-<form class="filters" method="get"><div class="field"><label for="web-client">Client name</label><input id="web-client" name="client" value="{{ client }}" list="inventory-client-names" required maxlength="256"><datalist id="inventory-client-names">{% for name in inventory_clients %}<option value="{{ name }}">{% endfor %}</datalist><p class="help">Choose an existing inventory client or enter a new name.</p></div><div class="form-actions">{{ button('Open client') }}</div></form>
-{% if clients %}<p class="muted">Saved clients:</p><p>{% for name in clients %}<a href="{{ url_for('web.index', client=name) }}">{{ name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+{% if not client %}
+{{ client_chooser() }}
+{% elif document %}
+{% if sync_notice %}{% call callout('success') %}<p>{{ sync_notice }}</p>{% endcall %}{% endif %}
+{% set site_help = (site_summary.soon ~ ' expires within 30 days') if site_summary.soon == 1 else ((site_summary.soon ~ ' expire within 30 days') if site_summary.soon else ((site_summary.expired ~ ' expired') if site_summary.expired == 1 else ((site_summary.expired ~ ' expired') if site_summary.expired else 'No expiries within 30 days'))) %}
+<div class="section-block" id="inventory-sync">
+<a class="visually-hidden" href="{{ url_for('web.changes', client=client) }}" data-inventory-sync-link>Open inventory changes</a>
+{% call stat_grid() %}
+{{ stat(site_count, 'Sites', site_help, href=url_for('web.sites', client=client)) }}
+{{ stat(total_products, 'Products', chips['with_version'] ~ ' with a version', href=url_for('web.products', client=client)) }}
+{{ stat(chips['monitored'], 'Covered by scans', chips['ready'] ~ ' ready to add, ' ~ chips['review'] ~ ' need review', href=url_for('web.products', client=client, inv='monitored')) }}
+{{ stat(last_run_short or 'Not run yet', 'Last detection', last_run_help, tone=run_tone or none, href=url_for('web.detection', client=client)) }}
+{% if show_changes %}{{ stat(tab_counts.changes, 'Open changes', change_counts['add'] ~ ' new, ' ~ change_counts['update'] ~ ' updated, ' ~ change_counts['remove'] ~ ' missing', href=url_for('web.changes', client=client)) }}{% endif %}
 {% endcall %}
-
-{% if document %}
-{% call card('Authorised sites for ' ~ client, 'Only these saved sites can be checked. Saving records your signed-in name and the current UTC time. Unsaved entries are never checked.') %}
-{% call callout('info', 'Only check sites you are allowed to check') %}<p>Web detection may only target sites you own or that the client has authorised in writing. Do not add a public site just because it is reachable. Results are hints for review, not proof of what is installed.</p>{% endcall %}
-{% for entry in document.assets %}
-<h3>{{ entry.get('hostname', entry.get('url', '')) }} · {{ entry.get('scheme', 'https') }}:{{ entry.get('port', 443) }}{{ entry.get('path', '/') }}</h3>
-{{ definition_list([
-  ('Authorised by', entry.get('authorized_by', '')),
-  ('Authorised at', watch_stamp(entry.get('authorized_at')) or 'Not recorded'),
-  ('Expires', watch_stamp(entry.get('expires_at')) if entry.get('expires_at') else 'No expiry'),
-  ('Redirects', ('Allowed' if entry.get('allow_redirects', true) else 'Not allowed') ~ ' (maximum ' ~ entry.get('max_redirects', 2) ~ ')'),
-  ('Private addresses', 'Allowed' if entry.get('allow_private_address', false) else 'Not allowed'),
-]) }}
-{% if accounts and 'manage_web_assets' in permissions %}
-<details class="disclosure"><summary>Change this site</summary><form method="post" class="stack" action="{{ url_for('web.save') }}">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="change"><input type="hidden" name="index" value="{{ loop.index0 }}">
-{{ asset_fields(entry, document, 'change-' ~ loop.index0) }}<div class="form-actions"><button class="btn" type="submit" {% if not available %}disabled{% endif %}>Save with attestation</button></div></form></details>
-<form method="post" action="{{ url_for('web.save') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="index" value="{{ loop.index0 }}"><div class="form-actions">{{ button('Remove this site', kind='danger', confirm='Remove this site from the authorised list?', name='action', value='remove', disabled=not available) }}</div></form>
+{% if not show_changes and managed_enabled %}
+<p class="summary-line"><a href="{{ url_for('web.changes', client=client, _anchor='sync-settings') }}">Turn on inventory sync</a> to review inventory changes after each detection.</p>
 {% endif %}
-{% else %}<p class="muted">No authorised sites saved yet. Add one below and tick the authorisation box.</p>{% endfor %}
-{% endcall %}
+</div>
 
-{% if accounts and 'manage_web_assets' in permissions %}
-{% call card('Add an authorised site', 'Record a site the client has authorised. The attestation box must be ticked before the site can be saved.') %}
-<details class="disclosure" id="add-asset" {% if prefill_entry %}open{% endif %}><summary>Add authorised site</summary><form method="post" class="stack" action="{{ url_for('web.save') }}">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="add">
-{{ asset_fields(prefill_entry, document, 'add') }}<div class="form-actions"><button class="btn" type="submit" {% if not available %}disabled{% endif %}>Save with attestation</button></div></form></details>
-{% endcall %}
-{{ import_card() }}
-{% if document.assets or snapshot or removed or run or products or reviews %}
-{% call card('Remove all sites and results', 'Delete every saved site and all saved detection results for this client. This cannot be undone.', tone='danger') %}
-<form method="post" class="stack" action="{{ url_for('web.save') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="client" value="{{ client }}"><div class="field field-check"><input id="remove-all-confirm" type="checkbox" name="confirm" value="yes" required><label for="remove-all-confirm">I want to remove every saved asset and all saved detection results for this client.</label></div><div class="form-actions"><button class="btn btn-danger" type="submit" name="action" value="remove-all" {% if not available %}disabled{% endif %}>Remove all assets</button></div></form>
-{% endcall %}
+{% if sync_settings and sync_settings.mode == 'off' and managed_enabled and sync_changes %}
+{% call card('Missing products', 'Detection has not seen these products in two complete scans. They stay in the inventory and are still checked for CVEs.') %}
+{% if not sync_view.evidence %}
+<p>{{ sync_waiting }} <a href="{{ url_for('web.detection', client=client) }}">Open Detection</a>.</p>
+{% elif not sync_view.evidence.complete %}
+{% call callout('warning') %}<p>Detection was incomplete. Automatic updates and removals wait for a complete scan.</p>{% endcall %}
 {% endif %}
-{% endif %}
-
-{% if accounts and 'run' in permissions %}
-{% call card('Check the saved sites', 'Preview the requests first, or run detection now. Detection contacts only the saved sites above.') %}
-<form method="post" class="stack" action="{{ url_for('web.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><div class="form-actions"><button class="btn btn-secondary" type="submit" name="action" value="web-plan" {% if not available or not document.assets %}disabled{% endif %}>Show planned requests (sends nothing)</button><button class="btn" type="submit" name="action" value="web-detect" {% if not available or not document.assets %}disabled{% endif %}>Detect web technologies</button></div></form>
+{% for group in sync_groups %}{% if group['kind'] == 'remove' and group['items'] %}{% include '_web_sync_group.html' %}{% endif %}{% endfor %}
+<nav class="pagination" aria-label="Missing product pages">
+{% if sync_page > 1 %}<a class="btn btn-secondary btn-small" href="{{ url_for('web.index', client=client, sync_page=sync_page - 1) }}">Previous</a>{% endif %}
+<span>Page {{ sync_page }} of {{ sync_pages }} · {{ row_limit }} missing products per page · {{ sync_total }} missing product{{ '' if sync_total == 1 else 's' }} flagged</span>
+{% if sync_page < sync_pages %}<a class="btn btn-secondary btn-small" href="{{ url_for('web.index', client=client, sync_page=sync_page + 1) }}">Next</a>{% endif %}
+</nav>
 {% endcall %}
 {% endif %}
 
-{% call card('Latest detection', 'When detection last ran and what it saved.') %}
-{% if removed %}{% call callout('warning') %}<p>Results include assets removed since the last run. Run detection again to refresh retained results.</p>{% endcall %}{% endif %}
-{% if last_job %}<p><a href="{{ url_for('operations.job_detail', job_id=last_job.id) }}">{{ last_job.label }}</a>: {{ last_job.status }} · {{ watch_stamp(last_job.created_at) }} · {{ last_job.exit_meaning }}</p>{% endif %}
+{% call card('Next steps', 'Per-client work, in the order it matters most.') %}
+{{ task_list(next_steps) }}
+{% endcall %}
+
+<div class="section-block" id="detection">
+{% call card('Latest detection', 'The last run at a glance. Full run notes and entries to review are on the Detection page.') %}
 {% if run %}
-{% set site_count = run.get('asset_count', document.assets|length if document else 0) %}
+{% set run_site_count = run.get('asset_count', site_count) %}
 {% set fetched_count = run.get('fetched_count', 0) %}
-{% set product_count = run.get('products_recognized', 0) %}
-{% set version_count = run.get('products_with_version', 0) %}
-<p>Last observation: {{ watch_stamp(run.get('started_at', '')) }} → {{ watch_stamp(run.get('ended_at', '')) }} · requests: {{ run.get('request_count', '') }} · duration: {% set seconds = run.get('duration_seconds') %}{{ '%.1f' | format(seconds) if seconds is number else '' }} seconds.</p>
-<p>{% if fetched_count == 0 %}Could not fetch any of {{ site_count }} authorised site{{ '' if site_count == 1 else 's' }}.{% elif fetched_count < site_count %}Fetched {{ fetched_count }} of {{ site_count }} authorised sites.{% else %}Fetched all {{ site_count }} authorised site{{ '' if site_count == 1 else 's' }}.{% endif %} {{ product_count }} product{{ '' if product_count == 1 else 's' }} recognised; {{ version_count }} product{{ '' if version_count == 1 else 's' }} had a disclosed version.</p>
-{% if 'resources_fetched' in run %}<p>Read {{ run.get('resources_fetched', 0) }} script and style files from the sites ({{ run.get('resources_skipped', 0) }} skipped).</p>{% endif %}
-{% else %}<p>No observation metadata yet. Run detection after saving a site.</p>{% endif %}
-{% if snapshot %}<p>Saved results are from {% if run and run.get('snapshot_updated', false) %}this run{% else %}an earlier run{% endif %} ({{ watch_stamp(snapshot.generated_at) }}): {{ snapshot.record_count }} products.</p>{% else %}<p>No saved inventory snapshot is available.</p>{% endif %}
-{% if versions_hidden %}<p class="help">Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory.</p>{% endif %}
-{% if run and run.get('review_truncated') %}<p class="muted">The saved review reached its size limit. Some entries were omitted.</p>{% endif %}
-{% if truncated %}<p class="muted">Showing the first 1,000 saved entries per table. Additional saved entries are in the private data directory.</p>{% endif %}
-{% if run and run.get('analysis_stopped') %}{% set count = run['analysis_stopped'] %}<p class="muted">Web analysis reached its time limit on {{ count }} site{{ 's' if count != 1 else '' }}.</p>{% endif %}
-{% if run and run.get('fingerprint_stopped') %}{% set count = run['fingerprint_stopped'] %}<p class="muted">Fingerprint analysis stopped early for {{ count }} site{{ 's' if count != 1 else '' }}.</p>{% endif %}
-{% if run and run.get('fingerprint_error') %}<p class="muted">Fingerprint analysis encountered an error. Saved results include the evidence collected successfully.</p>{% endif %}
-<p class="muted">Response bodies and cookies are never stored or displayed.</p>
+<p><span class="badge badge-{{ run_badge }}">{{ run_label }}</span> · Last checked {{ watch_stamp(run.get('started_at', '')) }}{% set seconds = run.get('duration_seconds') %}{% if seconds is number %} · {{ '%.1f' | format(seconds) }} seconds{% endif %}</p>
+{% call stat_grid() %}
+{{ stat(fetched_count ~ '/' ~ run_site_count, 'Sites fetched') }}
+{{ stat(run.get('products_recognized', 0), 'Products') }}
+{{ stat(run.get('products_with_version', 0), 'With a version') }}
+{{ stat(run.get('request_count', 0), 'Requests') }}
 {% endcall %}
-
-{% if document %}
-{% include 'web_inventory_sync.html' %}
-{% call card('Filter results', 'Narrow the detected products below. Filters apply to both views.') %}
-<form class="web-filters" method="get" action="{{ url_for('web.index') }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="view" value="{{ flt.view }}">
-<fieldset class="web-filter-confidence"><legend>Confidence</legend>{% for level in confidence_choices %}<span class="field field-check"><input id="f-conf-{{ level }}" type="checkbox" name="conf" value="{{ level }}" {% if level in flt.conf %}checked{% endif %}><label for="f-conf-{{ level }}">{{ level | title }}</label></span>{% endfor %}</fieldset>
-<div class="field"><label for="f-version">Version</label><select id="f-version" name="version">{% for value, label in [('any', 'Any'), ('with', 'With version'), ('without', 'Without version')] %}<option value="{{ value }}" {% if flt.version == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-inv">Inventory status</label><select id="f-inv" name="inv">{% for value, label in [('any', 'Any'), ('monitored', 'Monitored'), ('ready', 'Ready to add'), ('review', 'Needs review'), ('service', 'Third-party service')] %}<option value="{{ value }}" {% if flt.inv == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-rep">Reported</label><select id="f-rep" name="rep">{% for value, label in [('any', 'Any'), ('reported', 'Reported'), ('not', 'Not reported'), ('changed', 'Changed since reported')] %}<option value="{{ value }}" {% if flt.rep == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-category">Category</label><select id="f-category" name="category"><option value="">All categories</option>{% for name in categories %}<option value="{{ name }}" {% if flt.category == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-site">Site</label><select id="f-site" name="site"><option value="">All sites</option>{% for name in site_names %}<option value="{{ name }}" {% if flt.site == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-tech">Technology</label><input id="f-tech" name="tech" value="{{ flt.tech }}" maxlength="80"><p class="help">Part of a product name.</p></div>
-<div class="form-actions">{{ button('Apply filters') }}<a class="btn btn-secondary" href="{{ url_for('web.index', client=client, view=flt.view) }}">Clear filters</a></div></form>
-{% endcall %}
-{% endif %}
-
-{% call card('Detected products', 'Software found on the saved sites. Each result is a hint that a person should review, not proof of what is installed.', id='detected-products') %}
-{% if client %}<a class="btn btn-secondary btn-small" href="{{ url_for('tech_report.index', client=client) }}">Technology report</a>{% endif %}
-{% if products %}
-{% if managed_warning %}{% call callout('warning') %}<p>{{ managed_warning }}</p>{% endcall %}{% endif %}
-{% if reported_warning %}{% call callout('warning', 'Report marks unavailable') %}<p>{{ reported_warning }}</p>{% endcall %}{% endif %}
-{% if ready_total and not chips.monitored %}{% call callout('info', 'Not covered by CVE scans yet') %}<p>{{ ready_total }} detected product{{ ' is' if ready_total == 1 else 's are' }} not covered by CVE scans yet. {% if can_add %}{% if flt.view == 'site' %}Select {{ 'it' if ready_total == 1 else 'them' }} below and choose <em>Add to inventory</em>.{% else %}Choose <em>Add all {{ ready_total }} ready products</em> below, or switch to By site to pick individual products.{% endif %}{% else %}Ask someone who can manage inventories to add {{ 'it' if ready_total == 1 else 'them' }}.{% endif %} To monitor every detection with a version automatically after each web scan, turn on 'Include saved web snapshots in scans' in the <a href="{{ url_for('config_editor.inventory') }}">Inventory settings</a>.</p>{% endcall %}{% endif %}
-{% if not can_add and (ready_total or chips.review) %}<p class="muted">{% if not managed_enabled %}Managed inventories are turned off, so products cannot be added here.{% else %}You need permission to manage inventories to add products here.{% endif %}</p>{% endif %}
-<ul class="web-chips" aria-label="Summary of detected products">
-{% for label, key, param in [('High confidence', 'high', {'conf': 'high'}), ('Medium confidence', 'medium', {'conf': 'medium'}), ('Low confidence', 'low', {'conf': 'low'}), ('With version', 'with_version', {'version': 'with'}), ('Without version', 'without_version', {'version': 'without'}), ('Monitored', 'monitored', {'inv': 'monitored'}), ('Ready to add', 'ready', {'inv': 'ready'}), ('Needs review', 'review', {'inv': 'review'}), ('Third-party services', 'service', {'inv': 'service'}), ('Reported', 'reported', {'rep': 'reported'}), ('Not reported', 'not', {'rep': 'not'})] %}<li><a class="web-chip" href="{{ url_for('web.index', client=client, view=flt.view, **param) }}">{{ label }}: {{ chips[key] }}</a></li>{% endfor %}
-{% if chips.changed %}<li><a class="web-chip" href="{{ url_for('web.index', client=client, view=flt.view, rep='changed') }}">Changed since reported: {{ chips.changed }}</a></li>{% endif %}
-<li><span class="web-chip">Technologies: {{ chips.technologies }}</span></li><li><span class="web-chip">Sites: {{ chips.sites }}</span></li></ul>
-<p class="web-view-switch" aria-label="View">View:
-<a class="btn btn-secondary" href="{{ url_for('web.index', client=client, view='site', conf=flt.conf | sort, version=flt.version, inv=flt.inv, category=flt.category, site=flt.site, tech=flt.tech, rep=flt.rep) }}" {% if flt.view == 'site' %}aria-current="page"{% endif %}>By site</a>
-<a class="btn btn-secondary" href="{{ url_for('web.index', client=client, view='tech', conf=flt.conf | sort, version=flt.version, inv=flt.inv, category=flt.category, site=flt.site, tech=flt.tech, rep=flt.rep) }}" {% if flt.view == 'tech' %}aria-current="page"{% endif %}>By technology</a></p>
-<p class="muted">Showing {{ matched_count }} of {{ total_products }} products.{% if flt.active %} <a href="{{ url_for('web.index', client=client, view=flt.view) }}">Clear filters</a>{% endif %}{% if list_total > row_limit %} Showing the first {{ row_limit }}; refine the filters.{% endif %}</p>
-{% endif %}
-{% if flt.view == 'tech' %}
-{% if can_add and ready_total %}{% if quick_actions %}<div class="form-actions web-quick-actions">{{ quick_forms(quick_actions, client) }}</div>{% endif %}
-<form method="post" class="stack web-add-form" action="{{ url_for('web.inventory_preview') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">{{ filter_fields(flt) }}<div class="form-actions">{% if flt.active and ready_shown %}<button class="btn" type="submit" name="action" value="filtered">Add all {{ ready_shown }} ready products shown</button>{% endif %}<button class="btn {{ 'btn-secondary' if flt.active and ready_shown }}" type="submit" name="action" value="all">Add all {{ ready_total }} ready products</button></div><p class="help">To choose individual products or enter a missing version, switch to By site.</p></form>{% endif %}
-{% call table_wrap('Detected products by technology') %}
-<table class="web-tech-table"><thead><tr><th class="web-product-cell" scope="col">Technology</th><th class="web-sites-cell" scope="col">Sites</th><th class="web-version-cell" scope="col">Versions seen</th><th class="web-confidence-cell" scope="col">Confidence</th><th class="web-cve-cell" scope="col">Known CVEs</th><th class="web-reported-cell" scope="col">Reported</th><th class="web-evidence-cell" scope="col">Where</th></tr></thead><tbody>
-{% for group in tech_rows %}<tr><td class="web-product-cell"><strong>{{ group.name }}</strong><div class="web-product-tags">{% for category in group.categories %}<span class="badge badge-neutral">{{ category }}</span>{% endfor %}<span class="badge badge-{{ status_badges[group.status] }}">{{ status_labels[group.status] }}</span></div></td><td class="num">{{ group.site_count }}</td><td class="web-version-cell">{% for version, count in group.version_counts %}<span class="badge badge-info web-version-badge">{{ version }}</span> <span class="muted">x{{ count }}</span> {% endfor %}{% if group.undisclosed %}<span class="muted">version not disclosed x{{ group.undisclosed }}</span>{% endif %}</td><td class="web-confidence-cell">{{ conf_badge(group.class, group.label) }}</td><td class="web-cve-cell">{{ cve_cell(group.cve) }}</td><td class="web-reported-cell">{{ group.reported_sites }} of {{ group.site_count }} site{{ '' if group.site_count == 1 else 's' }}{% if group.reported_sites %}<div class="muted">Latest {{ watch_stamp(group.reported_at) }}</div>{% if group.reported_changed %}<div><span class="badge badge-warning">Changed since reported</span></div>{% endif %}{% else %}<div class="muted">Not reported</div>{% endif %}</td><td class="web-evidence-cell"><details class="web-evidence"><summary>Sites ({{ group.site_count }})</summary><div class="web-evidence-panel"><ul>{% for site, version, label, klass in group.site_rows %}<li>{{ site }} · {% if version %}<span class="badge badge-info web-version-badge">{{ version }}</span>{% else %}<span class="muted">version not disclosed</span>{% endif %} {{ conf_badge(klass, label) }}</li>{% endfor %}</ul></div></details></td></tr>
-{% else %}<tr><td colspan="7">{% if products %}No products match these filters.{% else %}No products detected yet. Run detection after saving a site.{% endif %}</td></tr>{% endfor %}</tbody></table>
-{% endcall %}
+<a class="btn btn-secondary btn-small" href="{{ url_for('web.detection', client=client) }}">Detection details</a>
 {% else %}
-{% set selectable = can_add or can_report %}
-{% set cols = 6 + (1 if selectable else 0) %}
-{% if can_add and ready_total and quick_actions %}<div class="form-actions web-quick-actions">{{ quick_forms(quick_actions, client) }}</div>{% endif %}
-{% if selectable and products %}<form method="post" class="stack web-add-form" action="{{ url_for('web.inventory_preview') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">{{ filter_fields(flt) }}<div class="form-actions">{% if can_add %}<button class="btn" type="submit" name="action" value="selected">Add selected to inventory</button>{% if flt.active and ready_shown %}<button class="btn btn-secondary" type="submit" name="action" value="filtered">Add all {{ ready_shown }} ready products shown</button>{% endif %}{% if ready_total %}<button class="btn btn-secondary" type="submit" name="action" value="all">Add all {{ ready_total }} ready products</button>{% endif %}{% endif %}</div>
-{% if can_report %}<div class="field web-report-note"><label for="report-note">Report note <span class="optional">(optional)</span></label><input id="report-note" name="note" maxlength="200"><p class="help">Saved with the report mark, for example the month of the report.</p></div><div class="form-actions"><button class="btn btn-secondary" type="submit" formaction="{{ url_for('web.reported') }}" name="action" value="mark">Mark selected as reported</button><button class="btn btn-secondary" type="submit" formaction="{{ url_for('web.reported') }}" name="action" value="withdraw">Withdraw report mark</button></div>{% endif %}
-<p class="help">Tick the products to {% if can_add %}add{% if can_report %} or mark{% endif %}{% else %}mark{% endif %}. {% if can_add %}For a product marked Needs review, enter its version first.{% endif %}</p>{% endif %}
-{% call table_wrap('Detected products') %}
-<table class="web-products-table"><thead><tr>{% if selectable %}<th class="web-select-cell" scope="col"><span class="visually-hidden">Select</span></th>{% endif %}<th class="web-product-cell" scope="col">Product</th><th class="web-version-cell" scope="col">Version</th><th class="web-confidence-cell" scope="col">Confidence</th><th class="web-cve-cell" scope="col">Known CVEs</th><th class="web-reported-cell" scope="col">Reported</th><th class="web-evidence-cell" scope="col">Evidence</th></tr></thead><tbody>
-{% for hostname, site_products in site_groups %}<tr><th class="web-site-group" scope="rowgroup" colspan="{{ cols }}">{{ hostname }}</th></tr>
-{% for item in site_products %}<tr>{% if selectable %}<td class="web-select-cell">{% if (can_report and item.asset_id) or (can_add and item.pickable) %}<input type="checkbox" name="pick" value="{{ item.asset_id }}" id="pick-{{ item.row_no }}" aria-label="Select {{ item.display_name }} on {{ hostname }}">{% endif %}</td>{% endif %}<td class="web-product-cell"><strong>{{ item.get('display_name', '') }}</strong><div class="web-product-tags">{% for category in item.get('category_labels', []) %}<span class="badge badge-neutral">{{ category }}</span>{% endfor %}{% for label in item.get('evidence_labels', []) %}<span class="badge badge-neutral">{{ label }}</span>{% endfor %}<span class="badge badge-{{ item.status_badge }}">{{ item.status_label }}</span></div></td><td class="web-version-cell">{% if item.get('has_version') %}<span class="badge badge-info web-version-badge">{{ item.get('display_version', '') }}</span>{% else %}<span class="muted">Version not disclosed</span>{% endif %}{% if can_add and item.pickable and item.status == 'review' %}<div><label class="visually-hidden" for="ver-{{ item.row_no }}">Version of {{ item.display_name }} on {{ hostname }}</label><input class="web-version-input" id="ver-{{ item.row_no }}" name="v-{{ item.asset_id }}" maxlength="100" value="{{ item.prefill }}" placeholder="Enter version"></div>{% endif %}</td><td class="web-confidence-cell">{{ conf_badge(item.get('confidence_class', 'neutral'), item.get('confidence_label', 'Unknown')) }}</td><td class="web-cve-cell">{{ cve_cell(item.cve) }}</td><td class="web-reported-cell">{{ reported_cell(item) }}</td><td class="web-evidence-cell"><details class="web-evidence"><summary>Evidence ({{ item.get('evidence', []) | length }})</summary><div class="web-evidence-panel">
-{% if item.get('evidence') %}<ul>{% for evidence in item.get('evidence', []) %}<li><p><strong>{{ evidence.get('kind', '') }}</strong> · {{ evidence.get('source', '') }}</p><pre>{{ evidence.get('excerpt', '') }}</pre>{% if evidence.get('sha256') %}<p class="muted">SHA-256 {{ evidence.get('sha256') }}{% if 'bytes' in evidence %} · {{ evidence.get('bytes') }} bytes{% endif %}</p>{% elif 'bytes' in evidence %}<p class="muted">{{ evidence.get('bytes') }} bytes</p>{% endif %}</li>{% endfor %}</ul>{% else %}<p>No excerpt was recorded.{% if item.get('implied_by') %} Inferred from {{ item.get('implied_by') | join(', ') }}.{% endif %}</p>{% endif %}</div></details></td></tr>{% endfor %}
-{% else %}<tr><td colspan="{{ cols }}">{% if products %}No products match these filters.{% else %}No products detected yet. Run detection after saving a site.{% endif %}</td></tr>{% endfor %}</tbody></table>
-{% endcall %}
-{% if selectable and products %}</form>{% endif %}
+<p>No detection has run yet. Detection is manual and has not run for this client.</p>
+<a class="btn btn-secondary btn-small" href="{{ url_for('web.detection', client=client) }}">Open Detection</a>
 {% endif %}
 {% endcall %}
+</div>
 
-{% call card('Entries to review', 'Detection results that need a person to decide. Compare each one with the site before relying on it.') %}
-{% call table_wrap('Web detection entries to review') %}
-<table><thead><tr><th scope="col">Asset</th><th scope="col">Reason</th><th scope="col">Detail</th><th scope="col">Product</th><th scope="col">Conflicting versions</th><th scope="col">HTTP status</th><th scope="col">Retry after (seconds)</th></tr></thead><tbody>
-{% for item in reviews %}<tr><td>{{ item.get('asset_id', '') }}</td><td>{{ reason_labels.get(item.get('reason', ''), 'Needs review') }}{% if item.get('reason') %}<br><span class="muted">{{ item.get('reason') }}</span>{% endif %}</td><td>{{ item.get('detail', '') }}{% if item.get('redirect_display') %}<p>This site redirects to {{ item.get('redirect_display') }}, which is not on the authorised list.{% if accounts and 'manage_web_assets' in permissions %} If the client authorises it, add it as a site.{% endif %}</p>{% if accounts and 'manage_web_assets' in permissions %}<a class="btn btn-secondary" href="{{ url_for('web.index', client=client, prefill_url=item.get('redirect_url')) }}#add-asset">Add this redirect target as an authorised site</a>{% endif %}{% endif %}</td><td>{{ item.get('product', '') }}</td><td>{{ item.get('versions', []) | join(', ') }}</td><td>{{ item.get('status', '') }}</td><td class="num">{{ item.get('retry_after', '') }}</td></tr>{% else %}<tr><td colspan="7">No entries need review.</td></tr>{% endfor %}</tbody></table>
+{% call card('Report', 'The technology report uses the latest saved snapshot.') %}
+<p>{% if snapshot %}{{ snapshot.record_count }} saved inventory record{{ '' if snapshot.record_count == 1 else 's' }} in the saved snapshot from {{ watch_stamp(snapshot.generated_at) }}.{% else %}No saved snapshot is available yet.{% endif %}</p>
+<a class="btn btn-secondary" href="{{ url_for('tech_report.index', client=client) }}">Technology report</a>
 {% endcall %}
-{% endcall %}
-{% elif not clients %}
-{{ empty_state('No web assets yet', 'Type a client name above and open it. Then add a site the client has authorised you to check.') }}
+
 {% endif %}
 {% endblock %}

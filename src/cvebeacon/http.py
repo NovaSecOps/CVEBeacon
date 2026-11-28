@@ -260,25 +260,33 @@ class HttpClient:
         redirect_hosts: tuple[str, ...] = (),
         redirect_limit: int = 3,
         max_retries: int | None = None,
-        before_request: Callable[[], None] | None = None,
+        before_attempt: Callable[[], None] | None = None,
         deadline: float | None = None,
         clear_cookies: bool = False,
         identity_only: bool = False,
     ) -> Iterator[bytes]:
         """Stream a bounded response body without holding it in memory.
 
-        Redirects are never followed and the compressed byte count is capped
-        while reading, so an oversized file cannot be buffered first.
-        ``before_request`` runs before every attempt, including retries, and
+        Redirects are never followed and the byte count is capped while
+        reading, so an oversized file cannot be buffered first.
+        ``before_attempt`` runs before every attempt, including retries, and
         may abort the run. ``deadline`` is an absolute monotonic limit for the
         whole stream. ``clear_cookies`` prevents a session cookie set by one
-        attempt from being sent on the next.
+        attempt from being sent on the next. With ``identity_only`` the request
+        requires an uncompressed reply so the cap applies to the wire bytes
+        before any decoding; other callers keep the client's normal
+        content-encoding negotiation.
         """
         last_error: Exception | None = None
         retry_count = self.config.retries if max_retries is None else max(0, max_retries)
+        request_headers: Mapping[str, str] | None = headers
+        if identity_only:
+            identity_headers = httpx.Headers(headers or {})
+            identity_headers["Accept-Encoding"] = "identity"
+            request_headers = identity_headers
         for attempt in range(retry_count + 1):
-            if before_request is not None:
-                before_request()
+            if before_attempt is not None:
+                before_attempt()
             remaining = None if deadline is None else deadline - self._monotonic()
             if remaining is not None and remaining <= 0:
                 raise SourceError(source, "source deadline exceeded")
@@ -298,7 +306,7 @@ class HttpClient:
                     "GET",
                     url,
                     params=params,
-                    headers=headers,
+                    headers=request_headers,
                     follow_redirects=False,
                     **({} if timeout is None else {"timeout": timeout}),
                 ) as response:
@@ -323,16 +331,19 @@ class HttpClient:
                             headers=headers, counter=counter,
                             response_headers=response_headers,
                             redirect_hosts=redirect_hosts, redirect_limit=redirect_limit - 1,
-                            max_retries=max_retries, before_request=before_request,
+                            max_retries=max_retries, before_attempt=before_attempt,
                             deadline=deadline, clear_cookies=clear_cookies,
                             identity_only=identity_only,
                         )
                         return
                     if response.status_code == 200:
                         if identity_only:
-                            encoding = response.headers.get("content-encoding", "").strip().lower()
+                            encoding = response.headers.get("content-encoding", "").strip().casefold()
                             if encoding not in {"", "identity"}:
-                                raise SourceError(source, "source returned a compressed response")
+                                raise SourceError(
+                                    source, "source returned an unsupported content encoding"
+                                )
+                            # Count wire bytes so the cap applies before decoding.
                             chunks = (response.iter_bytes() if response.is_stream_consumed
                                       else response.iter_raw())
                         else:

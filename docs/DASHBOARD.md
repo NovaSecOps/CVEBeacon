@@ -61,7 +61,7 @@ destination.
 ## Views and investigation
 
 - **Overview:** last successful full scan, most recent attempted scan, current inventory count, latest known affected/review findings, coverage gaps, KEV counts, recent material changes, notification acceptance/failure, and source observations.
-- **Findings:** filter by asset, vendor, product, version, CVE, applicability, severity or minimum CVSS, and CISA/EU KEV. Expand evidence to see the assessment reason, provenance, conflicts, CVSS and EPSS. Unknown KEV membership is distinct from a healthy negative result.
+- **Findings:** filter by asset, vendor, product, version, CVE, applicability, severity or minimum CVSS, and CISA/EU KEV (VulnCheck KEV is also available when that source is on). Expand evidence to see the assessment reason, provenance, conflicts, CVSS and EPSS. Unknown KEV membership is distinct from a healthy negative result.
 - **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
@@ -103,6 +103,35 @@ Operations observes existing lock files without creating storage. Missing locks 
 
 ## Client web technology detection
 
+**Web assets** is its own section in the sidebar. **Overview** summarises the
+client's sites, detected products, latest detection, inventory changes and next
+actions. **Sites** holds the saved list, add and change forms and bulk import.
+**Detection** holds the plan and run controls, the latest run summary with its
+notes, the entries to review and the last detection job. **Products** holds the
+product summary, filters with active chips, the By site, By technology and By
+category views, the inventory and report-mark actions and the review hints.
+**Changes** holds the inventory sync settings and the proposed additions,
+version changes and missing products. **Report** opens the technology report.
+The client switcher in the section header changes clients without returning to
+the landing page.
+`/web-assets/detection?client=...` is the Detection page,
+`/web-assets/products?client=...` is the Products page and
+`/web-assets/changes?client=...` is the Changes page.
+`/web-assets/overview?client=...` redirects to `/web-assets?client=...`, and an
+old product, view or filter query redirects to Products with the same values.
+Old `sync_page` and `sync_result` queries redirect to Changes while the client's
+sync mode is **Review** or **Auto**. The Changes tab appears only while
+inventory sync is enabled for the client; otherwise Overview offers a small
+**Turn on inventory sync** link, and Changes shows only its settings card. The
+old `#inventory-sync` bookmark on Overview opens Changes.
+Products opens **By site** with every site group collapsed by default; each
+summary shows the product count and the ready and needs-review badges. **By
+technology** aggregates one row per technology, and **By category** groups by
+the primary category in the detector's category order. Where product checkboxes
+are shown, **Select all** and **Clear** act on the visible rows and the controls
+appear only after the external script is ready; the server-side **Add all**
+actions remain the fallback when scripts are disabled.
+
 Open **Web assets**, choose an inventory client or enter a new client label,
 and save each authorised hostname, scheme, port and starting path. A typed name
 that matches an inventory client is saved with that client's exact name. `view`
@@ -121,7 +150,7 @@ attestation.
 
 ### Importing many sites
 
-**Import sites from a file** on the Web assets page adds many authorised sites
+**Import sites from a file** on the Sites page adds many authorised sites
 at once. **Download a CSV template** gives a ready-to-fill file with the header
 `hostname,scheme,port,path,allow_redirects,max_redirects,expires_at,allow_private_address`
 and two example rows. Only `hostname` is required. Empty cells use the defaults:
@@ -151,13 +180,16 @@ It records the signed-in username and the current UTC time for every site,
 writes one `web_asset_add` audit entry per site, plus a `web_asset_import`
 summary entry, in the same transaction that rechecks your permission.
 
-The Detected products table groups results by site and sorts each site by
-category and display name. It shows the version when one was observed, or
-**Version not disclosed**, plus plain evidence labels such as response header,
-page markup, linked file, script file and stylesheet. An **Evidence** disclosure
-shows the source and a short matched excerpt as text; file evidence may also show
-its SHA-256 and byte count. Inferred products name the technology they follow
-and remain out of inventory rows when they have no direct evidence.
+The Detected products list on **Products** groups results by site by default and
+sorts each site by category and display name. The By category view groups a
+product once under its primary category, and By technology aggregates the same
+filtered rows into one row per technology. It shows the version when one was
+observed, or **Version not disclosed**, plus plain evidence labels such as
+response header, page markup, linked file, script file and stylesheet. An
+**Evidence** disclosure shows the source and a short matched excerpt as text;
+file evidence may also show its SHA-256 and byte count. Inferred products name
+the technology they follow and remain out of inventory rows when they have no
+direct evidence.
 
 Each product shows a status. **Monitored** means CVE scans cover it, either
 through the client's inventory or through saved web snapshots when
@@ -220,9 +252,9 @@ findings for monitored products after a scan has checked them, with a link to
 those findings.
 
 The optional Extensions package must be installed in the dashboard's Python
-environment. Without it the page explains the requirement and disables the
-companion actions. **Show planned requests** validates the saved document and
-shows the request budget without resolving names or sending anything. **Detect
+environment. Without it the Detection page explains the requirement and
+disables the companion actions. **Show planned requests** validates the saved
+document and shows the request budget without resolving names or sending anything. **Detect
 web technologies** needs `run` and launches `web-detect <client>` through the job
 manager with a fixed companion argument list, including `--allow-partial`.
 Both actions appear in job history. Detection, plans, edits and normal scans
@@ -238,12 +270,15 @@ parents are supported. Adds, changes and removals enter the chained audit
 with the actor, client and hostname. Stale forms are refused. Snapshots,
 manifests and review metadata live in `<data>/web-inventory/`.
 
-The **Latest detection** card says how many authorised sites were fetched, how
-many products were recognised, how many disclosed a version, and whether saved
-results came from that run or an earlier run, with the snapshot time. A run that
+The **Latest run** card on **Detection** says how many authorised sites were
+fetched, how many products were recognised, how many disclosed a version, and
+whether saved results came from that run or an earlier run, with the snapshot
+time. A run that
 fetched sites but found no usable inventory versions succeeds and keeps the
 previous snapshot. A run where every site failed to fetch remains failed; its
-message gives the failed-site count and reason codes without naming a host.
+message gives the failed-site count, and a danger callout groups the saved
+fetch-failure reasons with their counts, without naming a host. When no reason
+was saved, the callout says the reason counts are unavailable.
 When versions are hidden, the page explains where to review those products.
 When resource counts are present, it also says how many script and style files
 were read from the sites and how many were skipped. Products without a version
@@ -263,8 +298,20 @@ existing trimmed, case-folded client label.
 
 #### Inventory sync
 
-On **Web assets**, choose the client's mode under **Inventory sync**. **Default**
-uses **Configuration → Inventory**. The global default is **Off**.
+On **Changes**, choose the client's mode under **Inventory sync**. **Default**
+uses **Configuration → Inventory**. The global default is **Off**. The
+**Changes** tab appears only while the client's mode is **Review** or **Auto**.
+The settings card shows whether the mode is a client override or the global
+default and whether automatic removal is on. Proposals are grouped into **New
+products** (Add or Ignore), **Version changes** (Update or Keep) and **Not
+detected** (Remove, Keep or Undo keep), with the counts and up to 500 proposals
+per page. Each group opens when it has proposals on the page. **Add** opens the
+normal inventory preview and returns to Changes after the product is saved, on
+the same proposal page.
+With **Off**, Changes shows only the settings card. Missing products keep their
+flags and **Remove**, **Keep** and **Undo keep** actions on Overview, where they
+remain reachable without the Changes tab. The rest of the sync setting still
+applies as the table below describes.
 
 | Mode | What a rescan does |
 | --- | --- |
@@ -273,8 +320,9 @@ uses **Configuration → Inventory**. The global default is **Off**.
 | Auto | Adds ready products and updates changed versions after a complete detection. The page shows the last automatic changes. |
 
 In every mode, a web-added product missing from two consecutive complete
-detections of its site gets a **Not detected since YYYY-MM-DD** badge in
-**Changes since the last scan**. It stays in the inventory and is still included
+detections of its site gets a **Not detected since YYYY-MM-DD** badge: in
+**Changes since the last scan** for Review or Auto, and in **Missing products**
+on Overview for Off. It stays in the inventory and is still included
 in CVE scans. With automatic removal off, someone must click **Remove** to
 remove it. **Keep** leaves it flagged in inventory and prevents automatic
 removal. **Undo keep** clears that decision.
@@ -402,8 +450,8 @@ non-commercial use and updated about once a week; review
 
 ### Technology report
 
-Open **Technology report** from **Detected products** on **Web assets** or from
-the client's inventory page. Viewing and exporting require `view`. The report
+Open **Technology report** from the **Report** tab in Web assets or from the
+client's inventory page. Viewing and exporting require `view`. The report
 uses saved detections and current local scan findings. A technology can appear
 at multiple sites. Its status shows whether CVE scans cover it, and its expanded
 CVE list shows applicability, severity, dates and fixed versions when available.
@@ -547,7 +595,9 @@ workbook into smaller uploads. You can also paste CSV, JSON or YAML rows up to
 file. **Download a CSV template** provides the expected field names and an
 example row. On the preview, match your column names to fields such as **Asset
 ID**, **Vendor**, **Product** and **Version**. Select **Check column mapping**
-to review row warnings and errors before saving. **Add these assets to the
+to review row warnings and errors before saving. **Version** is optional: a row
+without one is accepted and scanned for every version of the product, and the
+preview marks it **No version**. **Add these assets to the
 current inventory** is selected by default and keeps existing assets while
 adding the new IDs. Choose **Replace this client's inventory** only when the
 file is the full list; assets missing from it are removed.
@@ -822,6 +872,17 @@ container layout.
 | HTTP client | `edit_http` |
 | State database and report output paths | `edit_system` (view; changes administrator-only) |
 | Backup directory and retention | `edit_system` (view; path changes administrator-only) |
+
+The **Sources** section shows each optional source's effective state before the
+fields: VulnCheck KEV is `on`, `off: no token` or `off: disabled`, and Shodan
+CVEDB is `on` or `off: disabled`. VulnCheck needs a free community token from
+[vulncheck.com](https://vulncheck.com/), supplied through an environment
+variable or an owner-only file; without it the source stays off and scans
+continue. Shodan CVEDB is keyless but off by default. When enabled it sends only
+product CPE identifiers and CVE IDs to `cvedb.shodan.io`; no client names,
+hostnames or IP addresses are sent. The page also notes that operators must
+check Shodan's and VulnCheck's terms of use for their use case. Tokens are never
+rendered in the editor or confirmation diff.
 
 Blank fields omit a setting and use the configuration loader's default. String
 fields accept plain text. Enumerated settings use selectors, boolean settings use
