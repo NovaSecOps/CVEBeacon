@@ -100,15 +100,14 @@ def _cve_rows(report, columns, *, include_empty=False):
 
 
 def _site_rows(report):
-    """One export row per site, aggregating its technology rows and CVEs."""
+    """One export row per site, aggregating its technology rows and full CVE matches."""
+    totals = report.get("site_totals", {})
     groups = {}
     for row in report["technologies"]:
         site = row.get("site") or "Site not recorded"
         group = groups.setdefault(site, {
             "site": site, "technologies": set(), "technology_count": 0, "monitored": 0,
-            "window_cves": set(), "current_count": 0, "critical": set(), "high": set(),
-            "cisa_kev": set(), "eu_kev": set(), "vulncheck_kev": set(), "active": set(),
-            "severity": "unknown", "unavailable": False,
+            "current_count": 0, "severity": "unknown", "unavailable": False,
         })
         group["technologies"].add(row["technology"])
         group["technology_count"] += 1
@@ -119,29 +118,14 @@ def _site_rows(report):
             group["current_count"] += row["current_count"] or 0
         if SEVERITIES.index(row["severity"]) > SEVERITIES.index(group["severity"]):
             group["severity"] = row["severity"]
-        for cve in row["cves"]:
-            identifier = cve["cve_id"]
-            group["window_cves"].add(identifier)
-            if cve["severity"] == "critical":
-                group["critical"].add(identifier)
-            if cve["severity"] == "high":
-                group["high"].add(identifier)
-            if cve["cisa_kev"]:
-                group["cisa_kev"].add(identifier)
-            if cve["eu_kev"]:
-                group["eu_kev"].add(identifier)
-            if cve.get("vulncheck_kev"):
-                group["vulncheck_kev"].add(identifier)
-            if cve["exploitation"] == "active":
-                group["active"].add(identifier)
     result = []
     for site in sorted(groups, key=str.casefold):
         group = groups[site]
+        counts = totals.get(site, {})
         group["technologies"] = sorted(group["technologies"], key=str.casefold)
+        group["window_count"] = counts.get("window_count", 0)
         for key in ("critical", "high", "cisa_kev", "eu_kev", "vulncheck_kev", "active"):
-            group[key] = len(group[key])
-        group["window_count"] = len(group["window_cves"])
-        group.pop("window_cves")
+            group[key] = counts.get(key, 0)
         if group["unavailable"]:
             group["window_count"] = group["current_count"] = None
         group.pop("unavailable")

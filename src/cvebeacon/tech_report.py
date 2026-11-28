@@ -468,6 +468,7 @@ def build_report(config, client, args, *, export=False, now=None):
         notices.append(f"Results were truncated at {FINDINGS_CAP:,} findings; narrow the window or filters.")
 
     rows, chip_sets, severities = [], defaultdict(set), {}
+    site_cves = {}
     matched_rows = monitored = retained_cves = 0
     cves_capped = False
     with ExitStack() as stack:
@@ -495,6 +496,17 @@ def build_report(config, client, args, *, export=False, now=None):
                 for key in keys:
                     if cve.get(key) or cve["exploitation"] == key:
                         chip_sets[key].add(identifier)
+                if export:
+                    site = row["site"] or "Site not recorded"
+                    entry = site_cves.setdefault(site, {}).setdefault(identifier, {
+                        "severity": rank, "cisa_kev": False, "eu_kev": False,
+                        "vulncheck_kev": False, "active": False,
+                    })
+                    entry["severity"] = max(entry["severity"], rank)
+                    entry["cisa_kev"] |= bool(cve["cisa_kev"])
+                    entry["eu_kev"] |= bool(cve["eu_kev"])
+                    entry["vulncheck_kev"] |= bool(cve.get("vulncheck_kev"))
+                    entry["active"] |= cve["exploitation"] == "active"
             if export or len(rows) < PAGE_ROWS:
                 limit = EXPORT_CVES - retained_cves if export else PAGE_CVES_PER_ROW
                 coverage = ("unmonitored" if not row["covered_ids"] else
@@ -517,6 +529,19 @@ def build_report(config, client, args, *, export=False, now=None):
     summary_keys = ("sites", "cisa_kev", "eu_kev", "active")
     if vulncheck_on:
         summary_keys = ("sites", "cisa_kev", "eu_kev", "vulncheck_kev", "active")
+    site_totals = {}
+    for site, entries in site_cves.items():
+        site_totals[site] = {
+            "window_count": len(entries),
+            "critical": sum(entry["severity"] == SEVERITIES.index("critical")
+                            for entry in entries.values()),
+            "high": sum(entry["severity"] == SEVERITIES.index("high")
+                        for entry in entries.values()),
+            "cisa_kev": sum(entry["cisa_kev"] for entry in entries.values()),
+            "eu_kev": sum(entry["eu_kev"] for entry in entries.values()),
+            "vulncheck_kev": sum(entry["vulncheck_kev"] for entry in entries.values()),
+            "active": sum(entry["active"] for entry in entries.values()),
+        }
     summary = {
         **{key: len(chip_sets[key]) for key in summary_keys},
         "cves": len(severities),
@@ -528,6 +553,6 @@ def build_report(config, client, args, *, export=False, now=None):
         "client": client, "window": window.as_dict(), "generated_at": now.isoformat(),
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
-        "total_technologies": len(technologies),
+        "total_technologies": len(technologies), "site_totals": site_totals,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

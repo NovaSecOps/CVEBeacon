@@ -761,6 +761,44 @@ def test_filter_chips_remove_one_filter_and_keep_exports(seeded):
         assert "view" not in export_query
 
 
+def test_xlsx_by_site_counts_all_matching_cves_before_the_detail_cap(seeded, monkeypatch):
+    monkeypatch.setattr(tech_report, "EXPORT_CVES", 2)
+    book = load_workbook(BytesIO(export(seeded, "xlsx", site="a.example").data))
+    try:
+        rows = list(book["Technologies"].iter_rows(values_only=True))
+        technology_header = next(index for index, row in enumerate(rows) if row[0] == "Site")
+        assert rows[technology_header + 1][5] == 3
+        rows = list(book["By site"].iter_rows(values_only=True))
+        site_header = next(index for index, row in enumerate(rows) if row[0] == "Site")
+        assert rows[site_header + 1][:8] == (
+            "a.example", "'=nginx, Lodash", 2, 1, 3, 5, 1, 1,
+        )
+    finally:
+        book.close()
+
+
+def test_xlsx_by_site_keeps_one_highest_severity_per_site_and_cve(seeded):
+    config, _ = seeded
+    products = [dict(PRODUCTS[0], asset_id="alpha", name="Alpha", product="alpha", versions=["1.0"]),
+                dict(PRODUCTS[0], asset_id="beta", name="Beta", product="beta", versions=["1.0"])]
+    save_review(config, products)
+    write_managed(config, [
+        Asset("alpha-m", vendor="nginx", product="alpha", version="1.0", client=CLIENT),
+        Asset("beta-m", vendor="nginx", product="beta", version="1.0", client=CLIENT),
+    ], CLIENT)
+    with StateStore(config.database_path).transaction() as db:
+        write_finding(db, 30, asset_id="alpha-m", cvss_score=9.8)
+        write_finding(db, 30, asset_id="beta-m", cvss_score=7.5)
+    book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
+    try:
+        sheet = book["By site"]
+        row = next(row for row in sheet.iter_rows(min_row=8, values_only=True)
+                   if row[0] == "a.example")
+        assert row[4] == 1 and row[6] == 1 and row[7] == 0
+    finally:
+        book.close()
+
+
 def test_xlsx_by_site_sheet_has_one_row_per_site(seeded):
     book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
     try:
