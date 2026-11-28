@@ -381,3 +381,26 @@ def test_report_groups_do_not_scroll_the_page_and_filters_stay_usable(tmp_path, 
     assert mobile["client"] <= 640
     assert mobile["after"] == mobile["client"]
     assert mobile["tableScroll"] is False
+
+
+FLAT_WIDTH_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var wrap = document.querySelector('.tech-report-flat-table').closest('.table-wrap');
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            tableScroll: wrap.scrollWidth > wrap.clientWidth});
+  });
+""")
+
+
+def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [
+        product(f"web-a{index:02d}", "a.example", f"Alpha{index:02d}") for index in range(8)
+    ])
+    result = report(dump_dom(render_report_page(tmp_path, client, {"view": "tech"}, FLAT_WIDTH_HARNESS),
+                             width=380, height=800))
+    assert result["width"] == result["client"]
+    assert result["client"] <= 640
+    assert result["tableScroll"] is True
