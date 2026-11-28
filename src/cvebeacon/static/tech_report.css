@@ -1,3 +1,16 @@
+/* Layout for the technology report. Colours, spacing and type come from
+   dashboard.css tokens; this file does not add a second palette. */
+
+.report-heading {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+  gap: var(--space-3) var(--space-5); margin: 0 0 var(--space-4);
+}
+.report-title { margin: 0; font-size: 1.25rem; }
+.report-summary-details { margin-top: calc(-1 * var(--space-3)); }
+.report-print-head { margin: 0 0 var(--space-4); }
+.report-print-head h1 { margin-bottom: var(--space-2); }
+.report-back { margin: 0; font-size: .9rem; }
+
 form.tech-report-filters {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -22,8 +35,11 @@ form.tech-report-filters {
 .tech-report-filters input[type="checkbox"] { width: 1.1rem; flex: none; }
 .tech-report-filters .tech-report-checkbox { max-width: none; }
 
-.tech-report-table { min-width: 112rem; table-layout: fixed; }
-.tech-report-table th, .tech-report-table td { min-width: 0; overflow-wrap: anywhere; vertical-align: top; }
+.tech-report-table { table-layout: fixed; }
+.tech-report-table th, .tech-report-table td {
+  min-width: 0; overflow-wrap: anywhere; vertical-align: top;
+  padding: 8px 10px;
+}
 .tech-report-table th { white-space: normal; }
 .tech-report-table tbody th {
   background: inherit;
@@ -32,30 +48,84 @@ form.tech-report-filters {
   letter-spacing: normal;
   text-transform: none;
 }
-.tech-report-table thead th.tech-report-site { width: 9rem; }
-.tech-report-table thead th.tech-report-name { width: 10rem; }
-.tech-report-table thead th.tech-report-versions { width: 8rem; }
-.tech-report-table thead th.tech-report-confidence-col { width: 7rem; }
-.tech-report-table thead th.tech-report-status { width: 9rem; }
-.tech-report-table thead th.tech-report-window { width: 17rem; }
-.tech-report-table thead th.tech-report-current { width: 6rem; }
-.tech-report-table thead th.tech-report-severity { width: 7rem; }
-.tech-report-table thead th.tech-report-cvss { width: 5rem; }
-.tech-report-table thead th.tech-report-kev { width: 7rem; }
-.tech-report-table thead th.tech-report-exploit { width: 7rem; }
-.tech-report-table thead th.tech-report-epss { width: 6rem; }
-.tech-report-table thead th.tech-report-published { width: 7rem; }
-.tech-report-table thead th.tech-report-found { width: 7rem; }
+.tech-report-site-table { min-width: 58rem; }
+.tech-report-flat-table { min-width: 112rem; }
+
+.tech-report-site-table thead th.tech-report-name { width: 14%; }
+.tech-report-site-table thead th.tech-report-versions { width: 10%; }
+.tech-report-site-table thead th.tech-report-confidence-col { width: 11%; }
+.tech-report-site-table thead th.tech-report-status { width: 10%; }
+.tech-report-site-table thead th.tech-report-window { width: 16%; }
+.tech-report-site-table thead th.tech-report-severity { width: 10%; }
+.tech-report-site-table thead th.tech-report-kev { width: 9%; }
+.tech-report-site-table thead th.tech-report-exploit { width: 12%; }
+.tech-report-site-table thead th.tech-report-epss { width: 8%; }
+
+.report-tech-cards { display: none; }
+
+.tech-report-flat-table thead th.tech-report-site { width: 9rem; }
+.tech-report-flat-table thead th.tech-report-name { width: 10rem; }
+.tech-report-flat-table thead th.tech-report-versions { width: 8rem; }
+.tech-report-flat-table thead th.tech-report-confidence-col { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-status { width: 9rem; }
+.tech-report-flat-table thead th.tech-report-window { width: 17rem; }
+.tech-report-flat-table thead th.tech-report-current { width: 6rem; }
+.tech-report-flat-table thead th.tech-report-severity { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-cvss { width: 5rem; }
+.tech-report-flat-table thead th.tech-report-kev { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-exploit { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-epss { width: 6rem; }
+.tech-report-flat-table thead th.tech-report-published { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-found { width: 7rem; }
+
+.tech-report-row-details { margin: var(--space-1) 0 0; }
+.tech-report-row-details > summary { font-size: .8rem; }
+.tech-report-row-facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--space-2) var(--space-3); margin: var(--space-2) 0 0;
+  font-size: .82rem;
+}
+.tech-report-row-facts > div { min-width: 0; }
+.tech-report-row-facts dt {
+  font-size: .72rem; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--text-muted);
+}
+.tech-report-row-facts dd { margin: 0; }
+
 .tech-report-cves summary { cursor: pointer; color: var(--accent); }
 .tech-report-cves ul { list-style: none; padding: 0; }
 .tech-report-cves li { border-top: 1px solid var(--border); padding-block: var(--space-2); }
 .tech-report-cves dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 var(--space-2); }
 .tech-report-cves dd { margin: 0; }
 
-/* Printing: drop controls and let the tables use the page width. */
+/* At narrow widths each technology becomes a compact card, so the grouped
+   view never needs horizontal scrolling. The flat comparison table stays
+   available under By technology. */
+@media (max-width: 640px) {
+  .tech-report-site-table-wrap { display: none; }
+  .report-tech-cards {
+    display: grid; gap: var(--space-3);
+    padding: var(--space-3) var(--space-4) var(--space-4);
+  }
+  .report-tech-card {
+    min-width: 0; padding: var(--space-3);
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  }
+  .report-tech-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .report-tech-meta { margin: var(--space-1) 0 0; color: var(--text-muted); font-size: .9rem; }
+  .report-tech-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: var(--space-2) 0 0; }
+  .report-tech-card .tech-report-row-facts { margin-top: var(--space-3); }
+  .report-tech-card .tech-report-cves { margin-top: var(--space-3); }
+}
+
+/* Printing: drop controls and let the grouped tables use the page width. */
 @media print {
-  .tech-report-filters, .page-header .btn, .tech-report-print-hint { display: none; }
+  .report-actions, .report-back, .tech-report-print-hint,
+  .filter-panel, .filter-bar, .filter-chips, .web-view-switch { display: none; }
   .table-wrap { overflow: visible; box-shadow: none; }
-  .tech-report-table { min-width: 0; }
+  .tech-report-site-table, .tech-report-flat-table { min-width: 0; }
+  .report-site-group { break-inside: avoid; }
   .tech-report-cves > summary { list-style: none; }
+  .tech-report-site-table-wrap { display: block; }
+  .report-tech-cards { display: none; }
 }

@@ -528,5 +528,6 @@ def build_report(config, client, args, *, export=False, now=None):
         "client": client, "window": window.as_dict(), "generated_at": now.isoformat(),
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
+        "total_technologies": len(technologies),
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }
