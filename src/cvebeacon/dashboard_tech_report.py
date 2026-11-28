@@ -175,9 +175,15 @@ def _show_changes(config, client):
         return False
 
 
-def _has_client_inventory(config, client):
-    return bool(config.managed_inventory and (
-        config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
+def _managed_client(config, client):
+    """The managed-inventory key and profile presence, resolved only when enabled."""
+    if not config.managed_inventory:
+        return "", False
+    try:
+        key = inventory_client_key(client)
+        return key, (config.inventory_directory / f"{key}.client").is_file()
+    except (CVEBeaconError, OSError, ValueError):
+        return "", False
 
 
 def _site_groups(rows, *, open_site="", printable=False):
@@ -428,6 +434,7 @@ def create_blueprint(config):
         read_only = bool(getattr(g, "accounts", False)) and "manage_web_assets" not in (
             getattr(g, "permissions", None) or ())
         clients = _saved_clients(config)
+        client_key, has_client_inventory = _managed_client(config, result["client"])
         return render_template(
             "tech_report.html", report=result, export_args=args, windows=windows, fields=FIELDS,
             printable=printable, vulncheck_on=config.vulncheck_active(),
@@ -439,8 +446,7 @@ def create_blueprint(config):
             active_filter_count=active_filters, reset_url=reset_url,
             xlsx_url=xlsx_url, csv_url=csv_url, json_url=json_url, print_url=print_url,
             read_only=read_only, clients=clients, inventory_clients=clients,
-            client_key=inventory_client_key(result["client"]),
-            has_client_inventory=_has_client_inventory(config, result["client"]),
+            client_key=client_key, has_client_inventory=has_client_inventory,
             show_changes=_show_changes(config, result["client"]),
             available=companion_available(), notice=web_assets.COMPANION_NOTICE,
             marked=None, withdrawn=None,

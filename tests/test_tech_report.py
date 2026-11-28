@@ -795,6 +795,28 @@ def test_empty_report_keeps_export_actions(seeded):
     assert "Printable view" in text
 
 
+def test_valid_long_saved_label_renders_without_a_managed_key(tmp_path):
+    config = write_config(tmp_path, inventory=True)
+    label = "\ufb03" * 41
+    save_review(config, [dict(PRODUCTS[0])], client=label)
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        for query in ({}, {"print": "1", "filters": "1"}):
+            response = client.get(PAGE, query_string={"client": label, **query})
+            assert response.status_code == 200
+            assert label in response.text
+            assert "/watch/clients/" not in response.text
+            if not query:
+                breadcrumb = response.text.split('<nav class="breadcrumb"', 1)[1].split("</nav>", 1)[0]
+                assert f"<span>{label}</span>" in breadcrumb
+        response = client.get(EXPORT, query_string={"client": label, "format": "json"})
+        assert response.status_code == 200
+        assert response.json["client"] == label
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
 def test_report_chooser_get_does_not_create_web_storage(tmp_path):
     config = write_config(tmp_path, inventory=False)
     app = create_app(config)
