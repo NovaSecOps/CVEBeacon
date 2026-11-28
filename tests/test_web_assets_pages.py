@@ -36,7 +36,8 @@ def test_overview_and_sites_render_for_view_only_and_manage_users(web):
     grant(users, {"view"})
     login(client, "reader")
     for path in ("/web-assets?client=Acme", "/web-assets/sites?client=Acme",
-                 "/web-assets/detection?client=Acme", "/web-assets/products?client=Acme"):
+                 "/web-assets/detection?client=Acme", "/web-assets/products?client=Acme",
+                 "/web-assets/report?client=Acme"):
         page = client.get(path)
         assert page.status_code == 200, page.text
     site_page = client.get("/web-assets/sites?client=Acme").text
@@ -87,12 +88,18 @@ def test_section_tabs_mark_exactly_one_current_page(web):
     assert re.search(r'<a href="/web-assets/products\?client=Acme"[^>]*aria-current="page">Products', products)
     assert 'role="tablist"' not in products
 
+    report = tab_markup(client.get("/web-assets/report?client=Acme").text)
+    assert report.count('aria-current="page"') == 1
+    assert re.search(r'<a href="/web-assets/report\?client=Acme"[^>]*aria-current="page">Report', report)
+    assert 'role="tablist"' not in report
+
 
 def test_changes_tab_and_summary_only_when_inventory_sync_is_on(web):
     config, _, _, client = web
     assert save(client).status_code == 303
     overview = tab_markup(client.get("/web-assets?client=Acme").text)
     assert ">Changes" not in overview
+    assert ">Changes" not in tab_markup(client.get("/web-assets/report?client=Acme").text)
     assert "Open changes" not in client.get("/web-assets?client=Acme").text
     response = client.post("/web-assets/inventory/sync", data={
         "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
@@ -100,6 +107,7 @@ def test_changes_tab_and_summary_only_when_inventory_sync_is_on(web):
     assert response.status_code == 303, response.text
     page = client.get("/web-assets?client=Acme").text
     assert ">Changes" in tab_markup(page)
+    assert ">Changes" in tab_markup(client.get("/web-assets/report?client=Acme").text)
     assert "Open changes" in page
     assert config.managed_inventory
 
@@ -220,7 +228,8 @@ def test_client_chooser_opens_the_page_it_is_on(web):
     for page, destination in (("/web-assets", "/web-assets"),
                               ("/web-assets/sites", "/web-assets/sites"),
                               ("/web-assets/detection", "/web-assets/detection"),
-                              ("/web-assets/products", "/web-assets/products")):
+                              ("/web-assets/products", "/web-assets/products"),
+                              ("/web-assets/report", "/web-assets/report")):
         response = client.get(page)
         assert response.status_code == 200
         chooser = response.text.split("Choose a client", 1)[1].split("</section>", 1)[0]
@@ -232,7 +241,8 @@ def test_web_assets_pages_have_no_inline_script_or_style_and_load_bulk_script(we
     _, _, _, client = web
     assert save(client).status_code == 303
     for path in ("/web-assets?client=Acme", "/web-assets/sites?client=Acme",
-                 "/web-assets/detection?client=Acme", "/web-assets/products?client=Acme"):
+                 "/web-assets/detection?client=Acme", "/web-assets/products?client=Acme",
+                 "/web-assets/report?client=Acme"):
         text = client.get(path).text
         assert not re.search(r"(?i)\sstyle\s*=", text)
         assert not re.search(r"(?is)<style\b", text)
@@ -242,6 +252,8 @@ def test_web_assets_pages_have_no_inline_script_or_style_and_load_bulk_script(we
     assert '<script src="/static/web-assets.js" defer></script>' not in overview
     products = client.get("/web-assets/products?client=Acme").text
     assert '<script src="/static/web-assets.js" defer></script>' in products
+    report = client.get("/web-assets/report?client=Acme").text
+    assert '<script src="/static/web-assets.js" defer></script>' in report
 
 
 def test_bulk_select_controls_are_marked_for_the_script(web):
