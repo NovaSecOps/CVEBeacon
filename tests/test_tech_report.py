@@ -637,6 +637,16 @@ def test_printable_view_expands_cve_lists_and_drops_controls(seeded):
     assert not re.search(r"<style\b|\sstyle=|<script(?![^>]*\ssrc=)", printable.text)
 
 
+def test_report_page_shows_the_same_section_tab_counts(seeded):
+    def tabs(text):
+        nav = re.search(r'<nav class="section-tabs"[^>]*>.*?</nav>', text, re.S).group(0)
+        return re.sub(r' aria-current="page"', "", nav)
+
+    products = seeded[1].get("/web-assets/products", query_string={"client": CLIENT})
+    assert products.status_code == 200
+    assert tabs(page(seeded).text) == tabs(products.text)
+
+
 def test_report_page_uses_the_web_assets_section_shell(seeded):
     text = page(seeded).text
     tabs = re.search(r'<nav class="section-tabs"[^>]*>.*?</nav>', text, re.S).group(0)

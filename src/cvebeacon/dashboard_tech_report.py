@@ -427,6 +427,7 @@ def create_blueprint(config):
             status_labels=STATUS_LABELS, status_badges=STATUS_BADGES, exploitation=EXPLOITATION,
             page_rows=PAGE_ROWS, page_cves=PAGE_CVES_PER_ROW,
             view=view, view_urls=view_urls, site_groups=site_groups, filter_chips=chips,
+            tab_counts=result.get("tab_counts", {}),
             active_filter_count=active_filters, reset_url=reset_url,
             xlsx_url=xlsx_url, csv_url=csv_url, json_url=json_url, print_url=print_url,
             read_only=read_only, clients=clients, inventory_clients=clients,
