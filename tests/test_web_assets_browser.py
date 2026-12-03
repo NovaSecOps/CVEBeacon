@@ -324,8 +324,8 @@ NARROW_FINDINGS_SCRIPT = finish_script("""
 """)
 
 
-def narrow_findings_page(tmp_path, client):
-    render_page(tmp_path, client, {}, "", path="/findings",
+def narrow_findings_page(tmp_path, client, query=None):
+    render_page(tmp_path, client, query or {}, "", path="/findings",
                 name="findings-narrow.html", harness_name="findings-narrow-empty.js")
     wrapper = tmp_path / "findings-narrow-wrapper.html"
     wrapper.write_text("<!doctype html><body><script>" + NARROW_FINDINGS_SCRIPT
@@ -381,6 +381,28 @@ def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_pat
     assert width["groups"] == 2
     assert width["panelOpen"] is False
     assert width["panelPosition"] == "static"
+
+
+def test_findings_long_values_fit_the_mobile_page(tmp_path, setup):
+    config, store, client = setup
+    long_asset = "x" * 256
+    long_client = "C" * 60
+    purl = "pkg:maven/org.springframework.security/spring-security-core@6.2.1"
+    config.inventory.path.write_text(
+        "asset_id,client,purl\n" + f"{long_asset},{long_client},{purl}\n",
+        encoding="utf-8",
+    )
+    asset = Asset(long_asset, purl=purl, client=long_client)
+    vulnerability = Vulnerability("CVE-2026-1234", cvss_score=9.1)
+    store.record_scan([QueryResult(
+        asset, (Finding(asset, vulnerability, Applicability.AFFECTED, "high", "reason"),), ()
+    )])
+
+    width = report(dump_dom(
+        narrow_findings_page(tmp_path, client, {"purl": purl}), width=500, height=900))
+    assert width["width"] == 380
+    assert width["scrollWidth"] <= width["width"]
+    assert width["groups"] == 1
 
 
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
