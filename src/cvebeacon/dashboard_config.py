@@ -813,6 +813,58 @@ def inventory_heading_change_hidden(document, candidate):
     return False
 
 
+LIST_HIDDEN_VALUE_NOTICE = (
+    "List values changed; credential-shaped entries are hidden.")
+
+
+def _list_values_hidden(before, after):
+    if not isinstance(before, list) or not isinstance(after, list):
+        return False
+    if len(before) != len(after):
+        return False
+    for old, new in zip(before, after):
+        if not isinstance(old, str) or not isinstance(new, str):
+            continue
+        if old != new and _rendered_heading(old) == _rendered_heading(new):
+            return True
+    return False
+
+
+def _reference_values(row, field):
+    references = row.get("conversation_references")
+    if not isinstance(references, list):
+        return []
+    return [reference.get(field) for reference in references
+            if isinstance(reference, dict)]
+
+
+def list_value_change_hidden(document, candidate, section):
+    """Whether a list control's change is fully hidden by credential redaction."""
+    if section == "notifications":
+        return _list_values_hidden(
+            document_get(document, ("notifications", "email", "recipients")),
+            document_get(candidate, ("notifications", "email", "recipients")),
+        )
+    if section != "channels":
+        return False
+    stored = get_table(document, "watch.channels")
+    submitted = get_table(candidate, "watch.channels")
+    if not isinstance(stored, dict) or not isinstance(submitted, dict):
+        return False
+    for name in set(stored) & set(submitted):
+        before, after = stored[name], submitted[name]
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            continue
+        for key in ("to", "cc", "bcc", "recipients"):
+            if _list_values_hidden(before.get(key), after.get(key)):
+                return True
+        for key in ("conversation_id", "service_url"):
+            if _list_values_hidden(
+                    _reference_values(before, key), _reference_values(after, key)):
+                return True
+    return False
+
+
 def document_get(document, path, default=None):
     result = document
     for key in path:
@@ -3859,6 +3911,9 @@ def register_config(app, config, *, host):
                                 and inventory_heading_change_hidden(document, candidate)):
                             diff = (INVENTORY_HIDDEN_HEADING_NOTICE + "\n\n" + diff if diff
                                     else INVENTORY_HIDDEN_HEADING_NOTICE)
+                        if list_value_change_hidden(document, candidate, section):
+                            diff = (LIST_HIDDEN_VALUE_NOTICE + "\n\n" + diff if diff
+                                    else LIST_HIDDEN_VALUE_NOTICE)
             if retained_form is None:
                 new_type = request.args.get("new_type", "smtp")
                 groups = groups_for(section, document, new_type=new_type,

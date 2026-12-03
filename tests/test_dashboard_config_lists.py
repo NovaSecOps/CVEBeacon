@@ -757,3 +757,22 @@ def test_rule_error_keeps_provider_checkbox_edits(accounts):
     assert 'name="g0_p_cna" value="cna" checked' in response.text
     assert 'name="g0_p_nvd" value="nvd" checked' not in response.text
     assert path.read_bytes() == before
+
+
+def test_hidden_list_change_is_not_reported_as_nothing_changed(accounts):
+    path = _write_bot_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+    marker = "https://smba.trafficmanager.net/teams/v3/"
+    preview = _post_rendered(
+        client, "channels", page.text,
+        changes={"g0_q_r1u": marker},
+    )
+
+    assert preview.status_code == 200, _response_detail(preview)
+    assert "List values changed; credential-shaped entries are hidden." in preview.text
+    assert "Nothing has changed" not in preview.text
+    assert marker not in preview.text
+    assert path.read_bytes() == before
