@@ -807,20 +807,21 @@ details.danger-zone .card-danger { box-shadow: none; }
 }
 .filter-confidence { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .filter-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-/* One filter row at 1400 px: the confidence fieldset gets a wider column and
-   the six single controls share the rest, so Site and Technology stay on the
-   same line. */
-@media (min-width: 1200px) {
-  .filter-fields {
+/* One Products filter row at 1400 px: the confidence fieldset gets a wider
+   column and the six single controls share the rest, so Site and Technology
+   stay on the same line. Below this width the grid wraps to the defaults.
+   Findings keeps the base auto-fit grid. */
+@media (min-width: 1400px) {
+  .filter-fields-products {
     grid-template-columns: 16rem minmax(0, 0.75fr) minmax(0, 1.2fr) minmax(0, 0.75fr) minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1.25fr);
     gap: var(--space-2) var(--space-3); align-items: start;
   }
-  .filter-confidence {
+  .filter-fields-products .filter-confidence {
     flex-wrap: nowrap; align-items: center; gap: var(--space-1) var(--space-3);
     border: 0; padding: 0;
   }
-  .filter-confidence legend { padding: 0 var(--space-1); font-size: .8rem; }
-  .filter-confidence .field-check { white-space: nowrap; }
+  .filter-fields-products .filter-confidence legend { padding: 0 var(--space-1); font-size: .8rem; }
+  .filter-fields-products .filter-confidence .field-check { white-space: nowrap; }
 }
 .filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0 0 var(--space-3); padding: 0; }
 .filter-chips > li { min-width: 0; max-width: 100%; }

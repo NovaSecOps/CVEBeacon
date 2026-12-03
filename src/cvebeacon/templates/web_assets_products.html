@@ -74,7 +74,7 @@
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form class="filter-bar" method="get" action="{{ url_for('web.products') }}">
 <input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="view" value="{{ flt['view'] }}">
-<div class="filter-fields">
+<div class="filter-fields filter-fields-products">
 <fieldset class="filter-confidence"><legend>Confidence</legend>{% for level in confidence_choices %}<span class="field field-check"><input id="f-conf-{{ level }}" type="checkbox" name="conf" value="{{ level }}" {% if level in flt['conf'] %}checked{% endif %}><label for="f-conf-{{ level }}">{{ level | title }}</label></span>{% endfor %}</fieldset>
 <div class="field"><label for="f-version">Version</label><select id="f-version" name="version">{% for value, label in [('any', 'Any'), ('with', 'With version'), ('without', 'Without version')] %}<option value="{{ value }}" {% if flt['version'] == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-inv">Inventory status</label><select id="f-inv" name="inv">{% for value, label in [('any', 'Any'), ('monitored', 'Monitored'), ('ready', 'Ready to add'), ('review', 'Needs review'), ('service', 'Third-party service')] %}<option value="{{ value }}" {% if flt['inv'] == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>

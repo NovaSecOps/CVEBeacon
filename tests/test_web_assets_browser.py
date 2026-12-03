@@ -399,15 +399,47 @@ FILTER_TEXT_HARNESS = finish_script("""
 """)
 
 
-def test_filter_text_is_not_clipped_at_1400(tmp_path, web):
+@pytest.mark.parametrize("width", [1200, 1400])
+def test_filter_text_is_not_clipped_at_desktop_widths(tmp_path, web, width):
     config, _, _, client = web
     assert save(client).status_code == 303
     seed(config, [product("web-a1", "a.example", "Alpha")])
     result = report(dump_dom(render_page(tmp_path, client, {}, FILTER_TEXT_HARNESS),
-                              width=1400, height=900))
+                              width=width, height=900))
     assert result["confidenceOverflow"] <= 0
     for field in result["fields"]:
-        assert field["width"] >= field["textWidth"], field
+        assert field["width"] >= field["textWidth"], (width, field)
+
+
+FINDINGS_GRID_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    document.querySelector('details[data-filter-panel]').open = true;
+    var fields = Array.prototype.slice.call(
+      document.querySelectorAll('.filter-fields > *'));
+    var rects = fields.map(function (field) {
+      var rect = field.getBoundingClientRect();
+      return {top: Math.round(rect.top), left: Math.round(rect.left),
+              width: rect.width};
+    });
+    var firstTop = rects[0].top;
+    var firstRow = rects.filter(function (rect) { return rect.top === firstTop; });
+    finish({count: fields.length,
+            columns: new Set(rects.map(function (rect) { return rect.left; })).size,
+            firstRow: firstRow.length,
+            widths: firstRow.map(function (rect) { return rect.width; })});
+  });
+""")
+
+
+def test_findings_keeps_five_equal_filter_columns_at_1400(tmp_path, setup):
+    _, _, client = setup
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, FINDINGS_GRID_HARNESS, path="/findings",
+                    name="findings-grid.html", harness_name="findings-grid.js"),
+        width=1400, height=900))
+    assert result["columns"] == 5
+    assert result["firstRow"] == 5
+    assert max(result["widths"]) - min(result["widths"]) <= 1
 
 
 def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
