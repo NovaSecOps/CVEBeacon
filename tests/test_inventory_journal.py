@@ -296,6 +296,35 @@ def test_unassigned_journal_accepts_current_but_rejects_profile_target(storage):
             )
 
 
+def test_reserved_publish_refuses_the_configured_inventory_file(storage):
+    from dataclasses import replace
+
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.errors import ConfigurationError
+    from cvebeacon.locking import LOCK_NAME
+    from cvebeacon.managed_inventory import publish_unassigned_inventory
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    previous = encode_records([
+        Asset("one", "Vendor", "Product", "1", client="First client"),
+        Asset("two", "Vendor", "Product", "1", client="Second client"),
+    ])
+    journal.replace_bytes(current, previous)
+    config = replace(config, inventory=InventoryConfig(path=current))
+    before = users.audit_entries()
+
+    with pytest.raises(ConfigurationError, match="configured inventory"):
+        publish_unassigned_inventory(
+            config, [Asset("new", "Vendor", "Product", "1")],
+            expected_revision=hashlib.sha256(previous).hexdigest(), users=users, proof=actor, mode="replace",
+        )
+    assert current.read_bytes() == previous
+    assert users.audit_entries() == before
+    assert not journal.pending_exists(directory)
+    assert not (config.database_path.parent / LOCK_NAME).exists()
+
+
 def test_reserved_publisher_add_revision_archive_and_restore(storage):
     from cvebeacon.errors import ConfigurationError
     from cvebeacon.managed_inventory import (

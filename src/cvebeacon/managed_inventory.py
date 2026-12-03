@@ -296,6 +296,9 @@ def publish_managed_inventory(
                 or client is None or client_key(client) != path.stem
             ))):
         raise StateError("Invalid inventory change target.")
+    if (is_unassigned and config.inventory is not None and config.inventory.path is not None
+            and path.resolve() == config.inventory.path.resolve()):
+        raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
     if restore_stamp is not None and (is_unassigned or mode != "restore"):
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:
