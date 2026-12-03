@@ -138,6 +138,7 @@ def test_forms_use_the_companion_validator(web, changes):
     assert not paths(config, "Acme")[0].exists()
 
 
+@pytest.mark.real_validation_timeout
 def test_validator_parity_with_td1_and_plan_only(web, monkeypatch):
     web_module = pytest.importorskip("cvebeacon_extensions.web")
     contract = pytest.importorskip("cvebeacon_extensions.contract")

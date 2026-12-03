@@ -127,6 +127,9 @@ def companion_command(client, assets, output, *, plan=False, fingerprints=None):
             *(["--fingerprints", str(fingerprints)] if fingerprints is not None else [])]
 
 
+VALIDATION_TIMEOUT = 30
+
+
 def validate_allowlist(config, path, document):
     # The companion's plan path calls the TD-1 validator and performs no DNS or IO to targets.
     require_companion()
@@ -136,7 +139,8 @@ def validate_allowlist(config, path, document):
             return  # Removing the last entry leaves a non-runnable, empty client record.
         result = subprocess.run(
             companion_command(document["client"], temporary, path.parent / ".validation-output", plan=True),
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=child_environment(config),
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=VALIDATION_TIMEOUT,
+            env=child_environment(config),
         )
         if result.returncode:
             error = result.stderr.decode("utf-8", "replace")[:1024].strip()
