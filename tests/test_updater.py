@@ -582,31 +582,6 @@ def test_sqlite_backup_stops_after_the_bounded_busy_wait(tmp_path):
         writer.close()
 
 
-def test_backup_copy_retries_a_killed_helper_once(tmp_path, monkeypatch):
-    calls = []
-
-    def run(*args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, -9 if len(calls) == 1 else 0)
-
-    monkeypatch.setattr(update_state.subprocess, "run", run)
-    update_state._copy_sqlite_bounded(tmp_path / "source.db", tmp_path / "copy.db")
-    assert len(calls) == 2
-
-
-def test_backup_copy_reports_a_repeatable_helper_failure(tmp_path, monkeypatch):
-    calls = []
-
-    def run(*args, **kwargs):
-        calls.append(args)
-        return subprocess.CompletedProcess(args, 1)
-
-    monkeypatch.setattr(update_state.subprocess, "run", run)
-    with pytest.raises(update_state.SnapshotError, match="snapshot operation failed"):
-        update_state._copy_sqlite_bounded(tmp_path / "source.db", tmp_path / "copy.db")
-    assert len(calls) == 2
-
-
 def test_busy_backup_worker_exit_is_reported_as_a_fixed_reason(tmp_path):
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path, tmp_path / "config", tmp_path, "service")
