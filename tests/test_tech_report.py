@@ -32,6 +32,19 @@ CLIENT = "Ácme / Q2"
 TODAY = datetime.now(timezone.utc).date()
 
 
+@pytest.fixture(autouse=True)
+def frozen_utc_today(monkeypatch):
+    """Keep saved findings and the report clock on the collected date."""
+    moment = datetime.combine(TODAY, datetime.max.time(), tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    monkeypatch.setattr(tech_report, "datetime", Clock)
+
+
 def day(days=0):
     return (TODAY - timedelta(days=days)).isoformat()
 
