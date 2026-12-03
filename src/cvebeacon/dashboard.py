@@ -552,10 +552,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         rows = [row for row in data["findings"] if matches(row, filters)]
         rows.sort(key=_finding_sort_key)
-        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
-        page = min(page, total_pages)
-        start = (page - 1) * _FINDINGS_PAGE_SIZE
-        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
@@ -620,12 +616,31 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                                  "url": findings_url(**changes)})
         clear_filters_url = url_for("findings")
         if view == "coverage":
+            coverage_rows = sorted(
+                data["coverage"],
+                key=lambda row: (str(row["asset"].get("asset_id") or "").casefold(),
+                                 str(row["asset"].get("asset_id") or "")),
+            )
+            coverage_pages = max(
+                1, (len(coverage_rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+            page = min(page, coverage_pages)
+            coverage_start = (page - 1) * _FINDINGS_PAGE_SIZE
+            coverage_page = coverage_rows[coverage_start:coverage_start + _FINDINGS_PAGE_SIZE]
             return render_template(
-                "findings_coverage.html", data=data, rows=data["coverage"],
+                "findings_coverage.html", data=data, rows=coverage_page,
+                total_coverage=len(coverage_rows),
+                page=page, page_start=coverage_start + 1 if coverage_page else 0,
+                page_end=coverage_start + len(coverage_page),
+                previous_url=findings_url(view="coverage", page=str(page - 1)) if page > 1 else None,
+                next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
                 filter_chips=filter_chips, active_filter_count=len(filter_chips),
                 clear_filters_url=findings_url(view="coverage"),
-                back_url=url_for("findings"),
+                back_url=findings_url(),
             )
+        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+        page = min(page, total_pages)
+        start = (page - 1) * _FINDINGS_PAGE_SIZE
+        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
         groups = _finding_groups(page_rows, data["inventory"])
         previous_url = findings_url(page=str(page - 1)) if page > 1 else None
         next_url = findings_url(page=str(page + 1)) if page < total_pages else None

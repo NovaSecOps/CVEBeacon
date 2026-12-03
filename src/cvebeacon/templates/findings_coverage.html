@@ -1,12 +1,12 @@
 {% extends 'base.html' %}{% from 'macros.html' import status %}
-{% from 'ui.html' import page_header, table_wrap, applicability_badge, empty_state, link_button, no_version_badge %}
+{% from 'ui.html' import page_header, table_wrap, applicability_badge, empty_state, link_button, no_version_badge, pagination %}
 {% block title %}Coverage records · CVEBeacon{% endblock %}
 {% block content %}
-{{ page_header('Coverage records', 'Assets whose coverage the latest scan recorded, limited to the active filters. Unknown coverage is not the same as no vulnerabilities.') }}
+{{ page_header('Coverage records', 'Current inventory assets with unresolved coverage, limited to the active filters. Unknown coverage is not the same as no vulnerabilities.') }}
 {{ status(data) }}
 <p class="page-actions">{{ link_button('Back to findings', back_url, kind='secondary') }}</p>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
-<p class="summary-line">{{ rows | length }} coverage record{{ '' if rows | length == 1 else 's' }} for current inventory assets.</p>
+<p class="summary-line">{% if total_coverage %}Showing {{ page_start }}–{{ page_end }} of {{ total_coverage }} coverage record{{ '' if total_coverage == 1 else 's' }} for current inventory assets.{% else %}0 coverage records for current inventory assets.{% endif %}</p>
 {% if rows %}
 {% call table_wrap('Coverage by asset') %}
 <table>
@@ -19,6 +19,7 @@
 </tr>{% endfor %}</tbody>
 </table>
 {% endcall %}
+{% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'coverage records') }}{% endif %}
 {% else %}
 {{ empty_state('No coverage records match these filters', 'Remove a filter or return to the findings list. This result is not proof of complete vulnerability coverage.', back_url, 'Back to findings') }}
 {% endif %}
