@@ -34,8 +34,7 @@ def form_data(document, section, **changes):
         for control in group["controls"]:
             structured = control.get("structured")
             if not structured or structured.get("kind") not in {
-                    "providers", "address_rows", "bot_recipient_rows",
-                    "conversation_references"}:
+                    "providers", "address_rows"}:
                 data[control["id"]] = control["value"]
                 continue
             prefix = control["form_prefix"]
@@ -48,17 +47,9 @@ def form_data(document, section, **changes):
             else:
                 rows = structured["rows"]
                 data[prefix + "_count"] = str(len(rows))
-                if structured["kind"] == "conversation_references":
-                    for index, row in enumerate(rows):
-                        data[f"{prefix}_r{index}c"] = row["conversation_id"]
-                        data[f"{prefix}_r{index}u"] = row["service_url"]
-                        data[f"{prefix}_r{index}p"] = "yes" if row["service_present"] else "no"
-                    data[prefix + "_add_c"] = structured["add_conversation_id"]
-                    data[prefix + "_add_u"] = structured["add_service_url"]
-                else:
-                    for index, row in enumerate(rows):
-                        data[f"{prefix}_r{index}"] = row
-                    data[prefix + "_add_value"] = structured["add_value"]
+                for index, row in enumerate(rows):
+                    data[f"{prefix}_r{index}"] = row
+                data[prefix + "_add_value"] = structured["add_value"]
     data.update(changes)
     return data
 

@@ -23,7 +23,8 @@ import time as clock
 import tomllib
 from weakref import WeakSet
 
-from flask import Blueprint, abort, g, redirect, render_template, request, url_for
+from flask import (Blueprint, abort, g, has_request_context, redirect, render_template,
+                   request, url_for)
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
@@ -46,7 +47,6 @@ RULES_ROW_LIMIT = 101
 INVENTORY_COLUMN_ROW_LIMIT = len(CANONICAL_FIELDS) + len(OPTIONAL_FIELDS)
 LIST_ROW_LIMIT = 101
 LEGACY_RECIPIENT_ROW_LIMIT = 1000
-CONVERSATION_REFERENCE_ROW_LIMIT = 101
 KEEP_BACKUPS = 10
 PREVIEW_SECONDS = 600
 MAX_PENDING_PER_SESSION = 32
@@ -593,7 +593,7 @@ def _config_loader_field_key(error, document):
         for index, row in enumerate(rules):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
-            prefix = f"watch rule {row['name']!r} cvss_providers"
+            prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
             if message.startswith(prefix):
                 return f"watch.rules[{index}].cvss_providers"
     channels = get_table(document, "watch.channels")
@@ -607,17 +607,28 @@ def _config_loader_field_key(error, document):
             detail = message[len(marker):]
             kind = str(row.get("type", "")).strip().casefold()
             keys = {"to", "cc", "bcc"} if kind in {"smtp", "graph"} else set()
-            if kind == "teams_bot":
-                keys = {"recipients", "conversation_references", "conversation_id"}
-                if detail.startswith(("conversation reference ", "conversation service_url ")):
-                    return f"watch.channels[{index}].conversation_references"
-                if detail.startswith("must have at most 100 destinations"):
-                    return f"watch.channels[{index}].conversation_references"
             for key in keys:
                 if detail.startswith((key + " ", key + "[")):
-                    identity = "conversation_references" if key == "conversation_id" else key
-                    return f"watch.channels[{index}].{identity}"
+                    return f"watch.channels[{index}].{key}"
     return _channel_loader_field_key(error, document)
+
+
+def _remap_loader_field_key(identity):
+    """Translate a candidate row index back to the submitted form row."""
+    if not identity or not has_request_context():
+        return identity
+    mapping = getattr(g, "config_row_indices", None)
+    if not mapping:
+        return identity
+    section, indices = mapping
+    match = re.fullmatch(r"watch\.(rules|channels|product_mappings)\[(\d+)\]\.(.+)",
+                         identity)
+    if match is None or match.group(1) != section:
+        return identity
+    index = int(match.group(2))
+    if index >= len(indices):
+        return identity
+    return f"watch.{section}[{indices[index]}].{match.group(3)}"
 
 
 def _field_error_control_id(section, identity):
@@ -633,7 +644,7 @@ def _field_error_control_id(section, identity):
             return f"g{match.group(1)}_cvss_providers"
     if section == "channels":
         match = re.fullmatch(
-            r"watch\.channels\[(\d+)\]\.(?:to|cc|bcc|recipients|conversation_references)",
+            r"watch\.channels\[(\d+)\]\.(?:to|cc|bcc)",
             identity or "",
         )
         if match:
@@ -651,10 +662,6 @@ def _field_error_message(identity, fallback):
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
     if identity and identity.startswith("watch.channels["):
-        if identity.endswith(".recipients"):
-            return "Teams bot recipients are invalid. Use an object ID or user principal name."
-        if identity.endswith(".conversation_references"):
-            return "Teams bot conversation references are invalid. Check the conversation ID and optional service URL."
         if identity.endswith((".to", ".cc", ".bcc")):
             return "Email recipient settings are invalid. Review the address rows."
     return fallback
@@ -775,16 +782,9 @@ def diff_projection(document, section):
             for row in channels.values():
                 if not isinstance(row, dict):
                     continue
-                for key in ("to", "cc", "bcc", "recipients"):
+                for key in ("to", "cc", "bcc"):
                     if isinstance(row.get(key), list):
                         row[key] = _redacted_string_list(row[key])
-                references = row.get("conversation_references")
-                if isinstance(references, list):
-                    for reference in references:
-                        if isinstance(reference, dict) and isinstance(
-                                reference.get("conversation_id"), str):
-                            reference["conversation_id"] = _rendered_heading(
-                                reference["conversation_id"])
     return redacted(projected)
 
 
@@ -830,14 +830,6 @@ def _list_values_hidden(before, after):
     return False
 
 
-def _reference_values(row, field):
-    references = row.get("conversation_references")
-    if not isinstance(references, list):
-        return []
-    return [reference.get(field) for reference in references
-            if isinstance(reference, dict)]
-
-
 def list_value_change_hidden(document, candidate, section):
     """Whether a list control's change is fully hidden by credential redaction."""
     if section == "notifications":
@@ -855,12 +847,8 @@ def list_value_change_hidden(document, candidate, section):
         before, after = stored[name], submitted[name]
         if not isinstance(before, dict) or not isinstance(after, dict):
             continue
-        for key in ("to", "cc", "bcc", "recipients"):
+        for key in ("to", "cc", "bcc"):
             if _list_values_hidden(before.get(key), after.get(key)):
-                return True
-        for key in ("conversation_id", "service_url"):
-            if _list_values_hidden(
-                    _reference_values(before, key), _reference_values(after, key)):
                 return True
     return False
 
@@ -1245,7 +1233,7 @@ class Editor:
             return config, content
         except ConfigurationError as error:
             sanitized = ConfigurationError(safe_error(error, document, temporary))
-            field_key = _config_loader_field_key(error, document)
+            field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
             raise sanitized from None
@@ -2449,6 +2437,8 @@ class FieldValidationError(ConfigurationError):
             "missing_asset_id": "must include the required asset_id mapping",
             "mapping_field": "must select a canonical field for the new mapping",
             "mapping_heading": "must enter a source heading for the new mapping",
+            "preview_first": ("must be validated with Validate and preview before "
+                              "using an Add or Remove action"),
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
 
@@ -2648,59 +2638,6 @@ def _string_rows_view(raw, *, kind, limit, absent_reason, type_reason, bound_rea
             "add_value": "", "limit": limit}
 
 
-def _conversation_references_view(raw):
-    present = raw is not _SESSION_ABSENT
-    item = raw if present else []
-    kind = "conversation_references"
-    if not isinstance(item, list):
-        return _list_text_view(
-            kind, raw, present,
-            "This value is not a list of conversation tables; edit it as TOML text.",
-        )
-    if len(item) > CONVERSATION_REFERENCE_ROW_LIMIT:
-        return _list_text_view(
-            kind, raw, present,
-            "This value has more rows than the editor can carry; edit it as TOML text.",
-        )
-    rows = []
-    for reference in item:
-        if not isinstance(reference, dict):
-            return _list_text_view(
-                kind, raw, present,
-                "This value contains a non-table row; edit it as TOML text.",
-            )
-        if set(reference) - {"conversation_id", "service_url"}:
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row has fields the editor cannot carry; edit it as TOML text.",
-            )
-        if "conversation_id" not in reference:
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row is missing its conversation ID; edit it as TOML text.",
-            )
-        if (not isinstance(reference.get("conversation_id"), str)
-                or "service_url" in reference and not isinstance(reference["service_url"], str)):
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row contains a non-text value; edit it as TOML text.",
-            )
-        conversation_id = reference["conversation_id"]
-        service_url = reference.get("service_url", "")
-        if any(not _single_line_representable(entry) for entry in (conversation_id, service_url)):
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row contains a character the row editor cannot carry; edit it as TOML text.",
-            )
-        rows.append({"conversation_id": conversation_id,
-                     "service_url": service_url,
-                     "service_present": "service_url" in reference})
-    return {"kind": kind, "mode": "rows", "present": present,
-            "reason": None, "rows": rows, "raw": deepcopy(item) if present else None,
-            "add_conversation_id": "", "add_service_url": "",
-            "limit": CONVERSATION_REFERENCE_ROW_LIMIT}
-
-
 def _control_text(item, spec):
     if item is None:
         return ""
@@ -2830,27 +2767,22 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                         type_reason="This value is not a list of email addresses; edit it as text.",
                         bound_reason="This list has more rows than the editor can carry; edit it as text.",
                     )
-                elif channel_type == "teams_bot" and key == "recipients":
-                    control["structured"] = _string_rows_view(
-                        raw, kind="bot_recipient_rows", limit=LIST_ROW_LIMIT,
-                        absent_reason="This value is not a list of recipients; edit it as TOML text.",
-                        type_reason="This value is not a list of recipients; edit it as TOML text.",
-                        bound_reason="This list has more rows than the editor can carry; edit it as TOML text.",
-                    )
-                elif channel_type == "teams_bot" and key == "conversation_references":
-                    control["structured"] = _conversation_references_view(raw)
             if control.get("structured", {}).get("kind") in {
-                    "providers", "address_rows", "bot_recipient_rows",
-                    "conversation_references"}:
+                    "providers", "address_rows"}:
                 suffix = {
                     "cvss_providers": "p",
                     "recipients": "r",
                     "to": "t",
                     "cc": "c",
                     "bcc": "b",
-                    "conversation_references": "q",
                 }[key]
                 control["form_prefix"] = f"g{index}_{suffix}"
+                if (control["structured"].get("kind") == "address_rows"
+                        and control["structured"].get("mode") == "text"
+                        and item is not None):
+                    # Escape the raw TOML value so the browser can post it back
+                    # unchanged, including characters a single-line input loses.
+                    control["value"] = value(item)
             controls.append(control)
         output.append({"label": label, "controls": controls, "data": data, "prefix": prefix,
                        "readonly_reason": (
@@ -2884,6 +2816,19 @@ def _structured_control(groups, key):
                 if control["key"] == key and "structured" in control)
 
 
+def _retained_fallback_text(view, text):
+    """Keep a syntactically valid provider fallback without echoing credentials."""
+    if view.get("kind") != "providers" or _CREDENTIAL_TEXT.search(text):
+        return None
+    try:
+        parsed = tomllib.loads("value = " + text)
+    except (ValueError, RecursionError):
+        return None
+    if set(parsed) != {"value"}:
+        return None
+    return text
+
+
 def _list_control_post(form, control):
     """Validate the exact row/checkbox contract and return its draft values."""
     view = control["structured"]
@@ -2902,7 +2847,12 @@ def _list_control_post(form, control):
         structured_value = (
             deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
         ) if unchanged else None
-        return {"draft": None, "value": structured_value, "action": None}
+        draft = None
+        if not unchanged:
+            retained = _retained_fallback_text(view, text)
+            if retained is not None:
+                draft = {**view, "text": retained}
+        return {"draft": draft, "value": structured_value, "action": None}
 
     if control_id in form:
         abort(400)
@@ -2934,43 +2884,22 @@ def _list_control_post(form, control):
     count = int(count_text)
     if count > view["limit"]:
         abort(400)
-    is_reference = view["kind"] == "conversation_references"
-    add_names = (
-        (prefix + "_add_c", prefix + "_add_u")
-        if is_reference else (prefix + "_add_value",)
-    )
-    expected = {mode_name, prefix + "_count", *add_names}
-    # The optional add inputs are absent once the row bound is reached.
+    add_name = prefix + "_add_value"
+    expected = {mode_name, prefix + "_count", add_name}
+    # The optional add input is absent once the row bound is reached.
     if count >= view["limit"]:
-        expected.difference_update(add_names)
+        expected.discard(add_name)
     rows = []
     for index in range(count):
-        if is_reference:
-            conversation_name = f"{prefix}_r{index}c"
-            service_name = f"{prefix}_r{index}u"
-            present_name = f"{prefix}_r{index}p"
-            expected.update((conversation_name, service_name, present_name))
-            conversation_id = _posted_one(form, conversation_name)
-            service_url = _posted_one(form, service_name)
-            service_present = _posted_one(form, present_name)
-            if service_present not in {"yes", "no"}:
-                abort(400)
-            present = service_present == "yes" or bool(service_url)
-            rows.append({"conversation_id": conversation_id,
-                         "service_url": service_url,
-                         "service_present": present})
-        else:
-            name = f"{prefix}_r{index}"
-            expected.add(name)
-            rows.append(_posted_one(form, name))
+        name = f"{prefix}_r{index}"
+        expected.add(name)
+        rows.append(_posted_one(form, name))
     can_add = count < view["limit"]
-    add_values = {}
+    add_value = ""
     if can_add:
-        for name in add_names:
-            add_values[name] = _posted_one(form, name)
-    else:
-        if any(name in form for name in add_names):
-            abort(400)
+        add_value = _posted_one(form, add_name)
+    elif add_name in form:
+        abort(400)
     add_button, remove_button = prefix + "_add", prefix + "_remove"
     add_posted, remove_posted = form.getlist(add_button), form.getlist(remove_button)
     if (len(add_posted) > 1 or len(remove_posted) > 1
@@ -2981,8 +2910,7 @@ def _list_control_post(form, control):
         if add_posted[0] != "yes" or not can_add:
             abort(400)
         expected.add(add_button)
-        action = {"control_id": control_id, "operation": "add",
-                  "values": tuple(add_values[name] for name in add_names)}
+        action = {"control_id": control_id, "operation": "add", "values": (add_value,)}
     elif remove_posted:
         if re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", remove_posted[0]) is None:
             abort(400)
@@ -2999,24 +2927,11 @@ def _list_control_post(form, control):
             continue
         if len(values) != 1:
             abort(400)
-    add_text = tuple(add_values[name] for name in add_names) if can_add else tuple("" for _ in add_names)
-    draft = {**view, "rows": rows}
-    if is_reference:
-        draft.update(add_conversation_id=add_text[0], add_service_url=add_text[1])
-    else:
-        draft["add_value"] = add_text[0]
+    draft = {**view, "rows": rows, "add_value": add_value}
     unchanged = rows == view["rows"]
-    if unchanged:
-        structured_value = deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
-    elif is_reference:
-        structured_value = [
-            {"conversation_id": row["conversation_id"], **(
-                {"service_url": row["service_url"]} if row["service_present"] else {}
-            )}
-            for row in rows
-        ]
-    else:
-        structured_value = list(rows)
+    structured_value = (
+        deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
+    ) if unchanged else list(rows)
     return {"draft": draft, "value": structured_value, "action": action}
 
 
@@ -3026,8 +2941,7 @@ def _prepare_list_controls(groups, form):
     for group in groups:
         for control in group["controls"]:
             if control.get("structured", {}).get("kind") not in {
-                    "providers", "address_rows", "bot_recipient_rows",
-                    "conversation_references"}:
+                    "providers", "address_rows"}:
                 continue
             result = _list_control_post(form, control)
             if result["draft"] is not None:
@@ -3045,6 +2959,42 @@ def _prepare_list_controls(groups, form):
     return copied, drafts, values, actions[0] if actions else None
 
 
+def _control_by_id(groups, control_id):
+    for group in groups:
+        for control in group["controls"]:
+            if control["id"] == control_id:
+                return control
+    return None
+
+
+def _edited_credential_reference(groups, form):
+    for group in groups:
+        for control in group["controls"]:
+            if not control["key"].endswith(("_env", "_file")):
+                continue
+            if form.get(control["id"], control["value"]) != control["value"]:
+                return control
+    return None
+
+
+def _validate_row_action_contract(groups, form, action):
+    """Apply the preview form contract before a list row action changes a draft."""
+    expected = {"csrf", "version", "action", "row_count"}
+    for index, group in enumerate(groups):
+        expected.add(f"remove{index}")
+        for control in group["controls"]:
+            expected.add(control["id"])
+            if control["secret"]:
+                expected.add(control["id"] + "_new")
+    if set(form) - expected:
+        abort(400)
+    if any(len(values) != 1 for _, values in form.lists()):
+        abort(400)
+    target = _control_by_id(groups, action["control_id"])
+    if target is None or target.get("readonly"):
+        abort(400)
+
+
 def _apply_list_action(drafts, action):
     draft = drafts.get(action["control_id"])
     if draft is None or draft.get("mode") != "rows":
@@ -3052,13 +3002,6 @@ def _apply_list_action(drafts, action):
     rows = list(draft["rows"])
     if action["operation"] == "remove":
         rows.pop(action["index"])
-    elif draft["kind"] == "conversation_references":
-        conversation_id, service_url = action["values"]
-        rows.append({"conversation_id": conversation_id,
-                     "service_url": service_url,
-                     "service_present": bool(service_url)})
-        draft["add_conversation_id"] = ""
-        draft["add_service_url"] = ""
     else:
         rows.append(action["values"][0])
         draft["add_value"] = ""
@@ -3067,23 +3010,9 @@ def _apply_list_action(drafts, action):
 
 def _display_list_draft(view, draft):
     """Keep a submitted draft without echoing unvalidated credential-shaped text."""
-    if (draft.get("mode") != "rows"
-            or draft.get("kind") not in {
-                "address_rows", "bot_recipient_rows", "conversation_references"}):
+    if draft.get("mode") != "rows" or draft.get("kind") != "address_rows":
         return draft
     previous = view.get("rows", [])
-    if draft.get("kind") == "conversation_references":
-        rows = []
-        for index, row in enumerate(draft["rows"]):
-            prior = previous[index] if index < len(previous) else {}
-            conversation_id = row["conversation_id"]
-            if _CREDENTIAL_TEXT.search(conversation_id):
-                conversation_id = prior.get("conversation_id", "")
-            rows.append({**row, "conversation_id": conversation_id})
-        add_conversation_id = draft.get("add_conversation_id", "")
-        if _CREDENTIAL_TEXT.search(add_conversation_id):
-            add_conversation_id = ""
-        return {**draft, "rows": rows, "add_conversation_id": add_conversation_id}
     rows = []
     for index, row in enumerate(draft["rows"]):
         if _CREDENTIAL_TEXT.search(row):
@@ -3586,6 +3515,13 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
             if path.name.startswith(SECRET_PREFIX) and str(path) not in referenced:
                 editor.discard_staged((path,))
                 staged.remove(path)
+        if has_request_context() and section in {"rules", "channels", "product-mappings"}:
+            identity_key = "vendor" if section == "product-mappings" else "name"
+            g.config_row_indices = (
+                section.replace("-", "_"),
+                [index for index, row in enumerate(rows)
+                 if row is not None and row.get(identity_key)],
+            )
         return candidate, staged, replacements
     except BaseException:
         editor.discard_staged(staged)
@@ -3881,6 +3817,13 @@ def register_config(app, config, *, host):
                                 # The builder stores its safe draft before reporting
                                 # criterion errors; keep that draft through this row action.
                                 pass
+                        else:
+                            _validate_row_action_contract(groups, prepared, list_action)
+                        edited = _edited_credential_reference(groups, prepared)
+                        if edited is not None:
+                            error = FieldValidationError(edited, "preview_first")
+                            error.control_id = edited["id"]
+                            raise error
                         _apply_list_action(structured_draft, list_action)
                         retained_form = request.form
                         status = 200
@@ -3933,7 +3876,10 @@ def register_config(app, config, *, host):
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = _field_error_control_id(section, exc.identity)
+            field_error_control = (
+                _field_error_control_id(section, exc.identity)
+                or getattr(exc, "control_id", None)
+            )
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
             if getattr(exc, "structured_draft", None) is not None:
@@ -3960,8 +3906,11 @@ def register_config(app, config, *, host):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
+                        draft = structured_draft[control["id"]]
                         control["structured"] = _display_list_draft(
-                            control["structured"], structured_draft[control["id"]])
+                            control["structured"], draft)
+                        if draft.get("mode") == "text":
+                            control["value"] = draft["text"]
                         continue
                     submitted = form.get(control["id"], control["value"])
                     if retained_form is not None and control["key"] == "name":

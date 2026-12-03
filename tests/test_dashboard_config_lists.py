@@ -1,18 +1,15 @@
 """Structured list controls keep their stored TOML values on no-op saves."""
 
-from copy import deepcopy
 import html
 import re
-import tomllib
 
 import pytest
 from werkzeug.datastructures import MultiDict
 
 from cvebeacon.dashboard_config import groups_for
-from cvebeacon.errors import ConfigurationError
-from cvebeacon.config import load_config
 from test_dashboard_accounts import accounts as account_fixture, login
 from test_dashboard import setup
+from test_dashboard_config_fixes import set_role
 from test_dashboard_config_structured import (
     _BASE,
     _confirm,
@@ -172,12 +169,8 @@ def _confirmed_document(client, path, section, preview):
     return before_confirm, saved
 
 
-def test_render_all_list_controls_and_distinguish_recipient_semantics(accounts):
-    path = _write_config(accounts, _CHANNELS + _BOT[_BOT.index("[watch.channels.bot]"):])
-    secret = path.parent / "bot-secret.txt"
-    secret.write_text("synthetic bot secret\n", encoding="utf-8", newline="\n")
-    secret.chmod(0o600)
-    # Legacy recipient names are a separate control from the watch-channel rows.
+def test_render_address_and_provider_list_controls(accounts):
+    path = _write_config(accounts, _CHANNELS)
     path.write_text(
         '[notifications.email]\nrecipients = ["Ops Team", "ops@example.com"]\n\n'
         + path.read_text(encoding="utf-8"), encoding="utf-8", newline="\n",
@@ -202,11 +195,25 @@ def test_render_all_list_controls_and_distinguish_recipient_semantics(accounts):
     assert 'name="g1_t_r0"' in channels.text
     assert 'name="g1_c_r0"' in channels.text
     assert 'name="g1_b_count" value="0"' in channels.text
-    assert 'name="g2_r_r0"' in channels.text
-    assert 'name="g2_q_r0c"' in channels.text
-    assert 'name="g2_q_r0u"' in channels.text
-    assert "object IDs or user principal names" in channels.text
     assert "email addresses" in channels.text.lower()
+
+
+def test_teams_lists_keep_main_text_controls(accounts):
+    path = _write_bot_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = _document(path)
+    page = client.get("/config/channels")
+
+    assert page.status_code == 200, page.text
+    assert '<textarea name="g0_recipients"' in page.text
+    assert '<textarea name="g0_conversation_references"' in page.text
+    assert 'name="g0_r_mode"' not in page.text
+    assert 'name="g0_q_mode"' not in page.text
+    preview = _post_rendered(client, "channels", page.text)
+    assert preview.status_code == 200, _response_detail(preview)
+    _confirm(client, "channels", preview)
+    assert _document(path) == before
 
 
 @pytest.mark.parametrize(
@@ -217,14 +224,10 @@ def test_render_all_list_controls_and_distinguish_recipient_semantics(accounts):
         (_RULES + _RULE_CHANNEL, "rules", "watch.rules.0.cvss_providers", None),
         (_CHANNELS, "channels", "watch.channels.smtp.to", ["Primary@example.com", "copy@example.com"]),
         (_CHANNELS, "channels", "watch.channels.graph.bcc", []),
-        (_BOT, "channels", "watch.channels.bot.recipients", [" Agent@Example.com ", "second@example.com"]),
     ],
 )
 def test_untouched_list_controls_are_noop_saves(accounts, extra, section, path, expected):
-    if "teams_bot" in extra:
-        config_path = _write_bot_config(accounts, extra)
-    else:
-        config_path = _write_config(accounts, extra)
+    config_path = _write_config(accounts, extra)
     _, _, _, client = accounts
     login(client, "admin")
     before = _document(config_path)
@@ -305,23 +308,6 @@ def test_fallback_values_survive_untouched_preview_and_save(accounts, extra, sec
     assert _document(path) == before
 
 
-def test_noop_preserves_omitted_conversation_service_url(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    original = _document(path)
-    page = client.get("/config/channels")
-    preview = _post_rendered(client, "channels", page.text)
-
-    assert preview.status_code == 200, preview.text
-    _confirm(client, "channels", preview)
-    after = _document(path)
-    assert after == original
-    references = after["watch"]["channels"]["bot"]["conversation_references"]
-    assert "service_url" not in references[0]
-    assert references[1]["service_url"] == "https://smba.trafficmanager.net/teams/"
-
-
 def test_provider_checkbox_edit_uses_metadata_order_and_scoped_preview(accounts):
     extra = _RULES + 'cvss_providers = ["euvd", "nvd"]\n' + _RULE_CHANNEL
     path = _write_config(accounts, extra)
@@ -376,61 +362,6 @@ def test_address_add_and_remove_actions_keep_other_unsaved_fields(accounts):
     assert after["graph"] == original["graph"]
 
 
-def test_conversation_reference_add_and_remove_preserve_other_rows(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    original = deepcopy(_document(path)["watch"]["channels"]["bot"]["conversation_references"])
-    page = client.get("/config/channels")
-    added = _post_rendered(
-        client, "channels", page.text,
-        click=("g0_q_add", "yes"),
-        changes={
-            "g0_q_add_c": "conversation-three",
-            "g0_q_add_u": "https://smba.trafficmanager.net/teams/",
-        },
-    )
-    assert added.status_code == 200, added.text
-    assert "conversation-three" in added.text
-    remove_data = _browser_form(added.text, click=("g0_q_remove", "0"))
-    removed = client.post("/config/channels", data=remove_data)
-    assert removed.status_code == 200, removed.text
-    preview = _post_rendered(client, "channels", removed.text)
-    assert preview.status_code == 200, preview.text
-    assert 'name="lockout"' in preview.text
-    confirm_data = _form_pairs(preview.text, action="confirm")
-    confirm_data.append(("lockout", "yes"))
-    saved = client.post("/config/channels", data=MultiDict(confirm_data))
-    assert saved.status_code == 303, saved.text
-
-    after = _document(path)["watch"]["channels"]["bot"]["conversation_references"]
-    assert after == [
-        original[1],
-        {"conversation_id": "conversation-three", "service_url": "https://smba.trafficmanager.net/teams/"},
-    ]
-
-
-def test_bot_recipient_add_remove_keeps_object_id_strings_unformatted(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/channels")
-    added = _post_rendered(
-        client, "channels", page.text,
-        click=("g0_r_add", "yes"),
-        changes={"g0_r_add_value": "123e4567-e89b-12d3-a456-426614174002"},
-    )
-    assert added.status_code == 200, added.text
-    assert "123e4567-e89b-12d3-a456-426614174002" in added.text
-    removed = _post_rendered(client, "channels", added.text, click=("g0_r_remove", "0"))
-    assert removed.status_code == 200, removed.text
-    preview = _post_rendered(client, "channels", removed.text)
-    assert preview.status_code == 200, preview.text
-    _confirm(client, "channels", preview)
-    recipients = _document(path)["watch"]["channels"]["bot"]["recipients"]
-    assert recipients == ["second@example.com", "123e4567-e89b-12d3-a456-426614174002"]
-
-
 @pytest.mark.parametrize(
     "key,raw,reason",
     [
@@ -438,21 +369,11 @@ def test_bot_recipient_add_remove_keeps_object_id_strings_unformatted(accounts):
         ("cvss_providers", ["nvd", "nvd"], "repeated"),
         ("cvss_providers", [" NVD "], "unsupported"),
         ("cvss_providers", [], "empty"),
-        ("recipients", ["valid@example.com", 7], "non-text"),
-        ("recipients", "valid@example.com", "list"),
-        ("recipients", ["valid@example.com", "bad\tvalue"], "character"),
-        ("conversation_references", [{"conversation_id": "one", "extra": "x"}], "fields"),
-        ("conversation_references", [{"conversation_id": "one", "service_url": 7}], "non-text"),
-        ("conversation_references", [{"conversation_id": "one\tid"}], "character"),
     ],
 )
 def test_nonrepresentable_lists_use_one_plain_text_fallback(key, raw, reason):
-    if key == "cvss_providers":
-        document = {"watch": {"rules": [{"name": "rule", key: raw}]}}
-        control = _field(groups_for("rules", document, count=1), key)
-    else:
-        document = {"watch": {"channels": {"bot": {"type": "teams_bot", key: raw}}}}
-        control = _field(groups_for("channels", document, row_types=["teams_bot"]), key)
+    document = {"watch": {"rules": [{"name": "rule", key: raw}]}}
+    control = _field(groups_for("rules", document, count=1), key)
 
     view = control["structured"]
     assert view["mode"] == "text"
@@ -495,82 +416,6 @@ def test_legacy_recipient_loader_error_links_without_echoing_names(accounts):
     assert 'href="#control-g1_recipients"' in response.text
     assert 'aria-invalid="true"' in response.text
     assert path.read_bytes() == (extra + _BASE).encode("utf-8")
-
-
-def test_loader_rejects_bad_bot_recipient_with_control_error(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/channels")
-    response = _post_rendered(
-        client, "channels", page.text,
-        changes={"g0_r_r0": "not-an-object-id-or-upn"},
-    )
-
-    assert response.status_code == 400
-    assert 'href="#control-g0_recipients"' in response.text
-    assert 'aria-invalid="true"' in response.text
-    error = re.search(r'<p class="field-error"[^>]*>(.*?)</p>', response.text, re.S)
-    assert error and "not-an-object-id-or-upn" not in html.unescape(error[1])
-    assert path.read_bytes() == (_BOT + _BASE).encode("utf-8")
-
-
-def test_loader_rejects_bad_reference_url_with_control_error(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/channels")
-    response = _post_rendered(
-        client, "channels", page.text,
-        changes={"g0_q_r0u": "https://invalid.example/"},
-    )
-
-    assert response.status_code == 400
-    assert 'href="#control-g0_conversation_references"' in response.text
-    assert 'aria-invalid="true"' in response.text
-    error = re.search(r'<p class="field-error"[^>]*>(.*?)</p>', response.text, re.S)
-    assert error and "invalid.example" not in html.unescape(error[1])
-    assert path.read_bytes() == (_BOT + _BASE).encode("utf-8")
-
-
-def test_loader_rejects_conversation_reference_count_over_100_with_control_error(accounts):
-    path = _write_bot_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/channels")
-    data = _browser_form(page.text)
-    _set(data, "g0_q_count", "101")
-    data.pop("g0_q_add_c")
-    data.pop("g0_q_add_u")
-    for index in range(1, 101):
-        _set(data, f"g0_q_r{index}c", f"conversation-{index}")
-        _set(data, f"g0_q_r{index}u", "")
-        _set(data, f"g0_q_r{index}p", "no")
-    response = client.post("/config/channels", data=data)
-
-    assert response.status_code == 400
-    assert 'href="#control-g0_conversation_references"' in response.text
-    assert 'aria-invalid="true"' in response.text
-    error = re.search(r'<p class="field-error"[^>]*>(.*?)</p>', response.text, re.S)
-    assert error and "conversation-100" not in html.unescape(error[1])
-    assert path.read_bytes() == (_BOT + _BASE).encode("utf-8")
-
-
-def test_loader_rejects_bad_reference_table_and_maps_it_to_control(tmp_path):
-    path = tmp_path / "config.toml"
-    path.write_text(
-        _BOT.replace('conversation_id = "conversation-one"',
-                     'conversation_id = "conversation-one"\nunknown = "value"') + _BASE,
-        encoding="utf-8", newline="\n",
-    )
-
-    with pytest.raises(ConfigurationError, match="conversation reference has unknown fields") as caught:
-        load_config(path)
-    from cvebeacon.dashboard_config import _config_loader_field_key, _field_error_control_id
-    document = tomllib.loads(path.read_text(encoding="utf-8"))
-    identity = _config_loader_field_key(caught.value, document)
-    assert identity == "watch.channels[0].conversation_references"
-    assert _field_error_control_id("channels", identity) == "g0_conversation_references"
 
 
 def test_structured_and_fallback_fields_cannot_be_posted_together(accounts):
@@ -673,35 +518,35 @@ def test_loader_error_keeps_pending_list_rows_and_other_fields(accounts):
     assert path.read_bytes() == before
 
 
-def test_loader_error_hides_a_credential_shaped_list_row(accounts):
-    path = _write_bot_config(accounts)
+def test_loader_error_hides_a_credential_shaped_address_row(accounts):
+    path = _write_config(accounts, _CHANNELS)
     _, _, _, client = accounts
     login(client, "admin")
     before = path.read_bytes()
-    marker = "https://example.invalid/synthetic-conversation"
+    marker = "https://example.invalid/synthetic-address"
     page = client.get("/config/channels")
     response = _post_rendered(
         client, "channels", page.text,
-        changes={"g0_q_r0c": marker, "g0_tenant_id": "not-a-uuid"},
+        changes={"g0_t_r0": marker, "g0_host": "mail2.example.com"},
     )
 
     assert response.status_code == 400
     assert marker not in response.text
-    assert 'value="conversation-one"' in response.text
-    assert 'value="not-a-uuid"' in response.text
+    assert 'value="Primary@example.com"' in response.text
+    assert 'value="mail2.example.com"' in response.text
     assert path.read_bytes() == before
 
 
-def test_credential_shaped_list_row_is_hidden_in_the_review_diff(accounts):
-    path = _write_bot_config(accounts)
+def test_credential_shaped_legacy_recipient_is_hidden_in_the_review_diff(accounts):
+    path = _write_config(accounts, '[notifications.email]\nrecipients = ["Ops Team"]\n\n')
     _, _, _, client = accounts
     login(client, "admin")
     before = path.read_bytes()
     marker = "https://example.invalid/synthetic-conversation"
-    page = client.get("/config/channels")
+    page = client.get("/config/notifications")
     preview = _post_rendered(
-        client, "channels", page.text,
-        changes={"g0_q_r0c": marker},
+        client, "notifications", page.text,
+        changes={"g1_r_r0": marker},
     )
 
     assert preview.status_code == 200, _response_detail(preview)
@@ -760,19 +605,276 @@ def test_rule_error_keeps_provider_checkbox_edits(accounts):
 
 
 def test_hidden_list_change_is_not_reported_as_nothing_changed(accounts):
-    path = _write_bot_config(accounts)
+    path = _write_config(
+        accounts,
+        '[notifications.email]\nrecipients = ["https://example.invalid/one"]\n\n',
+    )
     _, _, _, client = accounts
     login(client, "admin")
     before = path.read_bytes()
-    page = client.get("/config/channels")
-    marker = "https://smba.trafficmanager.net/teams/v3/"
+    page = client.get("/config/notifications")
+    marker = "https://example.invalid/two"
     preview = _post_rendered(
-        client, "channels", page.text,
-        changes={"g0_q_r1u": marker},
+        client, "notifications", page.text,
+        changes={"g1_r_r0": marker},
     )
 
     assert preview.status_code == 200, _response_detail(preview)
     assert "List values changed; credential-shaped entries are hidden." in preview.text
     assert "Nothing has changed" not in preview.text
     assert marker not in preview.text
+    assert path.read_bytes() == before
+
+
+def test_legacy_recipient_nul_survives_an_untouched_save(accounts):
+    path = _write_config(
+        accounts,
+        '[notifications.email]\nrecipients = ["Ops\\u0000Team", "Second"]\n\n',
+    )
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = _document(path)
+    page = client.get("/config/notifications")
+
+    assert page.status_code == 200, page.text
+    assert "\x00" not in page.text
+    assert "Ops\\u0000Team" in html.unescape(page.text)
+    data = _browser_form(page.text)
+    for name, values in list(data.lists()):
+        data.setlist(name, [value.replace("\x00", "\ufffd") for value in values])
+    preview = client.post("/config/notifications", data=data)
+
+    assert preview.status_code == 200, _response_detail(preview)
+    _confirm(client, "notifications", preview)
+    assert _document(path)["notifications"]["email"]["recipients"] == before["notifications"]["email"]["recipients"]
+
+
+def test_watch_address_surrounding_whitespace_survives_an_untouched_save(accounts):
+    extra = _CHANNELS.replace(
+        'to = ["Primary@example.com", "copy@example.com"]',
+        'to = [" Primary@example.com ", "copy@example.com"]',
+    )
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = _document(path)
+    page = client.get("/config/channels")
+
+    assert page.status_code == 200, page.text
+    assert 'value=" Primary@example.com "' in page.text
+    preview = _post_rendered(client, "channels", page.text)
+
+    assert preview.status_code == 200, _response_detail(preview)
+    _confirm(client, "channels", preview)
+    assert _document(path) == before
+
+
+def test_large_legacy_recipient_list_supports_preview_add_and_remove(accounts):
+    names = [f"ops{index:03d}" for index in range(500)]
+    extra = ('[notifications.email]\nrecipients = ['
+             + ", ".join(f'"{name}"' for name in names) + "]\n\n")
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/notifications")
+
+    assert page.status_code == 200, page.text
+    preview = _post_rendered(client, "notifications", page.text)
+    assert preview.status_code == 200, _response_detail(preview)
+    assert "Review changes" in preview.text
+
+    added = _post_rendered(
+        client, "notifications", page.text,
+        click=("g1_r_add", "yes"),
+        changes={"g1_r_add_value": "ops500"},
+    )
+    assert added.status_code == 200, _response_detail(added)
+    assert 'value="ops500"' in added.text
+
+    removed = _post_rendered(
+        client, "notifications", page.text, click=("g1_r_remove", "0"))
+    assert removed.status_code == 200, _response_detail(removed)
+    assert 'name="g1_r_count" value="499"' in removed.text
+    assert path.read_bytes() == before
+
+
+def test_provider_fallback_text_is_retained_after_a_loader_error(accounts):
+    path = _write_config(
+        accounts, _RULES + 'cvss_providers = ["NVD", "NVD"]\n' + _RULE_CHANNEL)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+
+    assert page.status_code == 200, page.text
+    assert '<textarea name="g0_cvss_providers"' in page.text
+    data = _browser_form(page.text)
+    _set(data, "g0_cvss_providers", '["example-provider"]')
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    textarea = re.search(
+        r'<textarea name="g0_cvss_providers".*?>(.*?)</textarea>',
+        response.text, re.S,
+    )
+    assert textarea is not None
+    assert html.unescape(textarea.group(1)) == '["example-provider"]'
+    assert path.read_bytes() == before
+
+
+def test_row_action_refuses_an_edited_credential_reference(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+    data = _browser_form(page.text, click=("g0_c_add", "yes"))
+    _set(data, "g1_client_secret_env", "PENDING_GRAPH_SECRET")
+
+    response = client.post("/config/channels", data=data)
+
+    assert response.status_code == 400
+    assert "Validate and preview" in response.text
+    assert 'href="#control-g1_client_secret_env"' in response.text
+    assert "PENDING_GRAPH_SECRET" not in response.text
+    assert path.read_bytes() == before
+
+
+def test_duplicated_scalar_field_is_refused_for_a_row_action(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+    data = _browser_form(page.text, click=("g0_t_remove", "0"))
+    data.add("g0_host", "duplicate.example.com")
+
+    response = client.post("/config/channels", data=data)
+
+    assert response.status_code == 400
+    assert path.read_bytes() == before
+
+
+def test_read_only_row_action_is_refused(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, users, _, client = accounts
+    set_role(users, "channel-editor", {"view", "edit_channels"})
+    login(client, "reader")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+
+    assert page.status_code == 200, page.text
+    assert re.search(r'name="g1_t_r0"[^>]*readonly', page.text)
+    data = _browser_form(page.text, click=("g1_t_remove", "0"))
+    response = client.post("/config/channels", data=data)
+
+    assert response.status_code == 400
+    assert path.read_bytes() == before
+
+
+def test_loader_error_anchor_follows_the_edited_channel_after_a_removed_row(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+    data = _browser_form(page.text)
+    _set(data, "remove0", "yes")
+    _set(data, "g1_t_r0", "invalid-address-token")
+
+    response = client.post("/config/channels", data=data)
+
+    assert response.status_code == 400
+    assert 'href="#control-g1_to"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g1_to"[^>]*aria-invalid="true"',
+        response.text,
+    )
+    assert path.read_bytes() == before
+
+
+def test_loader_error_anchor_follows_the_edited_rule_after_a_removed_row(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd", "cna"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    _set(data, "remove0", "yes")
+    data.pop("g1_p_nvd")
+    data.pop("g1_p_cna")
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert 'href="#control-g1_cvss_providers"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g1_cvss_providers"[^>]*aria-invalid="true"',
+        response.text,
+    )
+    assert path.read_bytes() == before
+
+
+def test_provider_error_anchor_matches_the_trimmed_rule_name(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = " second "
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    data.pop("g0_p_nvd")
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert 'href="#control-g0_cvss_providers"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g0_cvss_providers"[^>]*aria-invalid="true"',
+        response.text,
+    )
+    assert path.read_bytes() == before
+
+
+def test_unknown_scalar_field_is_refused_for_a_row_action(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/channels")
+    data = _browser_form(page.text, click=("g0_c_add", "yes"))
+    data.add("unexpected_field", "value")
+
+    response = client.post("/config/channels", data=data)
+
+    assert response.status_code == 400
     assert path.read_bytes() == before
