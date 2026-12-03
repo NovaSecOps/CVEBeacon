@@ -249,6 +249,44 @@ def test_invalid_allowlist_zeroes_counts_and_changes_on_every_page(web):
         assert ">Changes" not in tabs, path
 
 
+def test_section_tab_counts_returns_zero_without_the_callers_resolution(web):
+    from cvebeacon import dashboard_web
+
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    zero = {"sites": 0, "detection": 0, "products": 0}
+    document = {"client": "Acme", "assets": [{}]}
+    assert dashboard_web.section_tab_counts(config, "Acme", document=document) == zero
+    _, output = paths(config, "Acme")
+    assert dashboard_web.section_tab_counts(config, "Acme", output=output) == zero
+
+
+def test_sites_badge_does_not_resolve_paths_a_second_time(web, monkeypatch):
+    from cvebeacon import dashboard_web
+
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    resolved = []
+    read_paths = dashboard_web.read_paths
+    tab_counts = dashboard_web.section_tab_counts
+
+    def track_paths(config, name):
+        resolved.append(name)
+        return read_paths(config, name)
+
+    def guard_path_resolution(*args, **kwargs):
+        before = len(resolved)
+        counts = tab_counts(*args, **kwargs)
+        assert len(resolved) == before, "the tab badge resolved paths again"
+        return counts
+
+    monkeypatch.setattr(dashboard_web, "read_paths", track_paths)
+    monkeypatch.setattr(dashboard_web, "section_tab_counts", guard_path_resolution)
+    page = client.get("/web-assets/sites?client=Acme")
+    assert page.status_code == 200, page.text
+    assert resolved
+
+
 def test_products_header_link_names_its_navigation_role(web):
     config, _, _, client = web
     assert save(client).status_code == 303

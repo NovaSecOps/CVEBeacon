@@ -97,26 +97,16 @@ def _client_sync_mode(config, client):
         return ""
 
 
-def section_tab_counts(config, client, *, document=None, ready_count=None, reviews=None):
-    """The section tab badges every Web assets page shows, from the same reads.
+def section_tab_counts(config, client, *, output=None, document=None, ready_count=None, reviews=None):
+    """The section tab badges every Web assets page shows, from the caller's reads.
 
-    Callers pass the data they already loaded. Missing pieces are read from the
-    same capped sources (1,000 review rows) so Sites and Report cannot drift
-    from Overview, Detection and Products.
+    Callers pass the output path and validated allowlist document they already
+    resolved, so a page render never validates or creates paths a second time.
+    Missing pieces are read from the same capped sources (1,000 review rows) so
+    Sites and Report cannot drift from Overview, Detection and Products.
     """
     counts = {"sites": 0, "detection": 0, "products": 0}
-    if not client:
-        return counts
-    try:
-        allowlist, output = read_paths(config, client)
-    except (CVEBeaconError, OSError, ValueError):
-        return counts
-    if document is None:
-        try:
-            document, _ = read_allowlist(allowlist, client)
-        except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
-            return counts
-    if not document:
+    if not client or output is None or not document:
         return counts
     counts["sites"] = len(document.get("assets", []))
     if ready_count is None or reviews is None:
@@ -805,6 +795,7 @@ def create_web_blueprint(config):
         reason_counts = []
         last_job, truncated, removed = None, False, False
         site_rows, site_summary = [], {}
+        output = None
         inventory_clients = _inventory_clients(config)
         prefill_entry = _prefill_entry(prefill_url) if prefill_url else {}
         versions_hidden = False
@@ -1217,7 +1208,8 @@ def create_web_blueprint(config):
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
         tab_counts = section_tab_counts(
-            config, client, document=document, ready_count=ready_total, reviews=reviews)
+            config, client, output=output, document=document, ready_count=ready_total,
+            reviews=reviews)
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
@@ -1271,6 +1263,7 @@ def create_web_blueprint(config):
         g.read_only_storage = True
         clients, document, version = [], None, "new"
         site_rows, site_summary = [], {}
+        output = None
         removed = saved_results = False
         sync_settings = None
         inventory_clients = _inventory_clients(config, replay=False)
@@ -1334,7 +1327,7 @@ def create_web_blueprint(config):
             prefill_entry=prefill_entry, prefill_url=prefill_url, site_rows=site_rows,
             site_count=site_count, site_summary=site_summary, removed=removed,
             saved_results=saved_results, available=available, notice=COMPANION_NOTICE, error=error,
-            tab_counts=section_tab_counts(config, client, document=document),
+            tab_counts=section_tab_counts(config, client, output=output, document=document),
             show_changes=show_changes, has_client_inventory=bool(
                 client and config.managed_inventory
                 and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file()),

@@ -441,9 +441,10 @@ def build_report(config, client, args, *, export=False, now=None):
     if invalid:
         notices.append("Invalid time window. Showing the last 30 days by CVE published date.")
     document = {}
+    output = None
     show_changes = False
     try:
-        allowlist, _ = paths(config, client)
+        allowlist, output = paths(config, client)
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
         show_changes = section_show_changes(config, allowlist, document)
@@ -559,7 +560,8 @@ def build_report(config, client, args, *, export=False, now=None):
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
-        "tab_counts": {} if export else section_tab_counts(config, client, document=document),
+        "tab_counts": {} if export else section_tab_counts(
+            config, client, output=output, document=document),
         "show_changes": show_changes,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }
