@@ -97,15 +97,14 @@ def _client_sync_mode(config, client):
         return ""
 
 
-def section_tab_counts(config, client, *, document=None, products=None, reviews=None,
-                       sync_changes=None, show_changes=None):
+def section_tab_counts(config, client, *, document=None, products=None, reviews=None):
     """The section tab badges every Web assets page shows, from the same reads.
 
     Callers pass the data they already loaded. Missing pieces are read from the
     same capped sources (1,000 review rows) so Sites and Report cannot drift
-    from Overview, Detection, Products and Changes.
+    from Overview, Detection and Products.
     """
-    counts = {"sites": 0, "detection": 0, "products": 0, "changes": 0}
+    counts = {"sites": 0, "detection": 0, "products": 0}
     if not client:
         return counts
     try:
@@ -137,24 +136,6 @@ def section_tab_counts(config, client, *, document=None, products=None, reviews=
         counts["products"] = sum(item["status"] == "ready" for item in products)
     else:
         counts["products"] = _ready_product_count(config, client, output, products)
-    if show_changes is None:
-        try:
-            show_changes = bool(config.managed_inventory
-                                and sync.mode(config, allowlist).mode in {"review", "auto"})
-        except (CVEBeaconError, OSError, ValueError):
-            show_changes = False
-    if show_changes:
-        if sync_changes is not None:
-            counts["changes"] = len(sync_changes)
-        else:
-            try:
-                view = sync.session(config, client, read_only=True)
-                if view is not None:
-                    counts["changes"] = sum(
-                        1 for change in view.proposals.values()
-                        if view.settings.mode == "review" or change.kind == "remove")
-            except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
-                pass
     return counts
 
 
@@ -1228,9 +1209,7 @@ def create_web_blueprint(config):
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
         tab_counts = section_tab_counts(
-            config, client, document=document, products=products, reviews=reviews,
-            sync_changes=sync_changes if sync_view is not None else None,
-            show_changes=show_changes)
+            config, client, document=document, products=products, reviews=reviews)
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())

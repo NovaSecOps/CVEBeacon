@@ -126,6 +126,7 @@ def test_changes_tab_and_summary_only_when_inventory_sync_is_on(web):
     page = client.get("/web-assets?client=Acme").text
     tabs = tab_markup(page)
     assert ">Changes" in tabs
+    assert ">Changes</a>" in tabs
     assert re.search(r'href="/web-assets/changes\?client=Acme"', tabs)
     assert ">Changes" in tab_markup(client.get("/web-assets/report?client=Acme").text)
     assert "Open changes" in page
@@ -188,7 +189,7 @@ def test_section_tab_counts_match_on_every_page(web):
         assert page.status_code == 200, page.text
         tabs.append(re.sub(r' aria-current="page"', "", tab_markup(page.text)))
     assert len(set(tabs)) == 1
-    assert re.findall(r'badge-(?:neutral|warning|info)">(\d+)', tabs[0]) == ["1", "1", "1", "2"]
+    assert re.findall(r'badge-(?:neutral|warning|info)">(\d+)', tabs[0]) == ["1", "1", "1"]
 
     assert client.post("/web-assets/inventory/sync", data={
         "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "off",
