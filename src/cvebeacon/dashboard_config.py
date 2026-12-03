@@ -460,7 +460,9 @@ def check_document(document):
         allowed_columns = set(CANONICAL_FIELDS) | set(OPTIONAL_FIELDS)
         if set(columns) - allowed_columns:
             raise ConfigurationError("Unrecognized inventory column keys; review the file before editing")
-        # The loader stringifies non-string headings. The row editor cannot
+        if any(isinstance(item, (dict, list)) for item in columns.values()):
+            raise ConfigurationError("Inventory column mappings must not be arrays or tables")
+        # The loader stringifies scalar headings. The row editor cannot
         # represent them faithfully, so those tables use the TOML fallback.
     rules = get_table(document, "watch").get("rules", [])
     mappings = document.get("product_mappings", [])

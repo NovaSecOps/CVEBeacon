@@ -1,0 +1,59 @@
+"""Inventory heading display guard regressions."""
+
+import html
+import tomllib
+
+import pytest
+
+from cvebeacon import dashboard_config as dc
+from cvebeacon.errors import ConfigurationError
+from test_dashboard import setup
+from test_dashboard_accounts import login
+from test_dashboard_config import account_fixture, accounts, form
+from test_dashboard_config_fix3 import columns_table
+from test_dashboard_config_structured import _write_config
+
+
+@pytest.mark.parametrize("heading", [["nested"], {"label": "INLINE-SYNTHETIC-LABEL"}])
+def test_container_valued_headings_are_rejected_at_the_validator_boundary(heading):
+    document = {
+        "inventory": {"path": "inventory.csv", "columns": {"asset_id": heading}},
+    }
+    with pytest.raises(ConfigurationError, match="Inventory column mappings"):
+        dc.check_document(document)
+    # The scalar fallback keeps non-text scalar headings available as TOML text.
+    dc.check_document({"inventory": {"path": "inventory.csv", "columns": {"asset_id": 7}}})
+
+
+@pytest.mark.parametrize("heading", [["nested"], {"label": "INLINE-SYNTHETIC-LABEL"}])
+def test_container_valued_heading_is_not_rendered_by_the_editor(accounts, heading):
+    path = accounts[0].config_path
+    document = tomllib.loads(path.read_text(encoding="utf-8"))
+    document["inventory"] = {"path": "inventory.csv", "columns": {"asset_id": heading}}
+    path.write_text(dc.dumps(document), encoding="utf-8", newline="\n")
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+
+    response = client.get("/config/inventory")
+    assert response.status_code == 400
+    assert "INLINE-SYNTHETIC-LABEL" not in html.unescape(response.text)
+    assert path.read_bytes() == before
+
+
+def test_submitted_credential_shaped_heading_is_not_redisplayed(accounts):
+    path = _write_config(accounts, columns_table({"asset_id": "asset", "vendor": "vendor"}))
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    url = "https://secret.example/token/SYNTHETIC-HEADING"
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    data["g0_column_heading_0"] = ""
+    data["g0_column_heading_1"] = url
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 400, response.text
+    assert url not in html.unescape(response.text)
+    assert path.read_bytes() == before
