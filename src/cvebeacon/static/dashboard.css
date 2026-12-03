@@ -1036,7 +1036,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 @media print {
   .topbar, .sidebar, .skip-link, footer { display: none; }
   .section-tabs, .client-switcher, .breadcrumb, .filter-panel, .filter-bar, .bulk-bar { display: none; }
-  .shell { display: block; }
+  .shell { display: block; background: none; }
   body { background: #ffffff; color: #000000; }
 }
 
