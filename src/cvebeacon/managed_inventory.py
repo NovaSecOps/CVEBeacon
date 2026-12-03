@@ -36,6 +36,9 @@ class ManagedInventoryCollision(InventoryValidationError):
 class InventoryRevisionConflict(ConfigurationError):
     """The inventory changed after the caller prepared its candidate."""
 
+    def __init__(self, message="This inventory changed. Review the current inventory before continuing."):
+        super().__init__(message)
+
 
 class InventoryPermissionDenied(ConfigurationError):
     """The writer lost inventory permissions before publication."""
