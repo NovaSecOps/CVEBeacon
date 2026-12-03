@@ -138,8 +138,7 @@ def _commit_change(config, event, key, detail, changes, *, system=False, sync_cl
             stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes,
                          **sync_target)
     finally:
-        recover(config.inventory_directory, users.path,
-                configured=config.configured_inventory_path)
+        recover(config.inventory_directory, users.path)
 
 
 def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
@@ -165,8 +164,7 @@ def inventory_lock(config):
     if not lock.acquire():
         raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
     try:
-        recover(config.inventory_directory, config.watch.users_database,
-                configured=config.configured_inventory_path)
+        recover(config.inventory_directory, config.watch.users_database)
     except BaseException:
         lock.release()
         raise
@@ -196,8 +194,7 @@ def create_blueprint(config):
             abort(404)
         path = directory / f"{key}.client"
         if config.managed_inventory:
-            recover(directory, config.watch.users_database,
-                    configured=config.configured_inventory_path)
+            recover(directory, config.watch.users_database)
         if config.managed_inventory and not directory.is_symlink() and (path.exists() or path.is_symlink()):
             try:
                 return read_profile(directory, key)
@@ -254,8 +251,7 @@ def create_blueprint(config):
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,
             revision=_revision(data), present=data is not None,
-            history=[item.name.split(".")[1] for item in versions(
-                path, configured=config.configured_inventory_path)[:HISTORY_LIMIT]]
+            history=[item.name.split(".")[1] for item in versions(path)[:HISTORY_LIMIT]]
             if path is not None and config.managed_inventory and not directory.is_symlink() else [],
         ), status
 

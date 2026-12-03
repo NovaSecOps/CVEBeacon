@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -123,7 +123,7 @@ def _read_managed_file(path, data):
 def append_managed_inventory(assets, directory, *, configured=None, users_path=None, warnings=None, candidate=None):
     merged = list(assets)
     seen = {asset.asset_id.casefold(): asset.client or "No client" for asset in assets}
-    recover(directory, users_path, configured=configured)
+    recover(directory, users_path)
     paths = inventory_files(directory, configured=configured)
     if paths:
         private_directory(directory, owner_only=True)
@@ -184,8 +184,8 @@ def read_profile(directory: Path, key: str):
     return {**data, "name": normalized_client(data["name"])}
 
 
-def profiles(directory, users_path=None, *, configured=None):
-    recover(directory, users_path, configured=configured)
+def profiles(directory, users_path=None):
+    recover(directory, users_path)
     return read_profiles(directory)
 
 
@@ -221,42 +221,22 @@ def encode_profile(profile):
     return (json.dumps(profile, ensure_ascii=True) + "\n").encode("ascii")
 
 
-def _resolved_path(path):
-    """Resolve for comparisons; an unreadable or looping path has no identity."""
-    if path is None:
-        return None
-    try:
-        return Path(path).resolve()
-    except (OSError, RuntimeError):
-        return None
-
-
-def versions(path, *, configured=None):
-    """Archive versions in reverse order, never the configured inventory file."""
-    excluded = _resolved_path(configured)
+def versions(path):
     found = []
     for item in path.parent.glob(f"{path.stem}.*.json"):
         match = ARCHIVE.fullmatch(item.name)
-        if match is not None and match.group("key") == path.stem and (
-                excluded is None or _resolved_path(item) != excluded):
+        if match is not None and match.group("key") == path.stem:
             found.append(item)
     return sorted(found, reverse=True)
 
 
-def archive_path(path, *, configured=None):
-    moment = datetime.now(timezone.utc)
-    excluded = _resolved_path(configured)
-    while True:
-        stamp = moment.strftime("%Y%m%dT%H%M%S%fZ")
-        candidate = path.with_name(f"{path.stem}.{stamp}.json")
-        resolved = _resolved_path(candidate)
-        if excluded is None or (resolved is not None and resolved != excluded):
-            return candidate
-        moment += timedelta(microseconds=1)
+def archive_path(path):
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    return path.with_name(f"{path.stem}.{stamp}.json")
 
 
-def prune(path, *, configured=None):
-    excess = versions(path, configured=configured)[HISTORY_LIMIT:]
+def prune(path):
+    excess = versions(path)[HISTORY_LIMIT:]
     for item in excess:
         try:
             item.unlink(missing_ok=True)
@@ -341,7 +321,6 @@ def _publish_locked(
         if not users.path.is_file():
             raise StateError("The account database is required to audit inventory sync.")
     directory = config.inventory_directory
-    configured = config.configured_inventory_path
     is_unassigned = path == directory / f"{UNASSIGNED_KEY}.json"
     if sync is not None and (is_unassigned or sync_client is None):
         raise StateError("Invalid inventory change target.")
@@ -362,6 +341,7 @@ def _publish_locked(
     if is_unassigned:
         try:
             target = path.resolve()
+            configured = config.inventory.path if config.inventory is not None else None
             configured_target = configured.resolve() if configured is not None else None
         except (OSError, RuntimeError) as exc:
             raise StateError("The inventory path could not be resolved. Check the inventory directory.") from exc
@@ -374,7 +354,7 @@ def _publish_locked(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
 
-    recover(directory, users.path, configured=configured)
+    recover(directory, users.path)
     private_directory(directory, owner_only=True)
     try:
         previous = read_bytes(path)
@@ -394,7 +374,7 @@ def _publish_locked(
         if not VERSION.fullmatch(restore_stamp):
             raise ConfigurationError("That version is no longer available.")
         version = path.with_name(f"{path.stem}.{restore_stamp}.json")
-        if version not in versions(path, configured=configured)[:HISTORY_LIMIT]:
+        if version not in versions(path)[:HISTORY_LIMIT]:
             raise ConfigurationError("That version is no longer available.")
         try:
             proposed = read_inventory(read_bytes(version), client=client)
@@ -476,7 +456,7 @@ def _publish_locked(
             if not is_unassigned:
                 raise
         else:
-            changes["archive"] = (archive_path(path, configured=configured), previous)
+            changes["archive"] = (archive_path(path), previous)
 
     label = rows[0].client if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
@@ -496,7 +476,7 @@ def _publish_locked(
             sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
             stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
     finally:
-        recover(directory, users.path, configured=configured)
+        recover(directory, users.path)
     if after_publish is not None:
         after_publish()
     return rows

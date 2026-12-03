@@ -202,8 +202,7 @@ def _managed_files(config, *, include_sync=True):
 
 
 def _managed_snapshot(config, destination):
-    recover(config.inventory_directory, config.watch.users_database,
-            configured=config.configured_inventory_path)
+    recover(config.inventory_directory, config.watch.users_database)
     files = _managed_files(config)
     if len(files) > MAX_MANAGED_FILES:
         raise SnapshotError("managed inventory snapshot exceeds the file count limit")
@@ -332,8 +331,7 @@ def restore(config, data, source):
     managed = _managed_entries(config, source, manifest)
     if managed is not None:
         # Resolve the live decision before replacing its account audit database.
-        recover(config.inventory_directory, config.watch.users_database,
-                configured=config.configured_inventory_path)
+        recover(config.inventory_directory, config.watch.users_database)
     original = {row["path"] for row in manifest["databases"]}
     for path in databases(config, data, validate_known=False):
         if path.relative_to(data).as_posix() not in original:

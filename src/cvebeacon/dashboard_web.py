@@ -646,8 +646,7 @@ def _inventory_clients(config, *, replay=True):
     names = {}
     if config.managed_inventory:
         try:
-            found = (profiles(config.inventory_directory, config.watch.users_database,
-                              configured=config.configured_inventory_path)
+            found = (profiles(config.inventory_directory, config.watch.users_database)
                      if replay else read_profiles(config.inventory_directory))
             for profile in found:
                 name = normalized_client(profile["name"])
