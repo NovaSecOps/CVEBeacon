@@ -71,8 +71,18 @@ def is_managed_file(path):
     return MANAGED_FILE.fullmatch(path.name) is not None or is_web_sync_file(path)
 
 
-def is_managed_storage_name(name):
+def is_managed_storage_name(name, *, ignore_case=False):
     """Whether managed storage reads, writes, archives, prunes or recovers this file name."""
+    if ignore_case:
+        # A case-insensitive filesystem aliases these names, so reserve every
+        # ASCII spelling without changing how stored files are enumerated.
+        flags = re.IGNORECASE | re.ASCII
+        return (
+            re.fullmatch(MANAGED_FILE.pattern, name, flags) is not None
+            or re.fullmatch(SYNC_STATE_NAME.pattern, name, flags) is not None
+            or any(re.fullmatch(re.escape(value), name, flags) is not None
+                   for value in (MARKER, *PARTS.values()))
+        )
     return is_managed_file(Path(name)) or name == MARKER or name in PARTS.values()
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -131,6 +132,86 @@ def test_inventory_symlink_into_managed_storage_is_rejected(tmp_path):
     assert str(managed.resolve()) in message
     assert set(managed.iterdir()) == {target}
     assert target.read_bytes() == b"[]\n"
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        ".INVENTORY-PENDING-CURRENT",
+        f"{'A' * 64}.JSON",
+        "UNASSIGNED.json",
+    ),
+)
+def test_inventory_path_with_a_case_variant_of_a_managed_storage_name_is_rejected(tmp_path, name):
+    managed = tmp_path / "state" / "inventories"
+    managed.mkdir(parents=True)
+    target = managed / name
+    target.write_bytes(b"private content")
+    path = tmp_path / "config.toml"
+    path.write_text(
+        BASE.replace('path = "inventory.csv"', f'path = "state/inventories/{name}"'),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(path)
+
+    message = str(caught.value)
+    assert str(target.resolve()) in message
+    assert str(managed.resolve()) in message
+    assert set(managed.iterdir()) == {target}
+    assert target.read_bytes() == b"private content"
+
+
+@pytest.mark.parametrize("parent", ("STATE/INVENTORIES", "state/Inventories"))
+def test_inventory_path_case_variant_of_a_missing_managed_folder_is_rejected(tmp_path, parent):
+    managed = tmp_path / "state" / "inventories"
+    name = f"{'a' * 64}.json"
+    path = tmp_path / "config.toml"
+    path.write_text(
+        BASE.replace('path = "inventory.csv"', f'path = "{parent}/{name}"'),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(path)
+
+    assert str(managed.resolve()) in str(caught.value)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need POSIX semantics")
+def test_looping_managed_directory_does_not_block_an_external_inventory(tmp_path, monkeypatch, capsys):
+    from cvebeacon.cli import main
+
+    state = tmp_path / "state"
+    state.mkdir()
+    loop = state / "inventories"
+    loop.symlink_to(loop)
+    source = tmp_path / "stock.json"
+    data = json.dumps(
+        [{"asset_id": "asset", "vendor": "vendor", "product": "product", "version": "1"}]
+    ).encode("utf-8")
+    source.write_bytes(data)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[state]\ndatabase = 'state/state.db'\n[inventory]\npath = 'stock.json'\nmanaged = false\n"
+        "[inventory.columns]\nasset_id = 'asset_id'\nvendor = 'vendor'\n"
+        "product = 'product'\nversion = 'version'\n",
+        encoding="utf-8",
+    )
+    resolved = Path.resolve
+
+    def older_resolve(self, *args, **kwargs):
+        if self == loop:
+            raise RuntimeError("Symlink loop")
+        return resolved(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", older_resolve)
+    config = load_config(path)
+    assert config.effective_inventory.path == source.resolve()
+    assert main(["--config", str(path), "inventory", "validate"]) == 0
+    assert "valid: 1 asset(s)" in capsys.readouterr().out
+    assert source.read_bytes() == data
 
 
 @pytest.mark.parametrize("name", ("stock.json", "assets/my-assets.csv"))

@@ -76,9 +76,27 @@ def _validate_managed_inventory_path(config):
         return
     from .managed_inventory import is_managed_storage_name
 
-    managed = config.inventory_directory.resolve()
+    folder = config.inventory_directory
+    try:
+        managed = folder.resolve()
+    except (OSError, RuntimeError):
+        # A looping folder has no destination to collide with. Managed storage
+        # reports its own failure when it is used.
+        return
+    if folder.is_symlink():
+        try:
+            folder.stat()
+        except OSError:
+            # A dangling or looping symlink has no managed storage behind it.
+            return
     path = inventory.path.resolve()
-    if path.parent == managed and is_managed_storage_name(path.name):
+    if not is_managed_storage_name(path.name, ignore_case=True):
+        return
+    try:
+        same_parent = os.path.samefile(path.parent, managed)
+    except OSError:
+        same_parent = str(path.parent).casefold() == str(managed).casefold()
+    if same_parent:
         raise ConfigurationError(
             f"inventory.path {path} must not use a managed file name in the managed inventory folder {managed}. "
             "Move the inventory file out of the managed folder or choose a different name."
