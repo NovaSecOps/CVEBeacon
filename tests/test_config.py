@@ -79,9 +79,19 @@ def test_enabled_email_requires_addresses(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ("inventory.csv", "unassigned.json", "unassigned.20260101T000000000000Z.json"),
+    "name",
+    (
+        f"{'a' * 64}.json",
+        f"{'a' * 64}.20260101T000000000000Z.json",
+        f"{'a' * 64}.client",
+        f"{'a' * 64}.{'b' * 64}.web-sync",
+        "unassigned.json",
+        "unassigned.20260101T000000000000Z.json",
+        ".inventory-pending",
+        ".inventory-pending-current",
+    ),
 )
-def test_inventory_path_inside_managed_storage_is_rejected(tmp_path, name):
+def test_inventory_path_using_a_managed_storage_name_is_rejected(tmp_path, name):
     managed = tmp_path / "state" / "inventories"
     managed.mkdir(parents=True)
     sentinel = managed / "operator-note"
@@ -107,7 +117,7 @@ def test_inventory_path_inside_managed_storage_is_rejected(tmp_path, name):
 def test_inventory_symlink_into_managed_storage_is_rejected(tmp_path):
     managed = tmp_path / "state" / "inventories"
     managed.mkdir(parents=True)
-    target = managed / "inventory.json"
+    target = managed / f"{'a' * 64}.json"
     target.write_bytes(b"[]\n")
     (tmp_path / "inventory.csv").symlink_to(target)
     path = tmp_path / "config.toml"
@@ -121,6 +131,20 @@ def test_inventory_symlink_into_managed_storage_is_rejected(tmp_path):
     assert str(managed.resolve()) in message
     assert set(managed.iterdir()) == {target}
     assert target.read_bytes() == b"[]\n"
+
+
+@pytest.mark.parametrize("name", ("stock.json", "assets/my-assets.csv"))
+def test_inventory_path_inside_managed_storage_with_an_unmanaged_name_is_accepted(tmp_path, name):
+    managed = tmp_path / "state" / "inventories"
+    managed.mkdir(parents=True)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        BASE.replace('path = "inventory.csv"', f'path = "state/inventories/{name}"'),
+        encoding="utf-8",
+    )
+
+    config = load_config(path)
+    assert config.inventory.path == (managed / name).resolve()
 
 
 def test_inventory_path_outside_managed_storage_is_accepted(tmp_path):

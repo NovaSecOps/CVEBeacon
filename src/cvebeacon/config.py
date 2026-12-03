@@ -70,16 +70,18 @@ def _validate_status_paths(config):
 
 
 def _validate_managed_inventory_path(config):
-    """Keep the configured source out of the folder managed by the dashboard."""
+    """Reject a configured source that would collide with managed inventory storage."""
     inventory = config.inventory
     if inventory is None or inventory.path is None:
         return
+    from .managed_inventory import is_managed_storage_name
+
     managed = config.inventory_directory.resolve()
     path = inventory.path.resolve()
-    if path.is_relative_to(managed):
+    if path.parent == managed and is_managed_storage_name(path.name):
         raise ConfigurationError(
-            f"inventory.path {path} must not point inside the managed inventory folder {managed}. "
-            "Move the inventory file out of the managed folder."
+            f"inventory.path {path} must not use a managed file name in the managed inventory folder {managed}. "
+            "Move the inventory file out of the managed folder or choose a different name."
         )
 
 

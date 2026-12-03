@@ -50,7 +50,7 @@ setup**. Choose the channel type, enter its details, review and save the
 change, then send a test. Use the full channel form for options not shown in
 the guided setup.
 
-Copy `cvebeacon.example.toml` to `cvebeacon.toml`. Relative inventory, database, and output paths resolve from the configuration file’s directory. The configured inventory file must be outside the managed inventory folder (`inventories` beside the state database). The minimum configuration is:
+Copy `cvebeacon.example.toml` to `cvebeacon.toml`. Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use the managed inventory folder’s file names (`inventories` beside the state database) for your own inventory file: a name such as `stock.json` is fine, but a client inventory, history, profile, or journal name is rejected. The minimum configuration is:
 
 ```toml
 [inventory]

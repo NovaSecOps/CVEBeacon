@@ -14,7 +14,7 @@ import unicodedata
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
 from .inventory_journal import (
-    ARCHIVE, SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
+    ARCHIVE, MARKER, PARTS, SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
 )
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
@@ -69,6 +69,11 @@ def _names(directory):
 
 def is_managed_file(path):
     return MANAGED_FILE.fullmatch(path.name) is not None or is_web_sync_file(path)
+
+
+def is_managed_storage_name(name):
+    """Whether managed storage reads, writes, archives, prunes or recovers this file name."""
+    return is_managed_file(Path(name)) or name == MARKER or name in PARTS.values()
 
 
 def is_web_sync_file(path):

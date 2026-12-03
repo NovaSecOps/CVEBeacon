@@ -196,10 +196,8 @@ def test_legacy_inventory_directory_and_configured_input_are_not_merged(tmp_path
     directory.mkdir(mode=0o755)
     legacy = directory / "stock.json"
     legacy.write_text(json.dumps([asdict(Asset("legacy", "v", "p", "1", client="Example"))]), encoding="utf-8")
-    configured = tmp_path / "stock.json"
-    configured.write_bytes(legacy.read_bytes())
     path = tmp_path / "config.toml"
-    path.write_text("[state]\ndatabase='state.db'\n[inventory]\npath='stock.json'\n", encoding="utf-8")
+    path.write_text("[state]\ndatabase='state.db'\n[inventory]\npath='inventories/stock.json'\n", encoding="utf-8")
     config = load_config(path)
     assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["legacy"]
 
