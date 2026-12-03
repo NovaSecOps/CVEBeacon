@@ -31,9 +31,9 @@ def browser_path():
     pytest.skip("no Chromium-family browser is installed")
 
 
-def seed(config, products):
+def seed(config, products, reviews=()):
     _, output = paths(config, "Acme")
-    detail = {"client": "Acme", "products": products, "reviews": []}
+    detail = {"client": "Acme", "products": products, "reviews": list(reviews)}
     web_assets.replace_bytes(Path(str(output) + ".review.json"),
                              json.dumps(detail).encode("utf-8"))
 
@@ -581,6 +581,34 @@ def test_active_section_tab_is_visible_at_380_px(tmp_path, web, path, label):
     assert result["label"].startswith(label)
     assert result["scrollWidth"] > result["clientWidth"]
     assert result["visible"] is True
+
+
+REVIEW_ANCHOR_HARNESS = finish_script("""
+  window.addEventListener('load', function () {
+    window.setTimeout(function () {
+      var heading = document.querySelector('#reviews .card-title');
+      var bar = document.querySelector('.topbar').getBoundingClientRect();
+      var rect = heading.getBoundingClientRect();
+      finish({top: Math.round(rect.top),
+              barBottom: Math.round(bar.bottom),
+              hash: window.location.hash});
+    }, 100);
+  });
+""")
+
+
+def test_review_anchor_clears_the_sticky_header_at_380(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [], reviews=[{
+        "asset_id": "web-a1", "reason": "version-conflict", "product": "jQuery",
+        "detail": "Two versions were seen on the same page.", "versions": ["1.0", "2.0"],
+    }])
+    result = report(dump_dom(render_page(
+        tmp_path, client, {}, REVIEW_ANCHOR_HARNESS, fragment="#reviews",
+        path="/web-assets/detection"), width=380, height=800))
+    assert result["hash"] == "#reviews"
+    assert result["top"] >= result["barBottom"]
 
 
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
