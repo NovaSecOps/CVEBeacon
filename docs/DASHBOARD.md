@@ -876,7 +876,7 @@ errors identify the setting without repeating the resolved target path. The
 condition editor lists valid leaves, values and examples from
 the parser's schema; for example, `kev` accepts `"cisa"`, `"eu"` or `"any"`, and
 `kev = true` reports the exact condition path and accepted values.
-Field labels use plain words such as **Watch for new flaws**, **Data sources**
+Field labels use plain words such as **Watch for new flaws**, **Watch catalogs**
 and **Inventory file**; the corresponding setting key appears beside the
 label in muted text.
 
