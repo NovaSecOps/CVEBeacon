@@ -634,6 +634,8 @@ def test_shared_section_components_are_styled():
         assert re.search(re.escape(selector) + r"\b", css), selector
     assert re.search(r"\.filters > label\s*\{", css)
     assert not re.search(r"\.filters label\s*\{", css)
+    assert re.search(r"\.shell\s*\{[^}]*linear-gradient", css, re.S)
+    assert re.search(r"\.shell\.no-sidebar\s*\{[^}]*background:\s*none", css, re.S)
     assert re.search(r"\.section-tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;", css, re.S)
     assert ".section-tabs a:focus-visible" in css
     assert ".review-table td:empty" not in css
