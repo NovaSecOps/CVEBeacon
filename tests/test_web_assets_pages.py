@@ -738,6 +738,8 @@ def test_detection_page_owns_run_controls_summary_and_reviews(web):
 
     detection = client.get("/web-assets/detection?client=Acme").text
     assert 'value="web-detect"' in detection and 'value="web-plan"' in detection
+    assert detection.count('class="btn"') == 1
+    assert re.search(r'<button class="btn btn-secondary"[^>]*value="web-detect"', detection)
     assert 'action="/web-assets/run"' in detection
     assert "Latest run" in detection and "Last checked" in detection
     assert "Sites fetched" in detection and "21" in detection
