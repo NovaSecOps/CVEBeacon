@@ -1,10 +1,41 @@
 # Upgrading CVEBeacon
 
-Old configuration files remain valid. The optional `[update]` section defaults
-to disabled and the optional `[backup]` section uses owner-only local defaults.
-Database migrations run locally and preserve existing records. Back up before
-upgrading with `cvebeacon backup create`; see [backup and restore](BACKUP.md).
-Do not run an older executable against newer schemas.
+Configuration files remain valid except when `[inventory].path` names a
+reserved inventory file directly inside the managed `inventories` folder; move
+that file before upgrading as described below. The optional `[update]` section
+defaults to disabled and the optional `[backup]` section uses owner-only local
+defaults. Database migrations run locally and preserve existing records. Back up
+before upgrading with `cvebeacon backup create`; see
+[backup and restore](BACKUP.md). Do not run an older executable against newer
+schemas.
+
+## Inventory files in the managed folder
+
+The `inventories` folder beside the state database belongs to managed inventory
+storage. A configured inventory file directly inside it must use an ordinary
+name such as `stock.json`. The following names are reserved, compared without
+regard to ASCII case, and rejected:
+
+- Client current inventory: `<client-key>.json`
+- Client history: `<client-key>.<timestamp>.json`
+- Client profile: `<client-key>.client`
+- No-client inventory: `unassigned.json`
+- No-client history: `unassigned.<timestamp>.json`
+- Web sync state: `<client-key>.web-sync` and
+  `<client-key>.<web-client-key>.web-sync`
+- Journal files: `.inventory-pending`, `.inventory-pending-current`,
+  `.inventory-pending-profile`, `.inventory-pending-archive` and
+  `.inventory-pending-sync`
+
+Before upgrading, check `[inventory].path`. If it points to one of those names
+in the managed folder:
+
+1. Move or rename the file to an ordinary name in the managed folder, or move
+   it outside managed storage.
+2. Update `[inventory].path` to the new location.
+3. Run `cvebeacon --config CONFIG inventory validate` and confirm that it
+   reports a valid inventory.
+4. Continue with the upgrade steps in this guide.
 
 ## Watch schema 9 to 10
 
