@@ -249,6 +249,21 @@ def test_invalid_allowlist_zeroes_counts_and_changes_on_every_page(web):
         assert ">Changes" not in tabs, path
 
 
+def test_products_header_link_names_its_navigation_role(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"])
+    seed_products(config, [ready])
+    page = client.get("/web-assets/products", query_string={"client": "Acme"}).text
+    header = page.split('<nav class="section-tabs"', 1)[0]
+    assert re.search(r'<a class="btn" href="#bulk-actions">Go to selection</a>', header)
+    assert "Add selected to inventory" not in header
+    assert re.search(r'<button class="btn"[^>]*value="selected">Add selected to inventory</button>',
+                     page)
+
+
 def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):
     _, _, _, client = web
     assert save(client).status_code == 303

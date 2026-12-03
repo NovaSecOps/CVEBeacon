@@ -1135,10 +1135,10 @@ def create_web_blueprint(config):
         if page == "products":
             if client and can_add and flt["view"] != "tech" and selectable_any:
                 section_primary_url = "#bulk-actions"
-                section_primary_label = "Add selected to inventory"
+                section_primary_label = "Go to selection"
             elif client and can_add and flt["view"] == "tech" and ready_total and matched:
                 section_primary_url = "#bulk-actions"
-                section_primary_label = f"Add all {ready_total} ready products"
+                section_primary_label = "Go to selection"
             elif client and not products and site_count and g.accounts and "run" in g.permissions and available:
                 section_primary_action = "run"
                 section_primary_label = "Run detection"

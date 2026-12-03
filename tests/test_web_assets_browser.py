@@ -298,6 +298,36 @@ def test_filter_panel_is_sticky_on_desktop_and_static_on_mobile(tmp_path, web):
     assert active["position"] == "static"
 
 
+BULK_BAR_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var bar = document.querySelector('.bulk-bar');
+    window.scrollTo(0, 300);
+    var rect = bar.getBoundingClientRect();
+    var overlaps = 0;
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.product-group > summary'), function (summary) {
+        var other = summary.getBoundingClientRect();
+        var vertical = Math.min(rect.bottom, other.bottom) - Math.max(rect.top, other.top);
+        var horizontal = Math.min(rect.right, other.right) - Math.max(rect.left, other.left);
+        if (vertical > 0 && horizontal > 0) overlaps += 1;
+      });
+    finish({position: getComputedStyle(bar).position,
+            scrollY: window.scrollY, overlaps: overlaps});
+  });
+""")
+
+
+def test_selection_toolbar_does_not_cover_product_summaries(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, sticky_products())
+    result = report(dump_dom(render_page(tmp_path, client, {}, BULK_BAR_HARNESS),
+                              width=1400, height=900))
+    assert result["position"] == "static"
+    assert result["scrollY"] > 0
+    assert result["overlaps"] == 0
+
+
 def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303

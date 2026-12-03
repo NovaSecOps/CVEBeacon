@@ -898,10 +898,6 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (min-width: 901px) {
   .filter-panel { position: sticky; top: var(--topbar-height); z-index: 20; }
-  form.web-add-form { padding-bottom: 5rem; }
-  form.web-add-form-compact { padding-bottom: 0; }
-  .bulk-bar { position: sticky; bottom: var(--space-4); z-index: 15; }
-  .web-add-form-compact .bulk-bar { position: static; }
 }
 
 /* --------------------------------------------- 5. Legacy classes (still used) */
