@@ -359,9 +359,16 @@ def _publish_locked(
                 or client is None or client_key(client) != path.stem
             ))):
         raise StateError("Invalid inventory change target.")
-    if (is_unassigned and configured is not None
-            and path.resolve() == configured.resolve()):
-        raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
+    if is_unassigned:
+        try:
+            target = path.resolve()
+            configured_target = configured.resolve() if configured is not None else None
+        except (OSError, RuntimeError) as exc:
+            raise StateError("The inventory path could not be resolved. Check the inventory directory.") from exc
+        if path.is_symlink() and not path.exists():
+            raise StateError("The inventory path could not be resolved. Check the inventory directory.")
+        if configured_target is not None and target == configured_target:
+            raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
     if restore_stamp is not None and (is_unassigned or mode != "restore"):
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:

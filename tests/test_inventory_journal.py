@@ -448,6 +448,30 @@ def test_journal_replay_rejects_an_archive_target_at_the_configured_path(storage
     assert journal.pending_exists(directory)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="self-referencing symlinks need POSIX semantics")
+def test_symlink_loop_at_the_reserved_inventory_is_a_state_error(storage, tmp_path):
+    from dataclasses import replace
+
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.errors import StateError
+    from cvebeacon.managed_inventory import publish_unassigned_inventory
+
+    config, directory, users, actor, _, _ = storage
+    config = replace(config, inventory=InventoryConfig(path=tmp_path / "configured.json"))
+    reserved = directory / "unassigned.json"
+    reserved.symlink_to("unassigned.json")
+    before = users.audit_entries()
+
+    with pytest.raises(StateError, match="could not be resolved"):
+        publish_unassigned_inventory(
+            config, [Asset("reserved", "Vendor", "Product", "1")],
+            expected_revision="empty", users=users, proof=actor, mode="replace",
+        )
+
+    assert users.audit_entries() == before
+    assert not journal.pending_exists(directory)
+
+
 def test_reserved_publisher_add_revision_archive_and_restore(storage):
     from cvebeacon.errors import ConfigurationError
     from cvebeacon.managed_inventory import (
