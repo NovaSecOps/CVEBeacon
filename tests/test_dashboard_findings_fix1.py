@@ -1,6 +1,5 @@
 """Regression checks for the Findings page review fixes."""
 
-from dataclasses import replace
 import html
 import re
 from urllib.parse import parse_qs, urlparse
