@@ -604,13 +604,19 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
 TAB_VISIBILITY_HARNESS = finish_script("""
   document.addEventListener('DOMContentLoaded', function () {
     var tabs = document.querySelector('.section-tabs');
+    var wrap = document.querySelector('.section-tabs-wrap');
     var current = tabs.querySelector('[aria-current="page"]');
     var tabsRect = tabs.getBoundingClientRect();
     var currentRect = current.getBoundingClientRect();
+    var fadeStyle = getComputedStyle(wrap, '::after');
+    var fadeWidth = fadeStyle.display === 'none' ? 0 : parseFloat(fadeStyle.width) || 0;
     finish({label: current.textContent.trim(),
             current: current.getAttribute('aria-current'),
             visible: currentRect.left >= tabsRect.left - 1
                      && currentRect.right <= tabsRect.right + 1,
+            right: currentRect.right,
+            rightLimit: tabsRect.right - fadeWidth,
+            fade: fadeStyle.display,
             scrollLeft: tabs.scrollLeft,
             scrollWidth: tabs.scrollWidth,
             clientWidth: tabs.clientWidth});
@@ -640,6 +646,9 @@ def test_active_section_tab_is_visible_at_380_px(tmp_path, web, path, label):
     assert result["label"].startswith(label)
     assert result["scrollWidth"] > result["clientWidth"]
     assert result["visible"] is True
+    assert result["right"] <= result["rightLimit"] + 1
+    if label == "Report":
+        assert result["fade"] == "none"
 
 
 REVIEW_ANCHOR_HARNESS = finish_script("""

@@ -949,6 +949,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
     width: var(--space-6); pointer-events: none;
     background: linear-gradient(to right, transparent, var(--bg));
   }
+  .section-tabs-wrap.is-at-end::after { display: none; }
   /* Below the desktop breakpoint the filter card collapses behind a summary. */
   .filter-panel > summary {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
