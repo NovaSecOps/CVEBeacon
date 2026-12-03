@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 from openpyxl import load_workbook
 import pytest
@@ -133,10 +134,14 @@ def test_unknown_client_has_an_empty_report(tmp_path):
     app = create_app(write_config(tmp_path, inventory=False))
     try:
         client = app.test_client()
+        chooser = client.get(PAGE)
+        assert chooser.status_code == 200
+        assert "Choose a client" in chooser.text
+        assert 'action="/web-assets/report"' in chooser.text
+        assert "Export XLSX" not in chooser.text
         response = client.get(PAGE, query_string={"client": "Unknown"})
         assert response.status_code == 200
         assert "No detected technologies" in response.text
-        assert client.get(PAGE).status_code == 400
         assert client.get(EXPORT, query_string={"client": "Unknown", "format": "bin"}).status_code == 400
     finally:
         app.extensions["dashboard_jobs"].shutdown()
@@ -283,7 +288,8 @@ def test_correlation_and_status(seeded):
     assert "5 detected technologies are not covered by CVE scans" in rendered
     assert "CVEs (3)" in rendered and "91.00%" in rendered and "Fixed versions" in rendered
     assert f'/watch/cve/{id_for(1)}' in rendered
-    assert "Critical · 1" in rendered and "High · 1" in rendered
+    assert re.search(r'stat-value">1</span><span class="stat-label">Critical', rendered)
+    assert "High · 1" in rendered
 
 
 @pytest.mark.parametrize("saved_client", ["", "Other Client", "ＡＣＭＥ"])
@@ -451,7 +457,7 @@ def test_exports_match_page_and_keep_spreadsheet_values_literal(seeded):
 
     book = load_workbook(BytesIO(responses["xlsx"].data))
     try:
-        assert book.sheetnames == ["Technologies", "CVEs"]
+        assert book.sheetnames == ["Technologies", "By site", "CVEs"]
         for sheet in book:
             assert sheet["A1"].value == "Client" and sheet["B1"].value == CLIENT
             assert sheet["A2"].value == "Window" and day(29) in sheet["B2"].value
@@ -460,6 +466,15 @@ def test_exports_match_page_and_keep_spreadsheet_values_literal(seeded):
         assert book["Technologies"]["B8"].value == "'=nginx"
         assert book["Technologies"]["B8"].data_type == "s"
         assert book["Technologies"]["C8"].value == "'+1.25.3, 1.25.4"
+        site_sheet = book["By site"]
+        assert [cell.value for cell in site_sheet[7]] == [
+            "Site", "Technologies", "Technology rows", "Monitored", "CVEs in window",
+            "Total current CVEs", "Critical CVEs in window", "High CVEs in window",
+            "CISA KEV", "EU KEV", "Actively exploited", "Highest severity",
+        ]
+        assert [site_sheet.cell(8, column).value for column in range(1, 13)] == [
+            "a.example", "'=nginx, Lodash", 2, 1, 2, 5, 1, 1, 1, 1, 0, "critical",
+        ]
         assert book["CVEs"]["F8"].value == id_for(1)
         assert book["CVEs"]["F9"].value == id_for(2)
     finally:
@@ -500,6 +515,8 @@ def test_report_limits_keep_counts_and_export_all_technologies(seeded, monkeypat
     response = page(seeded)
     assert "Showing the first" in response.text and "Counts include all matching CVEs" in response.text
     assert response.text.count('scope="row"') == 2 and "CVEs (3)" in response.text
+    assert "Showing 2 of 6 technologies." in response.text
+    assert "Showing the first 2 of 6 matching technology rows at 3 sites." in response.text
     assert id_for(1) in response.text and id_for(2) not in response.text
     result = export(seeded)
     assert result.headers["X-CVEBeacon-Report-Truncated"] == "true"
@@ -567,12 +584,17 @@ def test_links_csp_and_table_header_widths(seeded):
     response = page(seeded)
     assert "default-src 'none'" in response.headers["Content-Security-Policy"]
     assert not re.search(r"<style\b|\sstyle=|<script(?![^>]*\ssrc=)", response.text)
-    classes = re.findall(r'<th scope="col" class="([^"]+)">', response.text)
-    assert len(classes) == len(set(classes)) == 14
+    classes = set(re.findall(r'<th scope="col" class="([^"]+)">', response.text))
+    assert len(classes) == 9
+    assert len(re.findall(r'<table class="tech-report-table tech-report-site-table">', response.text)) == 3
+    flat = page(seeded, view="tech").text
+    flat_classes = set(re.findall(r'<th scope="col" class="([^"]+)">', flat))
+    assert len(flat_classes) == 14
     css = seeded[1].get("/static/tech_report.css").text
     assert "nth-child" not in css
     assert all(re.search(rf"th\.{name}\s*{{\s*width:", css) for name in classes)
-    assert '<div class="table-wrap" role="region" aria-label="Technology exposure"' in response.text
+    assert '<div class="table-wrap" role="region" aria-label="Technology exposure for a.example"' in response.text
+    assert '<div class="table-wrap" role="region" aria-label="Technology exposure"' in flat
     web = seeded[1].get("/web-assets", query_string={"client": CLIENT})
     assert re.search(r'href="/web-assets/report\?client=[^"]+">Report', web.text)
 
@@ -613,3 +635,301 @@ def test_printable_view_expands_cve_lists_and_drops_controls(seeded):
     assert "tech-report-filters" not in printable.text and "Printable view" not in printable.text
     assert "Save as PDF" in printable.text and "Back to the report" in printable.text
     assert not re.search(r"<style\b|\sstyle=|<script(?![^>]*\ssrc=)", printable.text)
+
+
+def test_report_page_shows_the_same_section_tab_counts(seeded):
+    def tabs(text):
+        nav = re.search(r'<nav class="section-tabs"[^>]*>.*?</nav>', text, re.S).group(0)
+        return re.sub(r' aria-current="page"', "", nav)
+
+    products = seeded[1].get("/web-assets/products", query_string={"client": CLIENT})
+    assert products.status_code == 200
+    assert tabs(page(seeded).text) == tabs(products.text)
+
+
+def test_report_page_uses_the_web_assets_section_shell(seeded):
+    text = page(seeded).text
+    tabs = re.search(r'<nav class="section-tabs"[^>]*>.*?</nav>', text, re.S).group(0)
+    assert tabs.count('aria-current="page"') == 1
+    assert re.search(r'href="/web-assets/report\?client=[^"]+" aria-current="page">Report', tabs)
+    assert 'aria-label="Breadcrumb"' in text
+    assert '<h1>Web assets</h1>' in text
+    assert '<h2 class="report-title">Technology report · Ácme / Q2</h2>' in text
+    switcher = text.split('<details class="client-switcher">', 1)[1].split("</details>", 1)[0]
+    assert 'action="/web-assets/report"' in switcher
+    assert 'href="/web-assets/report?client=' in switcher
+    assert "Back to Web assets" not in text
+
+
+def test_report_header_has_one_primary_and_three_secondary_actions(seeded):
+    text = page(seeded).text
+    header = text.split('<nav class="section-tabs"', 1)[0]
+    assert header.count('class="btn"') == 1
+    assert re.search(r'<a class="btn" href="[^"]*format=xlsx[^"]*">Export XLSX</a>', header)
+    actions = text.split('<div class="page-actions report-actions">', 1)[1].split("</div>", 1)[0]
+    assert re.search(r'format=csv[^"]*">Export CSV</a>', actions)
+    assert re.search(r'format=json[^"]*">Export JSON</a>', actions)
+    assert re.search(r'print=1[^"]*">Printable view</a>', actions)
+    xlsx = re.search(r'<a class="btn" href="([^"]*format=xlsx[^"]*)">Export XLSX</a>', header)[1]
+    csv = re.search(r'href="([^"]*format=csv[^"]*)">Export CSV</a>', actions)[1]
+    xlsx_query = parse_qs(urlsplit(unescape(xlsx)).query)
+    csv_query = parse_qs(urlsplit(unescape(csv)).query)
+    xlsx_query.pop("format")
+    csv_query.pop("format")
+    assert xlsx_query == csv_query
+    assert "view" not in xlsx_query
+
+
+def test_read_only_account_gets_printable_primary_and_keeps_exports(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    admin = users.authenticate("admin", PASSWORD)
+    users.save_role("view-only", {"view"}, authorization=admin)
+    users.save_role("web-editor", {"view", "manage_web_assets"}, authorization=admin)
+    users.add("viewer", password=PASSWORD, role="view-only")
+    users.add("editor", password=PASSWORD, role="web-editor")
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        login(client, "viewer")
+        text = client.get(PAGE, query_string={"client": "Unknown"}).text
+        header = text.split('<nav class="section-tabs"', 1)[0]
+        assert header.count('class="btn"') == 1
+        assert re.search(r'<a class="btn" href="[^"]*print=1[^"]*">Printable view</a>', header)
+        assert "Export XLSX" in text and "Export CSV" in text and "Export JSON" in text
+
+        login(client, "editor")
+        text = client.get(PAGE, query_string={"client": "Unknown"}).text
+        header = text.split('<nav class="section-tabs"', 1)[0]
+        assert header.count('class="btn"') == 1
+        assert re.search(r'<a class="btn" href="[^"]*format=xlsx[^"]*">Export XLSX</a>', header)
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_grouped_report_has_site_summaries_and_row_details(seeded):
+    text = page(seeded).text
+    groups = re.findall(r'<details class="product-group report-site-group"([^>]*)>', text)
+    assert len(groups) == 3
+    assert groups[0].strip() == "open" and groups[1:] == ["", ""]
+    assert "a.example" in text and "2 technologies" in text and "3 CVEs in window" in text
+    assert text.count('<table class="tech-report-table tech-report-site-table">') == 3
+    assert text.count("<summary>Row details</summary>") == 6
+    assert "Total current CVEs" in text and "Max CVSS" in text
+    assert "Newest published" in text and "First found" in text
+    assert ">5<" in text
+
+
+def test_view_switch_preserves_the_active_filters(seeded):
+    query = {"site": "a.example", "severity": "high", "conf": "medium"}
+    text = page(seeded, **query).text
+    switch = text.split('<p class="web-view-switch"', 1)[1].split("</p>", 1)[0]
+    site_href = re.search(r'href="([^"]+)"[^>]*>By site</a>', switch)[1]
+    tech_href = re.search(r'href="([^"]+)"[^>]*>By technology</a>', switch)[1]
+    site_query = parse_qs(urlsplit(unescape(site_href)).query)
+    tech_query = parse_qs(urlsplit(unescape(tech_href)).query)
+    assert "view" not in site_query
+    assert tech_query.pop("view") == ["tech"]
+    assert site_query == tech_query
+    assert site_query["site"] == ["a.example"]
+    assert site_query["severity"] == ["high"]
+    assert site_query["conf"] == ["medium"]
+    flat = page(seeded, view="tech", **query).text
+    assert '<table class="tech-report-table tech-report-flat-table">' in flat
+    assert len(re.findall(r'<th scope="col" class="', flat)) == 14
+    assert 'aria-current="page">By technology</a>' in flat
+    assert "report-site-group" not in flat
+
+
+def test_filter_chips_remove_one_filter_and_keep_exports(seeded):
+    query = {"site": "a.example", "severity": "high", "window": "all", "field": "first_seen"}
+    text = page(seeded, **query).text
+    chips = dict((unescape(label).split('<span')[0].strip(), unescape(href)) for href, label in re.findall(
+        r'<a class="filter-chip" href="([^"]+)">(.*?)</a>', text))
+    assert set(chips) == {
+        "Window: All time", "Dates: First found by CVEBeacon", "Site: a.example",
+        "Minimum severity: High", "Clear all",
+    }
+    window_query = parse_qs(urlsplit(chips["Window: All time"]).query)
+    assert "window" not in window_query and "end" not in window_query
+    assert window_query["field"] == ["first_seen"]
+    assert window_query["site"] == ["a.example"] and window_query["severity"] == ["high"]
+    field_query = parse_qs(urlsplit(chips["Dates: First found by CVEBeacon"]).query)
+    assert "field" not in field_query and field_query["window"] == ["all"]
+    site_query = parse_qs(urlsplit(chips["Site: a.example"]).query)
+    assert "site" not in site_query and site_query["window"] == ["all"]
+    severity_query = parse_qs(urlsplit(chips["Minimum severity: High"]).query)
+    assert "severity" not in severity_query and severity_query["site"] == ["a.example"]
+    assert parse_qs(urlsplit(chips["Clear all"]).query) == {"client": [CLIENT]}
+    for kind in ("xlsx", "csv", "json"):
+        href = re.search(r'href="([^"]*format=' + kind + r'[^"]*)"[^>]*>Export '
+                         + kind.upper(), text)[1]
+        export_query = parse_qs(urlsplit(unescape(href)).query)
+        assert export_query["window"] == ["all"]
+        assert export_query["field"] == ["first_seen"]
+        assert export_query["site"] == ["a.example"]
+        assert export_query["severity"] == ["high"]
+        assert "view" not in export_query
+
+
+def test_filter_chip_keeps_the_current_view(seeded):
+    text = page(seeded, view="tech", site="a.example", severity="high").text
+    chips = dict((unescape(label).split('<span')[0].strip(), unescape(href)) for href, label in re.findall(
+        r'<a class="filter-chip" href="([^"]+)">(.*?)</a>', text))
+    site_url = chips["Site: a.example"]
+    query = parse_qs(urlsplit(site_url).query)
+    assert query["view"] == ["tech"]
+    assert "site" not in query and query["severity"] == ["high"]
+    followed = seeded[1].get(site_url)
+    assert followed.status_code == 200
+    assert '<table class="tech-report-table tech-report-flat-table">' in followed.text
+    assert '<option value="high" selected>' in followed.text
+    assert "report-site-group" not in followed.text
+
+
+def test_xlsx_by_site_counts_all_matching_cves_before_the_detail_cap(seeded, monkeypatch):
+    monkeypatch.setattr(tech_report, "EXPORT_CVES", 2)
+    book = load_workbook(BytesIO(export(seeded, "xlsx", site="a.example").data))
+    try:
+        rows = list(book["Technologies"].iter_rows(values_only=True))
+        technology_header = next(index for index, row in enumerate(rows) if row[0] == "Site")
+        assert rows[technology_header + 1][5] == 3
+        rows = list(book["By site"].iter_rows(values_only=True))
+        site_header = next(index for index, row in enumerate(rows) if row[0] == "Site")
+        assert rows[site_header + 1][:8] == (
+            "a.example", "'=nginx, Lodash", 2, 1, 3, 5, 1, 1,
+        )
+    finally:
+        book.close()
+
+
+def test_xlsx_by_site_keeps_one_highest_severity_per_site_and_cve(seeded):
+    config, _ = seeded
+    products = [dict(PRODUCTS[0], asset_id="alpha", name="Alpha", product="alpha", versions=["1.0"]),
+                dict(PRODUCTS[0], asset_id="beta", name="Beta", product="beta", versions=["1.0"])]
+    save_review(config, products)
+    write_managed(config, [
+        Asset("alpha-m", vendor="nginx", product="alpha", version="1.0", client=CLIENT),
+        Asset("beta-m", vendor="nginx", product="beta", version="1.0", client=CLIENT),
+    ], CLIENT)
+    with StateStore(config.database_path).transaction() as db:
+        write_finding(db, 30, asset_id="alpha-m", cvss_score=9.8)
+        write_finding(db, 30, asset_id="beta-m", cvss_score=7.5)
+    book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
+    try:
+        sheet = book["By site"]
+        row = next(row for row in sheet.iter_rows(min_row=8, values_only=True)
+                   if row[0] == "a.example")
+        assert row[4] == 1 and row[6] == 1 and row[7] == 0
+    finally:
+        book.close()
+
+
+def test_xlsx_by_site_sheet_has_one_row_per_site(seeded):
+    book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
+    try:
+        assert book.sheetnames == ["Technologies", "By site", "CVEs"]
+        sheet = book["By site"]
+        assert [sheet.cell(7, column).value for column in (1, 2, 5, 12)] == [
+            "Site", "Technologies", "CVEs in window", "Highest severity",
+        ]
+        rows = list(sheet.iter_rows(min_row=8, values_only=True))
+        assert [row[0] for row in rows] == ["a.example", "b.example", "c.example"]
+        assert all(row[1] for row in rows)
+    finally:
+        book.close()
+
+
+def test_printable_view_hides_the_shell_and_expands_groups(seeded):
+    printable = page(seeded, print="1", filters="1", show_empty="1", window="all").text
+    assert "section-tabs" not in printable and 'class="breadcrumb"' not in printable
+    assert "filter-panel" not in printable and "tech-report-filters" not in printable
+    assert "<h1>Technology report · Ácme / Q2</h1>" in printable
+    assert printable.count('class="tech-report-cves" open>') >= 1
+    assert printable.count('<details class="product-group report-site-group" open>') == 3
+    assert printable.count('class="tech-report-row-details" open>') == 6
+    assert "Printable view" not in printable and "Back to the report" in printable
+    assert not re.search(r"<style\b|\sstyle=|<script(?![^>]*\ssrc=)", printable)
+
+
+def test_empty_report_keeps_export_actions(seeded):
+    text = seeded[1].get(PAGE, query_string={"client": "Unknown"}).text
+    assert "No detected technologies yet" in text
+    assert "Export XLSX" in text and "Export CSV" in text and "Export JSON" in text
+    assert "Printable view" in text
+
+
+def test_valid_long_saved_label_renders_without_a_managed_key(tmp_path):
+    config = write_config(tmp_path, inventory=True)
+    label = "\ufb03" * 41
+    save_review(config, [dict(PRODUCTS[0])], client=label)
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        for query in ({}, {"print": "1", "filters": "1"}):
+            response = client.get(PAGE, query_string={"client": label, **query})
+            assert response.status_code == 200
+            assert label in response.text
+            assert "/watch/clients/" not in response.text
+            if not query:
+                breadcrumb = response.text.split('<nav class="breadcrumb"', 1)[1].split("</nav>", 1)[0]
+                assert f"<span>{label}</span>" in breadcrumb
+        response = client.get(EXPORT, query_string={"client": label, "format": "json"})
+        assert response.status_code == 200
+        assert response.json["client"] == label
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_printable_empty_states_are_text_only(seeded):
+    filtered = page(seeded, print="1", filters="1", site="b.example", category="web-server").text
+    assert "No technologies match this report" in filtered
+    state = filtered.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
+    assert "<a " not in state and "Clear filters" not in state
+
+    empty = seeded[1].get(PAGE, query_string={"client": "Unknown", "print": "1"}).text
+    assert "No detected technologies yet" in empty
+    state = empty.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
+    assert "<a " not in state and "Open Detection" not in state
+
+
+def test_report_chooser_get_does_not_create_web_storage(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        page = client.get(PAGE)
+        assert page.status_code == 200 and "Choose a client" in page.text
+        data = config.database_path.parent
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_chooser_requires_view_before_it_renders(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    admin = users.authenticate("admin", PASSWORD)
+    users.save_role("run-only", {"run"}, authorization=admin)
+    users.save_role("view-only", {"view"}, authorization=admin)
+    users.add("runner", password=PASSWORD, role="run-only")
+    users.add("viewer", password=PASSWORD, role="view-only")
+    app = create_app(config)
+    try:
+        anonymous = app.test_client()
+        response = anonymous.get(PAGE)
+        assert response.status_code == 303 and response.location == "/login"
+
+        client = app.test_client()
+        login(client, "runner")
+        assert client.get(PAGE).status_code == 403
+
+        client = app.test_client()
+        login(client, "viewer")
+        response = client.get(PAGE)
+        assert response.status_code == 200 and "Choose a client" in response.text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()

@@ -54,7 +54,7 @@
   {'label': 'Changes', 'url': url_for('web.changes', client=client), 'current': section.page == 'changes', 'count': counts.get('changes', 0), 'tone': 'neutral'}
 ] %}{% endif %}
 {% set tabs = tabs + [
-  {'label': 'Report', 'url': url_for('tech_report.index', client=client)}
+  {'label': 'Report', 'url': url_for('tech_report.index', client=client), 'current': section.page == 'report'}
 ] %}
 {{ section_tabs(tabs, 'Web assets') }}
 {% endif %}
