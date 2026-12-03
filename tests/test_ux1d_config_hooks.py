@@ -33,23 +33,16 @@ def form_data(document, section, **changes):
     for group in groups:
         for control in group["controls"]:
             structured = control.get("structured")
-            if not structured or structured.get("kind") not in {
-                    "providers", "address_rows"}:
+            if not structured or structured.get("kind") != "providers":
                 data[control["id"]] = control["value"]
                 continue
             prefix = control["form_prefix"]
             data[prefix + "_mode"] = structured["mode"]
             if structured["mode"] == "text":
                 data[control["id"]] = control["value"]
-            elif structured["mode"] == "checkboxes":
+            else:
                 for choice in structured["selected"]:
                     data[f"{prefix}_{choice}"] = choice
-            else:
-                rows = structured["rows"]
-                data[prefix + "_count"] = str(len(rows))
-                for index, row in enumerate(rows):
-                    data[f"{prefix}_r{index}"] = row
-                data[prefix + "_add_value"] = structured["add_value"]
     data.update(changes)
     return data
 

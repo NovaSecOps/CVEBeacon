@@ -84,33 +84,6 @@
 <p class="help" id="control-{{ field.id }}-reason">{{ field.structured.reason }}</p>
 <p class="help" id="control-{{ field.id }}-help">{{ field.help }}</p>
 {% endif %}
-{% elif field.structured.kind == 'address_rows' %}
-{% set form_prefix = field.form_prefix %}
-{% if field.structured.mode == 'rows' %}
-<input type="hidden" name="{{ form_prefix }}_mode" value="rows">
-<input type="hidden" name="{{ form_prefix }}_count" value="{{ field.structured.rows|length }}">
-<p class="help" id="control-{{ field.id }}-help">{% if field.identity == 'notifications.email.recipients' %}This list accepts legacy recipient names or addresses, including email addresses, in the order shown. {% else %}This list accepts email addresses. {% endif %}Each row stays in its original position unless you edit, add or remove it.</p>
-<div class="structured-list-rows">
-{% for row in field.structured.rows %}
-<div class="structured-list-row">
-<div class="field"><label for="control-{{ field.id }}-row-{{ loop.index0 }}">{% if field.identity == 'notifications.email.recipients' %}Legacy recipient name or address{% else %}Email address{% endif %}</label><input type="text" name="{{ form_prefix }}_r{{ loop.index0 }}" id="control-{{ field.id }}-row-{{ loop.index0 }}" value="{{ row }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-error"{% endif %}></div>
-<div class="field structured-list-action"><span class="field-label">Action</span><button type="submit" class="btn btn-secondary" name="{{ form_prefix }}_remove" value="{{ loop.index0 }}" {% if read_only or field.readonly %}disabled{% endif %}>Remove</button></div>
-</div>
-{% endfor %}
-{% if field.structured.rows|length < field.structured.limit %}
-<div class="structured-list-row structured-list-add">
-<div class="field"><label for="control-{{ field.id }}-add-value">Add {% if field.identity == 'notifications.email.recipients' %}legacy recipient{% else %}email address{% endif %}</label><input type="text" name="{{ form_prefix }}_add_value" id="control-{{ field.id }}-add-value" value="{{ field.structured.add_value }}" {% if field.readonly or read_only %}readonly{% endif %}></div>
-<div class="field structured-list-action"><span class="field-label">Action</span><button type="submit" class="btn btn-secondary" name="{{ form_prefix }}_add" value="yes" {% if read_only or field.readonly %}disabled{% endif %}>Add</button></div>
-</div>
-{% else %}<p class="help">The row editor has reached its limit of {{ field.structured.limit }}.</p>{% endif %}
-</div>
-{% else %}
-<label for="control-{{ field.id }}-text">{{ field_label }} (TOML fallback)</label>
-<input type="hidden" name="{{ form_prefix }}_mode" value="text">
-<textarea name="{{ field.id }}" id="control-{{ field.id }}-text" rows="3" cols="60" {% if invalid %}aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-reason control-{{ field.id }}-error"{% endif %} {% if field.readonly or read_only %}readonly{% endif %}>{{ field.value }}</textarea>
-<p class="help" id="control-{{ field.id }}-reason">{{ field.structured.reason }}</p>
-<p class="help" id="control-{{ field.id }}-help">{{ field.help }}</p>
-{% endif %}
 {% endif %}
 {% if invalid %}<p class="field-error" id="control-{{ field.id }}-error">{{ error }}</p>{% endif %}
 </fieldset>
@@ -156,7 +129,7 @@
 {% endcall %}{% endif %}
 
 <form method="post" class="stack configuration-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="row_count" value="{{ groups|length }}">
-{% if not read_only %}<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Validate and preview</button>{% endif %}
+{% if section == 'inventory' and not read_only %}<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Validate and preview</button>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% call card(group_title) %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}

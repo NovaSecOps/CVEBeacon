@@ -849,43 +849,26 @@ Blank fields omit a setting and use the configuration loader's default. String
 fields accept plain text. Enumerated settings use selectors, boolean settings use
 checkboxes, and numeric settings show the validator's bounds. Required fields
 are marked; requirements on a blank final row apply only when that row is added.
-Defaults appear as placeholders and beneath the controls. Watch rules show
-`cvss_providers` as checkboxes; an untouched selection keeps its original order,
-including an absent key, while an edited selection uses the provider metadata
-order. Repeated or differently written provider names use a TOML text field and
-are kept as they are until edited. A stored value the loader rejects, such as an
-empty or unknown provider list, opens as an error page; fix it in the file
-first.
-
-Email `to`, `cc` and `bcc` fields and legacy notification `recipients` use
-repeatable rows. The legacy notification list accepts recipient names or
-addresses and retains its ordering and duplicates, including names without `@`.
-Channel `to`, `cc` and `bcc` fields accept email addresses. An unchanged row
-list preserves its original spelling, surrounding spaces, order, duplicates and
-absent-versus-empty state. Add and remove actions keep other unsaved fields on
-the page; they do not save the file. Legacy notification recipients support up
-to 1000 rows; other recipient lists support up to 101 rows.
-
-Values the loader accepts but a row editor cannot carry exactly, such as an
-address containing a comma, open in the escaped TOML fallback. The fallback
-serializes the stored TOML value, so characters a browser input cannot carry,
-such as control characters, survive an untouched save. Pressing Enter submits
-Validate and preview; Add and Remove act only when you choose those buttons.
-Teams bot `recipients` and `conversation_references` keep their ordinary text
-controls and TOML values. Other arrays, column mappings and nested rule
-conditions accept TOML values. For example, use `["soc-email"]` for channels
-and `{ any = [{ cvss_min = 9.0 }, { epss_min = 0.5 }] }` for a condition.
+Defaults appear as placeholders and beneath the controls. Email `to`, `cc`,
+`bcc` and legacy `recipients` accept comma-separated addresses or TOML arrays;
+watch-channel lists are trimmed, deduplicated and validated per address. Existing
+items containing commas, including quoted display names, and lists whose joined
+text starts with `[` render as TOML arrays so an unchanged form preserves their
+meaning. Legacy `recipients` keeps the
+loader's nonempty-string rules, ordering and duplicates, including distribution
+names without `@`; it has no separate editor limit on recipient count. Other arrays,
+column mappings and nested rule conditions accept TOML values. For example,
+use `["soc-email"]` for channels and
+`{ any = [{ cvss_min = 9.0 }, { epss_min = 0.5 }] }` for a condition.
 The final blank row adds a rule, mapping or channel. Choose the new channel type
 before making other changes; choosing it reloads the form. Removal checkboxes
-remove existing rule, mapping or channel rows. Every submitted document is
-validated by `load_config`, including channel references and source
-requirements. Invalid submissions name the field and expected format, keep ordinary form
+remove existing rows. Every submitted document is validated by `load_config`,
+including channel references and source requirements. Invalid submissions name
+the field and expected format, keep ordinary form
 values for correction, and leave the file intact. Secret contents are never
 redisplayed. Changed credential references, unvalidated row labels, rejected
 enum values and unsafe or malformed structured values retain their validated
-baseline instead of repeating potentially sensitive text. An Add or Remove
-action that arrives with a changed credential reference is refused with a field
-error and asks you to Validate and preview first. This policy does not
+baseline instead of repeating potentially sensitive text. This policy does not
 read any reference target. Re-enter changed references and labels after correcting
 an error. Comments are removed from retained TOML values, while hashes inside
 quoted strings and ordinary correction text are preserved. Unreadable secret-file
@@ -922,6 +905,17 @@ provider-specific score limits, or values the
 builder cannot split safely open in text mode with an explanation. **Use the
 builder** is offered when the text condition can be represented without
 changing it.
+
+Alert rules show `cvss_providers` as provider checkboxes. An untouched
+selection keeps its original order, including an absent key, while an edited
+selection is written in the provider metadata order. A stored value the
+checkboxes cannot represent, such as an empty list or repeated or unknown
+provider names, uses an escaped TOML text field and is kept as it is until
+edited. A correction that is not a TOML array of provider names, or that
+contains credential-shaped text, is not redisplayed; the saved value returns
+with a field error. Comments are removed from a retained provider array. A
+stored value the loader rejects opens as an error page; fix it in the file
+first.
 
 **Check against recent CVEs** is a read-only preview against the 100 most
 recently modified stored CVEs. It reports the match count and shows up to ten
@@ -960,9 +954,9 @@ on the first configuration request, not by dashboard startup. A configuration
 request holds the editor's process lock for its full duration, deliberately
 serialising configuration work with other dashboard traffic in the supported
 single-process deployment.
-Requests are bounded by the dashboard's 8192-byte form limit. Most section row
-controls accept up to 101 rows; split larger edits into smaller saves where
-possible. Pending previews hold
+Requests are bounded by the dashboard's
+8192-byte form limit, and a section form accepts at most 101 rows per save;
+split larger edits into smaller saves where possible. Pending previews hold
 full documents, so a session's pending count is also a memory bound.
 
 Saving removes hand-written **comments and formatting**. Before replacement,
