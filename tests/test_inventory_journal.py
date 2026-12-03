@@ -325,6 +325,40 @@ def test_reserved_publish_refuses_the_configured_inventory_file(storage):
     assert not (config.database_path.parent / LOCK_NAME).exists()
 
 
+def test_history_ignores_files_outside_the_archive_scheme(storage):
+    from dataclasses import replace
+
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.managed_inventory import HISTORY_LIMIT, prune, versions
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    configured = directory / "unassigned.20260101T000000000000Z.keep.json"
+    configured_bytes = _data("configured", "")
+    journal.replace_bytes(configured, configured_bytes)
+    config = replace(config, inventory=InventoryConfig(path=configured))
+    archives = [directory / f"unassigned.20260101T1200{index:02d}000000Z.json" for index in range(HISTORY_LIMIT)]
+    for index, archive in enumerate(archives):
+        journal.replace_bytes(archive, _data(f"history-{index}", ""))
+
+    assert configured not in versions(current)
+    assert len(versions(current)) == HISTORY_LIMIT
+    prune(current)
+    assert configured.read_bytes() == configured_bytes
+
+    newest = directory / "unassigned.20260102T120000000000Z.json"
+    with users.transaction() as db:
+        journal.stage_change(
+            directory, db, users, actor, "inventory_saved", "unassigned",
+            {"client": "", "row_count": 1, "mode": "replace"},
+            {"archive": (newest, _data("before", "")), "current": (current, _data("after", ""))},
+        )
+    assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["configured", "after"]
+    assert configured.read_bytes() == configured_bytes
+    assert len(versions(current)) == HISTORY_LIMIT
+    assert not journal.pending_exists(directory)
+
+
 def test_reserved_publisher_add_revision_archive_and_restore(storage):
     from cvebeacon.errors import ConfigurationError
     from cvebeacon.managed_inventory import (

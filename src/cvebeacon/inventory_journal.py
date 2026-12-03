@@ -20,10 +20,11 @@ MARKER = ".inventory-pending"
 UNASSIGNED_KEY = "unassigned"
 PARTS = {kind: f"{MARKER}-{kind}" for kind in ("current", "profile", "archive", "sync")}
 SYNC_STATE_NAME = re.compile(r"[a-f0-9]{64}(?:\.[a-f0-9]{64})?\.web-sync")
+ARCHIVE = re.compile(r"(?P<key>(?:[a-f0-9]{64}|unassigned))\.[0-9]{8}T[0-9]{12}Z\.json")
 TARGETS = {
     "current": re.compile(r"(?P<key>(?:[a-f0-9]{64}|unassigned))\.json"),
     "profile": re.compile(r"(?P<key>[a-f0-9]{64})\.client"),
-    "archive": re.compile(r"(?P<key>(?:[a-f0-9]{64}|unassigned))\.[0-9]{8}T[0-9]{12}Z\.json"),
+    "archive": ARCHIVE,
     "sync": re.compile(r"(?P<key>[a-f0-9]{64})(?:\.[a-f0-9]{64})?\.web-sync"),
 }
 VALID_KEY = re.compile(r"(?:[a-f0-9]{64}|unassigned)")

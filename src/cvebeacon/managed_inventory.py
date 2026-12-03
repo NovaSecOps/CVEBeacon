@@ -14,7 +14,7 @@ import unicodedata
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
 from .inventory_journal import (
-    SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
+    ARCHIVE, SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
 )
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
@@ -219,11 +219,12 @@ def encode_profile(profile):
 
 
 def versions(path):
-    return sorted(
-        (item for item in path.parent.glob(f"{path.stem}.*.json")
-         if VERSION.fullmatch(item.name.split(".")[1])),
-        reverse=True,
-    )
+    found = []
+    for item in path.parent.glob(f"{path.stem}.*.json"):
+        match = ARCHIVE.fullmatch(item.name)
+        if match is not None and match.group("key") == path.stem:
+            found.append(item)
+    return sorted(found, reverse=True)
 
 
 def archive_path(path):
