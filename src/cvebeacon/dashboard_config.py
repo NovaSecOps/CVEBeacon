@@ -3057,7 +3057,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                             if control["kind"] == "number" and (isinstance(row[key], bool) or not isinstance(row[key], (int, float))):
                                 raise ValueError
                         except (ValueError, RecursionError):
-                            raise FieldValidationError(control, "value") from None
+                            error = FieldValidationError(control, "value")
+                            if control.get("structured", {}).get("kind") == "providers":
+                                error.control_id = control["id"]
+                            raise error from None
                 if control["secret"]:
                     secret_name = name + "_new"
                     expected.add(secret_name)
@@ -3538,7 +3541,8 @@ def register_config(app, config, *, host):
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = _field_error_control_id(section, exc.identity)
+            field_error_control = (getattr(exc, "control_id", None)
+                                   or _field_error_control_id(section, exc.identity))
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
             if getattr(exc, "structured_draft", None) is not None:
