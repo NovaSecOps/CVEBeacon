@@ -128,7 +128,7 @@
     These are page links, not ARIA tabs; the current page is aria-current="page".
     A zero or missing count is omitted. -#}
 {% macro section_tabs(items, label='Section') %}
-<nav class="section-tabs" aria-label="{{ label }}">{% for item in items %}<a href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>{{ item.label }}{% if item.count is defined and item.count and item.count > 0 %} <span class="badge badge-{{ item.tone | default('neutral') }}">{{ item.count }}</span>{% endif %}</a>{% endfor %}</nav>
+<div class="section-tabs-wrap"><nav class="section-tabs" aria-label="{{ label }}">{% for item in items %}<a href="{{ item.url }}"{% if item.current %} aria-current="page"{% endif %}>{{ item.label }}{% if item.count is defined and item.count and item.count > 0 %} <span class="badge badge-{{ item.tone | default('neutral') }}">{{ item.count }}</span>{% endif %}</a>{% endfor %}</nav></div>
 {% endmacro %}
 
 {#- Prioritised task list for the next actions on a page.

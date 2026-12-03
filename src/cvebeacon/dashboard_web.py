@@ -97,6 +97,73 @@ def _client_sync_mode(config, client):
         return ""
 
 
+def section_tab_counts(config, client, *, output=None, document=None, ready_count=None, reviews=None):
+    """The section tab badges every Web assets page shows, from the caller's reads.
+
+    Callers pass the output path and validated allowlist document they already
+    resolved, so a page render never validates or creates paths a second time.
+    Missing pieces are read from the same capped sources (1,000 review rows) so
+    Sites and Report cannot drift from Overview, Detection and Products.
+    """
+    counts = {"sites": 0, "detection": 0, "products": 0}
+    if not client or output is None or not document:
+        return counts
+    counts["sites"] = len(document.get("assets", []))
+    if ready_count is None or reviews is None:
+        products, file_reviews = [], []
+        try:
+            review_path = output.with_name(output.name + ".review.json")
+            products, file_reviews, _ = _review_metadata(
+                decode_json(read_bytes(review_path)), document.get("client", client))
+        except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
+            pass
+        if reviews is None:
+            reviews = file_reviews
+        if ready_count is None:
+            ready_count = _ready_product_count(
+                config, document.get("client", client), output, products[:1000])
+    counts["detection"] = len((reviews or [])[:1000])
+    counts["products"] = ready_count
+    return counts
+
+
+def section_show_changes(config, allowlist, document):
+    """Whether the Changes tab belongs to this validated allowlist and its sync mode."""
+    if not document or not config.managed_inventory:
+        return False
+    try:
+        return sync.mode(config, allowlist).mode in {"review", "auto"}
+    except (CVEBeaconError, OSError, ValueError):
+        return False
+
+
+def _ready_product_count(config, client, output, products):
+    """Ready products among raw saved rows, using the Products page's snapshot and inventory match."""
+    snapshot_rows, snapshot_ids = [], set()
+    if config.inventory is not None and config.inventory.web_snapshots:
+        try:
+            snapshot_rows = read_web_snapshot(output, preserve_client=True)[0]
+            snapshot_ids = _snapshot_ids(snapshot_rows, client)
+        except (CVEBeaconError, ValueError, OSError):
+            pass
+    managed_assets = []
+    if config.managed_inventory:
+        try:
+            managed_assets = _read_managed(config, client)[1]
+        except ConfigurationError:
+            pass
+    managed = actions.ManagedIndex(managed_assets)
+    snapshots_on = config.inventory is not None and config.inventory.web_snapshots
+    ready = 0
+    for item in products:
+        # Never trust a saved flag or HTTP status; Products recomputes this too.
+        item = {**item, "in_inventory": _in_snapshot(item, snapshot_ids)}
+        if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
+                            managed=managed)[0] == "ready":
+            ready += 1
+    return ready
+
+
 def _passthrough_query(values):
     """Known legacy query values for a redirect; unknown or malformed values are ignored."""
     result = {}
@@ -728,6 +795,7 @@ def create_web_blueprint(config):
         reason_counts = []
         last_job, truncated, removed = None, False, False
         site_rows, site_summary = [], {}
+        output = None
         inventory_clients = _inventory_clients(config)
         prefill_entry = _prefill_entry(prefill_url) if prefill_url else {}
         versions_hidden = False
@@ -1058,10 +1126,10 @@ def create_web_blueprint(config):
         if page == "products":
             if client and can_add and flt["view"] != "tech" and selectable_any:
                 section_primary_url = "#bulk-actions"
-                section_primary_label = "Add selected to inventory"
+                section_primary_label = "Go to selection"
             elif client and can_add and flt["view"] == "tech" and ready_total and matched:
                 section_primary_url = "#bulk-actions"
-                section_primary_label = f"Add all {ready_total} ready products"
+                section_primary_label = "Go to selection"
             elif client and not products and site_count and g.accounts and "run" in g.permissions and available:
                 section_primary_action = "run"
                 section_primary_label = "Run detection"
@@ -1116,7 +1184,7 @@ def create_web_blueprint(config):
                         "state": "attention",
                         "title": f"Review {len(reviews)} detection entr{'y' if len(reviews) == 1 else 'ies'}",
                         "detail": "Saved results include entries that need a person to decide.",
-                        "url": url_for("web.detection", client=client),
+                        "url": url_for("web.detection", client=client, _anchor="reviews"),
                         "action_label": "Review"})
                 if chips["ready"]:
                     next_steps.append({
@@ -1139,12 +1207,9 @@ def create_web_blueprint(config):
                     "url": url_for("tech_report.index", client=client),
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
-        tab_counts = {
-            "sites": site_count,
-            "detection": len(reviews),
-            "products": chips["ready"],
-            "changes": len(sync_changes) if show_changes else 0,
-        }
+        tab_counts = section_tab_counts(
+            config, client, output=output, document=document, ready_count=ready_total,
+            reviews=reviews)
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
@@ -1198,6 +1263,7 @@ def create_web_blueprint(config):
         g.read_only_storage = True
         clients, document, version = [], None, "new"
         site_rows, site_summary = [], {}
+        output = None
         removed = saved_results = False
         sync_settings = None
         inventory_clients = _inventory_clients(config, replay=False)
@@ -1261,7 +1327,7 @@ def create_web_blueprint(config):
             prefill_entry=prefill_entry, prefill_url=prefill_url, site_rows=site_rows,
             site_count=site_count, site_summary=site_summary, removed=removed,
             saved_results=saved_results, available=available, notice=COMPANION_NOTICE, error=error,
-            tab_counts={"sites": site_count, "detection": 0, "products": 0, "changes": 0},
+            tab_counts=section_tab_counts(config, client, output=output, document=document),
             show_changes=show_changes, has_client_inventory=bool(
                 client and config.managed_inventory
                 and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file()),

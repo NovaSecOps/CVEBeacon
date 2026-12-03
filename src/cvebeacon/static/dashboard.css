@@ -290,8 +290,15 @@ main:focus { outline: none; }
 .shell {
   display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   align-items: start; min-height: calc(100vh - var(--topbar-height));
+  /* Paint the sidebar column for the full document height. The sticky panel
+     scrolls inside it, so a long page never shows grey below the navigation. */
+  background: linear-gradient(to right,
+    var(--nav-bg) 0, var(--nav-bg) calc(var(--sidebar-width) - 1px),
+    var(--border) calc(var(--sidebar-width) - 1px), var(--border) var(--sidebar-width),
+    transparent var(--sidebar-width));
+  background-repeat: no-repeat;
 }
-.shell.no-sidebar { grid-template-columns: minmax(0, 1fr); }
+.shell.no-sidebar { grid-template-columns: minmax(0, 1fr); background: none; }
 
 .sidebar {
   position: sticky; top: var(--topbar-height);
@@ -483,6 +490,9 @@ main > table { background: var(--surface); border: 1px solid var(--border); }
 /* Web detection results keep their tags together and constrain evidence panels. */
 .web-products-table { min-width: 0; table-layout: fixed; }
 .web-products-table td { min-width: 0; }
+.web-products-table th, .web-products-table td,
+.web-tech-table th, .web-tech-table td { padding: 10px 12px; }
+.web-products-table thead th, .web-tech-table thead th { font-size: .75rem; }
 /* Widths follow the header classes, so the optional select column cannot shift them. */
 .web-products-table thead th.web-select-cell { width: 2.75rem; }
 .web-products-table thead th.web-product-cell { width: 24%; }
@@ -629,6 +639,7 @@ details.disclosure > summary { font-weight: 600; }
 
 /* Anchor targets below the sticky top bar. */
 .section-block { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
+[id="reviews"] { scroll-margin-top: 6rem; }
 
 .breadcrumb {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -643,6 +654,7 @@ details.disclosure > summary { font-weight: 600; }
   display: flex; flex-wrap: wrap; gap: var(--space-1);
   margin: 0 0 var(--space-5); border-bottom: 1px solid var(--border);
 }
+.section-tabs-wrap { position: relative; }
 .section-tabs a {
   display: inline-flex; align-items: center; gap: var(--space-2);
   min-height: 44px; padding: 0 var(--space-3);
@@ -754,6 +766,7 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 /* Site list row: identity, badges and the authorisation line. */
 details.site-item > summary { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; }
 .site-identity { display: flex; flex-direction: column; min-width: 0; }
+.site-name { display: block; overflow-wrap: anywhere; }
 .site-url { color: var(--text-muted); font-size: .88rem; overflow-wrap: anywhere; }
 .site-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .site-meta { grid-column: 1 / -1; }
@@ -794,6 +807,22 @@ details.danger-zone .card-danger { box-shadow: none; }
 }
 .filter-confidence { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .filter-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* One Products filter row at 1400 px: the confidence fieldset gets a wider
+   column and the six single controls share the rest, so Site and Technology
+   stay on the same line. Below this width the grid wraps to the defaults.
+   Findings keeps the base auto-fit grid. */
+@media (min-width: 1400px) {
+  .filter-fields-products {
+    grid-template-columns: 16rem minmax(0, 0.75fr) minmax(0, 1.2fr) minmax(0, 0.75fr) minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1.25fr);
+    gap: var(--space-2) var(--space-3); align-items: start;
+  }
+  .filter-fields-products .filter-confidence {
+    flex-wrap: nowrap; align-items: center; gap: var(--space-1) var(--space-3);
+    border: 0; padding: 0;
+  }
+  .filter-fields-products .filter-confidence legend { padding: 0 var(--space-1); font-size: .8rem; }
+  .filter-fields-products .filter-confidence .field-check { white-space: nowrap; }
+}
 .filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0 0 var(--space-3); padding: 0; }
 .filter-chips > li { min-width: 0; max-width: 100%; }
 .filter-chip {
@@ -839,14 +868,14 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .table-dense th, .table-dense td { padding: 10px 12px; }
 .table-dense th { font-size: .75rem; }
 .review-table { table-layout: fixed; }
-.review-table thead th { white-space: normal; }
+.review-table thead th { white-space: normal; overflow-wrap: anywhere; }
 .review-table thead th.review-asset-cell { width: 9%; }
 .review-table thead th.review-reason-cell { width: 15%; }
-.review-table thead th.review-detail-cell { width: 33%; }
+.review-table thead th.review-detail-cell { width: 31%; }
 .review-table thead th.review-product-cell { width: 13%; }
 .review-table thead th.review-versions-cell { width: 14%; }
 .review-table thead th.review-status-cell { width: 8%; }
-.review-table thead th.review-retry-cell { width: 8%; }
+.review-table thead th.review-retry-cell { width: 10%; }
 
 /* Inventory sync proposals use one table per group and the same stacked pattern. */
 .web-sync-table { table-layout: fixed; }
@@ -855,6 +884,17 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .web-sync-table thead th.web-sync-site-cell { width: 20%; }
 .web-sync-table thead th.web-sync-change-cell { width: 36%; }
 .web-sync-table thead th.web-sync-actions-cell { width: 22%; }
+/* The product cell is a row heading, not a column header: keep normal case and weight. */
+.web-sync-table tbody th[scope="row"] {
+  background: transparent; color: var(--text); font-size: .93rem; font-weight: 650;
+  letter-spacing: normal; text-transform: none; white-space: normal;
+}
+/* The two sync selects sit in one compact row, with the save action directly below. */
+.sync-settings-form .field-grid {
+  display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4);
+  flex: none; width: 100%;
+}
+.sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
 /* Review entries stack as labelled rows on narrow screens, so the table never
    needs horizontal scrolling. Every cell stays visible, and explicit ARIA roles
@@ -905,10 +945,6 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (min-width: 901px) {
   .filter-panel { position: sticky; top: var(--topbar-height); z-index: 20; }
-  form.web-add-form { padding-bottom: 5rem; }
-  form.web-add-form-compact { padding-bottom: 0; }
-  .bulk-bar { position: sticky; bottom: var(--space-4); z-index: 15; }
-  .web-add-form-compact .bulk-bar { position: static; }
 }
 
 /* --------------------------------------------- 5. Legacy classes (still used) */
@@ -933,10 +969,11 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 /* -------------------------------------------------------- 7. Responsive */
 
 @media (max-width: 900px) {
-  .shell { display: block; }
+  .shell { display: block; background: none; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .topbar { padding: var(--space-2) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .brand { width: auto; }
+  [id="reviews"] { scroll-margin-top: 9rem; }
   .js .topbar .nav-toggle { display: inline-flex; }
   .global-search { order: 3; flex: 1 0 100%; max-width: none; }
   .account-name { display: none; }
@@ -949,10 +986,17 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
-    padding: 2px 2px 0; scrollbar-width: thin;
+    padding: 2px var(--space-6) 0 2px; scrollbar-width: thin;
   }
   .section-tabs a { flex: 0 0 auto; white-space: nowrap; }
   .section-tabs a:focus-visible { outline-offset: -3px; }
+  /* A fade at the right edge shows that more tabs continue off screen. */
+  .section-tabs-wrap::after {
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0;
+    width: var(--space-6); pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--bg));
+  }
+  .section-tabs-wrap.is-at-end::after { display: none; }
   /* Below the desktop breakpoint the filter card collapses behind a summary. */
   .filter-panel > summary {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -1062,7 +1106,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 @media print {
   .topbar, .sidebar, .skip-link, footer { display: none; }
   .section-tabs, .client-switcher, .breadcrumb, .filter-panel, .filter-bar, .bulk-bar { display: none; }
-  .shell { display: block; }
+  .shell { display: block; background: none; }
   body { background: #ffffff; color: #000000; }
 }
 

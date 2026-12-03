@@ -14,7 +14,7 @@
 {% call callout('info', 'Inventory sync is unavailable') %}<p>Inventory sync is unavailable while managed inventories are turned off. Turn managed inventories on in <a href="{{ url_for('config_editor.inventory') }}">Inventory settings</a> to sync detection results with this client's inventory.</p>{% endcall %}
 {% endif %}
 {% if managed_enabled and can_add %}
-<form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack">
+<form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack sync-settings-form">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="mode">
 <div class="field-grid">
 <div class="field"><label for="web-sync-mode">Sync mode for this client</label>

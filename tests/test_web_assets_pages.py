@@ -5,16 +5,21 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from cvebeacon import web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import paths
+from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, web_asset_id
 
 from test_dashboard import setup  # noqa: F401
 from test_dashboard_accounts import PASSWORD, accounts, csrf, login  # noqa: F401
 from test_dashboard_web import grant, save, web  # noqa: F401
+from test_web_assets_inventory import write_managed
 from test_web_inventory import snapshot
+from test_web_inventory_sync import BASE_SITE, product as sync_product, row as sync_row
 
 
 def seed_products(config, products):
@@ -123,6 +128,7 @@ def test_changes_tab_and_summary_only_when_inventory_sync_is_on(web):
     page = client.get("/web-assets?client=Acme").text
     tabs = tab_markup(page)
     assert ">Changes" in tabs
+    assert ">Changes</a>" in tabs
     assert re.search(r'href="/web-assets/changes\?client=Acme"', tabs)
     assert ">Changes" in tab_markup(client.get("/web-assets/report?client=Acme").text)
     assert "Open changes" in page
@@ -132,6 +138,168 @@ def test_changes_tab_and_summary_only_when_inventory_sync_is_on(web):
     assert changes_tabs.count('aria-current="page"') == 1
     assert re.search(r'<a href="/web-assets/changes\?client=Acme"[^>]*aria-current="page">Changes', changes_tabs)
     assert config.managed_inventory
+
+
+def test_section_tab_counts_match_on_every_page(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    write_managed(config, [sync_row("lodash", "4.17.20")])
+    item = sync_product("lodash", "4.17.21")
+    item.update(name="Lodash", category="js-library", categories=["js-library"],
+                confidence="high", evidence_types=["header"],
+                evidence=[{"kind": "header", "source": "response header",
+                           "excerpt": "Lodash: 4.17.21"}])
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"],
+                 evidence=[{"kind": "script", "source": "page script",
+                            "excerpt": "React 18.2.0"}])
+    allowlist, output = paths(config, "Acme")
+    _, revision = web_assets.read_allowlist(allowlist, "Acme")
+    detail = {
+        "client": "Acme", "products": [item, ready],
+        "reviews": [{"asset_id": "web-review", "reason": "version-unknown",
+                     "product": "WordPress", "detail": "No version disclosed."}],
+        "run": {
+            "started_at": "2026-11-27T09:15:00Z", "ended_at": "2026-11-27T09:16:39Z",
+            "status": "success", "duration_seconds": 99.0, "request_count": 21,
+            "asset_count": 1, "fetched_count": 1, "products_recognized": 2,
+            "products_with_version": 2, "review_truncated": False,
+            "analysis_stopped": 0, "fingerprint_stopped": 0, "fingerprint_error": False,
+            "snapshot_updated": False,
+            "inventory_sync": {
+                "schema": WEB_SYNC_SCHEMA, "id": f"{1:032x}", "previous": "",
+                "allowlist": revision,
+                "sites": {web_asset_id("Acme", *BASE_SITE): [*BASE_SITE, True]},
+            },
+        },
+    }
+    web_assets.replace_bytes(Path(str(output) + ".review.json"),
+                             json.dumps(detail).encode("utf-8"))
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
+        "auto_remove": "default"}).status_code == 303
+    assert "Changes since the last scan" in client.get(
+        "/web-assets/changes?client=Acme").text
+
+    pages = ["/web-assets?client=Acme", "/web-assets/sites?client=Acme",
+             "/web-assets/detection?client=Acme", "/web-assets/products?client=Acme",
+             "/web-assets/changes?client=Acme", "/web-assets/report?client=Acme"]
+    tabs = []
+    for path in pages:
+        page = client.get(path)
+        assert page.status_code == 200, page.text
+        tabs.append(re.sub(r' aria-current="page"', "", tab_markup(page.text)))
+    assert len(set(tabs)) == 1
+    assert re.findall(r'badge-(?:neutral|warning|info)">(\d+)', tabs[0]) == ["1", "1", "1"]
+
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "off",
+        "auto_remove": "default"}).status_code == 303
+    for path in ("/web-assets?client=Acme", "/web-assets/report?client=Acme",
+                 "/web-assets/sites?client=Acme"):
+        page = client.get(path)
+        assert page.status_code == 200, page.text
+        assert ">Changes" not in tab_markup(page.text)
+
+
+@pytest.mark.parametrize("saved", [{"status": 200}, {"in_inventory": False}])
+def test_sites_and_report_count_ready_products_like_products(web, saved):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"],
+                 evidence=[{"kind": "script", "source": "page script",
+                            "excerpt": "React 18.2.0"}], **saved)
+    _, output = paths(config, "Acme")
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps({
+        "client": "Acme", "products": [ready], "reviews": [],
+    }).encode("utf-8"))
+    products_badge = re.compile(r'Products <span class="badge badge-info">1</span>')
+    for path in ("/web-assets/products", "/web-assets/sites", "/web-assets/report"):
+        page = client.get(path, query_string={"client": "Acme"})
+        assert page.status_code == 200, page.text
+        assert products_badge.search(tab_markup(page.text)), path
+
+
+def test_invalid_allowlist_zeroes_counts_and_changes_on_every_page(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"],
+                 evidence=[{"kind": "script", "source": "page script",
+                            "excerpt": "React 18.2.0"}])
+    allowlist, output = paths(config, "Acme")
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps({
+        "client": "Acme", "products": [ready], "reviews": [],
+    }).encode("utf-8"))
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
+        "auto_remove": "default"}).status_code == 303
+    web_assets.replace_bytes(allowlist, b'{"client": "Acme", "assets": null}')
+
+    for path in ("/web-assets", "/web-assets/sites", "/web-assets/detection",
+                 "/web-assets/products", "/web-assets/changes", "/web-assets/report"):
+        page = client.get(path, query_string={"client": "Acme"})
+        assert page.status_code == 200, page.text
+        tabs = tab_markup(page.text)
+        assert not re.search(r'class="badge badge-(?:neutral|warning|info)"', tabs), path
+        assert ">Changes" not in tabs, path
+
+
+def test_section_tab_counts_returns_zero_without_the_callers_resolution(web):
+    from cvebeacon import dashboard_web
+
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    zero = {"sites": 0, "detection": 0, "products": 0}
+    document = {"client": "Acme", "assets": [{}]}
+    assert dashboard_web.section_tab_counts(config, "Acme", document=document) == zero
+    _, output = paths(config, "Acme")
+    assert dashboard_web.section_tab_counts(config, "Acme", output=output) == zero
+
+
+def test_sites_badge_does_not_resolve_paths_a_second_time(web, monkeypatch):
+    from cvebeacon import dashboard_web
+
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    resolved = []
+    read_paths = dashboard_web.read_paths
+    tab_counts = dashboard_web.section_tab_counts
+
+    def track_paths(config, name):
+        resolved.append(name)
+        return read_paths(config, name)
+
+    def guard_path_resolution(*args, **kwargs):
+        before = len(resolved)
+        counts = tab_counts(*args, **kwargs)
+        assert len(resolved) == before, "the tab badge resolved paths again"
+        return counts
+
+    monkeypatch.setattr(dashboard_web, "read_paths", track_paths)
+    monkeypatch.setattr(dashboard_web, "section_tab_counts", guard_path_resolution)
+    page = client.get("/web-assets/sites?client=Acme")
+    assert page.status_code == 200, page.text
+    assert resolved
+
+
+def test_products_header_link_names_its_navigation_role(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"])
+    seed_products(config, [ready])
+    page = client.get("/web-assets/products", query_string={"client": "Acme"}).text
+    header = page.split('<nav class="section-tabs"', 1)[0]
+    assert re.search(r'<a class="btn" href="#bulk-actions">Go to selection</a>', header)
+    assert "Add selected to inventory" not in header
+    assert re.search(r'<button class="btn"[^>]*value="selected">Add selected to inventory</button>',
+                     page)
 
 
 def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):
@@ -152,6 +320,7 @@ def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):
     assert 'name="action" value="mode"' in changes
     assert 'action="/web-assets/inventory/sync"' in changes
     assert 'name="mode"' in changes and 'name="auto_remove"' in changes
+    assert 'class="stack sync-settings-form"' in changes
     assert "Save sync settings" in changes
     assert "What the modes mean" in changes
     assert "Changes since the last scan" in changes
@@ -634,6 +803,8 @@ def test_shared_section_components_are_styled():
         assert re.search(re.escape(selector) + r"\b", css), selector
     assert re.search(r"\.filters > label\s*\{", css)
     assert not re.search(r"\.filters label\s*\{", css)
+    assert re.search(r"\.shell\s*\{[^}]*linear-gradient", css, re.S)
+    assert re.search(r"\.shell\.no-sidebar\s*\{[^}]*background:\s*none", css, re.S)
     assert re.search(r"\.section-tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;", css, re.S)
     assert ".section-tabs a:focus-visible" in css
     assert ".review-table td:empty" not in css
@@ -644,6 +815,16 @@ def test_shared_section_components_are_styled():
     assert "data-bulk-select-all" in script and "data-bulk-clear" in script
     ui_script = (Path(dashboard_web.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
     assert 'querySelector(\'[aria-current="page"]\')' in ui_script and "scrollLeft" in ui_script
+
+
+def test_changes_tables_use_normal_product_headers_and_a_compact_sync_form():
+    from cvebeacon import dashboard_web
+    css = (Path(dashboard_web.__file__).parent / "static" / "dashboard.css").read_text(encoding="utf-8")
+    assert re.search(
+        r'\.web-sync-table tbody th\[scope="row"\]\s*\{[^}]*text-transform:\s*none;[^}]*white-space:\s*normal',
+        css, re.S)
+    assert re.search(
+        r"\.sync-settings-form \.field-grid\s*\{[^}]*display:\s*flex", css, re.S)
 
 
 def test_filter_panel_sticks_on_desktop_and_collapses_the_mobile_technology_cards():
@@ -683,6 +864,17 @@ def test_web_assets_is_a_separate_sidebar_section(web):
     assert '<a href="/web-assets/products" aria-current="page">' in products_sidebar
     clients_group = sidebar.split('<p class="nav-heading">Clients</p>', 1)[1].split("</div>", 1)[0]
     assert "/web-assets" not in clients_group
+
+
+def test_overview_keeps_only_the_next_step_when_a_client_has_no_sites(web):
+    _, _, _, client = web
+    page = client.get("/web-assets", query_string={"client": "Empty client"})
+    assert page.status_code == 200, page.text
+    assert "No authorised sites yet." in page.text
+    assert "Next steps" in page.text and "Add the first authorised site" in page.text
+    for absent in ("Covered by scans", "Latest detection", "Technology report",
+                   "Turn on inventory sync"):
+        assert absent not in page.text
 
 
 def test_overview_alias_and_sites_reject_invalid_clients(web):
@@ -731,11 +923,13 @@ def test_detection_page_owns_run_controls_summary_and_reviews(web):
     assert 'value="web-plan"' not in overview and "Check the saved sites" not in overview
     assert "Entries to review" not in overview and "Run details" not in overview
     assert 'id="detection"' in overview
-    assert 'href="/web-assets/detection?client=Acme"' in overview
     assert "Review 1 detection entry" in overview
+    assert 'href="/web-assets/detection?client=Acme#reviews"' in overview
 
     detection = client.get("/web-assets/detection?client=Acme").text
     assert 'value="web-detect"' in detection and 'value="web-plan"' in detection
+    assert detection.count('class="btn"') == 1
+    assert re.search(r'<button class="btn btn-secondary"[^>]*value="web-detect"', detection)
     assert 'action="/web-assets/run"' in detection
     assert "Latest run" in detection and "Last checked" in detection
     assert "Sites fetched" in detection and "21" in detection

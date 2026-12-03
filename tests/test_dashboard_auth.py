@@ -197,12 +197,16 @@ def test_authenticated_manual_query_isolation(authenticated, monkeypatch):
     assert dump(store) == before
 
 
-def test_hash_helper_without_config(monkeypatch, capsys):
+@pytest.mark.real_password_scheme
+def test_hash_helper_without_config(setup, monkeypatch, capsys):
     values = iter([PASSWORD, PASSWORD])
     monkeypatch.setattr(dashboard_auth.getpass, "getpass", lambda _: next(values))
     assert cli.main(["--config", "absent.toml", "dashboard", "hash-password"]) == 0
     value = capsys.readouterr().out.strip()
     assert PASSWORD not in value and check_password_hash(value, PASSWORD)
+    config = setup[0]
+    monkeypatch.setenv(config.dashboard.password_hash_env, value)
+    assert dashboard_auth.password_hash(config) == value
 
 
 @pytest.mark.parametrize("values", [("short", "short"), (PASSWORD, "different"), (" " * 12, " " * 12)])
