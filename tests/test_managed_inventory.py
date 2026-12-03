@@ -1,6 +1,6 @@
 """Dashboard-managed inventory participates in the normal inventory loader."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -36,6 +36,67 @@ def write_managed(directory, client, asset_id):
     asset = Asset(asset_id, vendor="vendor", product="product", version="1", client=client)
     replace_bytes(path, json.dumps([asdict(asset)]).encode("utf-8"))
     return path
+
+
+@pytest.fixture
+def writable(tmp_path):
+    from cvebeacon.watch.users import BOOTSTRAP, UserStore
+    from test_dashboard_watch import PASSWORD
+
+    path = tmp_path / "config.toml"
+    path.write_text("[state]\ndatabase='state.db'\n[watch]\nenabled=true\n", encoding="utf-8")
+    config = load_config(path)
+    private_directory(config.inventory_directory, owner_only=True)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    return config, users, users.authenticate("admin", PASSWORD)
+
+
+def test_publish_requires_the_held_inventory_lock(writable, tmp_path):
+    from cvebeacon.errors import StateError
+    from cvebeacon.locking import OperationLock
+    from cvebeacon.managed_inventory import client_key as managed_key, publish_managed_inventory
+
+    config, users, proof = writable
+    directory = config.inventory_directory
+    label = "Example client"
+    path = directory / f"{managed_key(label)}.json"
+    profile = {"name": label, "notes": "", "contact": ""}
+    candidate = [Asset("example", "Vendor", "Product", "1", client=label)]
+
+    def publish(lock):
+        return publish_managed_inventory(
+            config, path, candidate, expected_revision="empty", users=users, proof=proof,
+            mode="replace", client=label, profile=profile, lock=lock,
+        )
+
+    scan = OperationLock(config, "scan")
+    assert scan.acquire()
+    try:
+        before = users.audit_entries()
+        for invalid in (OperationLock(config, "client-inventory"), object()):
+            with pytest.raises(StateError, match="lock"):
+                publish(invalid)
+        foreign = OperationLock(replace(config, database_path=tmp_path / "other" / "state.db"), "client-inventory")
+        assert foreign.acquire()
+        try:
+            with pytest.raises(StateError, match="lock"):
+                publish(foreign)
+        finally:
+            foreign.release()
+        assert not path.exists() and not (directory / f"{path.stem}.client").exists()
+        assert users.audit_entries() == before
+    finally:
+        scan.release()
+
+    held = OperationLock(config, "client-inventory")
+    assert held.acquire()
+    try:
+        rows = publish(held)
+    finally:
+        held.release()
+    assert [asset.asset_id for asset in rows] == ["example"]
+    assert path.exists()
 
 
 def test_merge_collisions_report_client_names_without_asset_ids(tmp_path):

@@ -265,14 +265,15 @@ def publish_managed_inventory(
     system=False,
     extra_detail=None,
     audit_mode=None,
-    lock_held=False,
+    lock=None,
 ):
     """Publish a client or no-client inventory through one journal transaction.
 
     ``client`` selects client-name validation; omitting it selects the reserved
     blank-or-one-label rule. Client profiles and web sync state are staged only
-    for client targets. Callers that already hold the inventory operation lock
-    pass ``lock_held=True`` so this transaction can join their read/validate step.
+    for client targets. Callers that already hold the canonical inventory
+    operation lock pass it as ``lock`` so this transaction can join their
+    read/validate step; otherwise the publisher acquires and releases its own.
     """
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
     from .locking import OperationLock
@@ -308,10 +309,13 @@ def publish_managed_inventory(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
 
-    lock = None
-    if not lock_held:
-        lock = OperationLock(config, "client-inventory")
-        if not lock.acquire():
+    if lock is not None:
+        if not isinstance(lock, OperationLock) or not lock.holds_for(config):
+            raise StateError("The inventory lock is not held by this operation.")
+        owned_lock = None
+    else:
+        owned_lock = OperationLock(config, "client-inventory")
+        if not owned_lock.acquire():
             raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
     try:
         recover(directory, users.path)
@@ -441,16 +445,17 @@ def publish_managed_inventory(
             after_publish()
         return rows
     finally:
-        if lock is not None:
-            lock.release()
+        if owned_lock is not None:
+            owned_lock.release()
 
 
-def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace"):
+def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace", lock=None):
     """Publish the reserved inventory using the shared managed-write transaction."""
     path = config.inventory_directory / f"{UNASSIGNED_KEY}.json"
     try:
         return publish_managed_inventory(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
+            lock=lock,
         )
     except InventoryRevisionConflict as exc:
         raise ConfigurationError(

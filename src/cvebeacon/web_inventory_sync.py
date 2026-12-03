@@ -549,7 +549,7 @@ class Session:
             raise ConfigurationError(STALE)
         return proposal
 
-    def commit(self, selected, operation, *, automatic=False):
+    def commit(self, selected, operation, *, automatic=False, lock=None):
         """Publish selected inventory changes and their state in the same journal."""
         current = {asset.asset_id: asset for asset in self.assets}
         counts = {"added": 0, "updated": 0, "removed": 0}
@@ -571,10 +571,10 @@ class Session:
         private_directory(self.path.parent, owner_only=True)
         _publish(self.config, self.path, self.profile, self.previous, list(current.values()), operation,
                  sync=(self.state_file, _encoded(self.state)), sync_client=self.client,
-                 detail=detail, system=automatic)
+                 detail=detail, system=automatic, lock=lock)
         self.finish_migration()
 
-    def apply_auto(self):
+    def apply_auto(self, *, lock=None):
         if self.evidence is None or not self.evidence.complete:
             self.save_observations()
             return
@@ -584,7 +584,7 @@ class Session:
             self.select_additions(selected)
         self.state["applied"] = True
         if selected:
-            self.commit(selected, "web-sync-auto", automatic=True)
+            self.commit(selected, "web-sync-auto", automatic=True, lock=lock)
             for identity in selected:
                 self.proposals.pop(identity, None)
         else:
@@ -639,7 +639,7 @@ class Session:
             self.removal_deferred = True
             return
 
-    def decide(self, identity, token, action):
+    def decide(self, identity, token, action, *, lock=None):
         proposal = self.require(identity, token)
         if action == "keep-removal":
             allowed = proposal.kind == "remove" and not proposal.kept
@@ -654,7 +654,7 @@ class Session:
         if not allowed:
             raise ConfigurationError(STALE)
         if action in {"update", "remove"}:
-            self.commit({identity: proposal}, "web-sync-" + action)
+            self.commit({identity: proposal}, "web-sync-" + action, lock=lock)
             return
         item = self.evidence.products.get(identity) if self.evidence is not None else None
         entry = self.state["entries"].setdefault(
@@ -717,7 +717,7 @@ def inspect(config, client):
         current = session(config, client)
         if current is not None:
             if current.settings.mode == "auto":
-                current.apply_auto()
+                current.apply_auto(lock=lock)
             else:
                 current.save_observations()
         return current
@@ -743,7 +743,7 @@ def detection_started(config, client, run_id):
         raise ConfigurationError(WRITE_WARNING) from None
 
 
-def detection_finished(config, client, run_id):
+def detection_finished(config, client, run_id, *, lock=None):
     """The detection command already holds the shared inventory operation lock."""
     try:
         recover(config.inventory_directory, config.watch.users_database)
@@ -761,7 +761,7 @@ def detection_finished(config, client, run_id):
         current = session(config, client)
         if current is not None:
             if current.settings.mode == "auto":
-                current.apply_auto()
+                current.apply_auto(lock=lock)
             else:
                 current.save_observations()
     except (CVEBeaconError, OSError, ValueError):

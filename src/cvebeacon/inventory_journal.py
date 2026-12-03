@@ -72,13 +72,13 @@ def stage_change(directory, db, users, actor, event, key, detail, changes, *, sy
         if path.parent != directory or match is None or match.group("key") != key:
             raise StateError("Invalid inventory change target.")
         targets[kind] = [path.name, data is not None]
-        staged.append((kind, data))
+        staged.append((kind, path, data))
     action = event + ":" + json.dumps(detail, ensure_ascii=True, separators=(",", ":"))
     username = actor if isinstance(actor, str) else actor.username
     row_id = users._append_audit(
         db, action, username, datetime.now(timezone.utc).isoformat(), actor=username,
     )
-    for kind, data in staged:
+    for kind, path, data in staged:
         if kind == "sync":
             if sync_client is None or path.name != _sync_target(key, sync_client) or data is None:
                 raise StateError("Invalid web inventory sync target.")

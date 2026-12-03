@@ -1649,7 +1649,8 @@ def create_web_blueprint(config):
                     raise ConfigurationError(sync.STALE)
                 active_mode = current.settings.mode
                 current.decide(_text(request.form, "asset_id", required=True, limit=64),
-                               _text(request.form, "sync_token", required=True, limit=64), action)
+                               _text(request.form, "sync_token", required=True, limit=64), action,
+                               lock=lock)
         except PermissionError:
             abort(403)
         except ConfigurationError as exc:
@@ -1709,7 +1710,7 @@ def create_web_blueprint(config):
                 current, identity, proposal, _ = sync_add_plan(client)
                 if _revision(current.previous) != revision or actions.digest([proposal.new]) != digest:
                     raise ConfigurationError(sync.STALE)
-                current.commit({identity: proposal}, "web-sync-add")
+                current.commit({identity: proposal}, "web-sync-add", lock=lock)
                 sync_page = _sync_page_number(request.args)
                 return redirect(url_for("web.changes", client=client, added=1,
                                         sync_page=sync_page if sync_page > 1 else None), code=303)
@@ -1726,7 +1727,7 @@ def create_web_blueprint(config):
             if len(assets) + len(added) > MAX_CONTRACT_ROWS:
                 raise ConfigurationError("This inventory would exceed 100,000 rows. Add fewer products.")
             path = directory / f"{inventory_client_key(profile['name'])}.json"
-            _publish(config, path, profile, data, assets + added, "add")
+            _publish(config, path, profile, data, assets + added, "add", lock=lock)
         except (ConfigurationError, ManagedInventoryCollision) as exc:
             return render(client, error=str(exc), status=409)
         except (OSError, ValueError, StateError, InventoryValidationError):
