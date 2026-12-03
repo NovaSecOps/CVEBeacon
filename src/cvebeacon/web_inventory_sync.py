@@ -744,7 +744,7 @@ def detection_started(config, client, run_id):
 
 
 def detection_finished(config, client, run_id):
-    """The detection command already holds the shared inventory operation lock."""
+    """Record detection completion while the caller holds the inventory operation lock."""
     try:
         recover(config.inventory_directory, config.watch.users_database)
         allowlist, output = web_assets.paths(config, client)

@@ -170,6 +170,7 @@ def replace_bytes(path, data):
 
 
 def run_detection(config, client, *, plan=False):
+    """Detect web products; the caller holds the operation lock."""
     assets, output = paths(config, client)
     document, _ = read_allowlist(assets, client)
     if not document["assets"]:
