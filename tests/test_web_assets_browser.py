@@ -611,6 +611,34 @@ def test_review_anchor_clears_the_sticky_header_at_380(tmp_path, web):
     assert result["top"] >= result["barBottom"]
 
 
+REVIEW_HEADERS_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    finish(Array.prototype.map.call(
+      document.querySelectorAll('.review-table thead th'), function (cell) {
+        return {text: cell.textContent.trim(),
+                overflow: cell.scrollWidth - cell.clientWidth};
+      }));
+  });
+""")
+
+
+def test_review_headers_fit_their_cells_at_960(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [], reviews=[{
+        "asset_id": "web-a1", "reason": "version-conflict", "product": "jQuery",
+        "detail": "Two versions were seen on the same page.", "versions": ["1.0", "2.0"],
+        "status": 200, "retry_after": 120,
+    }])
+    result = report(dump_dom(render_page(
+        tmp_path, client, {}, REVIEW_HEADERS_HARNESS,
+        path="/web-assets/detection"), width=960, height=900))
+    assert {item["text"]: item["overflow"] for item in result} == {
+        "Asset": 0, "Reason": 0, "Detail": 0, "Product": 0,
+        "Conflicting versions": 0, "HTTP status": 0, "Retry after (seconds)": 0,
+    }
+
+
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
     _, _, _, client = web
     assert save(client).status_code == 303

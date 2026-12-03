@@ -821,7 +821,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .table-dense th, .table-dense td { padding: 10px 12px; }
 .table-dense th { font-size: .75rem; }
 .review-table { table-layout: fixed; }
-.review-table thead th { white-space: normal; overflow-wrap: normal; }
+.review-table thead th { white-space: normal; overflow-wrap: anywhere; }
 .review-table thead th.review-asset-cell { width: 9%; }
 .review-table thead th.review-reason-cell { width: 15%; }
 .review-table thead th.review-detail-cell { width: 31%; }
