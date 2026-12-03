@@ -115,7 +115,9 @@ def section_tab_counts(config, client, *, document=None, ready_count=None, revie
         try:
             document, _ = read_allowlist(allowlist, client)
         except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
-            document = {"assets": []}
+            return counts
+    if not document:
+        return counts
     counts["sites"] = len(document.get("assets", []))
     if ready_count is None or reviews is None:
         products, file_reviews = [], []
@@ -133,6 +135,16 @@ def section_tab_counts(config, client, *, document=None, ready_count=None, revie
     counts["detection"] = len((reviews or [])[:1000])
     counts["products"] = ready_count
     return counts
+
+
+def section_show_changes(config, allowlist, document):
+    """Whether the Changes tab belongs to this validated allowlist and its sync mode."""
+    if not document or not config.managed_inventory:
+        return False
+    try:
+        return sync.mode(config, allowlist).mode in {"review", "auto"}
+    except (CVEBeaconError, OSError, ValueError):
+        return False
 
 
 def _ready_product_count(config, client, output, products):

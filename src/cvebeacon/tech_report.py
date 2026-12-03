@@ -12,7 +12,7 @@ from . import web_inventory_actions as actions
 from .dashboard_web import _CONFIDENCE_CHOICES as CONFIDENCE_CHOICES
 from .dashboard_web import (
     _CONFIDENCE_RANK, _in_snapshot, _read_managed, _review_metadata,
-    _severity_level, _site_label, _snapshot_ids, section_tab_counts,
+    _severity_level, _site_label, _snapshot_ids, section_show_changes, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .models import Applicability
@@ -441,10 +441,12 @@ def build_report(config, client, args, *, export=False, now=None):
     if invalid:
         notices.append("Invalid time window. Showing the last 30 days by CVE published date.")
     document = {}
+    show_changes = False
     try:
         allowlist, _ = paths(config, client)
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
+        show_changes = section_show_changes(config, allowlist, document)
         technologies = _read_technologies(config, client, notices)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
@@ -558,5 +560,6 @@ def build_report(config, client, args, *, export=False, now=None):
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
         "tab_counts": {} if export else section_tab_counts(config, client, document=document),
+        "show_changes": show_changes,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

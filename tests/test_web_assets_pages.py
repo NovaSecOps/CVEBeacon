@@ -223,6 +223,32 @@ def test_sites_and_report_count_ready_products_like_products(web, saved):
         assert products_badge.search(tab_markup(page.text)), path
 
 
+def test_invalid_allowlist_zeroes_counts_and_changes_on_every_page(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"],
+                 evidence=[{"kind": "script", "source": "page script",
+                            "excerpt": "React 18.2.0"}])
+    allowlist, output = paths(config, "Acme")
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps({
+        "client": "Acme", "products": [ready], "reviews": [],
+    }).encode("utf-8"))
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
+        "auto_remove": "default"}).status_code == 303
+    web_assets.replace_bytes(allowlist, b'{"client": "Acme", "assets": null}')
+
+    for path in ("/web-assets", "/web-assets/sites", "/web-assets/detection",
+                 "/web-assets/products", "/web-assets/changes", "/web-assets/report"):
+        page = client.get(path, query_string={"client": "Acme"})
+        assert page.status_code == 200, page.text
+        tabs = tab_markup(page.text)
+        assert not re.search(r'class="badge badge-(?:neutral|warning|info)"', tabs), path
+        assert ">Changes" not in tabs, path
+
+
 def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):
     _, _, _, client = web
     assert save(client).status_code == 303
