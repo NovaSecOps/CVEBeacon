@@ -69,6 +69,20 @@ def _validate_status_paths(config):
         raise ConfigurationError("configured paths must not use update status storage")
 
 
+def _validate_managed_inventory_path(config):
+    """Keep the configured source out of the folder managed by the dashboard."""
+    inventory = config.inventory
+    if inventory is None or inventory.path is None:
+        return
+    managed = config.inventory_directory.resolve()
+    path = inventory.path.resolve()
+    if path.is_relative_to(managed):
+        raise ConfigurationError(
+            f"inventory.path {path} must not point inside the managed inventory folder {managed}. "
+            "Move the inventory file out of the managed folder."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class InventoryConfig:
     path: Path | None
@@ -619,4 +633,5 @@ def load_config(
         ),
     )
     _validate_status_paths(config)
+    _validate_managed_inventory_path(config)
     return config

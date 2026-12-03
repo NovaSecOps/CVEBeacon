@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from cvebeacon.config import load_config
+from cvebeacon.errors import ConfigurationError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.models import Asset
 from cvebeacon.private_storage import private_directory
@@ -195,15 +196,17 @@ def test_legacy_inventory_directory_and_configured_input_are_not_merged(tmp_path
     directory.mkdir(mode=0o755)
     legacy = directory / "stock.json"
     legacy.write_text(json.dumps([asdict(Asset("legacy", "v", "p", "1", client="Example"))]), encoding="utf-8")
+    configured = tmp_path / "stock.json"
+    configured.write_bytes(legacy.read_bytes())
     path = tmp_path / "config.toml"
-    path.write_text("[state]\ndatabase='state.db'\n[inventory]\npath='inventories/stock.json'\n", encoding="utf-8")
+    path.write_text("[state]\ndatabase='state.db'\n[inventory]\npath='stock.json'\n", encoding="utf-8")
     config = load_config(path)
     assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["legacy"]
 
     named = write_managed(directory, "Example", "legacy")
     path.write_text(f"[state]\ndatabase='state.db'\n[inventory]\npath='inventories/{named.name}'\n", encoding="utf-8")
-    config = load_config(path)
-    assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["legacy"]
+    with pytest.raises(ConfigurationError, match="managed inventory folder"):
+        load_config(path)
 
 
 def test_discovery_requires_inventory_names_and_names_the_client_in_warnings(tmp_path, caplog):
