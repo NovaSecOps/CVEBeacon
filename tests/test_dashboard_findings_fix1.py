@@ -177,3 +177,43 @@ def test_findings_result_counts_distinct_assets_across_clients(setup):
     text = client.get("/findings").text
     assert "2 matching findings in 1 asset" in text
     assert text.count('<span class="group-title">') == 2
+
+
+def test_findings_paginate_server_side_with_full_totals(setup):
+    config, store, client = setup
+    inventory = []
+    results = []
+    for index in range(150):
+        asset_id = f"a{index:03d}"
+        inventory.append(f"{asset_id},Acme,Widget,1.0,Acme")
+        asset = Asset(asset_id, "Acme", "Widget", "1.0", client="Acme")
+        vulnerability = Vulnerability(f"CVE-2026-{index:04d}", cvss_score=5.0)
+        finding = Finding(asset, vulnerability, A.AFFECTED, "high", "reason")
+        results.append(QueryResult(asset, (finding,), ()))
+    write_inventory(config, inventory)
+    store.record_scan(results)
+
+    first = client.get("/findings").text
+    assert first.count('<tr class="finding-row"') == 100
+    assert first.count('<tr class="finding-detail-row"') == 100
+    assert "Showing 1–100 of 150 matching findings in 150 assets" in first
+    assert stat_value(first, "Affected") == "150"
+    assert 'href="/findings?page=2"' in first
+    assert "a000" in first and "a099" in first and "a149" not in first
+
+    second = client.get("/findings?page=2").text
+    assert second.count('<tr class="finding-row"') == 50
+    assert "Showing 101–150 of 150 matching findings in 150 assets" in second
+    assert stat_value(second, "Affected") == "150"
+    assert 'href="/findings?page=1"' in second
+    assert "a149" in second and "a000" not in second
+
+    filtered = client.get("/findings?severity=medium&page=2").text
+    assert 'href="/findings?severity=medium&amp;page=1"' in filtered
+
+    for page in ("0", "-1", "abc", "100001"):
+        assert client.get("/findings?page=" + page).status_code == 400
+    clamped = client.get("/findings?page=999")
+    assert clamped.status_code == 200
+    assert "Page 2" in clamped.text
+    assert clamped.text.count('<tr class="finding-row"') == 50

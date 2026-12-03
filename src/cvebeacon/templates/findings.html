@@ -1,5 +1,5 @@
 {% extends 'base.html' %}{% from 'macros.html' import status, findings_groups %}
-{% from 'ui.html' import page_header, callout, empty_state, explain, stat_grid, stat, button, link_button %}
+{% from 'ui.html' import page_header, callout, empty_state, explain, stat_grid, stat, button, link_button, pagination %}
 {% block title %}Findings · CVEBeacon{% endblock %}
 {% block head %}<script src="{{ url_for('static', filename='web-assets.js') }}" defer></script>{% endblock %}
 {% block content %}
@@ -23,10 +23,11 @@
 </form>
 </details>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
-<p class="summary-line">{{ rows | length }} matching finding{{ '' if rows | length == 1 else 's' }} in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% if active_filter_count %}. Filters are active; clear them to see the full list.{% endif %}</p>
+<p class="summary-line">{% if total_findings %}Showing {{ page_start }}–{{ page_end }} of {{ total_findings }} matching finding{{ '' if total_findings == 1 else 's' }} in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% else %}0 matching findings in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% endif %}{% if active_filter_count %}. Filters are active; clear them to see the full list.{% endif %}</p>
 <h2 class="section-heading">Latest known findings</h2>
 <p class="card-description">Stored observations, grouped by client and asset. Open a row for the assessment and any evidence that was recorded.</p>
 {% if rows %}{{ findings_groups(groups, data.vulncheck_on) }}{% elif active_filter_count %}{{ empty_state('No findings match these filters', 'Try removing a filter. This result is not proof of complete vulnerability coverage, so check scan age and source status above before treating the inventory as clear.', clear_filters_url, 'Clear filters') }}{% else %}{{ empty_state('No findings recorded yet', 'No vulnerability matched the latest scan, or no scan has run yet. This is not proof that the inventory is clean; check scan age and source status above.') }}{% endif %}
+{% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'findings') }}{% endif %}
 {% call callout('warning' if coverage_total else 'info', 'Coverage warnings for current assets') %}
 {% if coverage_total %}
 <p><strong>{{ coverage_total }} asset{{ ' has' if coverage_total == 1 else 's have' }} unresolved coverage.</strong> The latest scan could not fully check {{ 'it' if coverage_total == 1 else 'them' }}, so {{ 'its' if coverage_total == 1 else 'their' }} status is not known. This is not a complete list of assets, and unknown coverage is not the same as no vulnerabilities.</p>

@@ -83,6 +83,14 @@ def _inventory_match(item: dict, assets: dict[str, Asset]) -> bool:
     return current is not None and current.target_key == asset.target_key
 
 
+def _page_number(values) -> int:
+    """Parse a bounded one-based page number the way the watch pages do."""
+    raw = _text(values, "page") or "1"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= _FINDINGS_MAX_PAGE:
+        abort(400)
+    return int(raw)
+
+
 def _commit_only_identity(asset) -> bool:
     """An exact repository commit is identified without a release version."""
     fields = asdict(asset) if isinstance(asset, Asset) else asset
@@ -96,6 +104,16 @@ _FINDING_BADGES = (
     ("coverage_unknown", "Coverage unknown", "warning"),
     ("not_affected", "Not affected", "success"),
 )
+_FINDINGS_PAGE_SIZE = 100
+_FINDINGS_MAX_PAGE = 100_000
+
+
+def _finding_sort_key(row: dict) -> tuple:
+    """Stable client and asset order; the state order stays inside each asset."""
+    asset = row["finding"]["asset"]
+    client = str(asset.get("client") or "").strip()
+    asset_id = str(asset.get("asset_id") or "")
+    return (client == "", client.casefold(), client, asset_id.casefold(), asset_id)
 
 
 def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str, str]]:
@@ -489,6 +507,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         view = _text(request.args, "view")
         if view not in {"", "coverage"}:
             abort(400)
+        page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
@@ -531,6 +550,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return True
 
         rows = [row for row in data["findings"] if matches(row, filters)]
+        rows.sort(key=_finding_sort_key)
+        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+        page = min(page, total_pages)
+        start = (page - 1) * _FINDINGS_PAGE_SIZE
+        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
@@ -601,16 +625,21 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 clear_filters_url=findings_url(view="coverage"),
                 back_url=url_for("findings"),
             )
-        groups = _finding_groups(rows, data["inventory"])
+        groups = _finding_groups(page_rows, data["inventory"])
+        previous_url = findings_url(page=str(page - 1)) if page > 1 else None
+        next_url = findings_url(page=str(page + 1)) if page < total_pages else None
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])
         coverage_total = sum(coverage_counts.values())
         coverage_unknown = coverage_counts.get("coverage_unknown", 0)
         coverage_review = coverage_counts.get("needs_review", 0)
         return render_template(
-            "findings.html", data=data, rows=rows, filters=filters, summary=summary,
+            "findings.html", data=data, rows=page_rows, total_findings=len(rows),
+            filters=filters, summary=summary,
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
             asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
+            page=page, page_start=start + 1 if page_rows else 0,
+            page_end=start + len(page_rows), previous_url=previous_url, next_url=next_url,
             coverage_total=coverage_total, coverage_unknown=coverage_unknown,
             coverage_review=coverage_review,
             coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),
