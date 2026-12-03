@@ -12,7 +12,7 @@ from . import web_inventory_actions as actions
 from .dashboard_web import _CONFIDENCE_CHOICES as CONFIDENCE_CHOICES
 from .dashboard_web import (
     _CONFIDENCE_RANK, _in_snapshot, _read_managed, _review_metadata,
-    _severity_level, _site_label, _snapshot_ids,
+    _severity_level, _site_label, _snapshot_ids, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .models import Applicability
@@ -189,8 +189,8 @@ def _read_technologies(config, client, notices):
     try:
         detail = decode_json(read_bytes(review))
     except FileNotFoundError:
-        return [], {"detection": 0, "products": 0}
-    products, reviews, _ = _review_metadata(detail, client)
+        return []
+    products, _, _ = _review_metadata(detail, client)
     if output.exists() or output.is_symlink():
         try:
             snapshot_ids = _snapshot_ids(read_web_snapshot(output, preserve_client=True)[0], client)
@@ -206,14 +206,7 @@ def _read_technologies(config, client, notices):
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
     rows = _group_products(products, snapshot_ids, snapshots_on, managed_assets)
-    # The Web assets pages count saved review rows and ready products per product
-    # row, without requiring the site to match a managed inventory row.
-    section_managed = actions.ManagedIndex(managed_assets)
-    ready = sum(
-        actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
-                         managed=section_managed)[0] == "ready"
-        for item in products[:1000])
-    return rows, {"detection": min(len(reviews), 1000), "products": ready}
+    return rows
 
 
 def reported_marks(client):
@@ -448,12 +441,11 @@ def build_report(config, client, args, *, export=False, now=None):
     if invalid:
         notices.append("Invalid time window. Showing the last 30 days by CVE published date.")
     document = {}
-    tab_totals = {"detection": 0, "products": 0}
     try:
         allowlist, _ = paths(config, client)
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
-        technologies, tab_totals = _read_technologies(config, client, notices)
+        technologies = _read_technologies(config, client, notices)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
         technologies = []
@@ -565,6 +557,6 @@ def build_report(config, client, args, *, export=False, now=None):
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
-        "tab_counts": {"sites": len(document.get("assets", [])), **tab_totals, "changes": 0},
+        "tab_counts": {} if export else section_tab_counts(config, client, document=document),
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

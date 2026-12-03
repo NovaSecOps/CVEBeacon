@@ -668,11 +668,15 @@ class Session:
         self.finish_migration()
 
 
-def session(config, client):
-    """Build a view of saved evidence. Publishing it requires the operation lock."""
+def session(config, client, *, read_only=False):
+    """Build a view of saved evidence. Publishing it requires the operation lock.
+
+    read_only uses the existing storage paths without creating directories.
+    """
     from .dashboard_web import _client_profile, _read_managed
 
-    allowlist, output = web_assets.paths(config, client)
+    locate = web_assets.read_paths if read_only else web_assets.paths
+    allowlist, output = locate(config, client)
     document, revision = web_assets.read_allowlist(allowlist, client)
     client = document["client"]
     settings = mode(config, allowlist)

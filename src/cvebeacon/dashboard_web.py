@@ -97,6 +97,94 @@ def _client_sync_mode(config, client):
         return ""
 
 
+def section_tab_counts(config, client, *, document=None, products=None, reviews=None,
+                       sync_changes=None, show_changes=None):
+    """The section tab badges every Web assets page shows, from the same reads.
+
+    Callers pass the data they already loaded. Missing pieces are read from the
+    same capped sources (1,000 review rows) so Sites and Report cannot drift
+    from Overview, Detection, Products and Changes.
+    """
+    counts = {"sites": 0, "detection": 0, "products": 0, "changes": 0}
+    if not client:
+        return counts
+    try:
+        allowlist, output = read_paths(config, client)
+    except (CVEBeaconError, OSError, ValueError):
+        return counts
+    if document is None:
+        try:
+            document, _ = read_allowlist(allowlist, client)
+        except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
+            document = {"assets": []}
+    counts["sites"] = len(document.get("assets", []))
+    if products is None or reviews is None:
+        file_products, file_reviews = [], []
+        try:
+            review_path = output.with_name(output.name + ".review.json")
+            file_products, file_reviews, _ = _review_metadata(
+                decode_json(read_bytes(review_path)), document.get("client", client))
+        except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
+            pass
+        if products is None:
+            products = file_products
+        if reviews is None:
+            reviews = file_reviews
+    products = list(products or [])[:1000]
+    reviews = list(reviews or [])[:1000]
+    counts["detection"] = len(reviews)
+    if products and all("status" in item for item in products):
+        counts["products"] = sum(item["status"] == "ready" for item in products)
+    else:
+        counts["products"] = _ready_product_count(config, client, output, products)
+    if show_changes is None:
+        try:
+            show_changes = bool(config.managed_inventory
+                                and sync.mode(config, allowlist).mode in {"review", "auto"})
+        except (CVEBeaconError, OSError, ValueError):
+            show_changes = False
+    if show_changes:
+        if sync_changes is not None:
+            counts["changes"] = len(sync_changes)
+        else:
+            try:
+                view = sync.session(config, client, read_only=True)
+                if view is not None:
+                    counts["changes"] = sum(
+                        1 for change in view.proposals.values()
+                        if view.settings.mode == "review" or change.kind == "remove")
+            except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
+                pass
+    return counts
+
+
+def _ready_product_count(config, client, output, products):
+    """Ready products among review rows, using the same snapshot and inventory match as Products."""
+    snapshot_rows, snapshot_ids = [], set()
+    if config.inventory is not None and config.inventory.web_snapshots:
+        try:
+            snapshot_rows = read_web_snapshot(output, preserve_client=True)[0]
+            snapshot_ids = _snapshot_ids(snapshot_rows, client)
+        except (CVEBeaconError, ValueError, OSError):
+            pass
+    managed_assets = []
+    if config.managed_inventory:
+        try:
+            managed_assets = _read_managed(config, client)[1]
+        except ConfigurationError:
+            pass
+    managed = actions.ManagedIndex(managed_assets)
+    snapshots_on = config.inventory is not None and config.inventory.web_snapshots
+    ready = 0
+    for item in products:
+        if "in_inventory" not in item:
+            item = {**item, "in_inventory": _in_snapshot(item, snapshot_ids)}
+        if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
+                            managed=managed)[0] == "ready":
+            ready += 1
+    return ready
+
+
 def _passthrough_query(values):
     """Known legacy query values for a redirect; unknown or malformed values are ignored."""
     result = {}
@@ -1139,12 +1227,10 @@ def create_web_blueprint(config):
                     "url": url_for("tech_report.index", client=client),
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
-        tab_counts = {
-            "sites": site_count,
-            "detection": len(reviews),
-            "products": chips["ready"],
-            "changes": len(sync_changes) if show_changes else 0,
-        }
+        tab_counts = section_tab_counts(
+            config, client, document=document, products=products, reviews=reviews,
+            sync_changes=sync_changes if sync_view is not None else None,
+            show_changes=show_changes)
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
@@ -1261,7 +1347,7 @@ def create_web_blueprint(config):
             prefill_entry=prefill_entry, prefill_url=prefill_url, site_rows=site_rows,
             site_count=site_count, site_summary=site_summary, removed=removed,
             saved_results=saved_results, available=available, notice=COMPANION_NOTICE, error=error,
-            tab_counts={"sites": site_count, "detection": 0, "products": 0, "changes": 0},
+            tab_counts=section_tab_counts(config, client, document=document),
             show_changes=show_changes, has_client_inventory=bool(
                 client and config.managed_inventory
                 and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file()),
