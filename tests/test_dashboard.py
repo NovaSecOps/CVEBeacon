@@ -9,6 +9,7 @@ import pytest
 from openpyxl import load_workbook
 
 from cvebeacon import cli, dashboard
+from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 from cvebeacon.config import load_config
 from cvebeacon.errors import CVEBeaconError, SourceError
 from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus as H, QueryResult, SourceHealth, Vulnerability, utc_now
@@ -74,7 +75,7 @@ def test_package_filters_and_aliases(setup, query, expected):
     store.record_scan([QueryResult(asset, (Finding(asset, vuln, A.AFFECTED, "high", "package evidence"),), ())])
     response = client.get("/findings?" + query)
     assert response.status_code == 200
-    assert ('<td>GHSA-test-only</td>' in response.text) is expected
+    assert ('>GHSA-test-only</td>' in response.text) is expected
 
 
 def test_invalid_package_mode_and_purl_are_rejected(setup):
@@ -119,13 +120,15 @@ def test_failed_or_degraded_refresh_retains_old_finding_visibly(setup, health):
     assert 'class="badge badge-success"' not in response.text
 
 
-def test_findings_filter_disclosure_opens_when_filters_are_active(setup):
+def test_findings_filter_disclosure_starts_closed_with_active_filter_summary(setup):
     _, store, client = setup
     store.record_scan([result()])
     closed = client.get("/findings").text
-    assert '<details class="disclosure"><summary>Filter findings</summary>' in closed
-    opened = client.get("/findings?applicability=affected").text
-    assert '<details class="disclosure" open><summary>Filter findings</summary>' in opened
+    assert '<details class="filter-panel findings-filter-panel" data-filter-panel>' in closed
+    active = client.get("/findings?applicability=affected").text
+    assert '<details class="filter-panel findings-filter-panel" data-filter-panel data-active-filters>' in active
+    assert "Filters (1 active)" in active
+    assert "open data-filter-panel" not in active
 
 
 def test_findings_safety_copy_and_retained_warning_styling(setup):
@@ -135,11 +138,12 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     text = client.get("/findings").text
     assert "Findings recorded for your inventory, including retained observations from earlier scans." in text
     assert "Every known vulnerability" not in text
-    assert "Stored observations, grouped by asset and advisory." in text
+    assert "Stored observations, grouped by client and asset." in text
     assert "newest evidence first" not in text
     assert "Coverage warnings for current assets" in text
-    assert "Only assets with unresolved coverage are listed" in text
+    assert "1 asset has unresolved coverage." in text
     assert "This is not a complete list of assets" in text
+    assert "unknown coverage is not the same as no vulnerabilities" in text
     assert "Retained observations are not proof of current coverage" in text
     assert '<span class="badge badge-warning">Retained observation</span>' in text
     assert "Not refreshed in the latest scan or over 24 hours old" in text
@@ -196,6 +200,55 @@ def test_assets_explains_coverage_and_asset_detail_marks_active_nav(setup):
     assert '<a href="/assets" aria-current="page">' in asset
 
 
+def rows_for(text, asset_id):
+    marker = f"/asset?asset_id={asset_id}"
+    return [row.split("</tr>", 1)[0] for row in text.split("<tr>") if marker in row]
+
+
+def finding_sections_for(text, asset_id):
+    marker = f"/asset?asset_id={asset_id}"
+    return [section.split("</section>", 1)[0]
+            for section in text.split('<section class="finding-asset"')[1:]
+            if marker in section]
+
+
+def test_commit_only_asset_keeps_applicability_without_the_no_version_warning(setup):
+    config, store, client = setup
+    repository = "https://example.invalid/repo"
+    commit = Asset("commit", repository=repository, commit="a" * 40)
+    product = Asset("php", vendor="php", product="php")
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,repository,commit\n"
+        f"commit,,,,{repository},{'a' * 40}\n"
+        "php,php,php,,,\n", encoding="utf-8")
+    commit_finding = Finding(commit, Vulnerability("CVE-2026-0001", summary="test"),
+                             A.AFFECTED, "high", "exact commit evidence")
+    product_finding = Finding(product, Vulnerability("CVE-2026-0002"),
+                              A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+    store.record_scan([
+        QueryResult(commit, (commit_finding,), ()),
+        QueryResult(product, (product_finding,), (), A.NEEDS_REVIEW, VERSION_UNKNOWN_REASON),
+    ])
+
+    detail = client.get("/asset?asset_id=commit").text
+    assert "Affected" in detail
+    assert "Version unknown" in detail
+    assert "No version" not in detail
+
+    assets = client.get("/assets").text
+    commit_rows = rows_for(assets, "commit")
+    assert commit_rows and all("No version" not in row for row in commit_rows)
+    product_rows = rows_for(assets, "php")
+    assert product_rows and all("No version" in row for row in product_rows)
+
+    findings = client.get("/findings").text
+    commit_sections = finding_sections_for(findings, "commit")
+    assert commit_sections and all("No version" not in section and "Affected" in section
+                                   for section in commit_sections)
+    product_sections = finding_sections_for(findings, "php")
+    assert product_sections and all("No version" in section for section in product_sections)
+
+
 def test_finding_without_evidence_keeps_warning_copy(setup):
     _, store, client = setup
     base = result()
@@ -242,6 +295,60 @@ def test_findings_filters(setup, query, expected):
     response = client.get("/findings?" + query)
     assert response.status_code == 200
     assert ("CVE-2026-1234" in response.text) is expected
+
+
+def test_findings_summary_and_chips_preserve_filters(setup):
+    _, store, client = setup
+    store.record_scan([result()])
+    text = client.get("/findings?q=Widget").text
+    assert '<a class="stat stat-critical" href="/findings?q=Widget&amp;applicability=affected"><span class="stat-value">1</span>' in text
+    assert '<a class="stat" href="/findings?q=Widget&amp;cisa=yes"><span class="stat-value">1</span><span class="stat-label">KEV</span>' in text
+    assert '<a class="filter-chip" href="/findings">Search: Widget' in text
+    assert "Filters (1 active)" in text
+    assert "data-active-filters" in text
+    assert '<a class="filter-chip" href="/findings">Clear all</a>' in text
+
+
+def test_findings_group_by_client_and_asset_with_row_details(setup):
+    _, store, client = setup
+    first = Asset("a1", "Acme", "Widget", "1", client="Acme")
+    second = Asset("b1", "Beta", "Server", "2", client="Beta")
+    first_vuln = Vulnerability("CVE-2026-0001", cvss_score=9.1)
+    second_vuln = Vulnerability("CVE-2026-0002", cvss_score=5.0)
+    store.record_scan([
+        QueryResult(first, (Finding(first, first_vuln, A.AFFECTED, "high", "first reason"),), ()),
+        QueryResult(second, (Finding(second, second_vuln, A.NEEDS_REVIEW, "limited", "second reason"),), ()),
+    ])
+    text = client.get("/findings").text
+    assert text.count('<details class="product-group finding-group" open>') == 2
+    assert '<span class="group-title">Acme</span>' in text
+    assert '<span class="group-title">Beta</span>' in text
+    assert text.count('<section class="finding-asset"') == 2
+    assert text.count('<details class="row-details">') == 2
+    assert "first reason" in text and "second reason" in text
+    assert '<span class="badge badge-danger">1 affected</span>' in text
+    assert '<span class="badge badge-warning">1 needs review</span>' in text
+
+
+def test_findings_coverage_callout_links_to_filtered_views(setup):
+    client = setup[2]
+    text = client.get("/findings").text
+    assert "1 asset has unresolved coverage." in text
+    assert '<a href="/findings?applicability=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
+    filtered = client.get("/findings?applicability=coverage_unknown&asset=a").text
+    assert "1 asset has unresolved coverage." in filtered
+    missing = client.get("/findings?applicability=coverage_unknown&asset=absent").text
+    assert "No coverage warnings for this view." in missing
+
+
+def test_findings_page_has_no_inline_code_and_loads_filter_script(setup):
+    _, store, client = setup
+    store.record_scan([result()])
+    page = client.get("/findings").text
+    assert 'src="/static/web-assets.js"' in page
+    assert not re.search(r"(?is)<style\b", page)
+    assert not re.search(r"(?i)\sstyle\s*=", page)
+    assert not re.search(r"(?is)<script\b(?![^>]*\bsrc=)", page)
 
 
 def test_history_event_and_sql_input(setup):
@@ -327,7 +434,7 @@ def test_html_and_evidence_are_escaped_and_urls_are_inert(setup):
 
 
 @pytest.mark.parametrize("url", ["/findings?cvss=nan", "/findings?cvss=11", "/findings?severity=bogus", "/findings?cisa=maybe",
-    "/findings?applicability=clean", "/findings?q=one&q=two", "/assets?q=" + "x" * 257])
+    "/findings?applicability=clean", "/findings?view=bogus", "/findings?q=one&q=two", "/assets?q=" + "x" * 257])
 def test_invalid_filters_rejected(setup, url):
     assert setup[2].get(url).status_code == 400
 
@@ -415,8 +522,8 @@ def test_cli_serve_defaults_and_options(setup, monkeypatch):
 
 def test_coverage_filter_applies_to_unscanned_assets(setup):
     client = setup[2]
-    assert "No scan observation for this inventory" in client.get("/findings?applicability=coverage_unknown&asset=a").text
-    assert "No scan observation for this inventory" not in client.get("/findings?applicability=coverage_unknown&asset=absent").text
+    assert "1 asset has unresolved coverage." in client.get("/findings?applicability=coverage_unknown&asset=a").text
+    assert "No coverage warnings for this view." in client.get("/findings?applicability=coverage_unknown&asset=absent").text
 
 
 def test_history_cursor_keeps_older_events_accessible(setup):

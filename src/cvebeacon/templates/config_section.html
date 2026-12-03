@@ -121,15 +121,9 @@
 {% else %}<p class="help">The row editor has reached its limit of {{ field.structured.limit }}.</p>{% endif %}
 </div>
 {% else %}
-{% if field.structured.kind == 'address_rows' %}
-<label for="control-{{ field.id }}-text">{{ field_label }} (single-line fallback)</label>
-<input type="hidden" name="{{ form_prefix }}_mode" value="text">
-<input type="text" name="{{ field.id }}" id="control-{{ field.id }}-text" value="{{ field.value }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-reason control-{{ field.id }}-error"{% endif %}>
-{% else %}
 <label for="control-{{ field.id }}-text">{{ field_label }} (TOML fallback)</label>
 <input type="hidden" name="{{ form_prefix }}_mode" value="text">
 <textarea name="{{ field.id }}" id="control-{{ field.id }}-text" rows="3" cols="60" {% if invalid %}aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-reason control-{{ field.id }}-error"{% endif %} {% if field.readonly or read_only %}readonly{% endif %}>{{ field.value }}</textarea>
-{% endif %}
 <p class="help" id="control-{{ field.id }}-reason">{{ field.structured.reason }}</p>
 <p class="help" id="control-{{ field.id }}-help">{{ field.help }}</p>
 {% endif %}
@@ -154,6 +148,13 @@
 
 {% call card('Before you change anything', 'Leave a field empty to use the default. Lists use square brackets, for example ["email"].') %}
 <p>A short note under each field explains it.</p>
+{% if section == 'sources' %}
+{% call callout('info', 'Current source state') %}
+<p>VulnCheck KEV: <strong>{{ source_states.vulncheck }}</strong>. {% if source_states.vulncheck == 'off: no token' %}VulnCheck needs an API token; get a free community token at vulncheck.com and set it here or in {{ source_states.vulncheck_env }}.{% elif source_states.vulncheck == 'off: disabled' %}VulnCheck is disabled in this configuration.{% else %}VulnCheck KEV is on.{% endif %}</p>
+<p>Shodan CVE database: <strong>{{ source_states.shodan_cvedb }}</strong>. Sends product CPE identifiers and CVE IDs to cvedb.shodan.io. No client names, hostnames or IP addresses.</p>
+<p>Check Shodan's and VulnCheck's terms of use for your use case.</p>
+{% endcall %}
+{% endif %}
 <p>All settings are checked before you can confirm them. Monitoring and scan settings apply from the next run.</p>
 {% if section == 'notifications' %}{% call callout('info', 'Scan-report notifications') %}<p><strong>Scan-report notifications (legacy).</strong> They send scan findings by email or chat. Watch alerts use separate <a href="{{ url_for('config_editor.channels') }}">watch alert channels</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>These settings use the <code>[notifications.teams]</code> and <code>[notifications.email]</code> tables in the configuration file. Secret values are read from environment variables.</p>{% endcall %}{% endif %}
 {% if section == 'channels' %}{% call callout('info', 'Watch alert settings') %}<p><strong>Watch alert channels.</strong> They decide where watch alerts go. Scan reports use the older <a href="{{ url_for('config_editor.notifications') }}">scan-report notifications</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>Watch alert channels use <code>[watch.channels.*]</code> tables in the configuration file. Scan-report notifications use <code>[notifications.teams]</code> and <code>[notifications.email]</code>; their secret values are read from environment variables.</p>{% endcall %}{% endif %}
@@ -171,6 +172,7 @@
 {% endcall %}{% endif %}
 
 <form method="post" class="stack configuration-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="row_count" value="{{ groups|length }}">
+{% if not read_only %}<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Validate and preview</button>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% call card(group_title) %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}

@@ -63,13 +63,33 @@ product = "product"
 version = "version"
 ```
 
-The legacy product path requires `asset_id`, `vendor`, `product`, and `version` as nonblank text. Explicit package/PURL/CPE/commit identities may omit generic fields; see [identity rules and optional mappings](IDENTITY.md). Asset IDs must be unique without regard to case. CVEBeacon normalizes surrounding whitespace but does not rewrite the source inventory. Store versions as text, including `7.0`, `7.0.0`, and leading zeros; numeric, date, boolean, and compound values are rejected because their original spelling cannot be recovered reliably. Quote versions in JSON and YAML and format Excel cells as text before entering them.
+The legacy product path requires `asset_id`, `vendor`, and `product` as nonblank text; `version` is optional on every path. Explicit package/PURL/CPE/commit identities may omit generic fields; see [identity rules and optional mappings](IDENTITY.md). Asset IDs must be unique without regard to case. CVEBeacon normalizes surrounding whitespace but does not rewrite the source inventory. Store versions as text, including `7.0`, `7.0.0`, and leading zeros; numeric, date, boolean, and compound values are rejected because their original spelling cannot be recovered reliably. Quote versions in JSON and YAML and format Excel cells as text before entering them.
+
+A product or package row without a version is accepted, whether it uses vendor/product, ecosystem/package, a PURL without a version, or a CPE whose version is `*`. Such a row is scanned against every version of the product. Its findings are `needs_review` with the reason "version unknown: may be affected depending on the version". This is deliberately overzealous: CVEBeacon would rather warn about a possible exposure than omit a product whose version is unknown. Confirm the version when you can. The dashboard marks these rows **No version**. An exact repository and commit identity is assessed at the commit itself: matching GIT ranges and membership evidence can establish applicability without a release version, so these rows are not marked **No version**.
 
 An inventory is optional in watch-only mode. Set `[watch] enabled = true` and no `[inventory] path` to keep KEV, critical-severity and custom-rule alerting; those alerts work without an inventory. Upload a client inventory in the dashboard or add an `[inventory] path` later to enable asset applicability, findings and reports. See [watch mode](WATCH.md#configuration).
+
+For products added from Web assets, `[web]` defines the inventory sync defaults.
+Each client can override the mode and automatic removal on the Web assets page.
+
+| Option | Default | Accepted values and effect |
+| --- | --- | --- |
+| `inventory_sync` | `"off"` | `"off"` flags missing products, `"review"` also proposes additions and version changes, and `"auto"` applies eligible additions and version changes. |
+| `inventory_auto_remove` | `false` | `true` allows automatic removal only in `"auto"` mode. Otherwise missing products stay in the inventory until manually removed. |
+| `removal_grace_days` | `30` | Integer from `0` to `365`. Days to wait after a product is flagged before automatic removal is allowed. |
+
+See [Web assets inventory sync](DASHBOARD.md#inventory-sync).
 
 An optional `client` column labels the client that owns an asset. The value under `[inventory.columns]` is the source column name, not a client name: use `client = "Account"` for a column named `Account`, or `client = "client"` for the default `client` header. A row can then contain `Acme` in that column. Client names are internal, limited to 120 characters, and cannot contain control or format characters. Assets without a client belong to no client. You can keep a shared file with a `client` column and also upload separate client inventories through the dashboard.
 
 Source controls, retry/timeouts, output paths, optional exact CPE mappings, and notification settings are illustrated in the example configuration. A configured product CPE must be a complete CPE 2.3 name with a wildcard version; verify it against NVD before use.
+
+Two optional sources extend exploitation and discovery evidence:
+
+- **VulnCheck KEV** is enabled by default but stays off until a token is set. Get a free community token at [vulncheck.com](https://vulncheck.com/) and set `VULNCHECK_API_TOKEN`, another environment variable named by `vulncheck_api_key_env`, or an owner-only file named by `vulncheck_api_key_file`. Without a token, Settings and the Sources view report `off: no token`; scans record no VulnCheck row and continue normally. The token is never displayed, logged, exported, written to state or retained from a response. The token file follows the same backup rule as the NVD key file: excluded by default and copied only when secret inclusion is selected.
+- **Shodan CVEDB** is free and needs no key, but is disabled by default. When explicitly enabled it sends product CPE identifiers and CVE IDs to `cvedb.shodan.io`; no client names, hostnames or IP addresses are sent. It adds corroborating evidence and, for a CVE only it reports, a `needs_review` finding with the reason `reported by Shodan CVEDB only; confirm applicability`. It never changes an NVD or OSV applicability decision and is capped at 500 CVE lookups and 500 discovery results per run.
+
+Settings shows each source as `on`, `off: no token` or `off: disabled`. Check Shodan's and VulnCheck's terms of use for your use case. See [vulnerability data sources](SOURCES.md) for endpoints, fields and limits.
 
 ## 4. Inventory formats and mapping
 
@@ -101,7 +121,7 @@ cvebeacon inventory validate --identities
 cvebeacon inventory validate path/to/alternate.csv
 ```
 
-Validation reports source locations for malformed records, missing mapped columns, blank fields, duplicate IDs, invalid structure, and unreadable files.
+Validation reports source locations for malformed records, missing mapped columns, blank fields, duplicate IDs, invalid structure, and unreadable files. A product or package row without a version is accepted and scanned for every version of the product.
 
 XLSX parts and total expanded data are limited to 32 MiB. A workbook can
 contain up to 1,000,000 cells across all sheets. Configured workbooks also
@@ -219,11 +239,13 @@ It exports only affected or needs-review findings from the latest successful inv
 
 `not_affected` is never inferred from zero search results. Human-oriented or custom version ranges are preserved but not forced through a generic comparator. A known-exploitation catalog entry is prioritization evidence; it does not by itself prove product-version applicability. EPSS is predictive and remains distinct from known exploitation.
 
+A product or package row without a version cannot produce `affected` or `not_affected`. Using the commit identity is different: when the advisory's GIT ranges and membership evidence match the exact repository and commit, CVEBeacon can record `affected` without a release version. For a version-less product or package, CVEBeacon scans for every known CVE of the product and each finding is `needs_review` with the reason "version unknown: may be affected depending on the version". The NVD lookup uses the product's CPE with `*` in the version field, OSV uses the package identity without a version, and other enabled sources search by product as usual. A product-wide NVD response is capped at 2,000 CVEs per asset; when the cap is reached, source health reports the limit and coverage stays unknown rather than appearing complete. These findings still count on Findings and Assets, and they follow the same event and notification path as other `needs_review` findings.
+
 SemVer and Python version ranges use their respective ordering rules. Generic product schemes and partial-version wildcards without a supported comparator require review. Package-native ranges additionally support declared ecosystem ordering; see [supported semantics](IDENTITY.md). Product punctuation is significant; automatic CPE resolution allows CPE underscores to represent spaces, but does not guess vendor aliases. Configure a verified mapping when names differ. Configured edition, update, and platform fields are retained. NVD AND/negated/environment-dependent configurations and CVE platform-scoped claims require review when the inventory cannot establish those conditions. A CPE API search hit alone does not prove the full configuration applies.
 
 ## 9. Material changes
 
-Notifications are created for a new finding or a meaningful change to applicability, affected evidence, rejection/withdrawal state, CVSS, CISA KEV membership, EU KEV membership, or a comparable remediation-relevant claim. Upstream modification timestamps and ordinary EPSS movement are stored when available but do not independently trigger alerts.
+Notifications are created for a new finding or a meaningful change to applicability, affected evidence, rejection/withdrawal state, CVSS, CISA KEV membership, EU KEV membership, or a comparable remediation-relevant claim. VulnCheck KEV is evidence and a badge only; enabling it does not create a material change. Upstream modification timestamps and ordinary EPSS movement are stored when available but do not independently trigger alerts.
 
 Any change in the selected CVSS score/vector/version is material. When sources provide different scores, the highest reported base score and its associated vector/version are displayed together; the conflict and original metrics remain in the evidence. Reordering equivalent evidence does not create an alert. Schema 3 preserves legacy fingerprints and alias-only changes do not produce an upgrade alert storm. Changed source claims still produce material events.
 
@@ -233,9 +255,9 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 
 Source health is recorded per asset and source. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
-Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
+Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
-An incomplete core refresh retains prior stored findings rather than marking them resolved. Failed KEV refreshes retain previous membership and its original evidence timestamps in monitoring state. Missing findings are never automatically resolved or deleted. Previously observed CVEs for the same product/version are refreshed even if discovery no longer returns them, allowing rejected records to produce material events. Source health must be read alongside stored findings. There is no persistent offline source cache; retained findings are historical observations, not fresh source responses.
+An incomplete core refresh retains prior stored findings rather than marking them resolved. Failed CISA KEV and EU KEV refreshes retain previous membership and its original evidence timestamps in monitoring state. Missing findings are never automatically resolved or deleted. Previously observed CVEs for the same product/version are refreshed even if discovery no longer returns them, allowing rejected records to produce material events. Source health must be read alongside stored findings. There is no persistent offline source cache; retained findings are historical observations, not fresh source responses.
 
 Validate local configuration and state access:
 

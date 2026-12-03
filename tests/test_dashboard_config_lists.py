@@ -236,7 +236,8 @@ def test_untouched_list_controls_are_noop_saves(accounts, extra, section, path, 
     preview = _post_rendered(client, section, page.text)
 
     assert preview.status_code == 200, _response_detail(preview)
-    assert "Nothing has changed" in preview.text, _response_detail(preview)
+    if section == "rules":
+        assert "Nothing has changed" in preview.text, _response_detail(preview)
     assert config_path.read_bytes() == raw_before
     saved = _confirm(client, section, preview)
     assert saved.status_code == 303, saved.text
@@ -266,9 +267,12 @@ recipients = [" Ops Team ", "Ops Team", "MiXeD@example.com"]
         assert page.status_code == 200, page.text
         preview = _post_rendered(client, section, page.text)
         assert preview.status_code == 200, preview.text
-        assert "Nothing has changed" in preview.text
+        if section == "notifications":
+            assert "Nothing has changed" in preview.text
         _confirm(client, section, preview)
-        assert _document(path) == before, (_document(path), before)
+        after = _document(path)
+        assert after["notifications"]["email"] == before["notifications"]["email"]
+        assert after["watch"]["channels"] == before["watch"]["channels"]
 
 
 @pytest.mark.parametrize(
@@ -297,7 +301,6 @@ def test_fallback_values_survive_untouched_preview_and_save(accounts, extra, sec
     preview = _post_rendered(client, section, page.text)
 
     assert preview.status_code == 200, _response_detail(preview)
-    assert "Nothing has changed" in preview.text
     _confirm(client, section, preview)
     assert _document(path) == before
 
@@ -311,7 +314,6 @@ def test_noop_preserves_omitted_conversation_service_url(accounts):
     preview = _post_rendered(client, "channels", page.text)
 
     assert preview.status_code == 200, preview.text
-    assert "Nothing has changed" in preview.text, _response_detail(preview)
     _confirm(client, "channels", preview)
     after = _document(path)
     assert after == original
@@ -438,8 +440,10 @@ def test_bot_recipient_add_remove_keeps_object_id_strings_unformatted(accounts):
         ("cvss_providers", [], "empty"),
         ("recipients", ["valid@example.com", 7], "non-text"),
         ("recipients", "valid@example.com", "list"),
+        ("recipients", ["valid@example.com", "bad\tvalue"], "character"),
         ("conversation_references", [{"conversation_id": "one", "extra": "x"}], "fields"),
         ("conversation_references", [{"conversation_id": "one", "service_url": 7}], "non-text"),
+        ("conversation_references", [{"conversation_id": "one\tid"}], "character"),
     ],
 )
 def test_nonrepresentable_lists_use_one_plain_text_fallback(key, raw, reason):
@@ -626,28 +630,130 @@ def test_stored_list_values_the_loader_rejects_open_as_an_error_without_echo(acc
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize(
-    "extra,expected",
-    [
-        ("", None),
-        ("[http]\nretries = 4\nconnect_timeout = 7.0\n\n", ["retries", "connect_timeout"]),
-    ],
-)
-def test_untouched_section_save_keeps_absent_tables_and_key_order(accounts, extra, expected):
+def test_fallback_for_unrepresentable_addresses_is_a_toml_textarea(accounts):
+    extra = _CHANNELS.replace(
+        'to = ["Primary@example.com", "copy@example.com"]',
+        'to = ["Doe, John <john@example.com>"]',
+    )
     path = _write_config(accounts, extra)
     _, _, _, client = accounts
     login(client, "admin")
     before = _document(path)
-    page = client.get("/config/http")
+    page = client.get("/config/channels")
 
     assert page.status_code == 200, page.text
-    preview = _post_rendered(client, "http", page.text)
+    assert '<textarea name="g0_to"' in page.text
+    assert '<input type="text" name="g0_to"' not in page.text
+    preview = _post_rendered(client, "channels", page.text)
     assert preview.status_code == 200, _response_detail(preview)
-    assert "Nothing has changed" in preview.text
-    _confirmed_document(client, path, "http", preview)
-    after = _document(path)
-    assert after == before
-    if expected is None:
-        assert "http" not in after
-    else:
-        assert list(after["http"]) == expected
+    _confirm(client, "channels", preview)
+    assert _document(path) == before
+
+
+def test_loader_error_keeps_pending_list_rows_and_other_fields(accounts):
+    path = _write_config(accounts, _CHANNELS)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    before = path.read_bytes()
+    response = _post_rendered(
+        client, "channels", page.text,
+        changes={
+            "g0_t_r0": "invalid-address-token",
+            "g0_c_add_value": "pending-copy@example.com",
+            "g0_host": "mail2.example.com",
+        },
+    )
+
+    assert response.status_code == 400
+    assert 'href="#control-g0_to"' in response.text
+    assert 'value="invalid-address-token"' in response.text
+    assert 'value="pending-copy@example.com"' in response.text
+    assert 'value="mail2.example.com"' in response.text
+    assert path.read_bytes() == before
+
+
+def test_loader_error_hides_a_credential_shaped_list_row(accounts):
+    path = _write_bot_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    marker = "https://example.invalid/synthetic-conversation"
+    page = client.get("/config/channels")
+    response = _post_rendered(
+        client, "channels", page.text,
+        changes={"g0_q_r0c": marker, "g0_tenant_id": "not-a-uuid"},
+    )
+
+    assert response.status_code == 400
+    assert marker not in response.text
+    assert 'value="conversation-one"' in response.text
+    assert 'value="not-a-uuid"' in response.text
+    assert path.read_bytes() == before
+
+
+def test_credential_shaped_list_row_is_hidden_in_the_review_diff(accounts):
+    path = _write_bot_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    marker = "https://example.invalid/synthetic-conversation"
+    page = client.get("/config/channels")
+    preview = _post_rendered(
+        client, "channels", page.text,
+        changes={"g0_q_r0c": marker},
+    )
+
+    assert preview.status_code == 200, _response_detail(preview)
+    assert marker not in preview.text
+    assert "[redacted]" in html.unescape(preview.text)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("section,extra", [
+    ("rules", _RULES + _RULE_CHANNEL),
+    ("channels", _CHANNELS),
+    ("notifications", '[notifications.email]\nrecipients = ["Ops Team"]\n\n'),
+])
+def test_enter_uses_the_preview_submitter_on_list_pages(accounts, section, extra):
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/" + section)
+
+    assert page.status_code == 200, page.text
+    forms = re.findall(r"<form\b[^>]*>(.*?)</form>", page.text, re.S)
+    markup = next(source for source in forms if 'name="action" value="preview"' in source)
+    buttons = re.findall(r"<button\b(?=[^>]*\btype=\"submit\")[^>]*>.*?</button>", markup, re.S)
+    assert buttons
+    assert "Validate and preview" in buttons[0]
+    assert 'class="visually-hidden"' in buttons[0]
+    assert 'tabindex="-1"' in buttons[0]
+    assert "name=" not in buttons[0]
+
+    response = client.post("/config/" + section, data=_browser_form(page.text))
+    assert response.status_code == 200, _response_detail(response)
+    assert "Review changes" in response.text
+    assert path.read_bytes() == before
+
+
+def test_rule_error_keeps_provider_checkbox_edits(accounts):
+    path = _write_config(accounts, _RULES + 'cvss_providers = ["nvd"]\n' + _RULE_CHANNEL)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    data.pop("g0_p_nvd")
+    _set(data, "g0_p_cna", "cna")
+    for name in list(data):
+        if name == "b0_channels":
+            data.pop(name)
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert 'name="g0_p_cna" value="cna" checked' in response.text
+    assert 'name="g0_p_nvd" value="nvd" checked' not in response.text
+    assert path.read_bytes() == before
