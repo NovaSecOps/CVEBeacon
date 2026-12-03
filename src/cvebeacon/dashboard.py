@@ -90,6 +90,60 @@ def _commit_only_identity(asset) -> bool:
         fields.get(name) for name in ("purl", "cpe", "ecosystem"))
 
 
+_FINDING_BADGES = (
+    ("affected", "Affected", "danger"),
+    ("needs_review", "Needs review", "warning"),
+    ("coverage_unknown", "Coverage unknown", "warning"),
+    ("not_affected", "Not affected", "success"),
+)
+
+
+def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str, str]]:
+    """Applicability counts as text badges, in the page's reading order."""
+    badges = [
+        {"label": f"{counts[key]} {label.lower()}", "tone": tone}
+        for key, label, tone in _FINDING_BADGES
+        if counts[key]
+    ]
+    return badges[:limit] if limit is not None else badges
+
+
+def _finding_groups(rows: list[dict]) -> list[dict]:
+    """Group filtered rows by client and asset without changing their order."""
+    clients: dict[str, dict] = {}
+    for row in rows:
+        asset = row["finding"]["asset"]
+        client = str(asset.get("client") or "").strip() or "No client"
+        client_group = clients.setdefault(client, {"label": client, "assets": {}})
+        asset_id = str(asset.get("asset_id") or "")
+        asset_group = client_group["assets"].setdefault(
+            asset_id, {"asset": asset, "asset_id": asset_id, "rows": []})
+        asset_group["rows"].append(row)
+    groups = []
+    for label in sorted(clients, key=lambda value: (value == "No client", value.casefold(), value)):
+        source = clients[label]
+        assets = []
+        counts: Counter = Counter()
+        for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
+            asset_group = source["assets"][asset_id]
+            asset_counts = Counter(
+                row["finding"]["applicability"] for row in asset_group["rows"])
+            counts.update(asset_counts)
+            asset_group["count"] = len(asset_group["rows"])
+            asset_group["current"] = any(
+                row["current_inventory"] for row in asset_group["rows"])
+            asset_group["badges"] = _finding_badges(asset_counts)
+            assets.append(asset_group)
+        groups.append({
+            "label": label,
+            "assets": assets,
+            "asset_count": len(assets),
+            "finding_count": sum(asset["count"] for asset in assets),
+            "badges": _finding_badges(counts, limit=2),
+        })
+    return groups
+
+
 def _report_inventory_stamp(inventory, snapshot_directory):
     """Identify inventory inputs without reading their contents."""
     paths = []
@@ -429,30 +483,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 raise ValueError
         except ValueError:
             abort(400)
-        rows = []
-        for row in data["findings"]:
+
+        def kev_label(value):
+            return "unknown" if value is None else "yes" if value else "no"
+
+        def matches(row, values):
             finding = row["finding"]
             asset, vuln = finding["asset"], finding["vulnerability"]
             identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
             fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
-            if any(filters[key].casefold() not in str(value).casefold() for key, value in fields.items()):
-                continue
-            if filters["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
-                continue
-            if filters["applicability"] and finding["applicability"] != filters["applicability"]:
-                continue
+            if any(values[key].casefold() not in str(value).casefold() for key, value in fields.items()):
+                return False
+            if values["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
+                return False
+            if values["applicability"] and finding["applicability"] != values["applicability"]:
+                return False
             score = vuln["cvss_score"]
             severity = "unknown" if score is None else "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
             if minimum is not None and (score is None or score < minimum):
-                continue
-            if filters["severity"] and severity != filters["severity"]:
-                continue
-            def kev_label(value):
-                return "unknown" if value is None else "yes" if value else "no"
-            if any(filters[key] and kev_label(vuln.get(field)) != filters[key] for key, field in kev_filters):
-                continue
-            rows.append(row)
+                return False
+            if values["severity"] and severity != values["severity"]:
+                return False
+            if any(values[key] and kev_label(vuln.get(field)) != values[key] for key, field in kev_filters):
+                return False
+            return True
+
+        rows = [row for row in data["findings"] if matches(row, filters)]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
@@ -460,7 +517,76 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             all(filters[key].casefold() in row["asset"].get(field, "").casefold() for key, field in
                 (("asset", "asset_id"), *((key, key) for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")))) and
             filters["q"].casefold() in " ".join(row["asset"].values()).casefold()]
-        return render_template("findings.html", data=data, rows=rows, filters=filters)
+
+        def findings_url(**changes):
+            values = {key: value for key, value in filters.items() if value}
+            for key, value in changes.items():
+                if value:
+                    values[key] = value
+                else:
+                    values.pop(key, None)
+            return url_for("findings", **values)
+
+        def summary_count(**changes):
+            values = {**filters, **changes}
+            return sum(1 for row in data["findings"] if matches(row, values))
+
+        summary = [
+            {"label": "Affected", "value": summary_count(applicability="affected"),
+             "help": "Known to apply", "tone": "critical",
+             "url": findings_url(applicability="affected")},
+            {"label": "Needs review", "value": summary_count(applicability="needs_review"),
+             "help": "A person must decide", "tone": "warning",
+             "url": findings_url(applicability="needs_review")},
+            {"label": "Coverage unknown", "value": summary_count(applicability="coverage_unknown"),
+             "help": "The scan could not check these", "tone": "warning",
+             "url": findings_url(applicability="coverage_unknown")},
+            {"label": "KEV", "value": summary_count(cisa="yes"),
+             "help": "CISA known exploited", "tone": None,
+             "url": findings_url(cisa="yes")},
+            {"label": "Not affected", "value": summary_count(applicability="not_affected"),
+             "help": "No match found", "tone": "success",
+             "url": findings_url(applicability="not_affected")},
+        ]
+
+        filter_labels = {
+            "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "version": "Version", "category": "Category", "system_id": "System",
+            "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
+            "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
+            "severity": "Severity", "cisa": "CISA KEV", "eu": "EU KEV",
+            "vulncheck": "VulnCheck KEV",
+        }
+        filter_values = {
+            "applicability": {"affected": "Affected", "not_affected": "Not affected",
+                              "needs_review": "Needs review", "coverage_unknown": "Coverage unknown"},
+            "severity": {"critical": "Critical", "high": "High", "medium": "Medium",
+                         "low": "Low", "none": "None", "unknown": "Unknown"},
+        }
+        filter_chips = []
+        for key in filter_keys:
+            value = filters[key]
+            if not value:
+                continue
+            shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
+                                 "url": findings_url(**{key: ""})})
+        clear_filters_url = url_for("findings")
+        groups = _finding_groups(rows)
+        coverage_counts = Counter(row["coverage"] for row in data["coverage"])
+        coverage_total = sum(coverage_counts.values())
+        coverage_unknown = coverage_counts.get("coverage_unknown", 0)
+        coverage_review = coverage_counts.get("needs_review", 0)
+        return render_template(
+            "findings.html", data=data, rows=rows, filters=filters, summary=summary,
+            filter_chips=filter_chips, active_filter_count=len(filter_chips),
+            clear_filters_url=clear_filters_url, groups=groups,
+            asset_count=sum(len(group["assets"]) for group in groups),
+            coverage_total=coverage_total, coverage_unknown=coverage_unknown,
+            coverage_review=coverage_review,
+            coverage_url_unknown=findings_url(applicability="coverage_unknown"),
+            coverage_url_review=findings_url(applicability="needs_review"),
+        )
 
     @app.get("/history")
     @requires("view")
