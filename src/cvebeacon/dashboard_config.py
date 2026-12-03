@@ -29,7 +29,7 @@ from werkzeug.exceptions import HTTPException
 
 from .config import (CANONICAL_FIELDS, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
                      EmailConfig, HttpConfig, InventoryConfig, SourceConfig,
-                     TeamsConfig, WatchConfig, WATCH_SOURCES, load_config,
+                     TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
 from .dashboard_config_fields import metadata
 from .errors import CVEBeaconError, ConfigurationError
@@ -210,7 +210,7 @@ SCHEMAS = {
     "watch": [("watch", WATCH_FIELDS)],
     "sources": [("sources", defaults(SourceConfig))],
     "reporting": [("watch.reporting", {"identity": "open"})],
-    "inventory": [("inventory", INVENTORY_FIELDS)],
+    "inventory": [("inventory", INVENTORY_FIELDS), ("web", defaults(WebConfig))],
     "dashboard": [("dashboard", defaults(DashboardConfig))],
     "http": [("http", defaults(HttpConfig))],
     "system": [("state", {"database": ".cvebeacon/state.db"}), ("output", {"directory": "reports"})],
@@ -227,11 +227,13 @@ SECTIONS = {
 }
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
-BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported", "compress"}
+BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
+                  "compress", "inventory_auto_remove"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
-                 "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min"}
+                 "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min",
+                 "removal_grace_days"}
 COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns",
                   "to", "cc", "bcc", "recipients", "conversation_references"}
 
@@ -241,8 +243,11 @@ COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition"
 _SESSION_SAFE_TABLES = {
     "watch": {"enabled", "sources", "initial", "backfill_days", "overlap_minutes", "language"},
     "sources": {"osv_enabled", "nvd_enabled", "cve_enabled", "euvd_enabled", "cisa_kev_enabled",
-                "eu_kev_enabled", "epss_enabled", "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
+                "eu_kev_enabled", "epss_enabled", "vulncheck_enabled", "vulncheck_api_key_env",
+                "vulncheck_api_key_file", "shodan_cvedb_enabled", "nvd_api_key_env",
+                "nvd_api_key_file", "minimum_request_interval"},
     "inventory": {"path", "format", "worksheet", "header_row", "records_path", "delimiter", "encoding", "web_snapshots", "managed"},
+    "web": {"inventory_sync", "removal_grace_days", "inventory_auto_remove"},
     "http": {"connect_timeout", "read_timeout", "retries", "backoff_seconds", "user_agent"},
     "state": {"database"}, "output": {"directory"},
     "backup": {"directory", "retention_days", "keep_min", "compress"},
@@ -397,7 +402,7 @@ def session_settings_changed(before, after):
         }),
         "product_mappings": lambda old, new: _session_rows_changed(old, new, "mapping"),
     }
-    for section in ("sources", "http", "state", "output"):
+    for section in ("sources", "http", "state", "output", "web"):
         nested[section] = lambda a, b, section=section: _session_table_changed(a, b, _SESSION_SAFE_TABLES[section])
     nested["backup"] = lambda a, b: _session_table_changed(a, b, _SESSION_SAFE_TABLES["backup"])
     return _session_table_changed(before, after, set(), nested)
@@ -722,6 +727,8 @@ def effective_environment(document, path):
         return value.strip()
     if path == ("sources", "nvd_api_key_env"):
         return defaults(SourceConfig)["nvd_api_key_env"]
+    if path == ("sources", "vulncheck_api_key_env"):
+        return defaults(SourceConfig)["vulncheck_api_key_env"]
     return None
 
 
@@ -731,6 +738,8 @@ def effective_environment_row(row, key, prefix):
         return value.strip()
     if prefix == ("sources",) and key == "nvd_api_key_env":
         return defaults(SourceConfig)["nvd_api_key_env"]
+    if prefix == ("sources",) and key == "vulncheck_api_key_env":
+        return defaults(SourceConfig)["vulncheck_api_key_env"]
     return None
 
 
@@ -740,6 +749,20 @@ def environment_precedence(name):
     except (TypeError, ValueError):
         return False
     return bool(value and value.strip())
+
+
+def source_effective_states(config):
+    """The configured state shown in Settings; never includes a secret value."""
+    sources = config.sources
+    return {
+        "vulncheck": (
+            "on" if sources.vulncheck_enabled and config.vulncheck_api_key()
+            else "off: no token" if sources.vulncheck_enabled
+            else "off: disabled"
+        ),
+        "vulncheck_env": sources.vulncheck_api_key_env,
+        "shodan_cvedb": "on" if sources.shodan_cvedb_enabled else "off: disabled",
+    }
 
 
 def generated_file_paths(config, current_config):
@@ -764,6 +787,8 @@ def _config_reference_paths(configs):
     for config in configs:
         if config.sources is not None and config.sources.nvd_api_key_file is not None:
             result.add(config.sources.nvd_api_key_file.resolve())
+        if config.sources is not None and config.sources.vulncheck_api_key_file is not None:
+            result.add(config.sources.vulncheck_api_key_file.resolve())
         for channel in config.watch.channels:
             for key in CREDENTIAL_FIELDS.get(channel.type, ()):
                 if not key.endswith("_file"):
@@ -1451,6 +1476,10 @@ class Editor:
             if env_changed and "manage_secrets" not in early_permissions:
                 abort(403)
             updated, content = self.validate(pending.document)
+            if updated.web != checks_config.web or updated.web != self.config.web:
+                if "manage_inventory" not in early_permissions:
+                    abort(403)
+                permission = {*permission, "manage_inventory"}
             if ((path_authority_changed(updated, checks_config, self.config)
                     or dashboard_authority_changed(updated, checks_config, self.config))
                     and not probe.is_admin):
@@ -1695,6 +1724,8 @@ def effective_reference_path(config, reference):
     """Resolve a raw TOML reference position through the loader's config."""
     if reference == ("sources", "nvd_api_key_file"):
         return config.sources.nvd_api_key_file
+    if reference == ("sources", "vulncheck_api_key_file"):
+        return config.sources.vulncheck_api_key_file
     if (len(reference) >= 4 and reference[0] == "watch"
             and reference[1] == "channels" and reference[-1].endswith("_file")):
         channel = next((item for item in config.watch.channels
@@ -1712,6 +1743,10 @@ def credential_identities(config):
         ("source", "nvd_api_key"): (
             "source", config.sources.nvd_api_key_env,
             config.sources.nvd_api_key_file,
+        ),
+        ("source", "vulncheck_api_key"): (
+            "source", config.sources.vulncheck_api_key_env,
+            config.sources.vulncheck_api_key_file,
         ),
         ("notifications", "teams"): config.teams,
         ("notifications", "email"): config.email,
@@ -1820,6 +1855,7 @@ def _channel_owner_replaced(candidate_info, baseline_info, name):
 
 DEFAULT_REFERENCES = {
     ("sources", "nvd_api_key_env"): defaults(SourceConfig)["nvd_api_key_env"],
+    ("sources", "vulncheck_api_key_env"): defaults(SourceConfig)["vulncheck_api_key_env"],
     ("dashboard", "password_hash_env"): defaults(DashboardConfig)["password_hash_env"],
     ("notifications", "teams", "webhook_env"): defaults(TeamsConfig)["webhook_env"],
     ("notifications", "email", "tenant_id_env"): defaults(EmailConfig)["tenant_id_env"],
@@ -1857,6 +1893,7 @@ def _raw_reference_map(document, base):
 def _config_reference_map(config):
     values = dict(DEFAULT_REFERENCES)
     values[("sources", "nvd_api_key_env")] = config.sources.nvd_api_key_env
+    values[("sources", "vulncheck_api_key_env")] = config.sources.vulncheck_api_key_env
     values[("dashboard", "password_hash_env")] = config.dashboard.password_hash_env
     values[("notifications", "teams", "webhook_env")] = config.teams.webhook_env
     values[("notifications", "email", "tenant_id_env")] = config.email.tenant_id_env
@@ -1864,6 +1901,8 @@ def _config_reference_map(config):
     values[("notifications", "email", "client_secret_env")] = config.email.client_secret_env
     if config.sources.nvd_api_key_file is not None:
         values[("sources", "nvd_api_key_file")] = str(config.sources.nvd_api_key_file)
+    if config.sources.vulncheck_api_key_file is not None:
+        values[("sources", "vulncheck_api_key_file")] = str(config.sources.vulncheck_api_key_file)
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -1939,6 +1978,8 @@ def effective_paths(config):
         values[("inventory",)] = config.inventory.path
     if config.sources.nvd_api_key_file is not None:
         values[("source", "nvd_api_key_file")] = config.sources.nvd_api_key_file
+    if config.sources.vulncheck_api_key_file is not None:
+        values[("source", "vulncheck_api_key_file")] = config.sources.vulncheck_api_key_file
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2535,7 +2576,7 @@ def _prepare_structured_config_form(section, document, form, *, count):
     """Translate the two structured controls before the existing parser runs."""
     if section not in {"watch", "inventory"}:
         return form, None
-    if count != 1:
+    if count != len(SCHEMAS[section]):
         abort(400)
     groups = groups_for(section, document, count=count)
     copied = _copy_form(form)
@@ -2623,9 +2664,9 @@ def _inventory_columns_action(form):
 
 
 def _handle_inventory_columns_action(document, form, *, can_manage=False, can_admin=False):
-    if form_row_count(form) != 1 or form.get("action") != "preview":
+    if form_row_count(form) != len(SCHEMAS["inventory"]) or form.get("action") != "preview":
         abort(400)
-    groups = groups_for("inventory", document, count=1,
+    groups = groups_for("inventory", document, count=len(SCHEMAS["inventory"]),
                         can_manage=can_manage, can_admin=can_admin)
     control = _structured_control(groups, "columns")
     view = control["structured"]
@@ -2865,6 +2906,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         candidate = deepcopy(document)
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
+                absent = document_get(document, path.split("."), _SESSION_ABSENT) is _SESSION_ABSENT
+                if row == {} and absent:
+                    # Leaving an optional table empty must not add it.
+                    continue
                 set_table(candidate, path, row if row is not None else {})
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
@@ -3215,6 +3260,7 @@ def register_config(app, config, *, host):
                                        leaves=LEAF_KEYS, condition_schema=CONDITION_SCHEMA,
                                        channel_names=[channel.name for channel in current_config.watch.channels],
                                        toml_value=value, saved=request.args.get("saved") == "1",
+                                       source_states=source_effective_states(current_config),
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
@@ -3262,6 +3308,7 @@ def register_config(app, config, *, host):
                                        field_error_control=field_error_control,
                                    match=match, channel_types=sorted(TYPE_KEYS),
                                    channel_names=[channel.name for channel in current_config.watch.channels],
+                                   source_states=source_effective_states(current_config),
                                    read_only=editor.read_only() or rules_over_limit), status
         return render_template("config_error.html", error=error,
                                read_only=editor.read_only()), status

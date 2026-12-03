@@ -12,7 +12,7 @@ import unicodedata
 
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
-from .inventory_journal import pending_exists, recover, sync_directory
+from .inventory_journal import SYNC_STATE_NAME, pending_exists, recover, sync_directory
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
 
@@ -51,7 +51,11 @@ def _names(directory):
 
 
 def is_managed_file(path):
-    return MANAGED_FILE.fullmatch(path.name) is not None
+    return MANAGED_FILE.fullmatch(path.name) is not None or is_web_sync_file(path)
+
+
+def is_web_sync_file(path):
+    return SYNC_STATE_NAME.fullmatch(path.name) is not None
 
 
 def inventory_files(directory, *, configured=None):
@@ -66,11 +70,11 @@ def has_managed_inventory(directory):
 
 
 def has_managed_storage(directory):
-    return pending_exists(directory) or any(is_managed_file(path) for path in _names(directory))
+    return pending_exists(directory) or any(MANAGED_FILE.fullmatch(path.name) for path in _names(directory))
 
 
-def read_inventory(data, *, client=None):
-    assets = read_contract(data)
+def read_inventory(data, *, client=None, preserve_client=False):
+    assets = read_contract(data, preserve_client=preserve_client)
     label = assets[0].client
     if not label or any(asset.client != label for asset in assets) or (client is not None and label != client):
         raise ValueError("inventory rows must belong to the same client")
@@ -134,6 +138,11 @@ def read_profile(directory: Path, key: str):
 
 def profiles(directory, users_path=None):
     recover(directory, users_path)
+    return read_profiles(directory)
+
+
+def read_profiles(directory):
+    """Client profiles without replaying or cleaning up the inventory journal."""
     paths = [path for path in _names(directory) if path.suffix == ".client" and KEY.fullmatch(path.stem)]
     if not paths:
         return ()

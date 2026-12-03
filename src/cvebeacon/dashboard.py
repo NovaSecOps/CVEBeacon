@@ -27,6 +27,12 @@ from .inventory import load_inventory
 from .identity import normalize_asset
 from .managed_inventory import ManagedInventoryCollision, inventory_files
 from .models import Applicability, Asset
+from .optional_sources import (
+    filter_health,
+    filter_payload,
+    is_cvedb_only,
+    off_health_rows,
+)
 from .reporting import write_json, write_xlsx
 from .state import StateStore
 from .watch.users import BOOTSTRAP, UserStore
@@ -77,6 +83,12 @@ def _inventory_match(item: dict, assets: dict[str, Asset]) -> bool:
     return current is not None and current.target_key == asset.target_key
 
 
+def _commit_only_identity(asset) -> bool:
+    """An exact repository commit is identified without a release version."""
+    fields = asdict(asset) if isinstance(asset, Asset) else asset
+    return bool(fields.get("commit")) and not any(
+        fields.get(name) for name in ("purl", "cpe", "ecosystem"))
+
 
 def _report_inventory_stamp(inventory, snapshot_directory):
     """Identify inventory inputs without reading their contents."""
@@ -121,6 +133,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app = Flask(__name__)
     # Lets templates link to features that are not always registered.
     app.jinja_env.globals["has_endpoint"] = lambda name: name in app.view_functions
+    # Exact repository commits are assessed without a release version.
+    app.jinja_env.globals["is_commit_only"] = _commit_only_identity
     # True only in account mode and with the named permission.
     app.jinja_env.globals["can"] = lambda permission: bool(
         getattr(g, "accounts", False)) and permission in (
@@ -227,7 +241,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.context_processor
     def inventory_state():
-        return {"inventory_configured": config.effective_inventory is not None}
+        if getattr(g, "read_only_storage", False):
+            configured = config.inventory is not None or config.has_managed_dashboard
+        else:
+            configured = config.effective_inventory is not None
+        return {"inventory_configured": configured}
 
     @app.get("/healthz")
     @requires("public")
@@ -315,7 +333,21 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return render_template("error.html", code=code), code
 
     def snapshot():
-        data = store.dashboard_snapshot()
+        vulncheck_on = config.vulncheck_active()
+        cvedb_on = config.cvedb_active()
+        data = store.dashboard_snapshot(include_cvedb_only=cvedb_on)
+        findings = []
+        for row in data["findings"]:
+            row["finding"] = filter_payload(
+                row["finding"], vulncheck=vulncheck_on, cvedb=cvedb_on
+            )
+            if not cvedb_on and is_cvedb_only(row["finding"]):
+                continue
+            findings.append(row)
+        data["findings"] = findings
+        data["health"] = filter_health(
+            data["health"], vulncheck=vulncheck_on, cvedb=cvedb_on
+        )
         now = datetime.now(timezone.utc)
         inventory = config.effective_inventory
         data["inventory_warnings"] = []
@@ -350,11 +382,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             row["freshness"] = "stale" if _old(row["checked_at"], now) else "cached observation"
         current = [row["finding"] for row in data["findings"] if row["current_inventory"]]
         counts = Counter(row["applicability"] for row in current)
+        data["vulncheck_on"] = vulncheck_on
+        data["cvedb_on"] = cvedb_on
         data["counts"] = {"Assets": len(assets), "Affected findings": counts["affected"], "Needs review": counts["needs_review"],
             "Coverage unknown assets": sum(row["coverage"] == "coverage_unknown" for row in data["coverage"]),
             "Assets needing coverage review": sum(row["coverage"] == "needs_review" for row in data["coverage"]),
             "CISA KEV CVEs": len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"]["cisa_kev"] is True}),
             "EU KEV CVEs": len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"]["eu_kev"] is True})}
+        if data["vulncheck_on"]:
+            data["counts"]["VulnCheck KEV CVEs"] = len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"].get("vulncheck_kev") is True})
         return data
 
     def inventory_required(title: str, *, status: int = 200):
@@ -373,12 +409,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if config.effective_inventory is None:
             return inventory_required("Findings")
         data = snapshot()
-        filters = {key: _text(request.args, key) for key in ("q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu")}
+        vulncheck_on = data["vulncheck_on"]
+        filter_keys = ["q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        if vulncheck_on:
+            filter_keys.append("vulncheck")
+        filters = {key: _text(request.args, key) for key in filter_keys}
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
             abort(400)
-        if any(filters[key] not in {"", "yes", "no", "unknown"} for key in ("cisa", "eu")):
+        kev_filters = (("cisa", "cisa_kev"), ("eu", "eu_kev")) + (
+            (("vulncheck", "vulncheck_kev"),) if vulncheck_on else ()
+        )
+        if any(filters[key] not in {"", "yes", "no", "unknown"} for key, _ in kev_filters):
             abort(400)
         try:
             minimum = float(filters["cvss"]) if filters["cvss"] else None
@@ -407,13 +450,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 continue
             def kev_label(value):
                 return "unknown" if value is None else "yes" if value else "no"
-            if any(filters[key] and kev_label(vuln[field]) != filters[key] for key, field in (("cisa", "cisa_kev"), ("eu", "eu_kev"))):
+            if any(filters[key] and kev_label(vuln.get(field)) != filters[key] for key, field in kev_filters):
                 continue
             rows.append(row)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
-            all(filters[key] in {"", "unknown"} for key in ("cisa", "eu")) and
+            all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
             all(filters[key].casefold() in row["asset"].get(field, "").casefold() for key, field in
                 (("asset", "asset_id"), *((key, key) for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")))) and
             filters["q"].casefold() in " ".join(row["asset"].values()).casefold()]
@@ -440,7 +483,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         value = store.history_event(event_id)
         if value is None:
             abort(404)
-        return render_template("event.html", event=value)
+        value["finding"] = filter_payload(
+            value["finding"],
+            vulncheck=config.vulncheck_active(),
+            cvedb=config.cvedb_active(),
+        )
+        return render_template("event.html", event=value,
+                               vulncheck_on=config.vulncheck_active())
 
     @app.get("/assets")
     @requires("view")
@@ -486,7 +535,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             result = _run_query(config, [target])[0].to_dict()
             for health in result["source_health"]:
                 health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode)
+        return render_template("query.html", result=result, values=values, mode=mode,
+                               vulncheck_on=config.vulncheck_active())
 
     report_cache = None
     report_cache_lock = Lock()
@@ -538,7 +588,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         results = _run_query(config, assets)
         with tempfile.TemporaryDirectory(prefix="cvebeacon-report-") as directory:
             path = Path(directory) / f"report.{kind}"
-            (write_xlsx if kind == "xlsx" else write_json)(results, path)
+            (write_xlsx if kind == "xlsx" else write_json)(
+                results, path, vulncheck=config.vulncheck_active(),
+                cvedb=config.cvedb_active(),
+            )
             payload = BytesIO(path.read_bytes())
         return send_file(payload, as_attachment=True, download_name=f"cvebeacon-report.{kind}",
                          mimetype="application/json" if kind == "json" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -546,7 +599,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.get("/sources")
     @requires("view")
     def sources():
-        return render_template("sources.html", data=snapshot())
+        data = snapshot()
+        data["health"] = list(data["health"]) + off_health_rows(config)
+        return render_template("sources.html", data=data)
 
     @app.route("/bootstrap", methods=["GET", "POST"])
     @requires("public")
@@ -694,6 +749,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     register_config(app, config, host=host)
     from .dashboard_web import create_web_blueprint
     app.register_blueprint(create_web_blueprint(config))
+    from .dashboard_tech_report import create_blueprint as create_tech_report_blueprint
+    app.register_blueprint(create_tech_report_blueprint(config))
     from .dashboard_inventory import create_blueprint as create_inventory_blueprint
     app.register_blueprint(create_inventory_blueprint(config))
     from .dashboard_update import create_blueprint as create_update_blueprint

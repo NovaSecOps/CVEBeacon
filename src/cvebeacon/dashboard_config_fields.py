@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import WATCH_INITIAL_MODES, WATCH_SOURCES, INVENTORY_FORMATS
+from .config import WATCH_INITIAL_MODES, WATCH_SOURCES, INVENTORY_FORMATS, WEB_SYNC_MODES
 from .watch.catalog import SUPPORTED_LANGUAGES
 from .watch.channels import (CHANNEL_TYPES, COMMON_KEYS, GROUPING_MODES, MESSAGE_FORMATS,
                              SMTP_SECURITY, SMTP_DEFAULT_PORTS, TEAMS_BOT_FORMATS, TYPE_KEYS)
@@ -33,6 +33,7 @@ ENUMS = {
     "watch.language": SUPPORTED_LANGUAGES,
     "watch.reporting.identity": IDENTITY_MODES,
     "inventory.format": INVENTORY_FORMATS,
+    "web.inventory_sync": WEB_SYNC_MODES,
     "watch.rules.old_cves": OLD_CVES_MODES,
     "channel.type": CHANNEL_TYPES,
     "channel.grouping": GROUPING_MODES,
@@ -50,6 +51,7 @@ BOUNDS = {
     "http.retries": (0, 10, "1"),
     "sources.minimum_request_interval": (0, None, "any"),
     "inventory.header_row": (1, None, "1"),
+    "web.removal_grace_days": (0, 365, "1"),
     "watch.backfill_days": (1, 120, "1"),
     "watch.overlap_minutes": (0, 1440, "1"),
     "dashboard.session_lifetime_seconds": (60, 86400, "1"),
@@ -81,6 +83,8 @@ HELP = {
     "condition": "Describe the conditions this rule should match.",
     "identity": "Who may record reporting: open, registered users, or authenticated users.",
     "enabled": "Enable this section or row.",
+    "shodan_cvedb_enabled": "Sends product CPE identifiers and CVE IDs to cvedb.shodan.io. No client names, hostnames or IP addresses.",
+    "vulncheck_enabled": "VulnCheck KEV needs an API token. Without a token this source stays off and the scan continues.",
     "allow_insecure": "Allow unencrypted transport only on a trusted connection.",
     "notify_reported": "Include CVEs already marked as reported.",
     "language": "Language used for delivered messages.",
@@ -90,6 +94,9 @@ HELP = {
     "cvss_providers": "List of accepted score providers.",
     "columns": "Match each canonical inventory field to a heading in the input file.",
     "managed": "Include current client inventories saved from the dashboard.",
+    "inventory_sync": "Default for Web assets clients. Off tracks missing products, review proposes other changes, and auto adds and updates automatically.",
+    "inventory_auto_remove": "Allow automatic removal in Auto mode. Disabled by default, so products that go missing stay in the inventory.",
+    "removal_grace_days": "Days to wait after two complete misses when automatic removal is enabled. Use zero for immediate removal.",
     "to": "Comma-separated email addresses or a list. Spaces and duplicate addresses are removed.",
     "cc": "Optional copy recipients, separated by commas or entered as a list.",
     "bcc": "Optional hidden-copy recipients, separated by commas or entered as a list.",
@@ -127,6 +134,10 @@ _BASE_FIELD_LABELS = {
     "sources.cisa_kev_enabled": "CISA known-exploited list",
     "sources.eu_kev_enabled": "EU known-exploited list",
     "sources.epss_enabled": "EPSS exploit scores",
+    "sources.vulncheck_enabled": "VulnCheck known-exploited list",
+    "sources.vulncheck_api_key_env": "VulnCheck API token (environment variable)",
+    "sources.vulncheck_api_key_file": "VulnCheck API token (file)",
+    "sources.shodan_cvedb_enabled": "Shodan CVE database (CVEDB)",
     "sources.nvd_api_key_env": "NVD API key (environment variable)",
     "sources.nvd_api_key_file": "NVD API key (file)",
     "sources.minimum_request_interval": "Minimum time between requests (seconds)",
@@ -141,6 +152,9 @@ _BASE_FIELD_LABELS = {
     "inventory.columns": "Inventory column mappings",
     "inventory.web_snapshots": "Include saved web snapshots in scans",
     "inventory.managed": "Include client lists saved in the dashboard",
+    "web.inventory_sync": "Web inventory sync default",
+    "web.inventory_auto_remove": "Automatically remove missing web products in Auto mode",
+    "web.removal_grace_days": "Web inventory removal grace days",
     "dashboard.password_hash_env": "Password hash (environment variable)",
     "dashboard.session_lifetime_seconds": "Maximum sign-in age (seconds)",
     "dashboard.secure_cookie": "Secure sign-in cookie only",
