@@ -53,8 +53,11 @@ def form(page, action="preview"):
     data = {}
     for tag in re.findall(r"<input\b[^>]*>", source):
         attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
-        if attributes.get("type") != "checkbox":
-            data[attributes["name"]] = html.unescape(attributes.get("value", ""))
+        if attributes.get("type") == "checkbox":
+            if "checked" in tag and attributes.get("name"):
+                data[attributes["name"]] = html.unescape(attributes.get("value", ""))
+            continue
+        data[attributes["name"]] = html.unescape(attributes.get("value", ""))
     for name, contents in re.findall(r'<textarea name="([^"]+)"[^>]*>(.*?)</textarea>', source, re.S):
         data[name] = html.unescape(contents)
     for name, contents in re.findall(r'<select name="([^"]+)"[^>]*>(.*?)</select>', source, re.S):
@@ -240,6 +243,37 @@ def test_lockout_change_requires_additional_confirmation(accounts):
     assert config.config_path.read_bytes() == original
     assert confirm(client, response, "dashboard", lockout="yes").status_code == 303
     assert load_config(config.config_path).dashboard.session_lifetime_seconds == 120
+
+
+def test_untouched_dashboard_save_applies_a_live_auth_change(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+    document.setdefault("dashboard", {})["session_idle_seconds"] = 120
+    config.config_path.write_text(dumps(document), encoding="utf-8", newline="\n")
+
+    page = client.get("/config/dashboard")
+    response = client.post("/config/dashboard", data=form(page.text))
+    assert response.status_code == 200, response.text
+    assert 'name="lockout"' in response.text
+    saved = confirm(client, response, "dashboard", lockout="yes")
+    assert saved.status_code == 303
+    assert saved.headers["Location"].endswith("/login")
+    assert load_config(config.config_path).dashboard.session_idle_seconds == 120
+    assert client.get("/").status_code == 303
+
+
+def test_settings_save_of_an_absent_web_table_creates_it(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    assert "web" not in tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 200, response.text
+    assert confirm(client, response, "inventory").status_code == 303
+    assert tomllib.loads(config.config_path.read_text(encoding="utf-8"))["web"] == {}
 
 
 def test_rollback_validates_previews_backs_up_and_reloads(accounts):
