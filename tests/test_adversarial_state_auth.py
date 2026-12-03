@@ -113,6 +113,7 @@ def test_concurrent_failures_reserve_before_hashing(monkeypatch):
     assert calls == [True]
 
 
+@pytest.mark.real_password_scheme
 def test_cookie_forgery_restart_parallel_sessions_and_public_errors(authenticated):
     # Existing fixture creates realistic inventory/history. All requests below
     # challenge the gate before any protected data is loaded.

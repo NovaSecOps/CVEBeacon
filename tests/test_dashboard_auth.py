@@ -10,6 +10,9 @@ from cvebeacon.config import load_config
 from cvebeacon.errors import CVEBeaconError, PasswordCheckUnavailable
 from test_dashboard import setup, post, dump, result
 
+# These tests verify the production shared-password hash format.
+pytestmark = pytest.mark.real_password_scheme
+
 PASSWORD = "Synthetic dashboard password"
 
 

@@ -123,6 +123,7 @@ def test_password_hash_matches_the_dashboard_scheme():
     assert DUMMY_HASH.startswith("scrypt:32768:8:1$")
 
 
+@pytest.mark.real_password_scheme
 def test_hash_formats_the_application_writes_are_accepted():
     encoded = hash_password_value(PASSWORD)
     assert valid_stored_hash(encoded)
