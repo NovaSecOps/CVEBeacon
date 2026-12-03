@@ -105,18 +105,25 @@ def _backup_copy_worker(source, destination, *, wait_seconds):
 
 def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_SECONDS):
     """Use a separate process so SQLite file closes cannot release caller locks."""
-    process = subprocess.run(
-        [sys.executable, "-I", "-m", "cvebeacon.update_state", "--backup-copy",
-         str(source), str(destination), str(wait_seconds)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env={"PATH": os.defpath, "LANG": "C.UTF-8"},
-        cwd=Path.cwd(),
-    )
-    if process.returncode == 75:
-        raise BackupDatabaseBusy("database remained busy during backup")
-    if process.returncode:
-        raise SnapshotError("SQLite snapshot operation failed")
+    for attempt in range(2):
+        process = subprocess.run(
+            [sys.executable, "-I", "-m", "cvebeacon.update_state", "--backup-copy",
+             str(source), str(destination), str(wait_seconds)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={"PATH": os.defpath, "LANG": "C.UTF-8"},
+            cwd=Path.cwd(),
+        )
+        if process.returncode == 75:
+            raise BackupDatabaseBusy("database remained busy during backup")
+        if not process.returncode:
+            return
+        # A busy database has its own bounded retry above. Any other failure
+        # can be a helper killed or starved by the host; one clean retry
+        # separates that from a repeatable refusal without hiding it.
+        if attempt:
+            raise SnapshotError("SQLite snapshot operation failed")
+        Path(destination).unlink(missing_ok=True)
 
 
 def databases(config, data, *, validate_known=True):
