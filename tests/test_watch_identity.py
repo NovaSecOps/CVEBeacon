@@ -108,6 +108,7 @@ def test_users_database_sits_beside_the_watch_database(tmp_path):
     assert config.watch.users_database == (tmp_path / "cvebeacon-users.db")
 
 
+@pytest.mark.real_password_scheme
 def test_password_hash_matches_the_dashboard_scheme():
     first = hash_password_value(PASSWORD)
     second = hash_password_value(PASSWORD)
@@ -119,6 +120,18 @@ def test_password_hash_matches_the_dashboard_scheme():
     assert not verify_password("plaintext", PASSWORD)
     assert len(DUMMY_HASH.split("$")) == 3
     assert DUMMY_HASH.startswith("scrypt:32768:8:1$")
+
+
+def test_hash_resource_failure_is_not_reported_as_a_wrong_password(monkeypatch):
+    from cvebeacon import passwords
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    with pytest.raises(ValueError, match="malloc failure"):
+        verify_password(DUMMY_HASH, PASSWORD)
+    assert not verify_password("plaintext", PASSWORD)
 
 
 @pytest.mark.parametrize(
@@ -166,6 +179,7 @@ def test_new_password_refuses_an_echoing_terminal(monkeypatch):
         read_new_password("Password: ")
 
 
+@pytest.mark.real_password_scheme
 def test_add_stores_a_hash_and_never_a_password(tmp_path):
     path = tmp_path / "users.db"
     store = UserStore(path, clock=lambda: NOW)
@@ -259,6 +273,7 @@ def test_authentication_uses_the_username_not_the_email(tmp_path):
     assert store.resolve_enabled("alice@example.com").username == "alice"
 
 
+@pytest.mark.real_password_scheme
 def test_unknown_and_disabled_users_run_the_dummy_hash(
     tmp_path, monkeypatch
 ):
