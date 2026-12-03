@@ -230,6 +230,22 @@ def test_switching_sync_off_moves_proposals_to_overview(blank):
     assert 'name="action" value="remove"' in landing
 
 
+def test_off_overview_keeps_decisions_and_bookmark_without_sites(blank):
+    config, _, client = setup(blank, "off")
+    write_managed(config, [row("missing", "1")])
+    for number in (1, 2):
+        run(config, number)
+        page(client)
+    assert save(client, action="remove", index="0").status_code == 303
+    landing = overview(client)
+    assert "No authorised sites yet." in landing
+    assert 'id="inventory-sync"' in landing
+    assert 'href="/web-assets/changes?client=Acme" data-inventory-sync-link' in landing
+    assert "Missing products" in landing
+    assert "Not detected since" in landing
+    assert 'name="action" value="keep-removal"' in landing
+
+
 def test_off_manual_remove_keep_and_undo_keep_stay_reachable(blank):
     config, _, client = setup(blank, "off")
     missing = row("missing", "1")

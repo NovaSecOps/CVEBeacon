@@ -83,16 +83,31 @@
         }
 
         // The section tabs scroll in one row on narrow screens. Keep the
-        // current page visible without scrolling the page itself.
+        // current page visible without scrolling the page itself, and leave
+        // the right-edge fade room so it never covers the active tab.
+        var tabWrap = document.querySelector(".section-tabs-wrap");
         var tabs = document.querySelector(".section-tabs");
         var currentTab = tabs && tabs.querySelector('[aria-current="page"]');
+        var syncTabFade = function () {
+            if (!tabWrap || !tabs) return;
+            var atEnd = tabs.scrollWidth <= tabs.clientWidth + 1
+                || tabs.scrollLeft + tabs.clientWidth >= tabs.scrollWidth - 1;
+            tabWrap.classList.toggle("is-at-end", atEnd);
+        };
         if (currentTab) {
-            var left = currentTab.offsetLeft;
-            var right = left + currentTab.offsetWidth;
-            if (left < tabs.scrollLeft) tabs.scrollLeft = left;
-            else if (right > tabs.scrollLeft + tabs.clientWidth) {
-                tabs.scrollLeft = right - tabs.clientWidth;
+            var tabRect = currentTab.getBoundingClientRect();
+            var navRect = tabs.getBoundingClientRect();
+            var fade = parseFloat(window.getComputedStyle(tabs).paddingRight) || 0;
+            if (tabRect.left < navRect.left) {
+                tabs.scrollLeft -= navRect.left - tabRect.left;
+            } else if (tabRect.right > navRect.right - fade) {
+                tabs.scrollLeft += tabRect.right - (navRect.right - fade);
             }
+        }
+        if (tabs) {
+            syncTabFade();
+            tabs.addEventListener("scroll", syncTabFade);
+            window.addEventListener("resize", syncTabFade);
         }
     });
 

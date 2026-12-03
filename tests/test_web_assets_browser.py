@@ -32,9 +32,9 @@ def browser_path():
     pytest.skip("no Chromium-family browser is installed")
 
 
-def seed(config, products):
+def seed(config, products, reviews=()):
     _, output = paths(config, "Acme")
-    detail = {"client": "Acme", "products": products, "reviews": []}
+    detail = {"client": "Acme", "products": products, "reviews": list(reviews)}
     web_assets.replace_bytes(Path(str(output) + ".review.json"),
                              json.dumps(detail).encode("utf-8"))
 
@@ -300,6 +300,25 @@ def test_filter_panel_is_sticky_on_desktop_and_static_on_mobile(tmp_path, web):
     assert active["position"] == "static"
 
 
+BULK_BAR_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var bar = document.querySelector('.bulk-bar');
+    window.scrollTo(0, 300);
+    var rect = bar.getBoundingClientRect();
+    var overlaps = 0;
+    Array.prototype.forEach.call(
+      document.querySelectorAll('.product-group > summary'), function (summary) {
+        var other = summary.getBoundingClientRect();
+        var vertical = Math.min(rect.bottom, other.bottom) - Math.max(rect.top, other.top);
+        var horizontal = Math.min(rect.right, other.right) - Math.max(rect.left, other.left);
+        if (vertical > 0 && horizontal > 0) overlaps += 1;
+      });
+    finish({position: getComputedStyle(bar).position,
+            scrollY: window.scrollY, overlaps: overlaps});
+  });
+""")
+
+
 NARROW_FINDINGS_SCRIPT = finish_script("""
   document.addEventListener('DOMContentLoaded', function () {
     var frame = document.createElement('iframe');
@@ -322,6 +341,186 @@ NARROW_FINDINGS_SCRIPT = finish_script("""
     document.body.appendChild(frame);
   });
 """)
+
+
+def test_selection_toolbar_does_not_cover_product_summaries(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, sticky_products())
+    result = report(dump_dom(render_page(tmp_path, client, {}, BULK_BAR_HARNESS),
+                              width=1400, height=900))
+    assert result["position"] == "static"
+    assert result["scrollY"] > 0
+    assert result["overlaps"] == 0
+
+
+def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a1", "a.example", "Alpha")])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var fields = Array.prototype.slice.call(
+          document.querySelectorAll('.filter-fields > *'));
+        var tops = fields.map(function (field) {
+          return Math.round(field.getBoundingClientRect().top);
+        });
+        finish({count: fields.length,
+                rows: new Set(tops).size,
+                width: document.documentElement.scrollWidth,
+                client: document.documentElement.clientWidth});
+      });
+    """)
+    result = report(dump_dom(render_page(tmp_path, client, {}, harness),
+                              width=1400, height=900))
+    assert result["count"] == 7
+    assert result["rows"] == 1
+    assert result["width"] == result["client"] == 1400
+
+
+FILTER_TEXT_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    function fit(selector, optionRoom) {
+      var field = document.querySelector(selector);
+      var style = getComputedStyle(field);
+      var context = document.createElement('canvas').getContext('2d');
+      context.font = style.font;
+      var text = selector === '#f-tech' ? field.placeholder
+                                        : field.options[field.selectedIndex].text;
+      var width = field.clientWidth - parseFloat(style.paddingLeft)
+                  - parseFloat(style.paddingRight) - optionRoom;
+      return {selector: selector, text: text, width: width,
+                textWidth: context.measureText(text).width};
+    }
+    var confidence = document.querySelector('.filter-confidence');
+    finish({fields: [fit('#f-category', 20), fit('#f-site', 20), fit('#f-tech', 0)],
+            confidenceOverflow: confidence.scrollWidth - confidence.clientWidth});
+  });
+""")
+
+
+@pytest.mark.parametrize("width", [1200, 1400])
+def test_filter_text_is_not_clipped_at_desktop_widths(tmp_path, web, width):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a1", "a.example", "Alpha")])
+    result = report(dump_dom(render_page(tmp_path, client, {}, FILTER_TEXT_HARNESS),
+                              width=width, height=900))
+    assert result["confidenceOverflow"] <= 0
+    for field in result["fields"]:
+        assert field["width"] >= field["textWidth"], (width, field)
+
+
+FINDINGS_GRID_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    document.querySelector('details[data-filter-panel]').open = true;
+    var fields = Array.prototype.slice.call(
+      document.querySelectorAll('.filter-fields > *'));
+    var rects = fields.map(function (field) {
+      var rect = field.getBoundingClientRect();
+      return {top: Math.round(rect.top), left: Math.round(rect.left),
+              width: rect.width};
+    });
+    var firstTop = rects[0].top;
+    var firstRow = rects.filter(function (rect) { return rect.top === firstTop; });
+    finish({count: fields.length,
+            columns: new Set(rects.map(function (rect) { return rect.left; })).size,
+            firstRow: firstRow.length,
+            widths: firstRow.map(function (rect) { return rect.width; })});
+  });
+""")
+
+
+def test_findings_keeps_five_equal_filter_columns_at_1400(tmp_path, setup):
+    _, _, client = setup
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, FINDINGS_GRID_HARNESS, path="/findings",
+                    name="findings-grid.html", harness_name="findings-grid.js"),
+        width=1400, height=900))
+    assert result["columns"] == 5
+    assert result["firstRow"] == 5
+    assert max(result["widths"]) - min(result["widths"]) <= 1
+
+
+def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [
+        product("web-a1", "a.example", "Alpha", category="web-server"),
+        product("web-a2", "a.example", "Beta", category="language"),
+        product("web-b1", "b.example", "Gamma", category="js-library"),
+    ])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var groups = Array.prototype.slice.call(
+          document.querySelectorAll('details.web-tech-group'));
+        finish({groups: groups.length,
+                open: groups.filter(function (group) { return group.open; }).length,
+                table: getComputedStyle(document.querySelector('.web-tech-table-wrap')).display,
+                cards: getComputedStyle(document.querySelector('.web-tech-groups')).display,
+                width: document.documentElement.scrollWidth,
+                client: document.documentElement.clientWidth});
+      });
+    """)
+    mobile = report(dump_dom(render_page(tmp_path, client, {"view": "tech"}, harness),
+                             width=380, height=800))
+    assert mobile["groups"] == 3
+    assert mobile["open"] == 0
+    assert mobile["table"] == "none"
+    assert mobile["cards"] == "grid"
+    assert mobile["width"] == mobile["client"]
+    desktop = report(dump_dom(render_page(tmp_path, client, {"view": "tech"}, harness),
+                              width=1400, height=900))
+    assert desktop["table"] == "block"
+    assert desktop["cards"] == "none"
+
+
+LONG_SITE_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var name = document.querySelector('.site-name');
+    var identity = document.querySelector('.site-identity');
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            nameRight: name.getBoundingClientRect().right,
+            identityRight: identity.getBoundingClientRect().right});
+  });
+""")
+
+
+def test_long_hostname_wraps_without_page_scroll_on_mobile(tmp_path, web):
+    _, _, _, client = web
+    hostname = ".".join(["a" * 60, "b" * 60, "c" * 60, "example"])
+    assert save(client, hostname=hostname).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, LONG_SITE_HARNESS, path="/web-assets/sites"),
+        width=380, height=800))
+    assert result["width"] == result["client"]
+    assert result["nameRight"] <= result["identityRight"] + 1
+
+
+CHANGES_FORM_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var select = document.querySelector('#web-sync-removal');
+    var button = Array.prototype.find.call(
+      document.querySelectorAll('form.sync-settings-form button[type="submit"]'),
+      function (item) { return item.textContent.trim() === 'Save sync settings'; });
+    finish({gap: Math.round(button.getBoundingClientRect().top
+                            - select.getBoundingClientRect().bottom),
+            width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth});
+  });
+""")
+
+
+def test_changes_sync_settings_have_no_large_gap_at_1400(tmp_path, web):
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, CHANGES_FORM_HARNESS, path="/web-assets/changes"),
+        width=1400, height=900))
+    assert result["width"] == result["client"] == 1400
+    assert result["gap"] < 56
+
 
 
 def narrow_findings_page(tmp_path, client, query=None):
@@ -403,6 +602,7 @@ FINDINGS_FILTER_HARNESS = finish_script("""
     finish(out);
   });
 """)
+
 
 
 
@@ -617,6 +817,112 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
     assert result["width"] == result["client"]
     assert result["client"] <= 640
     assert result["tableScroll"] is True
+
+
+TAB_VISIBILITY_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var tabs = document.querySelector('.section-tabs');
+    var wrap = document.querySelector('.section-tabs-wrap');
+    var current = tabs.querySelector('[aria-current="page"]');
+    var tabsRect = tabs.getBoundingClientRect();
+    var currentRect = current.getBoundingClientRect();
+    var fadeStyle = getComputedStyle(wrap, '::after');
+    var fadeWidth = fadeStyle.display === 'none' ? 0 : parseFloat(fadeStyle.width) || 0;
+    finish({label: current.textContent.trim(),
+            current: current.getAttribute('aria-current'),
+            visible: currentRect.left >= tabsRect.left - 1
+                     && currentRect.right <= tabsRect.right + 1,
+            right: currentRect.right,
+            rightLimit: tabsRect.right - fadeWidth,
+            fade: fadeStyle.display,
+            scrollLeft: tabs.scrollLeft,
+            scrollWidth: tabs.scrollWidth,
+            clientWidth: tabs.clientWidth});
+  });
+""")
+
+
+@pytest.mark.parametrize("path,label", [
+    ("/web-assets", "Overview"),
+    ("/web-assets/sites", "Sites"),
+    ("/web-assets/detection", "Detection"),
+    ("/web-assets/products", "Products"),
+    ("/web-assets/changes", "Changes"),
+    ("/web-assets/report", "Report"),
+])
+def test_active_section_tab_is_visible_at_380_px(tmp_path, web, path, label):
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
+        "auto_remove": "default",
+    }).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, TAB_VISIBILITY_HARNESS, path=path),
+        width=380, height=800))
+    assert result["current"] == "page"
+    assert result["label"].startswith(label)
+    assert result["scrollWidth"] > result["clientWidth"]
+    assert result["visible"] is True
+    assert result["right"] <= result["rightLimit"] + 1
+    if label == "Report":
+        assert result["fade"] == "none"
+
+
+REVIEW_ANCHOR_HARNESS = finish_script("""
+  window.addEventListener('load', function () {
+    window.setTimeout(function () {
+      var heading = document.querySelector('#reviews .card-title');
+      var bar = document.querySelector('.topbar').getBoundingClientRect();
+      var rect = heading.getBoundingClientRect();
+      finish({top: Math.round(rect.top),
+              barBottom: Math.round(bar.bottom),
+              hash: window.location.hash});
+    }, 100);
+  });
+""")
+
+
+def test_review_anchor_clears_the_sticky_header_at_380(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [], reviews=[{
+        "asset_id": "web-a1", "reason": "version-conflict", "product": "jQuery",
+        "detail": "Two versions were seen on the same page.", "versions": ["1.0", "2.0"],
+    }])
+    result = report(dump_dom(render_page(
+        tmp_path, client, {}, REVIEW_ANCHOR_HARNESS, fragment="#reviews",
+        path="/web-assets/detection"), width=380, height=800))
+    assert result["hash"] == "#reviews"
+    assert result["top"] >= result["barBottom"]
+
+
+REVIEW_HEADERS_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    finish(Array.prototype.map.call(
+      document.querySelectorAll('.review-table thead th'), function (cell) {
+        return {text: cell.textContent.trim(),
+                overflow: cell.scrollWidth - cell.clientWidth};
+      }));
+  });
+""")
+
+
+def test_review_headers_fit_their_cells_at_960(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [], reviews=[{
+        "asset_id": "web-a1", "reason": "version-conflict", "product": "jQuery",
+        "detail": "Two versions were seen on the same page.", "versions": ["1.0", "2.0"],
+        "status": 200, "retry_after": 120,
+    }])
+    result = report(dump_dom(render_page(
+        tmp_path, client, {}, REVIEW_HEADERS_HARNESS,
+        path="/web-assets/detection"), width=960, height=900))
+    assert {item["text"]: item["overflow"] for item in result} == {
+        "Asset": 0, "Reason": 0, "Detail": 0, "Product": 0,
+        "Conflicting versions": 0, "HTTP status": 0, "Retry after (seconds)": 0,
+    }
 
 
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):

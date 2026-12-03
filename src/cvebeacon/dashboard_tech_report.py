@@ -10,10 +10,9 @@ import unicodedata
 from flask import Blueprint, abort, g, render_template, request, send_file, url_for
 
 from . import web_assets
-from . import web_inventory_sync as sync
 from .dashboard import requires
 from .dashboard_web import _canonical_client
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
 from .tech_report import (
@@ -21,7 +20,7 @@ from .tech_report import (
     InvalidReportFilters, _arg, build_report,
 )
 from .web_assets import (
-    client_key, client_label, companion_available, paths, read_directories,
+    client_key, client_label, companion_available, read_directories,
 )
 from .web_inventory import decode_json, read_bytes
 from .web_inventory_actions import STATUS_BADGES, STATUS_LABELS
@@ -148,15 +147,6 @@ def _saved_clients(config):
     except (CVEBeaconError, OSError, ValueError):
         pass
     return sorted(set(clients), key=str.casefold)
-
-
-def _show_changes(config, client):
-    if not config.managed_inventory:
-        return False
-    try:
-        return sync.mode(config, paths(config, client)[0]).mode in {"review", "auto"}
-    except (CVEBeaconError, ConfigurationError, OSError, ValueError):
-        return False
 
 
 def _managed_client(config, client):
@@ -432,7 +422,7 @@ def create_blueprint(config):
             xlsx_url=xlsx_url, csv_url=csv_url, json_url=json_url, print_url=print_url,
             read_only=read_only, clients=clients, inventory_clients=clients,
             client_key=client_key, has_client_inventory=has_client_inventory,
-            show_changes=_show_changes(config, result["client"]),
+            show_changes=result.get("show_changes", False),
             available=companion_available(), notice=web_assets.COMPANION_NOTICE,
             marked=None, withdrawn=None,
         )
