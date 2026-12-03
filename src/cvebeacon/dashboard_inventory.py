@@ -32,6 +32,7 @@ from .managed_inventory import (
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, read_bytes
+from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
 MAX_PASTE_BYTES = 100_000
@@ -125,15 +126,49 @@ def _notes():
     return value
 
 
-def _commit_change(config, event, key, detail, changes):
-    users = _users()
+def _commit_change(config, event, key, detail, changes, *, system=False, sync_client=None):
+    users = UserStore(config.watch.users_database) if system else _users()
+    if system and not users.path.is_file():
+        raise StateError("The account database is required to audit inventory sync.")
     sync_directory(config.inventory_directory.parent)
     try:
         with users.transaction() as db:
-            actor = _require_writer(db)
-            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes)
+            actor = "system (inventory sync)" if system else _require_writer(db)
+            sync_target = {"sync_client": sync_client} if sync_client is not None else {}
+            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes,
+                         **sync_target)
     finally:
         recover(config.inventory_directory, users.path)
+
+
+def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
+             detail=None, system=False):
+    """Publish a client change through the shared managed-inventory transaction."""
+    users = UserStore(config.watch.users_database) if system else _users()
+    try:
+        return publish_managed_inventory(
+            config, path, assets, expected_revision=_revision(previous), users=users,
+            proof=None if system else g.entry.proof,
+            mode="replace", client=profile["name"], profile=profile, sync=sync, sync_client=sync_client,
+            system=system, extra_detail=detail, audit_mode=mode, lock_held=True,
+        )
+    except InventoryPermissionDenied:
+        if system:
+            raise
+        abort(403)
+
+
+def inventory_lock(config):
+    """Take the inventory lock and finish any interrupted change; the caller releases it."""
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        recover(config.inventory_directory, config.watch.users_database)
+    except BaseException:
+        lock.release()
+        raise
+    return lock
 
 
 def _require_writer(db):
@@ -179,15 +214,7 @@ def create_blueprint(config):
         abort(404)
 
     def locked():
-        lock = OperationLock(config, "client-inventory")
-        if not lock.acquire():
-            raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
-        try:
-            recover(directory, config.watch.users_database)
-        except BaseException:
-            lock.release()
-            raise
-        return lock
+        return inventory_lock(config)
 
     def detail_url(key, profile, **kwargs):
         return url_for(".detail", key=key, name=profile["name"], **kwargs)

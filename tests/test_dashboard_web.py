@@ -9,11 +9,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import dashboard, web_assets
+from cvebeacon import dashboard, dashboard_web, web_assets
 from cvebeacon.dashboard_jobs import build_command
 from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock, RunInProgress, operation_lock_paths
@@ -38,7 +39,7 @@ def web(accounts):
 
 
 def save(client, *, action="add", **values):
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200, page.text
     version = re.search(r'name="version" value="([^"]+)"', page.text)
     return client.post("/web-assets/save", data={
@@ -102,6 +103,9 @@ def test_permissions(web, permissions, can_view, can_edit, can_run, monkeypatch)
     grant(users, permissions)
     login(client)
     assert client.get("/web-assets?client=Acme").status_code == (200 if can_view else 403)
+    assert client.get("/web-assets/detection?client=Acme").status_code == (200 if can_view else 403)
+    assert client.get("/web-assets/products?client=Acme").status_code == (200 if can_view else 403)
+    assert client.get("/web-assets/changes?client=Acme").status_code == (200 if can_view else 403)
     token = csrf(client)
     response = client.post("/web-assets/save", data={"csrf": token, "client": "Acme", "action": "add"})
     assert response.status_code == (400 if can_edit else 403)
@@ -169,7 +173,7 @@ def test_validator_parity_with_td1_and_plan_only(web, monkeypatch):
 def test_form_offers_ten_redirects_with_updated_help(web):
     config, _, _, client = web
     assert save(client, max_redirects="10").status_code == 303
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert 'name="max_redirects" type="number" min="0" max="10"' in page.text
     assert "0 to 10. Each redirect must stay on a listed host and port." in page.text
 
@@ -188,7 +192,7 @@ def test_fixed_jobs_and_missing_companion(web, monkeypatch):
         job = manager.store.recent(1)[0]
         assert list(job.argv) == command and job.operation == action
     monkeypatch.setattr(web_assets, "companion_available", lambda: False)
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     assert "optional Extensions package" in page.text and "disabled" in page.text
     assert client.post("/web-assets/run", data={"csrf": csrf(client), "client": "Acme", "action": "web-detect"}).status_code == 400
     assert save(client).status_code == 400
@@ -215,18 +219,49 @@ def test_scan_lock_blocks_jobs_and_edits(web, monkeypatch):
         lock.release()
 
 
+@pytest.mark.parametrize("action", ["web-plan", "web-detect"])
+@pytest.mark.parametrize("failure,status", [("run-in-progress", 409), ("os-error", 400)])
+def test_rejected_run_posts_render_the_detection_error_page(web, monkeypatch, action, failure, status):
+    _, _, app, client = web
+    assert save(client).status_code == 303
+    manager = app.extensions["dashboard_jobs"]
+
+    def submit(*args, **kwargs):
+        if failure == "run-in-progress":
+            raise RunInProgress("holder")
+        raise OSError("failure")
+
+    monkeypatch.setattr(manager, "submit", submit)
+    response = client.post("/web-assets/run", data={
+        "csrf": csrf(client), "client": "Acme", "action": action})
+    assert response.status_code == status
+    assert "<title>Detection · Web assets · CVEBeacon</title>" in response.text
+    assert 'aria-current="page">Detection' in response.text
+    assert 'aria-current="page">Overview' not in response.text
+    expected = ("another run is in progress" if failure == "run-in-progress"
+                else "The web detection job could not be started")
+    assert expected in response.text
+
+
 def test_detection_companion_argument_list(web, monkeypatch):
     config, _, _, client = web
     assert save(client).status_code == 303
     asset_path, output = paths(config, "Acme")
     calls = []
-    monkeypatch.setattr(web_assets.subprocess, "call", lambda argv, **kwargs: calls.append((argv, kwargs)) or 0)
+    child = MagicMock()
+    child.wait.return_value = 0
+    monkeypatch.setenv("CVEBEACON_WEB_RUN_ID", "parent-value")
+    monkeypatch.setattr(web_assets.subprocess, "Popen",
+                        lambda argv, **kwargs: calls.append((argv, kwargs)) or child)
     assert web_assets.run_detection(config, "Acme") == 0
     assert calls[0][0] == [sys.executable, "-I", "-u", "-m", "cvebeacon_extensions", "web", "detect",
                            "--client", "Acme", "--assets", str(asset_path), "--output", str(output),
                            "--source-id", "web-" + client_key("Acme"), "--allow-partial"]
+    assert re.fullmatch(r"[a-f0-9]{32}", calls[0][1]["env"]["CVEBEACON_WEB_RUN_ID"])
+    assert os.environ["CVEBEACON_WEB_RUN_ID"] == "parent-value"
     web_assets.run_detection(config, "Acme", plan=True)
     assert calls[-1][0][-1] == "--plan"
+    assert "CVEBEACON_WEB_RUN_ID" not in calls[-1][1]["env"]
 
 
 def test_private_atomic_storage_does_not_follow_links(web, monkeypatch):
@@ -271,15 +306,41 @@ def test_results_render_only_metadata(web):
         "reviews": [dict(asset_id="web-acme", reason=reason, detail="fixed safe detail", body=secret) for reason in
                     ("unreachable", "blocked", "version-unknown", "version-conflict")],
     })
-    response = client.get("/web-assets?client=Acme")
-    assert response.status_code == 200, response.text
-    for value in ("1.26.2", "nginx", "header", "Fetched 1 of 2 authorised sites",
+    page = client.get("/web-assets/products?client=Acme")
+    assert page.status_code == 200, page.text
+    for value in ("1.26.2", "nginx", "header"):
+        assert value in page.text
+    detection = client.get("/web-assets/detection?client=Acme")
+    assert detection.status_code == 200, detection.text
+    for value in ("Fetched 1 of 2 authorised sites",
                   "1 product recognised", "1 product had a disclosed version", "requests: 2",
                   "duration: 1.0", "Conflicting versions", "version-conflict"):
-        assert value in response.text
-    assert secret not in response.text
-    assert "turn on web snapshots in the" in response.text
-    assert "Inventory settings" in response.text
+        assert value in detection.text
+    assert secret not in page.text and secret not in detection.text
+    assert "Include saved web snapshots in scans" in page.text
+    assert "Inventory settings" in page.text
+
+
+def test_review_file_accepts_the_analytics_category(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    snapshot(output.parent, name=output.stem, partial=True)
+    save_allowlist(Path(str(output) + ".review.json"), {
+        "client": "Acme",
+        "run": dict(started_at="2026-11-05T12:00:00Z", ended_at="2026-11-05T12:00:01Z",
+                    status="partial", request_count=1, duration_seconds=1.0,
+                    asset_count=1, fetched_count=1, products_recognized=1,
+                    products_with_version=0, saved_snapshot_generated_at="2026-11-05T12:00:00+00:00",
+                    snapshot_updated=False),
+        "products": [dict(hostname="example.invalid", vendor="google", product="google-analytics",
+                          name="Google Analytics", versions=["GA4"], evidence_types=["url"],
+                          category="analytics", categories=["analytics"], confidence="high")],
+        "reviews": [],
+    })
+    response = client.get("/web-assets/products?client=Acme")
+    assert response.status_code == 200, response.text
+    assert "Google Analytics" in response.text and "GA4" in response.text
 
 
 @pytest.mark.parametrize(("run_status", "asset_count", "fetched_count", "recognized", "versioned",
@@ -308,7 +369,7 @@ def test_latest_detection_card_describes_fetch_products_and_saved_snapshot(
                     saved_snapshot_generated_at=saved_time,
                     snapshot_updated=(saved_word == "this run")),
     })
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     assert page.status_code == 200
     assert outcome in page.text
     assert f"{recognized} product{'s' if recognized != 1 else ''} recognised" in page.text
@@ -328,7 +389,7 @@ def test_reason_labels_and_hidden_version_hint(web):
         "reviews": [dict(asset_id=f"web-{index}", reason=reason, detail="fixed safe detail")
                     for index, reason in enumerate(reasons)],
     })
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     for label in ("Version not disclosed", "Too many redirects or redirect not allowed",
                   "Could not reach site", "TLS certificate or handshake problem", "Request blocked",
                   "Request timed out", "Page too large", "Unsupported response encoding",
@@ -336,7 +397,7 @@ def test_reason_labels_and_hidden_version_hint(web):
         assert label in page.text
     for reason in reasons:
         assert f'<span class="muted">{reason}</span>' in page.text
-    assert "Many sites hide version numbers. Products without a version are listed under Entries to review and are not added to the inventory." in page.text
+    assert "Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory." in page.text
 
 
 def test_redirect_detail_prefills_add_site_form_without_saving(web):
@@ -350,7 +411,7 @@ def test_redirect_detail_prefills_add_site_form_without_saving(web):
             asset_id="web-example", reason="redirect-blocked", detail=detail,
             redirect_target=target)],
     })
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     assert detail in page.text
     assert "This site redirects to https://www.example.invalid:443, which is not on the authorised list. If the client authorises it, add it as a site." in page.text
     match = re.search(r'<a[^>]+href="([^"]+)"[^>]*>Add this redirect target as an authorised site</a>', page.text)
@@ -373,7 +434,7 @@ def test_inventory_client_picker_canonicalizes_case_variant_and_links_web_assets
     config, _, _, client = web
     StateStore(config.database_path).record_scan([QueryResult(
         Asset("inventory-asset", vendor="Example", product="Widget", version="1", client="Acme Corp"), (), ())])
-    page = client.get("/web-assets?client=acme%20corp")
+    page = client.get("/web-assets/sites?client=acme%20corp")
     assert page.status_code == 200
     assert '<option value="Acme Corp">' in page.text
     version = re.search(r'name="version" value="([^"]+)"', page.text)[1]
@@ -440,7 +501,7 @@ def test_missing_companion_notice_and_refusal_without_extensions(accounts, monke
     login(client, "admin")
     path, _ = paths(config, "Acme")
     save_allowlist(path, {"client": "Acme", "assets": [{"hostname": "example.invalid"}]})
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     assert page.status_code == 200 and "optional Extensions package" in page.text and "disabled" in page.text
     for action in ("web-plan", "web-detect"):
         response = client.post("/web-assets/run", data={"csrf": csrf(client), "client": "Acme", "action": action})
@@ -454,7 +515,7 @@ def test_missing_companion_disables_per_site_remove(accounts, monkeypatch):
     login(client, "admin")
     path, _ = paths(config, "Acme")
     save_allowlist(path, {"client": "Acme", "assets": [{"hostname": "example.invalid"}]})
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200
     remove = re.search(r"<button[^>]*>Remove this site</button>", page.text)
     assert remove is not None and "disabled" in remove.group(0)
@@ -520,7 +581,7 @@ def test_save_rechecks_account_after_validation(web, monkeypatch, revocation):
 def test_shared_state_parent_keeps_web_subdirectories_private(web):
     config, _, _, client = web
     config.database_path.parent.chmod(0o755)
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert 'name="hostname"' in page.text
     assert save(client).status_code == 303
     assert config.database_path.parent.stat().st_mode & 0o777 == 0o755
@@ -542,8 +603,8 @@ def test_url_entries_display_and_save_equivalent_target(web, url, scheme, port, 
         entry.pop(key)
     entry["url"] = url
     save_allowlist(path, document)
-    page = client.get("/web-assets?client=Acme")
-    assert f'example.invalid · {scheme}:{port}{path_value}' in page.text
+    page = client.get("/web-assets/sites?client=Acme")
+    assert f'{scheme}://example.invalid:{port}{path_value}' in page.text
     form = page.text.split('<summary>Change this site</summary>', 1)[1].split('</form>', 1)[0]
     # Submit the actual rendered controls, so a wrong default cannot pass unnoticed.
     fields = dict(re.findall(r'name="([^"]+)"[^>]*value="([^"]*)"', form))
@@ -591,18 +652,19 @@ def test_single_removal_warns_until_next_detection(web, monkeypatch):
     snapshot(output.parent, name=output.stem)
     assert save(client, action="remove", index="0").status_code == 303
     warning = "Results include assets removed since the last run"
-    assert warning in client.get("/web-assets?client=Acme").text
-    monkeypatch.setattr(web_assets.subprocess, "call", lambda *a, **k: 0)
+    assert warning in client.get("/web-assets/detection?client=Acme").text
+    child = MagicMock()
+    wait = child.wait
+    wait.side_effect = [0, 2, 0]
+    monkeypatch.setattr(web_assets.subprocess, "Popen", lambda *a, **k: child)
     assert web_assets.run_detection(config, "Acme", plan=True) == 0
-    assert warning in client.get("/web-assets?client=Acme").text
+    assert warning in client.get("/web-assets/detection?client=Acme").text
     before = output.read_bytes()
-    monkeypatch.setattr(web_assets.subprocess, "call", lambda *a, **k: 2)
     assert web_assets.run_detection(config, "Acme") == 2
     assert output.read_bytes() == before
-    assert warning in client.get("/web-assets?client=Acme").text
-    monkeypatch.setattr(web_assets.subprocess, "call", lambda *a, **k: 0)
+    assert warning in client.get("/web-assets/detection?client=Acme").text
     assert web_assets.run_detection(config, "Acme") == 0
-    assert warning not in client.get("/web-assets?client=Acme").text
+    assert warning not in client.get("/web-assets/detection?client=Acme").text
 
 
 @pytest.mark.parametrize("section,field,value", [
@@ -623,6 +685,184 @@ def test_corrupt_review_fields_are_rejected_before_rendering(web, section, field
     assert page.status_code == 200
     assert "review the local files" in page.text
     assert "SECRET_BODY" not in page.text
+
+
+@pytest.mark.parametrize("section,field,value", [
+    ("products", "name", {"body": "not text"}),
+    ("products", "ecosystem", 7),
+    ("products", "package", None),
+    ("products", "implied_by", "Angular"),
+    ("products", "implied_by", ["Angular", 7]),
+    ("products", "categories", "framework"),
+    ("products", "categories", ["framework", 7]),
+    ("products", "categories", ["unknown-category"]),
+    ("products", "categories", ["application"] * 65),
+    ("products", "categories", ["x" * 8193]),
+    ("products", "name", ""),
+    ("products", "name", "x" * 257),
+    ("products", "package", "react"),
+    ("products", "ecosystem", "npm"),
+    ("products", "package", "../react"),
+    ("products", "package", "@../react"),
+    ("products", "evidence", "not a list"),
+    ("products", "evidence", [{"kind": 7, "source": "page", "excerpt": "x"}]),
+    ("products", "evidence", [{"kind": "unknown", "source": "page", "excerpt": "x"}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x" * 161}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x", "sha256": "bad"}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x", "sha256": "a" * 64}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x", "bytes": 512}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x", "bytes": True}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x", "bytes": -1}]),
+    ("products", "evidence", [{"kind": "script", "source": "page", "excerpt": "x"}] * 21),
+    ("run", "resources_fetched", -1),
+    ("run", "resources_skipped", True),
+    ("run", "resources_skipped_by_reason", {"blocked": 1}),
+])
+def test_new_review_fields_are_validated_before_rendering(web, section, field, value):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    detail = {"client": "Acme", "products": [], "reviews": []}
+    detail[section] = {field: value} if section == "run" else [{field: value}]
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    page = client.get("/web-assets?client=Acme")
+    assert page.status_code == 200
+    assert "review the local files" in page.text
+
+
+def test_skip_reason_counts_must_sum_to_total(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    detail = {
+        "client": "Acme", "products": [], "reviews": [],
+        "run": {"resources_skipped": 2, "resources_skipped_by_reason": {"blocked": 1}},
+    }
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    page = client.get("/web-assets?client=Acme")
+    assert page.status_code == 200
+    assert "review the local files" in page.text
+
+
+def test_detected_product_table_groups_sorts_and_uses_product_tags(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    detail = {
+        "client": "Acme",
+        "products": [
+            {"hostname": "b.example", "vendor": "npm", "product": "package", "name": "Package",
+             "category": "js-library", "confidence": "high", "versions": ["1.2.3"],
+             "evidence_types": ["style"]},
+            {"hostname": "a.example", "vendor": "angular", "product": "angular", "name": "React",
+             "category": "framework", "confidence": "high", "versions": [],
+             "evidence_types": ["header", "cookie", "html", "url", "script"],
+             "ecosystem": "npm", "package": "react", "implied_by": ["Next.js"],
+             "evidence": [{"kind": "script", "source": "https://assets.example.invalid/react.js",
+                           "excerpt": "/*! @license React v18.2.0 */", "sha256": "a" * 64,
+                           "bytes": 512}]},
+            {"hostname": "a.example", "vendor": "angular", "product": "angular", "name": "Angular",
+             "category": "framework", "confidence": "low", "versions": [],
+             "evidence_types": ["implied"], "implied_by": ["TypeScript"]},
+            {"hostname": "a.example", "vendor": "lodash", "product": "lodash",
+             "category": "js-library", "confidence": "medium", "versions": ["4.17.21"],
+             "categories": ["js-library", "web-server", "reverse-proxy"],
+             "evidence_types": ["url"]},
+        ],
+        "reviews": [{"reason": "version-unknown"}],
+        "run": {"status": "success", "resources_fetched": 4, "resources_skipped": 2},
+    }
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    page = client.get("/web-assets/products?client=Acme")
+    assert page.status_code == 200
+    table = (
+        page.text.split('id="detected-products"', 1)[1].split("</main>", 1)[0]
+    )
+    assert table.index("a.example") < table.index("b.example")
+    assert table.index("Angular") < table.index("React") < table.index("lodash")
+    assert '<span class="badge badge-conf-high">High</span>' in table
+    assert '<span class="badge badge-conf-medium">Medium</span>' in table
+    assert '<span class="badge badge-conf-low">Low</span>' in table
+    assert '<span class="badge badge-info web-version-badge">4.17.21</span>' in table
+    assert '<span class="muted">Version not disclosed</span>' in table
+    assert "Ready to add" in table and "Needs review" in table
+    assert '<summary>Evidence (1)</summary>' in table
+    assert "No excerpt was recorded." in table
+    assert '<summary>Evidence (0)</summary>' not in table
+    assert re.search(r'<details class="web-evidence"(?![^>]*\bopen)', table)
+    assert 'class="badge badge-neutral">framework</span>' in table
+    for category in ("js-library", "web-server", "reverse-proxy"):
+        assert f'class="badge badge-neutral">{category}</span>' in table
+    for label in ("header", "cookie", "markup", "link", "script", "stylesheet",
+                  "Inferred from TypeScript", "Inferred from Next.js"):
+        assert label in table
+    for label in ("https://assets.example.invalid/react.js",
+                  "/*! @license React v18.2.0 */", "SHA-256", "512 bytes"):
+        assert label in table
+    assert "Read 4 script and style files from the sites (2 skipped)." in client.get(
+        "/web-assets/detection?client=Acme").text
+    assert "Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory." in client.get(
+        "/web-assets/detection?client=Acme").text
+
+
+def test_detected_product_with_cpe_is_marked_in_inventory(web, monkeypatch):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    snapshot(output.parent, name=output.stem)
+    detail = {
+        "client": "Acme",
+        "products": [{
+            "asset_id": "web-cpe-only", "hostname": "example.invalid", "vendor": "Example",
+            "product": "Widget", "name": "Widget", "category": "framework",
+            "confidence": "medium", "versions": [], "evidence_types": ["header"],
+        }],
+        "reviews": [],
+    }
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    cpe_asset = Asset("web-cpe-only", vendor="Example", product="Widget", client="Acme",
+                      cpe="cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*")
+    monkeypatch.setattr(dashboard_web, "read_web_snapshot", lambda path, *, preserve_client: (
+        [cpe_asset], {"generated_at": "2026-11-25T00:00:00Z", "record_count": 1}))
+    page = client.get("/web-assets/products?client=Acme")
+    table = (
+        page.text.split('id="detected-products"', 1)[1].split("</main>", 1)[0]
+    )
+    # Web snapshots are off, so no scan covers the product yet; it has no version to add as it is.
+    assert "Widget" in table and "Needs review" in table
+    assert "badge-success" not in table
+
+
+def test_web_assets_page_renders_without_inline_styles_or_scripts(web):
+    _, _, _, client = web
+    page = client.get("/web-assets?client=Acme")
+    assert page.status_code == 200
+    assert not re.search(r"(?i)\sstyle\s*=", page.text)
+    assert not re.search(r"(?is)<style\b", page.text)
+    assert not re.search(r"(?is)<script\b(?![^>]*\bsrc=)[^>]*>", page.text)
+
+
+def test_product_and_evidence_markup_sentinel_is_rendered_as_text(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    _, output = paths(config, "Acme")
+    sentinel = "<script>alert(1)</script>"
+    detail = {
+        "client": "Acme",
+        "products": [{
+            "hostname": "example.invalid", "vendor": "npm", "product": "react",
+            "name": sentinel, "category": "js-library", "confidence": "high",
+            "versions": ["18.3.1"], "evidence_types": ["script"],
+            "ecosystem": "npm", "package": "react",
+            "evidence": [{"kind": "script", "source": sentinel, "excerpt": sentinel}],
+        }],
+        "reviews": [],
+    }
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    response = client.get("/web-assets/products?client=Acme")
+    assert response.status_code == 200
+    assert sentinel not in response.text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in response.text
 
 
 
@@ -698,7 +938,7 @@ def test_last_single_removal_keeps_bulk_result_removal_available(web):
     _, output = paths(config, "Acme")
     snapshot(output.parent, name=output.stem)
     assert save(client, action="remove", index="0").status_code == 303
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert "Remove all assets" in page.text
     assert save(client, action="remove-all", confirm="yes").status_code == 303
     assert not output.exists()
@@ -712,7 +952,7 @@ def test_surrogate_allowlist_entries_keep_bulk_recovery_available(web, entry):
     document, _ = read_allowlist(path, "Acme")
     document["assets"].append(entry)
     web_assets.replace_bytes(path, json.dumps(document).encode("utf-8"))
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200 and "Remove all assets" in page.text
     assert save(client, action="remove-all", confirm="yes").status_code == 303
     assert read_allowlist(path, "Acme")[0]["assets"] == []
@@ -831,7 +1071,7 @@ def test_surrogate_ca_bundle_keeps_bulk_recovery_available(web):
     document["ca_bundle"] = "\ud800"
     web_assets.replace_bytes(path, json.dumps(document).encode("utf-8"))
     before = path.read_bytes()
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200 and "Remove all assets" in page.text
     assert path.read_bytes() == before
     assert save(client, action="remove-all", confirm="yes").status_code == 303
@@ -908,7 +1148,7 @@ def test_legacy_allowlist_label_stays_reachable_without_a_new_file(web):
     assert legacy != saved
     save_allowlist(legacy, {**document, "client": legacy_label})
     saved.unlink()
-    page = client.get("/web-assets", query_string={"client": legacy_label})
+    page = client.get("/web-assets/sites", query_string={"client": legacy_label})
     assert page.status_code == 200
     assert "example.invalid" in page.text
     assert not saved.exists()
@@ -927,8 +1167,38 @@ def test_redirect_prefill_action_needs_manage_web_assets(web):
     grant(users, ["view"])
     client.post("/logout", data={"csrf": csrf(client)})
     login(client, "reader")
-    page = client.get("/web-assets?client=Acme")
+    page = client.get("/web-assets/detection?client=Acme")
     assert page.status_code == 200
     assert "This site redirects to https://www.example.invalid:443" in page.text
     assert "Add this redirect target as an authorised site" not in page.text
     assert "If the client authorises it, add it as a site." not in page.text
+
+
+@pytest.mark.parametrize("field,value", [
+    ("review_truncated", "yes"), ("fingerprint_error", []), ("fingerprint_stopped", -1),
+    ("fingerprint_technologies", True), ("analysis_stopped", "1"),
+])
+def test_review_run_flags_are_validated_by_type(field, value):
+    from cvebeacon.dashboard_web import _review_metadata
+
+    with pytest.raises(ValueError):
+        _review_metadata({"client": "Acme", "run": {field: value}}, "Acme")
+
+
+@pytest.mark.parametrize("persisted_entry_count", [1, 1001])
+def test_dashboard_distinguishes_collection_truncation_from_display_limit(setup, persisted_entry_count):
+    config, _, client = setup
+    assets, output = paths(config, "Acme")
+    save_allowlist(assets, {"client": "Acme", "assets": []})
+    detail = {"client": "Acme", "reviews": [{}] * persisted_entry_count, "run": {
+        "status": "partial", "review_truncated": True, "fingerprint_error": True,
+        "fingerprint_stopped": 2, "analysis_stopped": 1,
+    }}
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    page = client.get("/web-assets/detection?client=Acme")
+    assert page.status_code == 200
+    assert "The saved review reached its size limit" in page.text
+    assert "Fingerprint analysis stopped early for 2 sites" in page.text
+    assert "Fingerprint analysis encountered an error" in page.text
+    assert "Web analysis reached its time limit on 1 site" in page.text
+    assert ("Showing the first 1,000 saved entries per table" in page.text) == (persisted_entry_count > 1000)

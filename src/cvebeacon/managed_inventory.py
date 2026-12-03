@@ -13,7 +13,9 @@ import unicodedata
 
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
-from .inventory_journal import UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory
+from .inventory_journal import (
+    SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
+)
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
 
@@ -63,7 +65,11 @@ def _names(directory):
 
 
 def is_managed_file(path):
-    return MANAGED_FILE.fullmatch(path.name) is not None
+    return MANAGED_FILE.fullmatch(path.name) is not None or is_web_sync_file(path)
+
+
+def is_web_sync_file(path):
+    return SYNC_STATE_NAME.fullmatch(path.name) is not None
 
 
 def inventory_files(directory, *, configured=None):
@@ -79,11 +85,11 @@ def has_managed_inventory(directory):
 
 
 def has_managed_storage(directory):
-    return pending_exists(directory) or any(is_managed_file(path) for path in _names(directory))
+    return pending_exists(directory) or any(MANAGED_FILE.fullmatch(path.name) for path in _names(directory))
 
 
-def read_inventory(data, *, client=None):
-    assets = read_contract(data)
+def read_inventory(data, *, client=None, preserve_client=False):
+    assets = read_contract(data, preserve_client=preserve_client)
     label = assets[0].client
     if not label or any(asset.client != label for asset in assets) or (client is not None and label != client):
         raise ValueError("inventory rows must belong to the same client")
@@ -177,6 +183,11 @@ def read_profile(directory: Path, key: str):
 
 def profiles(directory, users_path=None):
     recover(directory, users_path)
+    return read_profiles(directory)
+
+
+def read_profiles(directory):
+    """Client profiles without replaying or cleaning up the inventory journal."""
     paths = [path for path in _names(directory) if path.suffix == ".client" and KEY.fullmatch(path.stem)]
     if not paths:
         return ()
@@ -245,17 +256,32 @@ def publish_managed_inventory(
     restore_stamp=None,
     precondition=None,
     after_publish=None,
+    sync=None,
+    sync_client=None,
+    system=False,
+    extra_detail=None,
+    audit_mode=None,
+    lock_held=False,
 ):
     """Publish a client or no-client inventory through one journal transaction.
 
     ``client`` selects client-name validation; omitting it selects the reserved
-    blank-or-one-label rule. Client profiles are staged only for client targets.
+    blank-or-one-label rule. Client profiles and web sync state are staged only
+    for client targets. Callers that already hold the inventory operation lock
+    pass ``lock_held=True`` so this transaction can join their read/validate step.
     """
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
     from .locking import OperationLock
 
+    if system:
+        from .watch.users import UserStore
+        users = UserStore(config.watch.users_database)
+        if not users.path.is_file():
+            raise StateError("The account database is required to audit inventory sync.")
     directory = config.inventory_directory
     is_unassigned = path == directory / f"{UNASSIGNED_KEY}.json"
+    if sync is not None and (is_unassigned or sync_client is None):
+        raise StateError("Invalid inventory change target.")
     allowed_modes = {"add", "replace", "restore"} if is_unassigned else {
         "add", "replace", "restore", "remove",
     }
@@ -275,9 +301,11 @@ def publish_managed_inventory(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
 
-    lock = OperationLock(config, "client-inventory")
-    if not lock.acquire():
-        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    lock = None
+    if not lock_held:
+        lock = OperationLock(config, "client-inventory")
+        if not lock.acquire():
+            raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
     try:
         recover(directory, users.path)
         private_directory(directory, owner_only=True)
@@ -363,6 +391,8 @@ def publish_managed_inventory(
                 ) from exc
 
         changes = {"current": (path, data)}
+        if sync is not None:
+            changes["sync"] = sync
         if not is_unassigned and profile is not None:
             profile_path = path.with_suffix(".client")
             if not profile_path.exists() and not profile_path.is_symlink():
@@ -381,24 +411,30 @@ def publish_managed_inventory(
                 changes["archive"] = (archive_path(path), previous)
 
         label = rows[0].client if is_unassigned else client
-        detail = {"client": label, "row_count": len(rows), "mode": mode}
+        detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
+                  **(extra_detail or {})}
         sync_directory(directory.parent)
         try:
             with users.transaction() as db:
-                try:
-                    actor = users.require_permission_in(db, proof, "manage_inventory")
-                    users.require_permission_in(db, proof, "view")
-                except ConfigurationError as exc:
-                    raise InventoryPermissionDenied() from exc
+                if system:
+                    actor = "system (inventory sync)"
+                else:
+                    try:
+                        actor = users.require_permission_in(db, proof, "manage_inventory")
+                        users.require_permission_in(db, proof, "view")
+                    except ConfigurationError as exc:
+                        raise InventoryPermissionDenied() from exc
                 event = "inventory_saved" if is_unassigned or data is not None else "inventory_removed"
-                stage_change(directory, db, users, actor, event, path.stem, detail, changes)
+                sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
+                stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
         finally:
             recover(directory, users.path)
         if after_publish is not None:
             after_publish()
         return rows
     finally:
-        lock.release()
+        if lock is not None:
+            lock.release()
 
 
 def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace"):
