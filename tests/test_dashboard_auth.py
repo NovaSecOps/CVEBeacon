@@ -87,8 +87,8 @@ def test_failures_throttle_origins_not_forwarded_headers(authenticated, monkeypa
     clock = [100.0]
     auth.clock = lambda: clock[0]
     calls = []
-    original = dashboard_auth.check_password_hash
-    monkeypatch.setattr(dashboard_auth, "check_password_hash", lambda h, p: calls.append(True) or original(h, p))
+    original = dashboard_auth.verify_password
+    monkeypatch.setattr(dashboard_auth, "verify_password", lambda h, p: calls.append(True) or original(h, p))
     response = post(client, "/login", password="wrong private attempted password")
     assert response.status_code == 401
     token = re.search(r'name="csrf" value="([^"]+)"', response.text)[1]

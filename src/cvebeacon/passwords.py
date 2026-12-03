@@ -7,14 +7,19 @@ future dashboard login can verify the same stored hashes.
 from __future__ import annotations
 
 import getpass
+import re
 import secrets
 import warnings
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .errors import ConfigurationError
+from .errors import ConfigurationError, PasswordCheckUnavailable
 
 SCHEME = "scrypt:32768:8:1"
+# The only stored form the application writes and the dashboard accepts.
+_STORED_HASH = re.compile(
+    re.escape(SCHEME) + r"\$[A-Za-z0-9]{16,64}\$[0-9a-f]{128}"
+)
 MIN_LENGTH = 12
 MAX_LENGTH = 1024
 CONFIRM_PROMPT = "Confirm password: "
@@ -99,12 +104,24 @@ def hash_password_value(password: str) -> str:
     return generate_password_hash(password, method=SCHEME)
 
 
+def valid_stored_hash(value: object) -> bool:
+    """Return whether a stored value has the only supported password-hash form."""
+    return isinstance(value, str) and _STORED_HASH.fullmatch(value) is not None
+
+
 def verify_password(encoded: object, password: object) -> bool:
-    if not isinstance(encoded, str) or not encoded:
+    if not valid_stored_hash(encoded):
         return False
     if not isinstance(password, str) or len(password) > MAX_LENGTH:
-        password = ""
+        return False
+    try:
+        password.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     try:
         return check_password_hash(encoded, password)
-    except (TypeError, ValueError):
-        return False
+    except (TypeError, ValueError, MemoryError):
+        # The stored value and the input are well formed, so a computation
+        # failure is an outage, not a wrong password. Keep the backend text
+        # and the hash out of the message and the exception chain.
+        raise PasswordCheckUnavailable() from None
