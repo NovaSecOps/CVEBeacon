@@ -179,7 +179,6 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     return groups
 
 
-
 def _report_inventory_stamp(inventory, snapshot_directory):
     """Identify inventory inputs without reading their contents."""
     paths = []
