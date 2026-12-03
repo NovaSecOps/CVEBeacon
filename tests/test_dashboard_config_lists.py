@@ -687,3 +687,76 @@ cvss_providers = ["NVD", "NVD"]
     )
     assert _provider_textarea(response.text, 1) == '["NVD", "NVD"]'
     assert path.read_bytes() == before
+
+
+_EUVD_ONLY_RULE = '''[watch]
+enabled = true
+sources = ["nvd", "euvd"]
+
+[[watch.rules]]
+name = "eu only"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["euvd"]
+''' + _RULE_CHANNEL
+
+
+def test_watch_page_keeps_the_loader_message_for_a_missing_rule_provider(accounts):
+    path = _write_config(accounts, _EUVD_ONLY_RULE)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/watch")
+    data = _browser_form(page.text)
+    data.pop("g0_sources_euvd")
+
+    response = client.post("/config/watch", data=data)
+
+    assert response.status_code == 400
+    assert "selects only the" in response.text
+    assert "is not in watch.sources" in response.text
+    assert "Enable the EUVD catalog" not in response.text
+    assert 'href="#control-g0_cvss_providers"' not in response.text
+    assert path.read_bytes() == before
+
+
+def test_rules_page_links_a_missing_rule_provider(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    _set(data, "remove0", "yes")
+    data.pop("g1_p_nvd")
+    _set(data, "g1_p_euvd", "euvd")
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert "Enable the EUVD catalog" in response.text
+    assert 'href="#control-g1_cvss_providers"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g1_cvss_providers"[^>]*aria-invalid="true"',
+        response.text,
+    )
+    assert path.read_bytes() == before

@@ -3551,6 +3551,9 @@ def register_config(app, config, *, host):
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
             field_key = getattr(exc, "field_key", None)
+            if (section != "rules" and isinstance(field_key, str)
+                    and field_key.startswith("watch.rules[")):
+                field_key = None
             error = _field_error_message(
                 field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
             field_error_control = _field_error_control_id(section, field_key)
