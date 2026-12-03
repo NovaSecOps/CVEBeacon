@@ -138,8 +138,7 @@ def test_forms_use_the_companion_validator(web, changes):
     assert not paths(config, "Acme")[0].exists()
 
 
-@pytest.mark.real_validation_timeout
-def test_validator_parity_with_td1_and_plan_only(web, monkeypatch):
+def test_validator_parity_with_td1(web):
     web_module = pytest.importorskip("cvebeacon_extensions.web")
     contract = pytest.importorskip("cvebeacon_extensions.contract")
     load_allowlist, ExtensionError = web_module.load_allowlist, contract.ExtensionError
@@ -159,12 +158,20 @@ def test_validator_parity_with_td1_and_plan_only(web, monkeypatch):
                 validate_allowlist(config, path, document)
         finally:
             temporary.unlink()
+    assert not list(path.parent.glob(".web-assets-*.tmp"))
+
+
+@pytest.mark.real_validation_timeout
+def test_validator_calls_the_plan_only_companion(web, monkeypatch):
+    config, _, _, _ = web
+    path, _ = paths(config, "Acme")
+    document = {"client": "Acme", "assets": [{"hostname": "example.invalid"}]}
     calls = []
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
         return subprocess.CompletedProcess(argv, 0, b"planned", b"")
     monkeypatch.setattr(web_assets.subprocess, "run", run)
-    validate_allowlist(config, path, base)
+    validate_allowlist(config, path, document)
     argv, kwargs = calls[0]
     assert argv[-1] == "--plan" and "--allow-partial" in argv
     assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["timeout"] == 30
