@@ -728,7 +728,8 @@ def inspect(config, client):
 def detection_started(config, client, run_id):
     """Prevent an interrupted detection from making an older review actionable."""
     try:
-        recover(config.inventory_directory, config.watch.users_database)
+        recover(config.inventory_directory, config.watch.users_database,
+                configured=config.configured_inventory_path)
         path = state_path(config, client)
         state, legacy_path = _load_state(path, client)
         if state["detecting"] or state["blocked"] or state["confirmed"]:
@@ -746,7 +747,8 @@ def detection_started(config, client, run_id):
 def detection_finished(config, client, run_id):
     """Record detection completion while the caller holds the inventory operation lock."""
     try:
-        recover(config.inventory_directory, config.watch.users_database)
+        recover(config.inventory_directory, config.watch.users_database,
+                configured=config.configured_inventory_path)
         allowlist, output = web_assets.paths(config, client)
         document, revision = web_assets.read_allowlist(allowlist, client)
         observation = _observation(output, client, revision, document["assets"])

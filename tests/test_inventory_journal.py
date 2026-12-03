@@ -357,6 +357,97 @@ def test_history_ignores_files_outside_the_archive_scheme(storage):
     assert not journal.pending_exists(directory)
 
 
+def test_reserved_publish_preserves_a_configured_archive_named_inventory(storage):
+    from dataclasses import replace
+
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.managed_inventory import HISTORY_LIMIT, publish_unassigned_inventory, versions
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    configured = directory / "unassigned.20260101T000000000000Z.json"
+    configured_bytes = _data("configured", "")
+    journal.replace_bytes(configured, configured_bytes)
+    config = replace(config, inventory=InventoryConfig(path=configured))
+    for index in range(HISTORY_LIMIT):
+        journal.replace_bytes(
+            directory / f"unassigned.20260102T1200{index:02d}000000Z.json", _data(f"history-{index}", ""),
+        )
+    before = len(users.audit_entries())
+
+    publish_unassigned_inventory(
+        config, [Asset("reserved", "Vendor", "Product", "1")],
+        expected_revision="empty", users=users, proof=actor, mode="replace",
+    )
+
+    assert configured.read_bytes() == configured_bytes
+    assert len(versions(current, configured=configured)) == HISTORY_LIMIT
+    assert len(users.audit_entries()) == before + 1
+    assert not journal.pending_exists(directory)
+    assert {asset.asset_id for asset in load_inventory(config.effective_inventory)} == {"configured", "reserved"}
+
+
+def test_reserved_publish_uses_another_stamp_when_the_configured_file_matches(storage, monkeypatch):
+    from dataclasses import replace
+    from datetime import datetime as RealDatetime
+
+    from cvebeacon import managed_inventory
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.managed_inventory import publish_unassigned_inventory
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    previous = _data("before", "")
+    journal.replace_bytes(current, previous)
+    configured = directory / "unassigned.20260101T000000000000Z.json"
+    configured_bytes = _data("configured", "")
+    journal.replace_bytes(configured, configured_bytes)
+    config = replace(config, inventory=InventoryConfig(path=configured))
+
+    class FrozenDatetime:
+        @classmethod
+        def now(cls, tz=None):
+            return RealDatetime(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(managed_inventory, "datetime", FrozenDatetime)
+    publish_unassigned_inventory(
+        config, [Asset("after", "Vendor", "Product", "1")],
+        expected_revision=hashlib.sha256(previous).hexdigest(), users=users, proof=actor, mode="replace",
+    )
+
+    assert configured.read_bytes() == configured_bytes
+    archive = directory / "unassigned.20260101T000000000001Z.json"
+    assert archive.read_bytes() == previous
+    assert {asset.asset_id for asset in load_inventory(config.effective_inventory)} == {"after", "configured"}
+
+
+def test_journal_replay_rejects_an_archive_target_at_the_configured_path(storage):
+    from dataclasses import replace
+
+    from cvebeacon.config import InventoryConfig
+    from cvebeacon.errors import StateError
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    configured = directory / "unassigned.20260101T000000000000Z.json"
+    configured_bytes = _data("configured", "")
+    journal.replace_bytes(configured, configured_bytes)
+    config = replace(config, inventory=InventoryConfig(path=configured))
+    with users.transaction() as db:
+        journal.stage_change(
+            directory, db, users, actor, "inventory_saved", "unassigned",
+            {"client": "", "row_count": 1, "mode": "replace"},
+            {"archive": (configured, _data("before", "")), "current": (current, _data("after", ""))},
+        )
+
+    with pytest.raises(StateError, match="configured"):
+        journal.recover(directory, users.path, configured=configured)
+
+    assert configured.read_bytes() == configured_bytes
+    assert not current.exists()
+    assert journal.pending_exists(directory)
+
+
 def test_reserved_publisher_add_revision_archive_and_restore(storage):
     from cvebeacon.errors import ConfigurationError
     from cvebeacon.managed_inventory import (

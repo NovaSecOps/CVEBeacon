@@ -466,7 +466,8 @@ def clients():
     if config.managed_inventory and page == 1:
         managed = {
             client_key(item["name"]): item
-            for item in profiles(config.inventory_directory, config.watch.users_database)
+            for item in profiles(config.inventory_directory, config.watch.users_database,
+                                 configured=config.configured_inventory_path)
         }
     return render_template(
         "watch_clients.html",

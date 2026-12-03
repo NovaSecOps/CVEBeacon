@@ -126,7 +126,16 @@ def _discard_orphans(parts):
             LOG.warning("Skipping an unsafe orphaned inventory staging file.")
 
 
-def recover(directory: Path, users_path: Path | None):
+def _resolved_path(path):
+    if path is None:
+        return None
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def recover(directory: Path, users_path: Path | None, *, configured: Path | None = None):
     """Resolve a pending change against its committed audit row before reading files."""
     if directory.is_symlink():
         return
@@ -149,6 +158,11 @@ def recover(directory: Path, users_path: Path | None):
         row, chain, targets, web_client = _read_marker(directory)
         committed = db.execute("SELECT 1 FROM cb_user_audit WHERE id=? AND chain=?", (row, chain)).fetchone()
         if committed:
+            if "archive" in targets:
+                archive_target = directory / targets["archive"][0]
+                excluded = _resolved_path(configured)
+                if excluded is not None and _resolved_path(archive_target) == excluded:
+                    raise StateError("A pending inventory change targets the configured inventory file.")
             if web_client is not None:
                 # Validate before publishing any part of the transaction.
                 try:
@@ -166,6 +180,6 @@ def recover(directory: Path, users_path: Path | None):
                         remove_file(path)
             if "current" in targets:
                 from .managed_inventory import prune
-                prune(directory / targets["current"][0])
+                prune(directory / targets["current"][0], configured=configured)
         remove_file(directory / MARKER)
         _discard_orphans(parts)

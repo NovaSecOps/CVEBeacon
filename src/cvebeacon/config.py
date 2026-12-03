@@ -226,12 +226,18 @@ class AppConfig:
         )
 
     @property
+    def configured_inventory_path(self) -> Path | None:
+        """The configured source file, if a full inventory configuration is present."""
+        return self.inventory.path if isinstance(self.inventory, InventoryConfig) else None
+
+    @property
     def effective_inventory(self) -> InventoryConfig | None:
         if not self.managed_inventory:
             return self.inventory
         from .inventory_journal import recover
         from .managed_inventory import has_managed_inventory
-        recover(self.inventory_directory, self.watch.users_database)
+        recover(self.inventory_directory, self.watch.users_database,
+                configured=self.configured_inventory_path)
         if has_managed_inventory(self.inventory_directory):
             return self.inventory_for_management()
         return self.inventory
