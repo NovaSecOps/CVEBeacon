@@ -2263,8 +2263,18 @@ class FieldValidationError(ConfigurationError):
             "required": "is required; expected " + required,
             "enabled_required": "is required when enabled; expected " + enabled_format,
             "duplicate_mapping": "must map each canonical inventory field only once",
+            "missing_asset_id": "must include the required asset_id mapping",
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
+
+
+class _StructuredDraftError(FieldValidationError):
+    """A structured-control error that keeps the submitted inventory draft."""
+
+    def __init__(self, control, reason, *, draft, groups=None):
+        super().__init__(control, reason)
+        self.structured_draft = draft
+        self.groups = groups
 
 
 def form_row_count(form=None):
@@ -2368,6 +2378,11 @@ def _inventory_columns_view(raw):
     if any(not isinstance(heading, str) for heading in item.values()):
         return {"kind": "columns", "mode": "text", "present": present,
                 "reason": "This mapping has non-text headings. Edit it as TOML text.",
+                "rows": [], "raw": deepcopy(item) if present else None,
+                "add_key": "", "add_heading": ""}
+    if any("\r" in heading or "\n" in heading for heading in item.values()):
+        return {"kind": "columns", "mode": "text", "present": present,
+                "reason": "This mapping has headings with line breaks. Edit it as TOML text.",
                 "rows": [], "raw": deepcopy(item) if present else None,
                 "add_key": "", "add_heading": ""}
     return {"kind": "columns", "mode": "rows", "present": present,
@@ -2517,8 +2532,7 @@ def _parse_column_rows(form, view):
     count = int(count_text)
     if count > INVENTORY_COLUMN_ROW_LIMIT:
         abort(400)
-    expected = {"g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+    expected = {"g0_columns_mode", "g0_columns_count"}
     rows = []
     allowed = {*CANONICAL_FIELDS, *OPTIONAL_FIELDS}
     for index in range(count):
@@ -2530,10 +2544,19 @@ def _parse_column_rows(form, view):
         if key not in allowed:
             abort(400)
         rows.append({"key": key, "heading": heading})
-    add_key = _posted_one(form, "g0_column_add_key")
-    add_heading = _posted_one(form, "g0_column_add_heading")
-    if add_key and add_key not in allowed:
-        abort(400)
+    at_limit = count >= INVENTORY_COLUMN_ROW_LIMIT
+    add_names = ("g0_column_add_key", "g0_column_add_heading")
+    add_present = [name for name in add_names if name in form]
+    if at_limit:
+        if add_present or "g0_columns_add" in form:
+            abort(400)
+        add_key = add_heading = ""
+    else:
+        expected.update(add_names)
+        add_key = _posted_one(form, "g0_column_add_key")
+        add_heading = _posted_one(form, "g0_column_add_heading")
+        if add_key and add_key not in allowed:
+            abort(400)
     add_values = form.getlist("g0_columns_add")
     remove_values = form.getlist("g0_columns_remove")
     if len(add_values) > 1 or len(remove_values) > 1 or add_values and remove_values:
@@ -2569,7 +2592,23 @@ def _mapping_from_rows(rows, control):
         if key in mapping:
             raise FieldValidationError(control, "duplicate_mapping")
         mapping[key] = heading
+    if not mapping.get("asset_id"):
+        raise FieldValidationError(control, "missing_asset_id")
     return mapping
+
+
+def _column_draft(view, rows, add_key, add_heading):
+    """Keep submitted rows without redisplaying credential-shaped headings."""
+    previous = {row["key"]: row["heading"] for row in view["rows"]}
+    retained = []
+    for row in rows:
+        heading = row["heading"]
+        if _CREDENTIAL_TEXT.search(heading) is not None:
+            heading = previous.get(row["key"], "")
+        retained.append({"key": row["key"], "heading": heading})
+    if _CREDENTIAL_TEXT.search(add_heading) is not None:
+        add_heading = ""
+    return {**view, "rows": retained, "add_key": add_key, "add_heading": add_heading}
 
 
 def _prepare_structured_config_form(section, document, form, *, count):
@@ -2633,19 +2672,25 @@ def _prepare_structured_config_form(section, document, form, *, count):
         abort(400)
     if add_key or add_heading:
         if not add_key:
-            raise FieldValidationError(control, "required")
+            raise _StructuredDraftError(
+                control, "required",
+                draft={"g0_columns": _column_draft(view, rows, add_key, add_heading)})
         if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
             abort(400)
         rows = [*rows, {"key": add_key, "heading": add_heading}]
         add_key, add_heading = "", ""
-    mapping = _mapping_from_rows(rows, control)
+    draft = _column_draft(view, rows, add_key, add_heading)
+    try:
+        mapping = _mapping_from_rows(rows, control)
+    except FieldValidationError as exc:
+        raise _StructuredDraftError(
+            control, exc.reason, draft={"g0_columns": draft}) from None
     original_rows = view["rows"]
     unchanged = rows == original_rows
     if unchanged:
         replacement = value(view["raw"]) if view["present"] else ""
     else:
         replacement = value(mapping)
-    draft = {**view, "rows": rows, "add_key": add_key, "add_heading": add_heading}
     copied.pop("g0_columns_mode", None)
     for name in list(copied.keys()):
         if name.startswith(("g0_columns_", "g0_column_")):
@@ -2674,20 +2719,11 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
     if action is None:
         abort(400)
     posted_row_count = len(rows)
-    if isinstance(action, tuple):
-        _, remove_index = action
-        if remove_index >= len(rows):
-            abort(400)
-        rows = [row for index, row in enumerate(rows) if index != remove_index]
-    else:
-        if not add_key or len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
-            abort(400)
-        rows = [*rows, {"key": add_key, "heading": add_heading}]
-        add_key, add_heading = "", ""
-    _mapping_from_rows(rows, control)
+    at_limit = posted_row_count >= INVENTORY_COLUMN_ROW_LIMIT
     expected = {"csrf", "version", "action", "row_count",
-                "g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+                "g0_columns_mode", "g0_columns_count"}
+    if not at_limit:
+        expected.update(("g0_column_add_key", "g0_column_add_heading"))
     for group in groups:
         expected.update(item["id"] for item in group["controls"] if item is not control)
     for index in range(posted_row_count):
@@ -2699,16 +2735,32 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
     if set(form) - expected or any(len(form.getlist(name)) != 1 for name in form):
         abort(400)
     required = {"csrf", "version", "action", "row_count",
-                "g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+                "g0_columns_mode", "g0_columns_count"}
+    if not at_limit:
+        required.update(("g0_column_add_key", "g0_column_add_heading"))
     required.update(item["id"] for group in groups for item in group["controls"] if item is not control)
     required.update((f"g0_column_key_{index}" for index in range(posted_row_count)))
     required.update((f"g0_column_heading_{index}" for index in range(posted_row_count)))
     if not required <= set(form):
         abort(400)
-    control["structured"] = {**view, "rows": rows,
-                             "add_key": add_key, "add_heading": add_heading}
+    if isinstance(action, tuple):
+        _, remove_index = action
+        if remove_index >= len(rows):
+            abort(400)
+        rows = [row for index, row in enumerate(rows) if index != remove_index]
+    else:
+        if not add_key or len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
+            abort(400)
+        rows = [*rows, {"key": add_key, "heading": add_heading}]
+        add_key, add_heading = "", ""
+    draft = _column_draft(view, rows, add_key, add_heading)
+    control["structured"] = draft
     _retain_action_controls(groups, form, "inventory")
+    try:
+        _mapping_from_rows(rows, control)
+    except FieldValidationError as exc:
+        raise _StructuredDraftError(
+            control, exc.reason, draft={"g0_columns": draft}, groups=groups) from None
     return groups
 
 
@@ -3260,11 +3312,16 @@ def register_config(app, config, *, host):
                                        leaves=LEAF_KEYS, condition_schema=CONDITION_SCHEMA,
                                        channel_names=[channel.name for channel in current_config.watch.channels],
                                        toml_value=value, saved=request.args.get("saved") == "1",
+                                       unchanged=request.args.get("saved") == "unchanged",
                                        source_states=source_effective_states(current_config),
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
             field_error_control = _field_error_control_id(section, exc.identity)
+            if getattr(exc, "groups", None) is not None:
+                groups = exc.groups
+            if getattr(exc, "structured_draft", None) is not None:
+                structured_draft = exc.structured_draft
         except ConfigurationError as exc:
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
