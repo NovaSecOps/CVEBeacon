@@ -379,11 +379,33 @@ in **Affected clients** alert lines.
 
 Open **Technology report** from the **Report** tab in Web assets or from the
 client's inventory page. Viewing and exporting require `view`. The report
-uses saved detections and current local scan findings. A technology can appear
-at multiple sites. Its status shows whether CVE scans cover it, and its expanded
-CVE list shows applicability, severity, dates and fixed versions when available.
-The total current count includes CVEs outside the selected window. The headline
-CVE counts count distinct CVE IDs across the selected technologies and sites.
+page is part of the Web assets section: the Report tab is current, and the
+client switcher stays in the section header. Opening the page without a client
+shows the section's client chooser. The header offers **Export XLSX**
+as the primary action, with **Export CSV**, **Export JSON** and **Printable
+view** as secondary links. An account without `manage_web_assets` gets
+**Printable view** as its primary action and the exports as secondary links.
+
+The report uses saved detections and current local scan findings. It opens
+**By site**: one collapsible group per site shows its technology count, CVEs in
+the window and highest severity. Inside a group, each row shows the technology,
+versions, confidence, status, CVEs in the window, highest severity, KEV,
+exploitation and maximum EPSS. **Row details** keeps the total current CVE
+count, maximum CVSS, newest publication date and first-found date. **By
+technology** switches to the flat comparison table with the same filters. A
+technology can appear at multiple sites. Its status shows whether CVE scans
+cover it, and its expanded CVE list shows applicability, severity, dates and
+fixed versions when available. The total current count includes CVEs outside
+the selected window. The headline CVE counts count distinct CVE IDs across the
+selected technologies and sites.
+
+The summary strip shows technologies, sites, CVEs in the window, critical CVEs
+and CISA KEV counts; the supporting line shows high, EU KEV (and VulnCheck KEV
+when enabled), actively exploited, monitored and not-monitored counts. The
+filter bar is sticky on desktop and collapses behind **Filters** on narrow
+screens. Active filters appear as removable chips, and the result line says how
+many technologies are shown. Invalid windows still reset to the last 30 days by
+publication date; the filter parameter names and export arguments are unchanged.
 
 Choose the last 7, 30, 60 or 90 days, any number of days from 1 to 3,650, a date
 range, or all time. Relative windows include today in UTC. A custom range includes
@@ -406,15 +428,27 @@ has no active or PoC indicator. **Unknown** means the catalog view is unavailabl
 for that CVE. KEV flags are displayed separately from exploitation.
 
 The same filters apply to XLSX, CSV and JSON downloads. XLSX includes a window
-and filter header and separate **Technologies** and **CVEs** sheets. CSV includes
-the CVE rows and an empty CVE entry for each visible technology with zero matching
-CVEs. JSON nests CVEs under each technology and includes the window and filters.
-The page shows up to 1,000 technologies and 200 CVEs per technology. Exports
-include up to 50,000 CVE entries across all technologies.
+and filter header and three sheets:
 
-**Printable view** shows the same report with every CVE list expanded and the
-controls hidden. Use the browser's Print command and choose **Save as PDF** to
-keep a copy for the client.
+- **Technologies** keeps the per-technology row with site, technology, versions,
+  confidence, status, CVE counts, severity, KEV, exploitation, EPSS and dates.
+- **By site** has one row per site: the site, its technologies, technology row
+  count, monitored count, distinct CVEs in the window, total current CVEs
+  (summed across its technology rows), critical and high CVE counts, CISA KEV,
+  EU KEV (and VulnCheck KEV when enabled), actively exploited and highest
+  severity.
+- **CVEs** keeps the per-CVE rows with the technology identity and the CVE
+  fields.
+
+CSV includes the CVE rows and an empty CVE entry for each visible technology with
+zero matching CVEs. JSON nests CVEs under each technology and includes the window
+and filters. The page shows up to 1,000 technologies and 200 CVEs per technology.
+Exports include up to 50,000 CVE entries across all technologies.
+
+**Printable view** shows the same report with every CVE list expanded, the
+section shell and controls hidden, and a reduced title and client heading. Use
+the browser's Print command and choose **Save as PDF** to keep a copy for the
+client.
 
 ## Native schedule
 
