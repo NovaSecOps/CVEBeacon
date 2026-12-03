@@ -57,7 +57,8 @@ def save_entries(config, entries, client="Acme"):
     return path
 
 
-def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_AT, expires_at=None):
+def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_AT, expires_at=None,
+               client="Acme"):
     entries = []
     for host in hosts:
         entry = {
@@ -67,7 +68,7 @@ def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_A
         if expires_at is not None:
             entry["expires_at"] = expires_at
         entries.append(entry)
-    return save_entries(config, entries)
+    return save_entries(config, entries, client=client)
 
 
 def make_client_profile(client, name="Acme"):
@@ -127,6 +128,9 @@ class FakeHttp:
     def stream_bytes(self, url, *, source, byte_cap, **kwargs):
         if self.before_request is not None:
             self.before_request()
+        counter = kwargs.get("counter")
+        if counter is not None:
+            counter[0] += 1
         ip = url.rsplit("/", 1)[-1]
         self.requests.append(ip)
         if self.slow:
@@ -938,6 +942,36 @@ def test_dns_slower_than_the_deadline_starts_no_http(on_app):
     assert fake.requests == []
 
 
+def test_dns_only_deadline_is_recorded_as_deadline(on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+
+    def slow_resolution(*args, **kwargs):
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_resolution)
+    fake = FakeHttp()
+    started = time.monotonic()
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=fake, timeout=0.05)
+    elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert summary.status == "partial"
+    assert summary.queried == 0
+    assert fake.requests == []
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "deadline"
+    runs = [item for item in users.audit_entries()
+            if item.action.startswith("shodan_exposure_run:")]
+    assert len(runs) == 1
+    assert '"status": "partial"' in runs[0].action
+    assert '"codes": ["deadline"]' in runs[0].action
+    assert "lookup-failed" not in runs[0].action
+
+
+
 def test_run_start_audit_failure_blocks_dns_and_http(on_app, monkeypatch):
     config, users, _, _ = on_app
     enable(config)
@@ -1094,6 +1128,31 @@ def test_client_page_hides_the_link_without_an_allowlist(on_app):
     page = client.get(f"/watch/clients/{key}?name=Beta")
     assert page.status_code == 200
     assert "Host exposure" not in page.text
+
+
+def test_web_assets_overview_links_to_the_client_exposure_page(on_app):
+    config, _, _, client = on_app
+    save_sites(config, client="WebOnly")
+    web_key = web_assets.client_key("WebOnly")
+    chooser = client.get("/web-assets")
+    assert chooser.status_code == 200
+    assert 'href="/web-assets?client=WebOnly"' in chooser.text
+    overview = client.get("/web-assets?client=WebOnly")
+    assert overview.status_code == 200
+    assert f'href="/web-assets/{web_key}/exposure"' in overview.text
+    assert ">Host exposure<" in overview.text
+    exposure = client.get(f"/web-assets/{web_key}/exposure")
+    assert exposure.status_code == 200
+    sidebar = exposure.text.split('<nav class="sidebar"', 1)[1].split("</nav>", 1)[0]
+    assert '<a href="/web-assets" aria-current="page">' in sidebar
+    assert 'href="/web-assets?client=WebOnly"' in exposure.text
+    returned = client.get("/web-assets?client=WebOnly")
+    assert returned.status_code == 200
+    set_global(config, False)
+    hidden = client.get("/web-assets?client=WebOnly")
+    assert hidden.status_code == 200
+    assert "Host exposure" not in hidden.text
+
 
 
 def test_manage_only_account_cannot_render_results(on_app, monkeypatch):
@@ -1354,6 +1413,31 @@ def test_split_header_404_after_the_deadline_is_partial(tmp_path):
     assert state["last_error"] == "deadline"
 
 
+def test_repeated_header_reads_stop_at_the_deadline(tmp_path):
+    config = make_config(tmp_path, enabled=True)
+    save_sites(config)
+    enable(config)
+    raw = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+    step = (len(raw) + 11) // 12
+    chunks = [(0.02, raw[start:start + step]) for start in range(0, len(raw), step)]
+    assert len(chunks) == 12
+    http = real_http(chunks, read_timeout=5.0)
+    try:
+        started = time.monotonic()
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.045)
+        elapsed = time.monotonic() - started
+    finally:
+        http.close()
+    assert elapsed < 0.2
+    assert summary.status == "partial"
+    assert summary.queried == 1
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "deadline"
+
+
+
 def test_stalled_body_after_split_headers_is_partial(tmp_path):
     config = make_config(tmp_path, enabled=True)
     save_sites(config)
@@ -1438,6 +1522,66 @@ def test_resolver_failure_is_audited_as_an_error(on_app, monkeypatch):
     assert '"status": "partial"' in runs[0].action
     assert '"errors": 1' in runs[0].action
     assert '"codes": ["lookup-failed"]' in runs[0].action
+
+
+def test_http_client_setup_failure_is_audited_as_partial(on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+
+    def fail(*args, **kwargs):
+        raise ValueError("invalid proxy scheme")
+
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", fail)
+    with pytest.raises(ValueError):
+        shodan_internetdb.run_lookup(
+            config, "Acme", resolver=lambda host: (PUBLIC,))
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "lookup-failed"
+    runs = [item for item in users.audit_entries()
+            if item.action.startswith("shodan_exposure_run:")]
+    assert len(runs) == 1
+    assert '"status": "partial"' in runs[0].action
+    assert '"queried": 0' in runs[0].action
+    assert '"codes": ["lookup-failed"]' in runs[0].action
+
+
+def test_switch_off_after_the_address_check_does_not_count_it_as_queried(
+        on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+    original = shodan_internetdb._guard
+
+    def guard(config_arg, client, users_arg, snapshot, address_hosts, clock,
+              *, host=None, address=None):
+        original(config_arg, client, users_arg, snapshot, address_hosts, clock,
+                 host=host, address=address)
+        if address is not None:
+            set_global(config_arg, False)
+
+    monkeypatch.setattr(shodan_internetdb, "_guard", guard)
+    calls = []
+    http = shodan_internetdb.HttpClient(
+        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=1,
+                   backoff_seconds=0.0),
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: calls.append(request))),
+        sleep=lambda _: None,
+    )
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
+    finally:
+        http.close()
+    assert summary.status == "cancelled"
+    assert summary.queried == 0
+    assert calls == []
+    assert http.requests == 0
+    runs = [item for item in users.audit_entries()
+            if item.action.startswith("shodan_exposure_run:")]
+    assert len(runs) == 1
+    assert '"status": "cancelled"' in runs[0].action
+    assert '"queried": 0' in runs[0].action
 
 
 def test_completion_audit_failure_returns_a_fixed_action_error(on_app, monkeypatch):

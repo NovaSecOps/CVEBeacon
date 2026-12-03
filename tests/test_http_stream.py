@@ -98,3 +98,88 @@ def test_optional_sources_request_identity_encoding():
     detail = RecordingHttp([{"cve_id": "CVE-2026-0001"}])
     assert ShodanCVEDBSource(detail).lookup("CVE-2026-0001") is not None
     assert detail.calls[0][1]["identity_only"] is True
+
+
+class _InterruptedStream(httpx.SyncByteStream):
+    """A live stream that fails after a short fragment."""
+
+    def __iter__(self):
+        yield b'{"'
+        raise httpx.ReadError("synthetic interrupted stream")
+
+
+class _ScriptedTransport(httpx.BaseTransport):
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def handle_request(self, request):
+        self.calls += 1
+        return self.responses.pop(0)
+
+
+def streaming_http(*responses):
+    transport = _ScriptedTransport(responses)
+    http = HttpClient(
+        HttpConfig(retries=1, backoff_seconds=0.0),
+        client=httpx.Client(transport=transport),
+        sleep=lambda _: None,
+    )
+    return http, transport
+
+
+def test_interrupted_identity_stream_is_retried_for_vulncheck():
+    payload = {
+        "data": [{
+            "cve": ["CVE-2026-0001"],
+            "date_added": "2026-01-02",
+            "knownRansomwareCampaignUse": "Known",
+        }],
+        "_meta": {"limit": 100, "total_documents": 1},
+    }
+    http, transport = streaming_http(
+        httpx.Response(200, stream=_InterruptedStream()),
+        httpx.Response(
+            200, stream=httpx.ByteStream(json.dumps(payload).encode("utf-8"))),
+    )
+    try:
+        found = VulnCheckSource(http).kev("test-token")
+    finally:
+        http.close()
+    assert "CVE-2026-0001" in found
+    assert transport.calls == 2
+
+
+def test_interrupted_identity_stream_is_retried_for_cvedb_budget():
+    http, transport = streaming_http(
+        httpx.Response(200, stream=_InterruptedStream()),
+        httpx.Response(200, stream=httpx.ByteStream(b'{"total": 0}')),
+    )
+    try:
+        source = ShodanCVEDBSource(http)
+        discovery = source.discover(CPE)
+    finally:
+        http.close()
+    assert discovery.records == {}
+    assert discovery.degraded is False
+    assert transport.calls == 2
+    assert source.discovery_requests == 2
+
+
+def test_identity_pre_read_response_uses_the_64_kib_chunk():
+    body = b"x" * (65536 + 3)
+
+    def handler(request):
+        return httpx.Response(200, content=body)
+
+    http = make_http(handler)
+    try:
+        chunks = list(http.stream_bytes(
+            "https://example.test/data",
+            source="test",
+            byte_cap=2 * 65536,
+            identity_only=True,
+        ))
+    finally:
+        http.close()
+    assert [len(chunk) for chunk in chunks] == [65536, 3]

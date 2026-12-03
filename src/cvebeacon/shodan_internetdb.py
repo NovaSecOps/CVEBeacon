@@ -651,7 +651,8 @@ def _request_failure_code(exc: SourceError) -> str:
     return "request-failed"
 
 
-def fetch(http, ip: str, *, guard=None, deadline: float | None = None) -> dict:
+def fetch(http, ip: str, *, guard=None, deadline: float | None = None,
+          counter: list[int] | None = None) -> dict:
     url = f"https://internetdb.shodan.io/{quote(ip, safe=':')}"
     try:
         body = b"".join(http.stream_bytes(
@@ -664,6 +665,7 @@ def fetch(http, ip: str, *, guard=None, deadline: float | None = None) -> dict:
             deadline=deadline,
             clear_cookies=True,
             identity_only=True,
+            counter=counter,
         ))
     except SourceError as exc:
         if exc.status_code == 404:
@@ -772,7 +774,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         def resolve(host):
             remaining = expires - monotonic()
             if remaining <= 0:
-                raise _Cancelled()
+                raise SourceError(SOURCE, "source deadline exceeded")
             return resolve_addresses(host, timeout=min(DNS_TIMEOUT, remaining))
     else:
         resolve = resolver
@@ -796,14 +798,23 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                 deadline_hit = True
                 break
             guard(host=host)
+            if monotonic() >= expires:
+                deadline_hit = True
+                break
             try:
                 values = tuple(resolve(host))
             except _Cancelled:
                 raise
             except Exception:
+                if monotonic() >= expires:
+                    deadline_hit = True
+                    break
                 errors += 1
                 codes.add("lookup-failed")
                 values = ()
+            if monotonic() >= expires:
+                deadline_hit = True
+                break
             addresses = []
             for value in values:
                 canonical = public_address(value)
@@ -836,17 +847,21 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     deadline_hit = True
                     break
                 guard(address=ip)
+                if monotonic() >= expires:
+                    deadline_hit = True
+                    break
                 old = previous.get(ip)
                 if old is not None and old["status"] in {"ok", "no-data"} and _fresh(old["queried_at"], moment):
                     results.append(old)
                     cached += 1
                     continue
-                queried += 1
+                attempts = [0]
                 try:
                     result = fetch(
                         client_http, ip,
                         guard=lambda ip=ip: guard(address=ip),
                         deadline=expires,
+                        counter=attempts,
                     )
                 except _Cancelled:
                     raise
@@ -866,6 +881,9 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     codes.add("lookup-failed")
                     result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
                               "tags": [], "vulns": [], "detail": "lookup-failed"}
+                finally:
+                    if attempts[0]:
+                        queried += 1
                 result.update(ip=ip, queried_at=moment.isoformat())
                 results.append(result)
         finally:
@@ -874,63 +892,68 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
     except _Cancelled:
         status = "cancelled"
         codes = {"cancelled"}
+    except BaseException:
+        status = "partial"
+        errors += 1
+        codes.add("lookup-failed")
+        raise
     else:
         if deadline_hit:
             status = "partial"
             codes.add("deadline")
         elif errors:
             status = "partial"
-
-    last_error = ""
-    if status == "cancelled":
-        last_error = "cancelled"
-    elif deadline_hit:
-        last_error = "deadline"
-    elif errors:
-        last_error = sorted(codes)[0] if codes else "lookup-failed"
-    document.update(
-        client=client,
-        hosts=host_rows,
-        results=results,
-        last_run=moment.isoformat(),
-        last_status=status,
-        last_error=last_error,
-    )
-    storage_failed = False
-    try:
-        _write_state(config, client, document)
-    except (CVEBeaconError, OSError, ValueError, TypeError):
-        storage_failed = True
-        errors += 1
-        codes.add("storage-failed")
-        if status != "cancelled":
-            status = "partial"
-    summary = LookupSummary(
-        client=client, hosts=len(hosts), addresses=len(unique), queried=queried,
-        cached=cached, results=sum(item["status"] == "ok" for item in results),
-        errors=errors, truncated_hosts=truncated_hosts,
-        truncated_addresses=truncated_addresses, status=status,
-    )
-    try:
-        _audit_row(config, "shodan_exposure_run", actor, {
-            "key": client_key(client),
-            "status": summary.status,
-            "hosts": summary.hosts,
-            "addresses": summary.addresses,
-            "queried": summary.queried,
-            "cached": summary.cached,
-            "results": summary.results,
-            "errors": summary.errors,
-            "codes": sorted(codes),
-            "disclosure": DISCLOSURE_VERSION,
-        }, users=users, required=True)
-    except (CVEBeaconError, OSError, ValueError, TypeError) as exc:
-        raise ExposureError(
-            "audit-failed",
-            "The host lookup could not be recorded",
-        ) from exc
-    if storage_failed:
-        LOG.warning("Could not write the Shodan exposure results for this run")
+    finally:
+        last_error = ""
+        if status == "cancelled":
+            last_error = "cancelled"
+        elif deadline_hit:
+            last_error = "deadline"
+        elif errors:
+            last_error = sorted(codes)[0] if codes else "lookup-failed"
+        document.update(
+            client=client,
+            hosts=host_rows,
+            results=results,
+            last_run=moment.isoformat(),
+            last_status=status,
+            last_error=last_error,
+        )
+        storage_failed = False
+        try:
+            _write_state(config, client, document)
+        except (CVEBeaconError, OSError, ValueError, TypeError):
+            storage_failed = True
+            errors += 1
+            codes.add("storage-failed")
+            if status != "cancelled":
+                status = "partial"
+        summary = LookupSummary(
+            client=client, hosts=len(hosts), addresses=len(unique), queried=queried,
+            cached=cached, results=sum(item["status"] == "ok" for item in results),
+            errors=errors, truncated_hosts=truncated_hosts,
+            truncated_addresses=truncated_addresses, status=status,
+        )
+        try:
+            _audit_row(config, "shodan_exposure_run", actor, {
+                "key": client_key(client),
+                "status": summary.status,
+                "hosts": summary.hosts,
+                "addresses": summary.addresses,
+                "queried": summary.queried,
+                "cached": summary.cached,
+                "results": summary.results,
+                "errors": summary.errors,
+                "codes": sorted(codes),
+                "disclosure": DISCLOSURE_VERSION,
+            }, users=users, required=True)
+        except (CVEBeaconError, OSError, ValueError, TypeError) as exc:
+            raise ExposureError(
+                "audit-failed",
+                "The host lookup could not be recorded",
+            ) from exc
+        if storage_failed:
+            LOG.warning("Could not write the Shodan exposure results for this run")
     return summary
 
 

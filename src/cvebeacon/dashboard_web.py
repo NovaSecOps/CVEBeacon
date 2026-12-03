@@ -26,6 +26,7 @@ from .managed_inventory import (
 from .private_storage import private_directory
 from .publication import PublicationTimeout
 from .state import StateStore
+from . import shodan_internetdb
 from . import web_assets
 from . import web_inventory_actions as actions
 from . import web_inventory_sync as sync
@@ -1148,6 +1149,12 @@ def create_web_blueprint(config):
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
+        exposure_url = ""
+        if (page == "overview" and client and site_count
+                and g.accounts and "view" in g.permissions
+                and shodan_internetdb.live_global_enabled(config)):
+            exposure_url = url_for(
+                "web_exposure.index", key=web_assets.client_key(client))
         template = {"sites": "web_assets_sites.html", "detection": "web_assets_detection.html",
                     "products": "web_assets_products.html",
                     "changes": "web_assets_changes.html"}.get(page, "web_assets.html")
@@ -1188,6 +1195,7 @@ def create_web_blueprint(config):
                                run_tone=run_tone, last_run_short=last_run_short,
                                last_run_help=last_run_help, change_counts=change_counts,
                                has_client_inventory=has_client_inventory,
+                               exposure_url=exposure_url,
                                section_description=section_description,
                                section_primary_action=section_primary_action,
                                section_primary_url=section_primary_url,
