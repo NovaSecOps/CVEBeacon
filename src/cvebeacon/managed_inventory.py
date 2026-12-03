@@ -403,10 +403,11 @@ def publish_managed_inventory(
                     read_unassigned_inventory(previous)
                 else:
                     read_inventory(previous, client=client)
-            except (InventoryValidationError, ValueError, ConfigurationError):
+            except (InventoryValidationError, ValueError):
+                pass  # An unreadable current file is replaceable without archiving it.
+            except ConfigurationError:
                 if not is_unassigned:
                     raise
-                pass  # An unreadable current file is replaceable without archiving it.
             else:
                 changes["archive"] = (archive_path(path), previous)
 
