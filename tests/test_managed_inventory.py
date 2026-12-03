@@ -208,6 +208,21 @@ def test_reserved_inventory_alone_activates_effective_inventory(tmp_path):
     assert load_inventory(config.effective_inventory) == [reserved]
 
 
+def test_reserved_inventory_accepts_versionless_rows_beside_client_files(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[state]\ndatabase='state.db'\n[watch]\nenabled=true\n", encoding="utf-8", newline="\n")
+    config = load_config(path)
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    no_client = Asset("personal", vendor="vendor", product="product")
+    replace_bytes(directory / "unassigned.json", json.dumps([asdict(no_client)]).encode("utf-8"))
+    write_managed(directory, "Example", "client-row")
+
+    loaded = {asset.asset_id: asset for asset in load_inventory(config.effective_inventory)}
+    assert loaded["personal"] == no_client
+    assert loaded["client-row"].client == "Example"
+
+
 @pytest.mark.parametrize("labels", [("", ""), ("Example", "Example")])
 def test_reserved_reader_accepts_blank_or_one_uniform_label(labels):
     from cvebeacon.managed_inventory import read_unassigned_inventory

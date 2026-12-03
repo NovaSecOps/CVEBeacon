@@ -239,6 +239,39 @@ def test_unassigned_journal_recovery_after_interrupted_publish(storage, monkeypa
     assert sum(entry.action.startswith('inventory_saved:{"client":""') for entry in users.audit_entries()) == 1
 
 
+def test_sync_state_is_replayed_with_its_inventory(storage, monkeypatch):
+    from cvebeacon.web_assets import client_key as web_key
+
+    config, directory, users, actor, label, key = storage
+    current = directory / f"{key}.json"
+    previous = _data("before", label)
+    journal.replace_bytes(current, previous)
+    sync_path = directory / f"{key}.{web_key(label)}.web-sync"
+    state = b'{"client":"' + web_key(label).encode("ascii") + b'"}'
+    with users.transaction() as db:
+        journal.stage_change(
+            directory, db, users, actor, "inventory_saved", key,
+            {"client": label, "row_count": 1, "mode": "replace"},
+            {"current": (current, _data("after", label)), "sync": (sync_path, state)},
+            sync_client=label,
+        )
+    real_replace = journal.replace_bytes
+
+    def fail_after_sync(path: Path, data: bytes):
+        real_replace(path, data)
+        if path == sync_path:
+            raise OSError("simulated interrupted directory sync")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(journal, "replace_bytes", fail_after_sync)
+        with pytest.raises(OSError):
+            load_inventory(config.effective_inventory)
+    assert journal.pending_exists(directory)
+    assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["after"]
+    assert sync_path.read_bytes() == state
+    assert not journal.pending_exists(directory)
+
+
 def test_unassigned_journal_accepts_current_but_rejects_profile_target(storage):
     from cvebeacon.errors import StateError
 
