@@ -255,3 +255,36 @@ def test_dormant_incomplete_mapping_does_not_block_a_web_edit(accounts):
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
     assert saved["inventory"]["columns"] == {"product": "Product"}
     assert load_config(path).web.removal_grace_days == 45
+
+
+def test_inventory_default_submitter_previews_without_removing_a_row(accounts):
+    path = _write_config(accounts, columns_table({"product": "Product", "asset_id": "Asset"}))
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    page = client.get("/config/inventory")
+    assert page.status_code == 200, page.text
+    forms = re.findall(r"<form\b[^>]*>(.*?)</form>", page.text, re.S)
+    markup = next(source for source in forms if 'name="action" value="preview"' in source)
+    buttons = re.findall(r"<button\b(?=[^>]*\btype=\"submit\")[^>]*>.*?</button>", markup, re.S)
+    assert buttons
+    assert "Validate and preview" in buttons[0]
+    assert 'class="visually-hidden"' in buttons[0]
+    assert 'tabindex="-1"' in buttons[0]
+    assert 'name="g0_columns_remove"' in page.text
+    assert 'name="g0_columns_add"' in page.text
+
+    data = _browser_form(page.text)
+    attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', buttons[0]))
+    if attributes.get("name"):
+        # Implicit submission includes the default submitter's name and value.
+        data.setlist(attributes["name"], [html.unescape(attributes.get("value", ""))])
+    data.setlist("g1_removal_grace_days", ["45"])
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 200, response.text
+    assert '"removal_grace_days" = 45' in html.unescape(response.text)
+    assert confirm_saved(client, "inventory", response).status_code == 303
+    saved = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert saved["inventory"]["columns"] == {"product": "Product", "asset_id": "Asset"}
+    assert saved["web"]["removal_grace_days"] == 45

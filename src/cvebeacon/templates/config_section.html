@@ -129,6 +129,7 @@
 {% endcall %}{% endif %}
 
 <form method="post" class="stack configuration-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="row_count" value="{{ groups|length }}">
+{% if section == 'inventory' and not read_only %}<button type="submit" class="visually-hidden" tabindex="-1">Validate and preview</button>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% call card(group_title) %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}
