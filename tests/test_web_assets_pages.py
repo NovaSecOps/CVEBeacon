@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
 from cvebeacon import web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
@@ -199,6 +201,26 @@ def test_section_tab_counts_match_on_every_page(web):
         page = client.get(path)
         assert page.status_code == 200, page.text
         assert ">Changes" not in tab_markup(page.text)
+
+
+@pytest.mark.parametrize("saved", [{"status": 200}, {"in_inventory": False}])
+def test_sites_and_report_count_ready_products_like_products(web, saved):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    ready = sync_product("react", "18.2.0")
+    ready.update(name="React", category="js-library", categories=["js-library"],
+                 confidence="high", evidence_types=["script"],
+                 evidence=[{"kind": "script", "source": "page script",
+                            "excerpt": "React 18.2.0"}], **saved)
+    _, output = paths(config, "Acme")
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps({
+        "client": "Acme", "products": [ready], "reviews": [],
+    }).encode("utf-8"))
+    products_badge = re.compile(r'Products <span class="badge badge-info">1</span>')
+    for path in ("/web-assets/products", "/web-assets/sites", "/web-assets/report"):
+        page = client.get(path, query_string={"client": "Acme"})
+        assert page.status_code == 200, page.text
+        assert products_badge.search(tab_markup(page.text)), path
 
 
 def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):

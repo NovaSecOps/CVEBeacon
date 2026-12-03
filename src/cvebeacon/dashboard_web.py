@@ -97,7 +97,7 @@ def _client_sync_mode(config, client):
         return ""
 
 
-def section_tab_counts(config, client, *, document=None, products=None, reviews=None):
+def section_tab_counts(config, client, *, document=None, ready_count=None, reviews=None):
     """The section tab badges every Web assets page shows, from the same reads.
 
     Callers pass the data they already loaded. Missing pieces are read from the
@@ -117,30 +117,26 @@ def section_tab_counts(config, client, *, document=None, products=None, reviews=
         except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
             document = {"assets": []}
     counts["sites"] = len(document.get("assets", []))
-    if products is None or reviews is None:
-        file_products, file_reviews = [], []
+    if ready_count is None or reviews is None:
+        products, file_reviews = [], []
         try:
             review_path = output.with_name(output.name + ".review.json")
-            file_products, file_reviews, _ = _review_metadata(
+            products, file_reviews, _ = _review_metadata(
                 decode_json(read_bytes(review_path)), document.get("client", client))
         except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
             pass
-        if products is None:
-            products = file_products
         if reviews is None:
             reviews = file_reviews
-    products = list(products or [])[:1000]
-    reviews = list(reviews or [])[:1000]
-    counts["detection"] = len(reviews)
-    if products and all("status" in item for item in products):
-        counts["products"] = sum(item["status"] == "ready" for item in products)
-    else:
-        counts["products"] = _ready_product_count(config, client, output, products)
+        if ready_count is None:
+            ready_count = _ready_product_count(
+                config, document.get("client", client), output, products[:1000])
+    counts["detection"] = len((reviews or [])[:1000])
+    counts["products"] = ready_count
     return counts
 
 
 def _ready_product_count(config, client, output, products):
-    """Ready products among review rows, using the same snapshot and inventory match as Products."""
+    """Ready products among raw saved rows, using the Products page's snapshot and inventory match."""
     snapshot_rows, snapshot_ids = [], set()
     if config.inventory is not None and config.inventory.web_snapshots:
         try:
@@ -158,8 +154,8 @@ def _ready_product_count(config, client, output, products):
     snapshots_on = config.inventory is not None and config.inventory.web_snapshots
     ready = 0
     for item in products:
-        if "in_inventory" not in item:
-            item = {**item, "in_inventory": _in_snapshot(item, snapshot_ids)}
+        # Never trust a saved flag or HTTP status; Products recomputes this too.
+        item = {**item, "in_inventory": _in_snapshot(item, snapshot_ids)}
         if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
                             managed=managed)[0] == "ready":
             ready += 1
@@ -1209,7 +1205,7 @@ def create_web_blueprint(config):
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
         tab_counts = section_tab_counts(
-            config, client, document=document, products=products, reviews=reviews)
+            config, client, document=document, ready_count=ready_total, reviews=reviews)
         has_client_inventory = bool(
             client and config.managed_inventory
             and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
