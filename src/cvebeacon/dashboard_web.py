@@ -1116,7 +1116,7 @@ def create_web_blueprint(config):
                         "state": "attention",
                         "title": f"Review {len(reviews)} detection entr{'y' if len(reviews) == 1 else 'ies'}",
                         "detail": "Saved results include entries that need a person to decide.",
-                        "url": url_for("web.detection", client=client),
+                        "url": url_for("web.detection", client=client, _anchor="reviews"),
                         "action_label": "Review"})
                 if chips["ready"]:
                     next_steps.append({

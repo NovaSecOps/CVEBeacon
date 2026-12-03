@@ -731,6 +731,7 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 /* Site list row: identity, badges and the authorisation line. */
 details.site-item > summary { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; }
 .site-identity { display: flex; flex-direction: column; min-width: 0; }
+.site-name { display: block; overflow-wrap: anywhere; }
 .site-url { color: var(--text-muted); font-size: .88rem; overflow-wrap: anywhere; }
 .site-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .site-meta { grid-column: 1 / -1; }

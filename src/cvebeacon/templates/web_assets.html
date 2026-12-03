@@ -14,6 +14,12 @@
 {{ client_chooser() }}
 {% elif document %}
 {% if sync_notice %}{% call callout('success') %}<p>{{ sync_notice }}</p>{% endcall %}{% endif %}
+{% if not document.assets %}
+<p class="summary-line">No authorised sites yet. Add the first site the client has authorised you to check; detection and the technology report start from that list.</p>
+{% call card('Next steps', 'Per-client work, in the order it matters most.') %}
+{{ task_list(next_steps) }}
+{% endcall %}
+{% else %}
 {% set site_help = (site_summary.soon ~ ' expires within 30 days') if site_summary.soon == 1 else ((site_summary.soon ~ ' expire within 30 days') if site_summary.soon else ((site_summary.expired ~ ' expired') if site_summary.expired == 1 else ((site_summary.expired ~ ' expired') if site_summary.expired else 'No expiries within 30 days'))) %}
 <div class="section-block" id="inventory-sync">
 <a class="visually-hidden" href="{{ url_for('web.changes', client=client) }}" data-inventory-sync-link>Open inventory changes</a>
@@ -73,6 +79,7 @@
 <p>{% if snapshot %}{{ snapshot.record_count }} saved inventory record{{ '' if snapshot.record_count == 1 else 's' }} in the saved snapshot from {{ watch_stamp(snapshot.generated_at) }}.{% else %}No saved snapshot is available yet.{% endif %}</p>
 <a class="btn btn-secondary" href="{{ url_for('tech_report.index', client=client) }}">Technology report</a>
 {% endcall %}
+{% endif %}
 
 {% endif %}
 {% endblock %}

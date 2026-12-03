@@ -687,6 +687,17 @@ def test_web_assets_is_a_separate_sidebar_section(web):
     assert "/web-assets" not in clients_group
 
 
+def test_overview_keeps_only_the_next_step_when_a_client_has_no_sites(web):
+    _, _, _, client = web
+    page = client.get("/web-assets", query_string={"client": "Empty client"})
+    assert page.status_code == 200, page.text
+    assert "No authorised sites yet." in page.text
+    assert "Next steps" in page.text and "Add the first authorised site" in page.text
+    for absent in ("Covered by scans", "Latest detection", "Technology report",
+                   "Turn on inventory sync"):
+        assert absent not in page.text
+
+
 def test_overview_alias_and_sites_reject_invalid_clients(web):
     _, _, _, client = web
     assert client.get("/web-assets/overview", query_string={"client": "x" * 200}).status_code == 400
@@ -733,8 +744,8 @@ def test_detection_page_owns_run_controls_summary_and_reviews(web):
     assert 'value="web-plan"' not in overview and "Check the saved sites" not in overview
     assert "Entries to review" not in overview and "Run details" not in overview
     assert 'id="detection"' in overview
-    assert 'href="/web-assets/detection?client=Acme"' in overview
     assert "Review 1 detection entry" in overview
+    assert 'href="/web-assets/detection?client=Acme#reviews"' in overview
 
     detection = client.get("/web-assets/detection?client=Acme").text
     assert 'value="web-detect"' in detection and 'value="web-plan"' in detection
