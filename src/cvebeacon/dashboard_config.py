@@ -2669,7 +2669,7 @@ def _list_control_post(form, control):
             _posted_one(form, control_id)
         if any(name.startswith(prefix + "_") and name != mode_name for name in form):
             abort(400)
-        return {"draft": None, "value": None}
+        return {"draft": {**view, "mode": "text"}, "value": None}
     if mode != "checkboxes" or view["mode"] != "checkboxes":
         abort(400)
     if control_id in form:
@@ -2690,7 +2690,7 @@ def _list_control_post(form, control):
     structured_value = (
         deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
     ) if unchanged else [choice for choice in view["choices"] if choice in selected]
-    return {"draft": {**view, "selected": tuple(selected)},
+    return {"draft": {**view, "mode": "checkboxes", "selected": tuple(selected)},
             "value": structured_value}
 
 
@@ -3565,8 +3565,10 @@ def register_config(app, config, *, host):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
-                        control["structured"] = structured_draft[control["id"]]
-                        continue
+                        draft = structured_draft[control["id"]]
+                        control["structured"] = draft
+                        if draft.get("mode") != "text":
+                            continue
                     submitted = form.get(control["id"], control["value"])
                     if retained_form is not None and control["key"] == "name":
                         # Rule actions keep valid labels without redisplaying unvalidated ones.

@@ -90,6 +90,15 @@ def _post_rendered(client, section, page, *, changes=None):
     return client.post("/config/" + section, data=data)
 
 
+def _switch_provider_text(data, index, text):
+    prefix = f"g{index}_p_"
+    for name in list(data):
+        if name.startswith(prefix):
+            data.pop(name)
+    _set(data, prefix + "mode", "text")
+    _set(data, f"g{index}_cvss_providers", text)
+
+
 def _response_detail(response):
     start = response.text.find("Configuration could not be loaded or saved")
     if start >= 0:
@@ -562,4 +571,79 @@ cvss_providers = ["nvd"]
         r'<fieldset id="control-g0_cvss_providers"[^>]*aria-invalid="true"',
         response.text,
     )
+    assert path.read_bytes() == before
+
+
+_TWO_RULES = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+
+
+def _provider_textarea(page, index):
+    match = re.search(
+        rf'<textarea name="g{index}_cvss_providers"[^>]*>(.*?)</textarea>',
+        page, re.S,
+    )
+    return html.unescape(match.group(1)) if match else None
+
+
+def test_edit_as_text_keeps_a_text_mode_provider_edit(accounts):
+    path = _write_config(accounts, _TWO_RULES)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    _switch_provider_text(data, 1, '["CNA"]')
+    _set(data, "edit_as_text", "0")
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 200, _response_detail(response)
+    assert 'name="g1_p_mode" value="text"' in response.text
+    assert 'name="g1_p_nvd"' not in response.text
+    assert _provider_textarea(response.text, 1) == '["CNA"]'
+    assert path.read_bytes() == before
+
+    preview = _post_rendered(client, "rules", response.text)
+    assert preview.status_code == 200, _response_detail(preview)
+    assert '"cvss_providers" = ["CNA"]' in html.unescape(preview.text)
+    saved = _confirm(client, "rules", preview)
+    assert saved.status_code == 303, saved.text
+    assert _document(path)["watch"]["rules"][1]["cvss_providers"] == ["CNA"]
+
+
+def test_builder_error_keeps_a_text_mode_provider_edit(accounts):
+    path = _write_config(accounts, _TWO_RULES)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    _switch_provider_text(data, 1, '["CNA"]')
+    for name in list(data):
+        if name == "b0_channels":
+            data.pop(name)
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert "The rule was not saved" in response.text
+    assert 'name="g1_p_mode" value="text"' in response.text
+    assert 'name="g1_p_nvd"' not in response.text
+    assert _provider_textarea(response.text, 1) == '["CNA"]'
     assert path.read_bytes() == before
