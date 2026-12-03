@@ -12,7 +12,7 @@ from cvebeacon.errors import ConfigurationError
 from test_dashboard import setup
 from test_dashboard_accounts import accounts as account_fixture, login
 from test_dashboard_config import form
-from cvebeacon.dashboard_config import groups_for
+from cvebeacon.dashboard_config import dumps, groups_for, value
 
 
 @pytest.fixture
@@ -371,3 +371,114 @@ def test_missing_nvd_loader_error_links_to_the_control(accounts):
     assert 'aria-describedby="control-g0_sources-help control-g0_sources-error"' in response.text
     assert 'href="#control-g0_sources"' in response.text
     assert path.read_bytes() == ("[watch]\nenabled = true\nsources = [\"nvd\"]\n\n" + _BASE).encode("utf-8")
+
+
+def test_structured_form_matches_plain_toml_form_for_the_same_values(accounts):
+    from cvebeacon import dashboard_config as config_module
+
+    extra = (
+        '[watch]\nenabled = true\nsources = ["euvd", "nvd"]\n\n'
+        '[inventory.columns]\nasset_id = "asset key"\npurl = "package ref"\n'
+        'vendor = "maker"\nproduct = "name"\nversion = "release"\n\n'
+    )
+    path = _write_config(accounts, extra)
+    document = _document(path)
+    key_file = path.parent / "vulncheck-key"
+    key_file.write_text("synthetic token\n", encoding="utf-8", newline="\n")
+    key_file.chmod(0o600)
+    document["sources"].update({
+        "vulncheck_enabled": True,
+        "vulncheck_api_key_env": "VULNCHECK_API_TOKEN",
+        "vulncheck_api_key_file": key_file.name,
+        "shodan_cvedb_enabled": True,
+    })
+    path.write_text(dumps(document), encoding="utf-8", newline="\n")
+    _, _, app, client = accounts
+    login(client, "admin")
+    editor = app.extensions["dashboard_config"]
+    current_document, _, _, _, current = editor.read()
+    permissions = {"view", "edit_watch", "edit_inventory"}
+
+    for section in ("watch", "inventory"):
+        page = client.get("/config/" + section)
+        assert page.status_code == 200, page.text
+        structured = _browser_form(page.text)
+        plain = _browser_form(page.text)
+        if section == "watch":
+            plain.pop("g0_sources_mode", None)
+            for source in WATCH_SOURCES:
+                plain.pop(f"g0_sources_{source}", None)
+            plain.setlist("g0_sources", [value(current_document["watch"]["sources"])])
+        else:
+            plain.pop("g0_columns_mode", None)
+            plain.pop("g0_columns_count", None)
+            for index in range(len(current_document["inventory"]["columns"])):
+                plain.pop(f"g0_column_key_{index}", None)
+                plain.pop(f"g0_column_heading_{index}", None)
+            plain.pop("g0_column_add_key", None)
+            plain.pop("g0_column_add_heading", None)
+            plain.setlist("g0_columns", [value(current_document["inventory"]["columns"])])
+        count = int(structured["row_count"])
+        with app.test_request_context("/config/" + section, method="POST", data=structured):
+            prepared, _ = config_module._prepare_structured_config_form(
+                section, current_document, structured, count=count)
+            structured_document, _, _ = config_module.parse_form(
+                editor, section, current_document, current, permissions, count=count, form=prepared)
+            plain_document, _, _ = config_module.parse_form(
+                editor, section, current_document, current, permissions, count=count, form=plain)
+
+        assert dumps(structured_document) == dumps(plain_document)
+        assert structured_document["sources"] == current_document["sources"]
+
+
+def test_untouched_structured_saves_round_trip_optional_source_settings(accounts):
+    config, _, _, client = accounts
+    key_file = config.config_path.parent / "vulncheck-key"
+    key_file.write_text("synthetic token\n", encoding="utf-8", newline="\n")
+    key_file.chmod(0o600)
+    document = {
+        "inventory": {
+            "path": "inventory.csv",
+            "columns": {
+                "asset_id": "asset key",
+                "purl": "package ref",
+                "vendor": "maker",
+                "product": "name",
+                "version": "release",
+            },
+        },
+        "state": {"database": "state.db"},
+        "output": {"directory": "reports"},
+        "watch": {"enabled": True, "sources": ["euvd", "nvd"]},
+        "sources": {
+            "nvd_enabled": False,
+            "cve_enabled": False,
+            "euvd_enabled": False,
+            "cisa_kev_enabled": False,
+            "eu_kev_enabled": False,
+            "epss_enabled": False,
+            "vulncheck_enabled": True,
+            "vulncheck_api_key_env": "VULNCHECK_API_TOKEN",
+            "vulncheck_api_key_file": key_file.name,
+            "shodan_cvedb_enabled": True,
+        },
+    }
+    config.config_path.write_text(dumps(document), encoding="utf-8", newline="\n")
+    before = config.config_path.read_bytes()
+    login(client, "admin")
+
+    for section in ("sources", "watch", "inventory"):
+        page = client.get("/config/" + section)
+        assert page.status_code == 200, page.text
+        preview = _post_rendered(client, section, page.text)
+        assert preview.status_code == 200, preview.text
+        assert "Nothing has changed" in preview.text
+        assert config.config_path.read_bytes() == before
+        assert _confirm(client, section, preview).status_code == 303
+        assert config.config_path.read_bytes() == before
+
+    loaded = load_config(config.config_path)
+    assert loaded.watch.sources == ("euvd", "nvd")
+    assert loaded.inventory.columns == document["inventory"]["columns"]
+    assert loaded.sources.vulncheck_enabled is True
+    assert loaded.sources.shodan_cvedb_enabled is True
