@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from cvebeacon import dashboard_web, web_assets
+from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.web_assets import paths
 
 from test_dashboard import setup  # noqa: F401
@@ -74,6 +75,7 @@ def dump_dom(url, *, width, height):
     result = subprocess.run(
         [browser_path(), "--headless=new", "--no-sandbox", "--disable-gpu",
          "--disable-dev-shm-usage", "--hide-scrollbars", "--force-device-scale-factor=1",
+         "--allow-file-access-from-files",
          f"--window-size={width},{height}", "--virtual-time-budget=5000", "--dump-dom", url],
         capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stderr
@@ -298,6 +300,112 @@ def test_filter_panel_is_sticky_on_desktop_and_static_on_mobile(tmp_path, web):
     assert active["position"] == "static"
 
 
+NARROW_FINDINGS_SCRIPT = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var frame = document.createElement('iframe');
+    frame.style.width = '380px';
+    frame.style.height = '1600px';
+    frame.style.border = '0';
+    frame.addEventListener('load', function () {
+      setTimeout(function () {
+        var doc = frame.contentDocument;
+        var win = frame.contentWindow;
+        var panel = doc.querySelector('details[data-filter-panel]');
+        finish({width: win.innerWidth,
+                scrollWidth: Math.max(doc.documentElement.scrollWidth, doc.body.scrollWidth),
+                groups: doc.querySelectorAll('details.finding-group').length,
+                panelOpen: panel.open,
+                panelPosition: win.getComputedStyle(panel).position});
+      }, 100);
+    });
+    frame.src = 'findings-narrow.html';
+    document.body.appendChild(frame);
+  });
+""")
+
+
+def narrow_findings_page(tmp_path, client, query=None):
+    render_page(tmp_path, client, query or {}, "", path="/findings",
+                name="findings-narrow.html", harness_name="findings-narrow-empty.js")
+    wrapper = tmp_path / "findings-narrow-wrapper.html"
+    wrapper.write_text("<!doctype html><body><script>" + NARROW_FINDINGS_SCRIPT
+                       + "</script></body>", encoding="utf-8", newline="\n")
+    return wrapper.as_uri()
+
+
+def finding_result(asset_id, client, product, cve_id, applicability=Applicability.AFFECTED):
+    asset = Asset(asset_id, "Acme", product, "1.0", client=client)
+    vulnerability = Vulnerability(cve_id, cvss_score=9.1, cisa_kev=True)
+    return QueryResult(
+        asset,
+        (Finding(asset, vulnerability, applicability, "high", f"reason for {product}"),),
+        (),
+    )
+
+
+def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_path, setup):
+    config, store, client = setup
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\n"
+        "a,Acme,Widget,1.0,Acme\n"
+        "b,Acme,Gadget,1.0,Acme\n"
+        "c,Beta,Server,2.0,Beta\n"
+        "d,Beta,Library,3.0,Beta\n",
+        encoding="utf-8",
+    )
+    store.record_scan([
+        finding_result("a", "Acme", "Widget", "CVE-2026-0001"),
+        finding_result("b", "Acme", "Gadget", "CVE-2026-0002", Applicability.NEEDS_REVIEW),
+        finding_result("c", "Beta", "Server", "CVE-2026-0003"),
+        finding_result("d", "Beta", "Library", "CVE-2026-0004", Applicability.COVERAGE_UNKNOWN),
+    ])
+    desktop = report(dump_dom(
+        render_page(tmp_path, client, {}, STICKY_HARNESS, path="/findings",
+                    name="findings-desktop.html", harness_name="findings-desktop.js"),
+        width=1400, height=900))
+    assert desktop["open"] is False
+    assert desktop["position"] == "sticky"
+    assert desktop["zIndex"] == "20"
+    assert desktop["scrollY"] > 0
+
+    mobile = report(dump_dom(
+        render_page(tmp_path, client, {}, STICKY_HARNESS, path="/findings",
+                    name="findings-mobile.html", harness_name="findings-mobile.js"),
+        width=380, height=800))
+    assert mobile["open"] is False
+    assert mobile["position"] == "static"
+
+    width = report(dump_dom(narrow_findings_page(tmp_path, client), width=500, height=900))
+    assert width["width"] == 380
+    assert width["scrollWidth"] <= width["width"]
+    assert width["groups"] == 2
+    assert width["panelOpen"] is False
+    assert width["panelPosition"] == "static"
+
+
+FINDINGS_FILTER_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var panel = document.querySelector('details[data-filter-panel]');
+    var summary = panel.querySelector('summary');
+    var form = panel.querySelector('form');
+    var out = {initialOpen: panel.open,
+               summaryDisplay: window.getComputedStyle(summary).display,
+               summaryText: summary.textContent.trim(),
+               formHeight: Math.round(form.getBoundingClientRect().height)};
+    summary.click();
+    out.open = panel.open;
+    out.openFormHeight = Math.round(form.getBoundingClientRect().height);
+    out.position = window.getComputedStyle(panel).position;
+    out.cssTop = window.getComputedStyle(panel).top;
+    window.scrollTo(0, 700);
+    out.scrollY = window.scrollY;
+    out.stickyTop = panel.getBoundingClientRect().top;
+    finish(out);
+  });
+""")
+
+
+
 def render_report_page(tmp_path, client, query, harness):
     response = client.get("/web-assets/report", query_string={"client": "Acme", **query})
     assert response.status_code == 200, response.text
@@ -350,6 +458,79 @@ REPORT_HARNESS = finish_script("""
     finish(out);
   });
 """)
+
+
+def seed_findings(config, store):
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\n"
+        "a,Acme,Widget,1.0,Acme\n"
+        "b,Acme,Gadget,1.0,Acme\n"
+        "c,Beta,Server,2.0,Beta\n"
+        "d,Beta,Library,3.0,Beta\n",
+        encoding="utf-8",
+    )
+    store.record_scan([
+        finding_result("a", "Acme", "Widget", "CVE-2026-0001"),
+        finding_result("b", "Acme", "Gadget", "CVE-2026-0002", Applicability.NEEDS_REVIEW),
+        finding_result("c", "Beta", "Server", "CVE-2026-0003"),
+        finding_result("d", "Beta", "Library", "CVE-2026-0004", Applicability.COVERAGE_UNKNOWN),
+    ])
+
+
+def test_findings_filter_disclosure_toggles_on_desktop_and_starts_closed_mobile(
+        tmp_path, setup):
+    config, store, client = setup
+    seed_findings(config, store)
+
+    desktop = report(dump_dom(
+        render_page(tmp_path, client, {}, FINDINGS_FILTER_HARNESS, path="/findings",
+                    name="findings-panel-desktop.html",
+                    harness_name="findings-panel-desktop.js"),
+        width=1400, height=900))
+    assert desktop["initialOpen"] is False
+    assert desktop["summaryDisplay"] != "none"
+    assert desktop["summaryText"].startswith("Filters")
+    assert desktop["formHeight"] == 0
+    assert desktop["open"] is True
+    assert desktop["openFormHeight"] > 0
+    assert desktop["position"] == "sticky"
+    assert desktop["scrollY"] > 0
+    assert desktop["stickyTop"] == float(desktop["cssTop"].removesuffix("px"))
+    assert desktop["stickyTop"] == 56
+
+    mobile = report(dump_dom(
+        render_page(tmp_path, client, {"applicability": "affected"},
+                    FINDINGS_FILTER_HARNESS, path="/findings",
+                    name="findings-panel-mobile.html",
+                    harness_name="findings-panel-mobile.js"),
+        width=380, height=800))
+    assert mobile["initialOpen"] is False
+    assert mobile["summaryDisplay"] != "none"
+    assert "Filters (1 active)" in mobile["summaryText"]
+    assert mobile["formHeight"] == 0
+    assert mobile["position"] == "static"
+
+
+def test_findings_long_values_fit_the_mobile_page(tmp_path, setup):
+    config, store, client = setup
+    long_asset = "x" * 256
+    long_client = "C" * 60
+    purl = "pkg:maven/org.springframework.security/spring-security-core@6.2.1"
+    config.inventory.path.write_text(
+        "asset_id,client,purl\n" + f"{long_asset},{long_client},{purl}\n",
+        encoding="utf-8",
+    )
+    asset = Asset(long_asset, purl=purl, client=long_client)
+    vulnerability = Vulnerability("CVE-2026-1234", cvss_score=9.1)
+    store.record_scan([QueryResult(
+        asset, (Finding(asset, vulnerability, Applicability.AFFECTED, "high", "reason"),), ()
+    )])
+
+    width = report(dump_dom(
+        narrow_findings_page(tmp_path, client, {"purl": purl}), width=500, height=900))
+    assert width["width"] == 380
+    assert width["scrollWidth"] <= width["width"]
+    assert width["groups"] == 1
 
 
 def test_report_groups_do_not_scroll_the_page_and_filters_stay_usable(tmp_path, web):
@@ -436,6 +617,8 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
     assert result["width"] == result["client"]
     assert result["client"] <= 640
     assert result["tableScroll"] is True
+
+
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
     _, _, _, client = web
     assert save(client).status_code == 303
