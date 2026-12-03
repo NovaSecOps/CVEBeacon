@@ -364,9 +364,11 @@ FILTER_TEXT_HARNESS = finish_script("""
       var width = field.clientWidth - parseFloat(style.paddingLeft)
                   - parseFloat(style.paddingRight) - optionRoom;
       return {selector: selector, text: text, width: width,
-              textWidth: context.measureText(text).width};
+                textWidth: context.measureText(text).width};
     }
-    finish([fit('#f-category', 20), fit('#f-site', 20), fit('#f-tech', 0)]);
+    var confidence = document.querySelector('.filter-confidence');
+    finish({fields: [fit('#f-category', 20), fit('#f-site', 20), fit('#f-tech', 0)],
+            confidenceOverflow: confidence.scrollWidth - confidence.clientWidth});
   });
 """)
 
@@ -377,7 +379,8 @@ def test_filter_text_is_not_clipped_at_1400(tmp_path, web):
     seed(config, [product("web-a1", "a.example", "Alpha")])
     result = report(dump_dom(render_page(tmp_path, client, {}, FILTER_TEXT_HARNESS),
                               width=1400, height=900))
-    for field in result:
+    assert result["confidenceOverflow"] <= 0
+    for field in result["fields"]:
         assert field["width"] >= field["textWidth"], field
 
 
