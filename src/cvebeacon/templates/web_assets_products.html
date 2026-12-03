@@ -81,7 +81,7 @@
 <div class="field"><label for="f-rep">Reported</label><select id="f-rep" name="rep">{% for value, label in [('any', 'Any'), ('reported', 'Reported'), ('not', 'Not reported'), ('changed', 'Changed since reported')] %}<option value="{{ value }}" {% if flt['rep'] == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-category">Category</label><select id="f-category" name="category"><option value="">All categories</option>{% for name in categories %}<option value="{{ name }}" {% if flt['category'] == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-site">Site</label><select id="f-site" name="site"><option value="">All sites</option>{% for name in site_names %}<option value="{{ name }}" {% if flt['site'] == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-tech">Technology</label><input id="f-tech" name="tech" value="{{ flt['tech'] }}" maxlength="80" placeholder="Part of a product name"></div>
+<div class="field"><label for="f-tech">Technology</label><input id="f-tech" name="tech" value="{{ flt['tech'] }}" maxlength="80" placeholder="Product name"></div>
 </div>
 <div class="filter-actions"><button class="btn" type="submit">Apply filters</button><a class="btn btn-secondary" href="{{ clear_filters_url }}">Clear filters</a></div>
 </form>

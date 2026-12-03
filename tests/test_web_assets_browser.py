@@ -322,6 +322,35 @@ def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):
     assert result["width"] == result["client"] == 1400
 
 
+FILTER_TEXT_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    function fit(selector, optionRoom) {
+      var field = document.querySelector(selector);
+      var style = getComputedStyle(field);
+      var context = document.createElement('canvas').getContext('2d');
+      context.font = style.font;
+      var text = selector === '#f-tech' ? field.placeholder
+                                        : field.options[field.selectedIndex].text;
+      var width = field.clientWidth - parseFloat(style.paddingLeft)
+                  - parseFloat(style.paddingRight) - optionRoom;
+      return {selector: selector, text: text, width: width,
+              textWidth: context.measureText(text).width};
+    }
+    finish([fit('#f-category', 20), fit('#f-site', 20), fit('#f-tech', 0)]);
+  });
+""")
+
+
+def test_filter_text_is_not_clipped_at_1400(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a1", "a.example", "Alpha")])
+    result = report(dump_dom(render_page(tmp_path, client, {}, FILTER_TEXT_HARNESS),
+                              width=1400, height=900))
+    for field in result:
+        assert field["width"] >= field["textWidth"], field
+
+
 def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
