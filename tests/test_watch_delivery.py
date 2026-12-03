@@ -47,7 +47,7 @@ from cvebeacon.watch.messages import (
     MessageTooLarge,
     OutgoingMessage,
 )
-from cvebeacon.watch.records import CVSSEntry, KEVFields, WatchRecord
+from cvebeacon.watch.records import CVSSEntry, KEVFields, Product, WatchRecord
 from cvebeacon.watch.store import WatchStore
 
 REAL_CONNECT = socket.socket.__mro__[1].connect
@@ -118,6 +118,13 @@ def deliver(config, store, handler, **kwargs):
     kwargs.setdefault("clock", lambda: NOW)
     kwargs.setdefault("monotonic", lambda: 0.0)
     return deliver_pending(config, store, http, **kwargs)
+
+
+def size_capped_handler(requests, limit=CHANNEL_LIMITS["webhook"]):
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(413 if len(request.content) > limit else 200, json={})
+    return handler
 
 
 def test_success_marks_the_delivery_sent(tmp_path):
@@ -2975,6 +2982,90 @@ def test_webhook_budget_never_blocks_a_document_without_clients(tmp_path, initia
     assert len(requests) == 1
     assert len(requests[0].content) > CHANNEL_LIMITS["webhook"]
     assert "affected_clients" not in requests[0].content.decode("utf-8")
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+@pytest.mark.parametrize("initial", (False, True))
+@pytest.mark.parametrize("count", (38, 40))
+def test_webhook_omits_unassigned_counts_when_the_request_would_exceed_the_budget(
+    tmp_path, initial, count
+):
+    config = make_config(tmp_path)
+    identifiers = tuple(f"CVE-2026-{index:04d}" for index in range(1, count + 1))
+    store = seed(config, identifiers=identifiers, initial=initial)
+    named = Asset("a1", "Acme", "Widget", "1", client="Acme")
+    unnamed = Asset("a2", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            tuple(
+                Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "test")
+                for cve in identifiers
+            ),
+            (),
+        )
+        for asset in (named, unnamed)
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == count
+    assert len(requests) == 1
+    assert len(requests[0]) <= CHANNEL_LIMITS["webhook"]
+    assert b'"unassigned_assets"' not in requests[0]
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+def test_webhook_omits_unassigned_counts_when_a_singleton_would_exceed_the_budget(tmp_path):
+    config = make_config(tmp_path)
+    products = tuple(
+        Product("Acme", f"{index:03d}" + "p" * (314 if index == 0 else 313))
+        for index in range(100)
+    )
+    store = seed(config, products=products)
+    asset = Asset("a1", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            (Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test"),),
+            (),
+        )
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == 1
+    assert len(requests) == 1
+    assert len(requests[0]) <= CHANNEL_LIMITS["webhook"]
+    assert b'"unassigned_assets"' not in requests[0]
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+def test_webhook_includes_unassigned_counts_when_the_request_still_fits(tmp_path):
+    config = make_config(tmp_path)
+    products = tuple(
+        Product("Acme", f"{index:03d}" + "p" * 313)
+        for index in range(100)
+    )
+    store = seed(config, products=products)
+    asset = Asset("a1", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            (Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test"),),
+            (),
+        )
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == 1
+    assert len(requests) == 1
+    assert len(requests[0]) == CHANNEL_LIMITS["webhook"]
+    assert json.loads(requests[0])["events"][0]["unassigned_assets"] == {
+        "affected": 1,
+        "needs_review": 0,
+    }
     assert all(row[1] == "sent" for row in rows(store))
 
 
