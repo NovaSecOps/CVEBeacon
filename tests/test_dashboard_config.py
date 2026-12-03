@@ -244,6 +244,19 @@ def test_lockout_change_requires_additional_confirmation(accounts):
     assert load_config(config.config_path).dashboard.session_lifetime_seconds == 120
 
 
+def test_settings_save_of_an_absent_web_table_creates_it(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    assert "web" not in tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 200, response.text
+    assert confirm(client, response, "inventory").status_code == 303
+    assert tomllib.loads(config.config_path.read_text(encoding="utf-8"))["web"] == {}
+
+
 def test_rollback_validates_previews_backs_up_and_reloads(accounts):
     config, users, app, client = accounts
     login(client, "admin")

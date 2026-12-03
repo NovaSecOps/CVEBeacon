@@ -668,10 +668,10 @@ def register_channel_wizard(blueprint, editor) -> None:
         if name is None:
             return _error_page(EXPIRED_REVIEW, 400, read_only=read_only)
         try:
-            outcome = editor.commit(identifier, "channels",
-                                    current_app.extensions["dashboard_users"],
-                                    {"edit_channels"}, request.form.get("lockout") == "yes",
-                                    origin=("wizard", item.kind))
+            ended = editor.commit(identifier, "channels",
+                                  current_app.extensions["dashboard_users"],
+                                  {"edit_channels"}, request.form.get("lockout") == "yes",
+                                  origin=("wizard", item.kind))
         except HTTPException as exc:
             if exc.code == 409:
                 return _error_page(STALE_CONFIG, 409, read_only=editor.read_only())
@@ -689,7 +689,7 @@ def register_channel_wizard(blueprint, editor) -> None:
                                       read_only=editor.read_only())
             return _render_form(item, version, index=index, error=error,
                                 read_only=editor.read_only(), status=400)
-        if outcome.end_sessions:
+        if ended:
             return redirect(url_for("login"), code=303)
         return redirect(_next_url(name), code=303)
 

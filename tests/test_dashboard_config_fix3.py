@@ -88,8 +88,9 @@ def test_multiline_column_heading_uses_toml_fallback_and_keeps_the_heading(accou
     assert "Nothing has changed" in preview_response.text
     assert path.read_bytes() == before
     assert confirm_saved(client, "inventory", preview_response).status_code == 303
-    assert path.read_bytes() == before
-    assert tomllib.loads(path.read_text(encoding="utf-8"))["inventory"]["columns"]["product"] == heading
+    saved = path.read_text(encoding="utf-8")
+    assert tomllib.loads(saved)["inventory"]["columns"]["product"] == heading
+    assert dc.value(heading) in saved
 
 
 def test_duplicate_mapping_preview_keeps_heading_web_edit_and_added_row(accounts):

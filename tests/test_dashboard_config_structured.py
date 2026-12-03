@@ -158,6 +158,9 @@ def test_untouched_structured_control_preserves_presence_order_and_values(
     else:
         assert list(after["inventory"]["columns"]) == list(expected_value)
         assert after["inventory"]["columns"] == expected_value
+    if section == "inventory":
+        # A save of the Inventory section writes the default [web] table.
+        assert after.pop("web") == {}
     assert before == after
 
 
@@ -475,7 +478,10 @@ def test_untouched_structured_saves_round_trip_optional_source_settings(accounts
         assert "Nothing has changed" in preview.text
         assert config.config_path.read_bytes() == before
         assert _confirm(client, section, preview).status_code == 303
-        assert config.config_path.read_bytes() == before
+        saved_document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+        # A save of the Inventory section also writes the default [web] table.
+        assert saved_document.pop("web", {}) == {}
+        assert saved_document == document
 
     loaded = load_config(config.config_path)
     assert loaded.watch.sources == ("euvd", "nvd")
