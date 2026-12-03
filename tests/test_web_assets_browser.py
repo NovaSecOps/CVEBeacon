@@ -436,6 +436,49 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
     assert result["width"] == result["client"]
     assert result["client"] <= 640
     assert result["tableScroll"] is True
+
+
+TAB_VISIBILITY_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var tabs = document.querySelector('.section-tabs');
+    var current = tabs.querySelector('[aria-current="page"]');
+    var tabsRect = tabs.getBoundingClientRect();
+    var currentRect = current.getBoundingClientRect();
+    finish({label: current.textContent.trim(),
+            current: current.getAttribute('aria-current'),
+            visible: currentRect.left >= tabsRect.left - 1
+                     && currentRect.right <= tabsRect.right + 1,
+            scrollLeft: tabs.scrollLeft,
+            scrollWidth: tabs.scrollWidth,
+            clientWidth: tabs.clientWidth});
+  });
+""")
+
+
+@pytest.mark.parametrize("path,label", [
+    ("/web-assets", "Overview"),
+    ("/web-assets/sites", "Sites"),
+    ("/web-assets/detection", "Detection"),
+    ("/web-assets/products", "Products"),
+    ("/web-assets/changes", "Changes"),
+    ("/web-assets/report", "Report"),
+])
+def test_active_section_tab_is_visible_at_380_px(tmp_path, web, path, label):
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    assert client.post("/web-assets/inventory/sync", data={
+        "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "review",
+        "auto_remove": "default",
+    }).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, TAB_VISIBILITY_HARNESS, path=path),
+        width=380, height=800))
+    assert result["current"] == "page"
+    assert result["label"].startswith(label)
+    assert result["scrollWidth"] > result["clientWidth"]
+    assert result["visible"] is True
+
+
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
     _, _, _, client = web
     assert save(client).status_code == 303

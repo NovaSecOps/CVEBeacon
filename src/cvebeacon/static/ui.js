@@ -87,11 +87,12 @@
         var tabs = document.querySelector(".section-tabs");
         var currentTab = tabs && tabs.querySelector('[aria-current="page"]');
         if (currentTab) {
-            var left = currentTab.offsetLeft;
-            var right = left + currentTab.offsetWidth;
-            if (left < tabs.scrollLeft) tabs.scrollLeft = left;
-            else if (right > tabs.scrollLeft + tabs.clientWidth) {
-                tabs.scrollLeft = right - tabs.clientWidth;
+            var tabRect = currentTab.getBoundingClientRect();
+            var navRect = tabs.getBoundingClientRect();
+            if (tabRect.left < navRect.left) {
+                tabs.scrollLeft -= navRect.left - tabRect.left;
+            } else if (tabRect.right > navRect.right) {
+                tabs.scrollLeft += tabRect.right - navRect.right;
             }
         }
     });

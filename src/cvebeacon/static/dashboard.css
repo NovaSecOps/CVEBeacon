@@ -650,6 +650,7 @@ details.disclosure > summary { font-weight: 600; }
   display: flex; flex-wrap: wrap; gap: var(--space-1);
   margin: 0 0 var(--space-5); border-bottom: 1px solid var(--border);
 }
+.section-tabs-wrap { position: relative; }
 .section-tabs a {
   display: inline-flex; align-items: center; gap: var(--space-2);
   min-height: 44px; padding: 0 var(--space-3);
@@ -911,10 +912,16 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
-    padding: 2px 2px 0; scrollbar-width: thin;
+    padding: 2px var(--space-6) 0 2px; scrollbar-width: thin;
   }
   .section-tabs a { flex: 0 0 auto; white-space: nowrap; }
   .section-tabs a:focus-visible { outline-offset: -3px; }
+  /* A fade at the right edge shows that more tabs continue off screen. */
+  .section-tabs-wrap::after {
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0;
+    width: var(--space-6); pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--bg));
+  }
   /* Below the desktop breakpoint the filter card collapses behind a summary. */
   .filter-panel > summary {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
