@@ -5,6 +5,7 @@ from __future__ import annotations
 import email.utils
 import logging
 import math
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -19,6 +20,7 @@ from .errors import SourceError
 
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 THROTTLE_STATUS = {403, 429}
+DEADLINE_MESSAGE = "source deadline exceeded"
 
 
 @dataclass(slots=True)
@@ -69,12 +71,58 @@ class HttpResult:
     body: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class _StreamReply:
+    """One completed deadline attempt, buffered so its thread can finish."""
+
+    status_code: int
+    headers: dict[str, str]
+    body: bytes = b""
+    redirect: str | None = None
+
+
+def run_before_deadline(
+    func: Callable[[], Any],
+    deadline: float,
+    *,
+    monotonic: Callable[[], float],
+    source: str,
+) -> Any:
+    """Run one blocking operation and give up when the absolute deadline passes.
+
+    The operation runs on a daemon thread so a blocked socket read, connection
+    attempt or name resolution cannot hold the caller past its budget. A late
+    result is discarded and its thread is left to finish on its own.
+    """
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise SourceError(source, DEADLINE_MESSAGE)
+    results: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
+
+    def worker() -> None:
+        try:
+            results.put((True, func()))
+        except BaseException as exc:  # re-raised in the calling thread
+            results.put((False, exc))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    try:
+        succeeded, value = results.get(timeout=remaining)
+    except queue.Empty:
+        raise SourceError(source, DEADLINE_MESSAGE) from None
+    if succeeded:
+        return value
+    raise value
+
+
 class HttpClient:
     def __init__(
         self,
         config: HttpConfig,
         *,
         client: httpx.Client | None = None,
+        client_factory: Callable[[], httpx.Client] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -87,16 +135,8 @@ class HttpClient:
         self._last_request: dict[str, float] = {}
         self.requests = 0
         self._owned = client is None
-        self._client = client or httpx.Client(
-            timeout=httpx.Timeout(
-                connect=config.connect_timeout,
-                read=config.read_timeout,
-                write=config.read_timeout,
-                pool=config.connect_timeout,
-            ),
-            headers={"User-Agent": config.user_agent, "Accept": "application/json"},
-            follow_redirects=True,
-        )
+        self._client_factory = client_factory
+        self._client = client or self._build_client()
 
     def close(self) -> None:
         if self._owned:
@@ -117,23 +157,112 @@ class HttpClient:
             pool=min(self.config.connect_timeout, remaining),
         )
 
-    def _close_on_deadline(self, in_flight: dict[str, Any]) -> None:
-        """Close the response and the client connection when the deadline passes.
+    def _build_client(self) -> httpx.Client:
+        """Build a client with this instance's fixed configuration and headers."""
+        return httpx.Client(
+            timeout=httpx.Timeout(
+                connect=self.config.connect_timeout,
+                read=self.config.read_timeout,
+                write=self.config.read_timeout,
+                pool=self.config.connect_timeout,
+            ),
+            headers={"User-Agent": self.config.user_agent, "Accept": "application/json"},
+            follow_redirects=True,
+        )
 
-        The per-phase timeout is renewed for every underlying socket read, so a
-        server that trickles headers can outlive the absolute budget. Closing
-        the in-flight response and the connection makes a blocked read return.
+    def _new_deadline_client(self) -> httpx.Client:
+        """Build the isolated client used for one attempt with a deadline."""
+        if self._client_factory is not None:
+            return self._client_factory()
+        return self._build_client()
+
+    def _deadline_attempt(
+        self,
+        *,
+        url: str,
+        params: Mapping[str, Any] | None,
+        headers: Mapping[str, str] | None,
+        timeout: httpx.Timeout,
+        byte_cap: int,
+        source: str,
+        identity_only: bool,
+        redirect_hosts: tuple[str, ...],
+        redirect_limit: int,
+        clear_cookies: bool,
+        counter: list[int] | None,
+    ) -> _StreamReply:
+        """Run one request in its own client and buffer its capped body.
+
+        The caller stops waiting at the deadline; this thread keeps ownership of
+        the client and closes it here, so a blocked read cannot corrupt the
+        shared client.
         """
-        response = in_flight.get("response")
-        if response is not None:
-            try:
-                response.close()
-            except Exception:
-                pass
+        client = self._new_deadline_client()
         try:
-            self._client.close()
-        except Exception:
-            pass
+            if clear_cookies:
+                client.cookies.clear()
+            if counter is not None:
+                counter[0] += 1
+            self.requests += 1
+            with client.stream(
+                "GET",
+                url,
+                params=params,
+                headers=headers,
+                follow_redirects=False,
+                timeout=timeout,
+            ) as response:
+                received = dict(response.headers)
+                status_code = response.status_code
+                if (
+                    status_code in (301, 302, 303, 307, 308)
+                    and redirect_hosts
+                    and redirect_limit > 0
+                ):
+                    from urllib.parse import urljoin, urlsplit
+
+                    target = urljoin(url, response.headers.get("location", ""))
+                    parsed = urlsplit(target)
+                    try:
+                        port_ok = parsed.port in (None, 443)
+                    except ValueError:
+                        port_ok = False
+                    if (
+                        parsed.scheme != "https"
+                        or parsed.hostname not in redirect_hosts
+                        or parsed.username
+                        or parsed.password
+                        or not port_ok
+                    ):
+                        raise SourceError(source, "source returned an unsafe redirect")
+                    return _StreamReply(status_code, received, redirect=target)
+                if status_code != 200:
+                    return _StreamReply(status_code, received)
+                if identity_only:
+                    encoding = response.headers.get(
+                        "content-encoding", ""
+                    ).strip().casefold()
+                    if encoding not in {"", "identity"}:
+                        raise SourceError(
+                            source, "source returned an unsupported content encoding"
+                        )
+                    chunks = (
+                        response.iter_bytes(chunk_size=65536)
+                        if response.is_stream_consumed
+                        else response.iter_raw(chunk_size=None)
+                    )
+                else:
+                    chunks = response.iter_bytes(chunk_size=None)
+                body = bytearray()
+                for chunk in chunks:
+                    if len(chunk) > byte_cap - len(body):
+                        raise SourceError(
+                            source, "source response exceeded the size limit"
+                        )
+                    body.extend(chunk)
+                return _StreamReply(status_code, received, body=bytes(body))
+        finally:
+            client.close()
 
     def _pace(self, key: str, interval: float) -> None:
         if interval <= 0:
@@ -290,12 +419,25 @@ class HttpClient:
         reading, so an oversized file cannot be buffered first.
         ``before_attempt`` runs before every attempt, including retries, and
         may abort the run. ``deadline`` is an absolute monotonic limit for the
-        whole stream. ``clear_cookies`` prevents a session cookie set by one
-        attempt from being sent on the next. With ``identity_only`` the request
-        requires an uncompressed reply so the cap applies to the wire bytes
-        before any decoding; other callers keep the client's normal
-        content-encoding negotiation.
+        whole stream; the attempt runs on its own client and the caller stops
+        waiting when the budget ends. ``clear_cookies`` prevents a session
+        cookie set by one attempt from being sent on the next. With
+        ``identity_only`` the request requires an uncompressed reply so the cap
+        applies to the wire bytes before any decoding; other callers keep the
+        client's normal content-encoding negotiation.
         """
+        if deadline is not None:
+            yield from self._stream_before_deadline(
+                url, source=source, byte_cap=byte_cap, params=params,
+                headers=headers, minimum_interval=minimum_interval,
+                counter=counter, response_headers=response_headers,
+                allow_not_modified=allow_not_modified,
+                redirect_hosts=redirect_hosts, redirect_limit=redirect_limit,
+                max_retries=max_retries, before_attempt=before_attempt,
+                deadline=deadline, clear_cookies=clear_cookies,
+                identity_only=identity_only,
+            )
+            return
         last_error: Exception | None = None
         retry_count = self.config.retries if max_retries is None else max(0, max_retries)
         request_headers: Mapping[str, str] | None = headers
@@ -306,143 +448,210 @@ class HttpClient:
         for attempt in range(retry_count + 1):
             if before_attempt is not None:
                 before_attempt()
-            remaining = None if deadline is None else deadline - self._monotonic()
-            if remaining is not None and remaining <= 0:
-                raise SourceError(source, "source deadline exceeded")
             self.requests += 1
             self._pace(source, minimum_interval)
-            remaining = None if deadline is None else deadline - self._monotonic()
-            if remaining is not None and remaining <= 0:
-                raise SourceError(source, "source deadline exceeded")
-            timeout = None if remaining is None else self._bounded_timeout(remaining)
             if counter is not None:
                 counter[0] += 1
             if clear_cookies:
                 self._client.cookies.clear()
             yielded = False
-            in_flight: dict[str, Any] = {"response": None}
-            timer = None
-            if remaining is not None:
-                timer = threading.Timer(
-                    remaining, self._close_on_deadline, args=(in_flight,))
-                timer.daemon = True
-                timer.start()
             try:
-                try:
-                    with self._client.stream(
-                        "GET",
-                        url,
-                        params=params,
-                        headers=request_headers,
-                        follow_redirects=False,
-                        **({} if timeout is None else {"timeout": timeout}),
-                    ) as response:
-                        in_flight["response"] = response
-                        if deadline is not None and self._monotonic() >= deadline:
-                            raise SourceError(source, "source deadline exceeded")
-                        if response_headers is not None:
-                            response_headers.update(dict(response.headers))
-                        if response.status_code == 304 and allow_not_modified:
-                            return
-                        if response.status_code in (301, 302, 303, 307, 308) and redirect_hosts and redirect_limit > 0:
-                            from urllib.parse import urljoin, urlsplit
-                            target = urljoin(url, response.headers.get("location", ""))
-                            parsed = urlsplit(target)
-                            try:
-                                port_ok = parsed.port in (None, 443)
-                            except ValueError:
-                                port_ok = False
-                            if parsed.scheme != "https" or parsed.hostname not in redirect_hosts or parsed.username or parsed.password or not port_ok:
-                                raise SourceError(source, "source returned an unsafe redirect")
-                            yield from self.stream_bytes(
-                                target, source=source, byte_cap=byte_cap,
-                                headers=headers, counter=counter,
-                                response_headers=response_headers,
-                                redirect_hosts=redirect_hosts, redirect_limit=redirect_limit - 1,
-                                max_retries=max_retries, before_attempt=before_attempt,
-                                deadline=deadline, clear_cookies=clear_cookies,
-                                identity_only=identity_only,
-                            )
-                            return
-                        if response.status_code == 200:
-                            if identity_only:
-                                encoding = response.headers.get("content-encoding", "").strip().casefold()
-                                if encoding not in {"", "identity"}:
-                                    raise SourceError(
-                                        source, "source returned an unsupported content encoding"
-                                    )
-                                # Count wire bytes so the cap applies before decoding.
-                                # Buffer to a 64 KiB chunk like the default path so a
-                                # stream that fails after a few bytes is retried
-                                # rather than treated as already delivered.
-                                chunks = (
-                                    response.iter_bytes(chunk_size=65536)
-                                    if response.is_stream_consumed
-                                    else response.iter_raw(chunk_size=65536)
+                with self._client.stream(
+                    "GET",
+                    url,
+                    params=params,
+                    headers=request_headers,
+                    follow_redirects=False,
+                ) as response:
+                    if response_headers is not None:
+                        response_headers.update(dict(response.headers))
+                    if response.status_code == 304 and allow_not_modified:
+                        return
+                    if response.status_code in (301, 302, 303, 307, 308) and redirect_hosts and redirect_limit > 0:
+                        from urllib.parse import urljoin, urlsplit
+                        target = urljoin(url, response.headers.get("location", ""))
+                        parsed = urlsplit(target)
+                        try:
+                            port_ok = parsed.port in (None, 443)
+                        except ValueError:
+                            port_ok = False
+                        if parsed.scheme != "https" or parsed.hostname not in redirect_hosts or parsed.username or parsed.password or not port_ok:
+                            raise SourceError(source, "source returned an unsafe redirect")
+                        yield from self.stream_bytes(
+                            target, source=source, byte_cap=byte_cap,
+                            headers=headers, counter=counter,
+                            response_headers=response_headers,
+                            redirect_hosts=redirect_hosts, redirect_limit=redirect_limit - 1,
+                            max_retries=max_retries, before_attempt=before_attempt,
+                            clear_cookies=clear_cookies,
+                            identity_only=identity_only,
+                        )
+                        return
+                    if response.status_code == 200:
+                        if identity_only:
+                            encoding = response.headers.get("content-encoding", "").strip().casefold()
+                            if encoding not in {"", "identity"}:
+                                raise SourceError(
+                                    source, "source returned an unsupported content encoding"
                                 )
-                            else:
-                                chunks = response.iter_bytes(chunk_size=65536)
-                            total = 0
-                            for chunk in chunks:
-                                if deadline is not None and self._monotonic() >= deadline:
-                                    raise SourceError(source, "source deadline exceeded")
-                                total += len(chunk)
-                                if total > byte_cap:
-                                    raise SourceError(
-                                        source, "source response exceeded the size limit"
-                                    )
-                                yielded = True
-                                yield chunk
-                            if deadline is not None and self._monotonic() >= deadline:
-                                raise SourceError(source, "source deadline exceeded")
-                            return
-                        if (
-                            response.status_code not in RETRYABLE_STATUS
-                            or attempt >= retry_count
-                        ):
-                            raise SourceError(
-                                source,
-                                f"HTTP {response.status_code}",
-                                status_code=response.status_code,
-                                requests=counter[0] if counter is not None else 0,
+                            # Count wire bytes so the cap applies before decoding.
+                            # Buffer to a 64 KiB chunk like the default path so a
+                            # stream that fails after a few bytes is retried
+                            # rather than treated as already delivered.
+                            chunks = (
+                                response.iter_bytes(chunk_size=65536)
+                                if response.is_stream_consumed
+                                else response.iter_raw(chunk_size=65536)
                             )
-                        retry_after = response.headers.get("Retry-After")
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    last_error = exc
-                    if deadline is not None and self._monotonic() >= deadline:
-                        raise SourceError(source, "source deadline exceeded") from exc
-                    if yielded:
+                        else:
+                            chunks = response.iter_bytes(chunk_size=65536)
+                        total = 0
+                        for chunk in chunks:
+                            total += len(chunk)
+                            if total > byte_cap:
+                                raise SourceError(
+                                    source, "source response exceeded the size limit"
+                                )
+                            yielded = True
+                            yield chunk
+                        return
+                    if (
+                        response.status_code not in RETRYABLE_STATUS
+                        or attempt >= retry_count
+                    ):
                         raise SourceError(
                             source,
-                            f"request failed after a partial response ({type(exc).__name__})",
+                            f"HTTP {response.status_code}",
+                            status_code=response.status_code,
                             requests=counter[0] if counter is not None else 0,
-                        ) from exc
-                    if attempt >= retry_count:
-                        break
-                    delay = min(self.config.backoff_seconds * (2**attempt), 120)
-                    if deadline is not None:
-                        remaining = deadline - self._monotonic()
-                        if remaining <= 0:
-                            raise SourceError(source, "source deadline exceeded") from exc
-                        delay = min(delay, remaining)
-                    self._sleep(delay)
-                    continue
-                except Exception as exc:
-                    if deadline is not None and self._monotonic() >= deadline:
-                        raise SourceError(source, "source deadline exceeded") from exc
-                    raise
-                delay = self._retry_after(
+                        )
+                    retry_after = response.headers.get("Retry-After")
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error = exc
+                if yielded:
+                    raise SourceError(
+                        source,
+                        f"request failed after a partial response ({type(exc).__name__})",
+                        requests=counter[0] if counter is not None else 0,
+                    ) from exc
+                if attempt >= retry_count:
+                    break
+                self._sleep(min(self.config.backoff_seconds * (2**attempt), 120))
+                continue
+            self._sleep(
+                self._retry_after(
                     retry_after, self.config.backoff_seconds * (2**attempt)
                 )
-                if deadline is not None:
-                    remaining = deadline - self._monotonic()
-                    if remaining <= 0:
-                        raise SourceError(source, "source deadline exceeded")
-                    delay = min(delay, remaining)
+            )
+        failure_type = type(last_error).__name__ if last_error else "transport failure"
+        raise SourceError(
+            source,
+            f"request failed after bounded retries ({failure_type})",
+            requests=counter[0] if counter is not None else 0,
+        )
+
+    def _stream_before_deadline(
+        self,
+        url: str,
+        *,
+        source: str,
+        byte_cap: int,
+        params: Mapping[str, Any] | None,
+        headers: Mapping[str, str] | None,
+        minimum_interval: float,
+        counter: list[int] | None,
+        response_headers: dict[str, str] | None,
+        allow_not_modified: bool,
+        redirect_hosts: tuple[str, ...],
+        redirect_limit: int,
+        max_retries: int | None,
+        before_attempt: Callable[[], None] | None,
+        deadline: float,
+        clear_cookies: bool,
+        identity_only: bool,
+    ) -> Iterator[bytes]:
+        """Serve one deadline-bounded stream from isolated per-attempt clients."""
+        last_error: Exception | None = None
+        retry_count = self.config.retries if max_retries is None else max(0, max_retries)
+        request_headers: Mapping[str, str] | None = headers
+        if identity_only:
+            identity_headers = httpx.Headers(headers or {})
+            identity_headers["Accept-Encoding"] = "identity"
+            request_headers = identity_headers
+        for attempt in range(retry_count + 1):
+            if before_attempt is not None:
+                before_attempt()
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                raise SourceError(source, DEADLINE_MESSAGE)
+            self._pace(source, minimum_interval)
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                raise SourceError(source, DEADLINE_MESSAGE)
+            timeout = self._bounded_timeout(remaining)
+            try:
+                reply = run_before_deadline(
+                    lambda: self._deadline_attempt(
+                        url=url, params=params, headers=request_headers,
+                        timeout=timeout, byte_cap=byte_cap, source=source,
+                        identity_only=identity_only, redirect_hosts=redirect_hosts,
+                        redirect_limit=redirect_limit, clear_cookies=clear_cookies,
+                        counter=counter,
+                    ),
+                    deadline,
+                    monotonic=self._monotonic,
+                    source=source,
+                )
+            except SourceError:
+                raise
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error = exc
+                if attempt >= retry_count:
+                    break
+                remaining = deadline - self._monotonic()
+                if remaining <= 0:
+                    raise SourceError(source, DEADLINE_MESSAGE) from exc
+                delay = min(self.config.backoff_seconds * (2**attempt), 120, remaining)
                 self._sleep(delay)
-            finally:
-                if timer is not None:
-                    timer.cancel()
+                continue
+            if response_headers is not None:
+                response_headers.update(reply.headers)
+            if reply.redirect is not None:
+                yield from self._stream_before_deadline(
+                    reply.redirect, source=source, byte_cap=byte_cap,
+                    params=None, headers=headers, minimum_interval=0,
+                    counter=counter, response_headers=response_headers,
+                    allow_not_modified=allow_not_modified,
+                    redirect_hosts=redirect_hosts, redirect_limit=redirect_limit - 1,
+                    max_retries=max_retries, before_attempt=before_attempt,
+                    deadline=deadline, clear_cookies=clear_cookies,
+                    identity_only=identity_only,
+                )
+                return
+            if reply.status_code == 304 and allow_not_modified:
+                return
+            if reply.status_code == 200:
+                for start in range(0, len(reply.body), 65536):
+                    yield reply.body[start:start + 65536]
+                return
+            if (
+                reply.status_code not in RETRYABLE_STATUS
+                or attempt >= retry_count
+            ):
+                raise SourceError(
+                    source,
+                    f"HTTP {reply.status_code}",
+                    status_code=reply.status_code,
+                    requests=counter[0] if counter is not None else 0,
+                )
+            delay = self._retry_after(
+                reply.headers.get("Retry-After"),
+                self.config.backoff_seconds * (2**attempt),
+            )
+            remaining = deadline - self._monotonic()
+            if remaining <= 0:
+                raise SourceError(source, DEADLINE_MESSAGE)
+            self._sleep(min(delay, remaining))
         failure_type = type(last_error).__name__ if last_error else "transport failure"
         raise SourceError(
             source,

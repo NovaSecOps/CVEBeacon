@@ -1,6 +1,9 @@
 import gzip
 import json
+import threading
+import time
 
+import httpcore
 import httpx
 import pytest
 
@@ -183,3 +186,137 @@ def test_identity_pre_read_response_uses_the_64_kib_chunk():
     finally:
         http.close()
     assert [len(chunk) for chunk in chunks] == [65536, 3]
+
+
+class _BlockingStream(httpcore.MockStream):
+    """A network stream that blocks inside a read, like a stalled socket."""
+
+    def __init__(self, release, script):
+        super().__init__([])
+        self._release = release
+        self._script = list(script)
+
+    def read(self, max_bytes, timeout=None):
+        if self._closed:
+            raise httpcore.ReadError("Connection closed")
+        if not self._script:
+            return b""
+        item = self._script.pop(0)
+        if item is None:
+            self._release.wait(2.0)
+            raise httpcore.ReadTimeout("synthetic blocked read")
+        return item
+
+    def write(self, buffer, timeout=None):
+        pass
+
+
+class _BlockingBackend(httpcore.NetworkBackend):
+    def __init__(self, release, scripts=(), *, block_connect=False):
+        self.release = release
+        self.scripts = [list(script) for script in scripts]
+        self.block_connect = block_connect
+        self.connections = 0
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None,
+                    socket_options=None):
+        self.connections += 1
+        if self.block_connect:
+            self.release.wait(2.0)
+            raise httpcore.ConnectTimeout("synthetic blocked connect")
+        script = self.scripts.pop(0) if self.scripts else []
+        return _BlockingStream(self.release, script)
+
+    def connect_unix_socket(self, *args, **kwargs):
+        raise OSError("unix sockets are not used by these tests")
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+
+def _transport(backend):
+    transport = httpx.HTTPTransport()
+    transport._pool = httpcore.ConnectionPool(network_backend=backend)
+    return transport
+
+
+@pytest.mark.parametrize("mode", ["header", "body", "connect"])
+def test_deadline_wait_is_bounded_and_leaves_the_shared_client_usable(mode):
+    release = threading.Event()
+    shared_backend = _BlockingBackend(
+        release, [[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]])
+    if mode == "header":
+        deadline_backend = _BlockingBackend(release, [[None]])
+    elif mode == "body":
+        deadline_backend = _BlockingBackend(
+            release, [[b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", None]])
+    else:
+        deadline_backend = _BlockingBackend(release, block_connect=True)
+    http = HttpClient(
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=0),
+        client=httpx.Client(transport=_transport(shared_backend)),
+        client_factory=lambda: httpx.Client(transport=_transport(deadline_backend)),
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            list(http.stream_bytes(
+                "https://example.test/blocked",
+                source="test",
+                byte_cap=1024,
+                deadline=started + 0.1,
+            ))
+        elapsed = time.monotonic() - started
+        assert elapsed <= 0.45
+        assert b"".join(http.stream_bytes(
+            "https://example.test/ok", source="test", byte_cap=1024)) == b"{}"
+        assert shared_backend.connections == 1
+    finally:
+        release.set()
+        http.close()
+
+
+def test_clipped_retry_after_backoff_keeps_the_shared_client_usable():
+    shared_requests = []
+    deadline_requests = []
+    sleeps = []
+
+    def shared_handler(request):
+        shared_requests.append(request)
+        return httpx.Response(200, content=b"{}")
+
+    def deadline_handler(request):
+        deadline_requests.append(request)
+        return httpx.Response(503, headers={"Retry-After": "30"})
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        # Leave a little scheduling slack after the requested wait.
+        time.sleep(seconds + 0.02)
+
+    http = HttpClient(
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=1,
+                   backoff_seconds=30.0),
+        client=httpx.Client(transport=httpx.MockTransport(shared_handler)),
+        client_factory=lambda: httpx.Client(
+            transport=httpx.MockTransport(deadline_handler)),
+        sleep=sleep,
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            list(http.stream_bytes(
+                "https://example.test/limited",
+                source="test",
+                byte_cap=1024,
+                deadline=started + 0.1,
+            ))
+        elapsed = time.monotonic() - started
+        assert elapsed <= 0.45
+        assert sleeps and sleeps[0] <= 0.1
+        assert len(deadline_requests) == 1
+        assert b"".join(http.stream_bytes(
+            "https://example.test/ok", source="test", byte_cap=1024)) == b"{}"
+        assert len(shared_requests) == 1
+    finally:
+        http.close()

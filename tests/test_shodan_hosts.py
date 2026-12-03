@@ -9,6 +9,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 
 import httpcore
@@ -156,6 +157,7 @@ def mock_http(handler, **overrides):
     return shodan_internetdb.HttpClient(
         HttpConfig(**settings),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
 
@@ -363,7 +365,7 @@ def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, mon
         before_request=lambda: audits_seen.append(
             [entry.action for entry in users.audit_entries()]))
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
     web_key = web_assets.client_key("Acme")
     response = client.post(f"/web-assets/{web_key}/exposure", data={
         "csrf": csrf(client), "action": "run"})
@@ -583,7 +585,7 @@ def test_results_page_labels_escapes_and_links_known_cves(on_app, monkeypatch):
         "hostnames": ["example.invalid"], "tags": ["<b>web</b>"],
         "vulns": ["CVE-2025-1234"]})})
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
     monkeypatch.setattr(dashboard_exposure, "known_cves", lambda config, ids: {"CVE-2025-1234"})
     web_key = web_assets.client_key("Acme")
     client.post(f"/web-assets/{web_key}/exposure", data={
@@ -604,7 +606,7 @@ def test_scheduled_run_requires_both_switches(on_app, monkeypatch):
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
                         lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient",
-                        lambda config: calls.append("http") or FakeHttp())
+                        lambda config, **_: calls.append("http") or FakeHttp())
     assert shodan_internetdb.scheduled_run(off_config, "Acme") is None
     assert shodan_internetdb.scheduled_run(config, "Acme") is None
     assert calls == []
@@ -671,7 +673,7 @@ def test_legacy_json_consent_is_ignored_and_cannot_enable(on_app, monkeypatch):
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses",
                         lambda host, **kwargs: calls.append("dns") or (PUBLIC,))
     fake = FakeHttp()
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
     assert shodan_internetdb.is_enabled(config, "Acme") is False
     with pytest.raises(shodan_internetdb.ExposureError) as caught:
         shodan_internetdb.run_lookup(config, "Acme", http=fake)
@@ -843,6 +845,7 @@ def test_request_headers_are_fixed_cookieless_and_retried_at_most_once(on_app):
     http = shodan_internetdb.HttpClient(
         HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=3, backoff_seconds=0.0),
         client=transport,
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
     summary = shodan_internetdb.run_lookup(
         config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
@@ -1090,7 +1093,7 @@ def test_unreadable_results_are_reported_and_do_not_block_a_fresh_run(on_app, mo
     assert page.status_code == 200
     assert "stored results unreadable" in page.text
     fake = FakeHttp()
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config: fake)
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
     summary = shodan_internetdb.scheduled_run(config, "Acme")
     assert summary is not None and summary.queried == 1
@@ -1380,12 +1383,17 @@ class _SlowChunkBackend(httpcore.NetworkBackend):
 
 def real_http(chunks, *, read_timeout=0.04):
     backend = _SlowChunkBackend(chunks)
-    transport = httpx.HTTPTransport()
-    transport._pool = httpcore.ConnectionPool(network_backend=backend)
+
+    def build_transport():
+        transport = httpx.HTTPTransport()
+        transport._pool = httpcore.ConnectionPool(network_backend=backend)
+        return transport
+
     return shodan_internetdb.HttpClient(
         HttpConfig(connect_timeout=5.0, read_timeout=read_timeout,
                    retries=1, backoff_seconds=0.0),
-        client=httpx.Client(transport=transport),
+        client=httpx.Client(transport=build_transport()),
+        client_factory=lambda: httpx.Client(transport=build_transport()),
     )
 
 
