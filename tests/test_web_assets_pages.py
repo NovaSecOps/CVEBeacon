@@ -218,6 +218,7 @@ def test_changes_page_owns_sync_settings_and_overview_keeps_a_summary(web):
     assert 'name="action" value="mode"' in changes
     assert 'action="/web-assets/inventory/sync"' in changes
     assert 'name="mode"' in changes and 'name="auto_remove"' in changes
+    assert 'class="stack sync-settings-form"' in changes
     assert "Save sync settings" in changes
     assert "What the modes mean" in changes
     assert "Changes since the last scan" in changes
@@ -712,6 +713,16 @@ def test_shared_section_components_are_styled():
     assert "data-bulk-select-all" in script and "data-bulk-clear" in script
     ui_script = (Path(dashboard_web.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
     assert 'querySelector(\'[aria-current="page"]\')' in ui_script and "scrollLeft" in ui_script
+
+
+def test_changes_tables_use_normal_product_headers_and_a_compact_sync_form():
+    from cvebeacon import dashboard_web
+    css = (Path(dashboard_web.__file__).parent / "static" / "dashboard.css").read_text(encoding="utf-8")
+    assert re.search(
+        r'\.web-sync-table tbody th\[scope="row"\]\s*\{[^}]*text-transform:\s*none;[^}]*white-space:\s*normal',
+        css, re.S)
+    assert re.search(
+        r"\.sync-settings-form \.field-grid\s*\{[^}]*display:\s*flex", css, re.S)
 
 
 def test_filter_panel_sticks_on_desktop_and_collapses_the_mobile_technology_cards():

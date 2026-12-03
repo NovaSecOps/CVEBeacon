@@ -833,6 +833,17 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .web-sync-table thead th.web-sync-site-cell { width: 20%; }
 .web-sync-table thead th.web-sync-change-cell { width: 36%; }
 .web-sync-table thead th.web-sync-actions-cell { width: 22%; }
+/* The product cell is a row heading, not a column header: keep normal case and weight. */
+.web-sync-table tbody th[scope="row"] {
+  background: transparent; color: var(--text); font-size: .93rem; font-weight: 650;
+  letter-spacing: normal; text-transform: none; white-space: normal;
+}
+/* The two sync selects sit in one compact row, with the save action directly below. */
+.sync-settings-form .field-grid {
+  display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4);
+  flex: none; width: 100%;
+}
+.sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
 /* Review entries stack as labelled rows on narrow screens, so the table never
    needs horizontal scrolling. Every cell stays visible, and explicit ARIA roles
