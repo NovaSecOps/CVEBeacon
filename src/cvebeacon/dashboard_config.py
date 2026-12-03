@@ -288,6 +288,34 @@ def _toml_equal(left, right):
     return left == right
 
 
+def _semantically_absent(item):
+    if item is _SESSION_ABSENT:
+        return True
+    if isinstance(item, dict):
+        return all(_semantically_absent(child) for child in item.values())
+    if isinstance(item, list):
+        return not item
+    return False
+
+
+def _semantically_equal(left, right):
+    """Compare documents without key order or empty table/list presence."""
+    if _semantically_absent(left) or _semantically_absent(right):
+        return _semantically_absent(left) and _semantically_absent(right)
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        for key in left.keys() | right.keys():
+            if not _semantically_equal(left.get(key, _SESSION_ABSENT),
+                                      right.get(key, _SESSION_ABSENT)):
+                return False
+        return True
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _semantically_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _known_cvss_condition(key, value):
     qualifiers = CONDITION_SCHEMA.get(key, {}).get("qualifiers")
     return (
@@ -328,7 +356,7 @@ def _session_table_changed(before, after, allowed, nested=None):
         return True
     for key in before.keys() | after.keys():
         old, new = before.get(key, _SESSION_ABSENT), after.get(key, _SESSION_ABSENT)
-        if _toml_equal(old, new):
+        if _semantically_equal(old, new):
             continue
         if nested and key in nested:
             if nested[key](old, new):
@@ -367,7 +395,7 @@ def _session_channels_changed(before, after):
         return True
     for name in before.keys() | after.keys():
         old, new = before.get(name, _SESSION_ABSENT), after.get(name, _SESSION_ABSENT)
-        if _toml_equal(old, new):
+        if _semantically_equal(old, new):
             continue
         for row in (old, new):
             if row is not _SESSION_ABSENT:
@@ -977,6 +1005,14 @@ class Replacement:
     environment: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class SaveOutcome:
+    """Whether a confirmed save ended sessions or changed the file at all."""
+
+    end_sessions: bool = False
+    unchanged: bool = False
+
+
 class Editor:
     def __init__(self, app, config, host):
         self.path = config.config_path
@@ -1478,6 +1514,10 @@ class Editor:
             if env_changed and "manage_secrets" not in early_permissions:
                 abort(403)
             updated, content = self.validate(pending.document)
+            if (section in SECTIONS and not pending.replacements
+                    and _semantically_equal(old, pending.document)):
+                self._discard_locked(identifier)
+                return SaveOutcome(unchanged=True)
             if updated.web != checks_config.web or updated.web != self.config.web:
                 if "manage_inventory" not in early_permissions:
                     abort(403)
@@ -1670,7 +1710,7 @@ class Editor:
         except OSError:
             logging.getLogger("cvebeacon").warning("Configuration saved; staged secret cleanup failed")
 
-        return end_sessions
+        return SaveOutcome(end_sessions=end_sessions)
 
 
 def _backup_name(name):
@@ -2960,10 +3000,6 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         candidate = deepcopy(document)
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
-                absent = document_get(document, path.split("."), _SESSION_ABSENT) is _SESSION_ABSENT
-                if row == {} and absent:
-                    # Leaving an optional table empty must not add it.
-                    continue
                 set_table(candidate, path, row if row is not None else {})
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
@@ -3232,11 +3268,13 @@ def register_config(app, config, *, host):
                 action = request.form.get("action")
                 rule_action = section == "rules" and _rule_form_action(request.form)
                 if action == "confirm":
-                    ended = editor.commit(request.form.get("preview"), section, app.extensions["dashboard_users"],
-                                          {permission}, request.form.get("lockout") == "yes",
-                                          origin=("full", None))
-                    return redirect(url_for("login") if ended else
-                                    url_for("config_editor." + section, saved=1), code=303)
+                    outcome = editor.commit(request.form.get("preview"), section, app.extensions["dashboard_users"],
+                                            {permission}, request.form.get("lockout") == "yes",
+                                            origin=("full", None))
+                    if outcome.end_sessions:
+                        return redirect(url_for("login"), code=303)
+                    saved = "unchanged" if outcome.unchanged else "1"
+                    return redirect(url_for("config_editor." + section, saved=saved), code=303)
                 if action != "preview" and not rule_action:
                     abort(400, "Unsupported configuration action; reload the form")
                 if request.form.get("version") != version:
@@ -3391,9 +3429,9 @@ def register_config(app, config, *, host):
                         "The configuration directory is read-only, so rollback is disabled. "
                         "Ask the operator to enable editing for the dashboard service.")
                 if request.form.get("action") == "confirm":
-                    ended = editor.commit(request.form.get("preview"), "rollback", app.extensions["dashboard_users"],
-                                          set(SECTIONS.values()), request.form.get("lockout") == "yes")
-                    return redirect(url_for("login") if ended else
+                    outcome = editor.commit(request.form.get("preview"), "rollback", app.extensions["dashboard_users"],
+                                            set(SECTIONS.values()), request.form.get("lockout") == "yes")
+                    return redirect(url_for("login") if outcome.end_sessions else
                                     url_for("config_editor.backups", saved=1), code=303)
                 if request.form.get("action") != "preview":
                     abort(400, "Unsupported rollback action; reload the form")
