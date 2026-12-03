@@ -1471,6 +1471,146 @@ def test_stalled_body_after_split_headers_is_partial(tmp_path):
     assert state["last_error"] == "deadline"
 
 
+def test_slow_dns_returns_at_the_deadline_and_starts_no_http(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    release = threading.Event()
+
+    def resolve(host):
+        release.wait(2.0)
+        return (PUBLIC,)
+
+    fake = FakeHttp()
+    started = time.monotonic()
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=fake, resolver=resolve, timeout=0.1)
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+    assert elapsed <= 0.45
+    assert summary.status == "partial"
+    assert summary.queried == 0
+    assert fake.requests == []
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "deadline"
+
+
+def test_oversized_deadline_stream_stops_before_the_next_pull(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    pulls = []
+
+    class OverCap(httpx.SyncByteStream):
+        def __iter__(self):
+            pulls.append(1)
+            yield b"x" * 65536
+            pulls.append(2)
+            yield b"x"
+            pulls.append(3)
+            raise httpx.ReadError("third pull")
+
+    def handler(request):
+        return httpx.Response(200, stream=OverCap())
+
+    http = mock_http(handler)
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
+    finally:
+        http.close()
+    assert len(pulls) == 2
+    assert summary.errors == 1
+    result = shodan_internetdb.read_state(config, "Acme")["results"][0]
+    assert result["status"] == "error"
+    assert result["detail"] == "response-too-large"
+
+
+class _Clock:
+    def __init__(self, value=0.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+
+def test_dns_expiry_records_deadline_without_constructing_a_client(on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+    clock = _Clock(1000.0)
+    constructed = []
+
+    def resolve(host):
+        clock.value = 1001.0
+        return ()
+
+    def fail(*args, **kwargs):
+        constructed.append(args)
+        raise ValueError("synthetic client failure")
+
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", fail)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", resolver=resolve, timeout=1.0, monotonic=clock)
+    assert constructed == []
+    assert summary.status == "partial"
+    assert summary.queried == 0
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_status"] == "partial"
+    assert state["last_error"] == "deadline"
+    runs = [item for item in users.audit_entries()
+            if item.action.startswith("shodan_exposure_run:")]
+    assert len(runs) == 1
+    assert '"queried": 0' in runs[0].action
+    assert '"codes": ["deadline"]' in runs[0].action
+
+
+def test_injected_monotonic_clock_reaches_the_deadline_client(on_app, monkeypatch):
+    from cvebeacon import http as http_module
+
+    config, _, _, _ = on_app
+    enable(config)
+    clock = _Clock(1000.0)
+    real_client = httpx.Client
+
+    def handler(request):
+        return httpx.Response(200, json=ok_body())
+
+    def build(*args, **kwargs):
+        return real_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(http_module.httpx, "Client", build)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", resolver=lambda host: (PUBLIC,), monotonic=clock)
+    assert summary.status == "ok"
+    assert summary.queried == 1
+
+
+def test_unexpected_state_write_failure_still_appends_one_terminal_audit(
+        on_app, monkeypatch):
+    config, users, _, _ = on_app
+    enable(config)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic state failure")
+
+    monkeypatch.setattr(shodan_internetdb, "_write_state", fail)
+    with pytest.raises(RuntimeError, match="synthetic state failure"):
+        shodan_internetdb.run_lookup(
+            config, "Acme", http=FakeHttp(), resolver=lambda host: (PUBLIC,))
+    entries = [item for item in users.audit_entries()
+               if item.action.startswith("shodan_exposure_")]
+    starts = [item for item in entries
+              if item.action.startswith("shodan_exposure_run_start:")]
+    runs = [item for item in entries
+            if item.action.startswith("shodan_exposure_run:")]
+    assert len(starts) == 1 and len(runs) == 1
+    assert '"status": "partial"' in runs[0].action
+    assert '"queried": 1' in runs[0].action
+    assert '"errors": 1' in runs[0].action
+    assert '"codes": ["storage-failed"]' in runs[0].action
+
+
 @pytest.mark.parametrize("label", ["example.invalid", "203.0.113.10"])
 def test_run_audits_identify_the_client_by_key_not_label(on_app, label):
     config, users, _, _ = on_app
