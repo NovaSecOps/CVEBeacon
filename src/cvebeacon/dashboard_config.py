@@ -2363,6 +2363,13 @@ def _watch_sources_view(raw):
             "raw": deepcopy(item) if present else None}
 
 
+def _column_heading_representable(heading):
+    """Whether the single-line row input can round-trip a stored heading."""
+    return isinstance(heading, str) and not any(
+        ord(character) <= 0x1F or ord(character) == 0x7F or character == "\ufffd"
+        for character in heading)
+
+
 def _inventory_columns_view(raw):
     present = raw is not _SESSION_ABSENT
     item = raw if present else {name: name for name in CANONICAL_FIELDS}
@@ -2382,9 +2389,9 @@ def _inventory_columns_view(raw):
                 "reason": "This mapping has non-text headings. Edit it as TOML text.",
                 "rows": [], "raw": deepcopy(item) if present else None,
                 "add_key": "", "add_heading": ""}
-    if any("\r" in heading or "\n" in heading for heading in item.values()):
+    if any(not _column_heading_representable(heading) for heading in item.values()):
         return {"kind": "columns", "mode": "text", "present": present,
-                "reason": "This mapping has headings with line breaks. Edit it as TOML text.",
+                "reason": "This mapping has headings with characters a single-line input cannot represent. Edit it as TOML text.",
                 "rows": [], "raw": deepcopy(item) if present else None,
                 "add_key": "", "add_heading": ""}
     return {"kind": "columns", "mode": "rows", "present": present,

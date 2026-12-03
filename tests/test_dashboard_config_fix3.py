@@ -93,6 +93,28 @@ def test_multiline_column_heading_uses_toml_fallback_and_keeps_the_heading(accou
     assert dc.value(heading) in saved
 
 
+@pytest.mark.parametrize("heading", [
+    "Product\x00Name", "Product\tName", "Product\rName", "Product\nName",
+    "Product\ufffdName",
+])
+def test_unrepresentable_heading_uses_the_toml_fallback_and_survives_a_save(accounts, heading):
+    path = _write_config(accounts, columns_table({"asset_id": "asset", "product": heading}))
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    page = client.get("/config/inventory")
+    assert page.status_code == 200, page.text
+    assert 'name="g0_columns_mode" value="text"' in page.text
+    assert 'name="g0_column_heading_' not in page.text
+    preview_response = client.post("/config/inventory", data=form(page.text))
+    assert preview_response.status_code == 200, preview_response.text
+    assert "Nothing has changed" in preview_response.text
+    assert confirm_saved(client, "inventory", preview_response).status_code == 303
+    saved = path.read_text(encoding="utf-8")
+    assert dc.value(heading) in saved
+    assert tomllib.loads(saved)["inventory"]["columns"]["product"] == heading
+
+
 def test_duplicate_mapping_preview_keeps_heading_web_edit_and_added_row(accounts):
     path = _write_config(accounts, columns_table({"asset_id": "asset", "vendor": "vendor", "product": "product"}))
     _, _, _, client = accounts
