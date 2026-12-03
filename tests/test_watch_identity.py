@@ -170,6 +170,15 @@ def test_encoding_allocation_failure_is_an_outage(monkeypatch):
     assert caught.value.__suppress_context__ is True
 
 
+def test_stored_hash_scheme_is_checked_at_call_time(monkeypatch):
+    monkeypatch.setattr(passwords, "SCHEME", "scrypt:1024:8:1")
+    encoded = hash_password_value(PASSWORD)
+    assert encoded.startswith("scrypt:1024:8:1$")
+    assert valid_stored_hash(encoded)
+    assert verify_password(encoded, PASSWORD)
+    assert not verify_password(DUMMY_HASH, PASSWORD)
+
+
 @pytest.mark.parametrize(
     "encoded",
     [
