@@ -333,7 +333,7 @@ def test_findings_coverage_callout_links_to_filtered_views(setup):
     client = setup[2]
     text = client.get("/findings").text
     assert "1 asset has unresolved coverage." in text
-    assert '<a href="/findings?applicability=coverage_unknown">Review 1 asset with unknown coverage</a>' in text
+    assert '<a href="/findings?applicability=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
     filtered = client.get("/findings?applicability=coverage_unknown&asset=a").text
     assert "1 asset has unresolved coverage." in filtered
     missing = client.get("/findings?applicability=coverage_unknown&asset=absent").text
@@ -433,7 +433,7 @@ def test_html_and_evidence_are_escaped_and_urls_are_inert(setup):
 
 
 @pytest.mark.parametrize("url", ["/findings?cvss=nan", "/findings?cvss=11", "/findings?severity=bogus", "/findings?cisa=maybe",
-    "/findings?applicability=clean", "/findings?q=one&q=two", "/assets?q=" + "x" * 257])
+    "/findings?applicability=clean", "/findings?view=bogus", "/findings?q=one&q=two", "/assets?q=" + "x" * 257])
 def test_invalid_filters_rejected(setup, url):
     assert setup[2].get(url).status_code == 400
 

@@ -468,6 +468,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
+        view = _text(request.args, "view")
+        if view not in {"", "coverage"}:
+            abort(400)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
@@ -569,9 +572,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not value:
                 continue
             shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
             filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
-                                 "url": findings_url(**{key: ""})})
+                                 "url": findings_url(**changes)})
         clear_filters_url = url_for("findings")
+        if view == "coverage":
+            return render_template(
+                "findings_coverage.html", data=data, rows=data["coverage"],
+                filter_chips=filter_chips, active_filter_count=len(filter_chips),
+                clear_filters_url=findings_url(view="coverage"),
+                back_url=url_for("findings"),
+            )
         groups = _finding_groups(rows)
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])
         coverage_total = sum(coverage_counts.values())
@@ -584,8 +595,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             asset_count=sum(len(group["assets"]) for group in groups),
             coverage_total=coverage_total, coverage_unknown=coverage_unknown,
             coverage_review=coverage_review,
-            coverage_url_unknown=findings_url(applicability="coverage_unknown"),
-            coverage_url_review=findings_url(applicability="needs_review"),
+            coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),
+            coverage_url_review=findings_url(applicability="needs_review", view="coverage"),
         )
 
     @app.get("/history")
