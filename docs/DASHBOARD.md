@@ -871,7 +871,10 @@ support up to 101 rows.
 Teams bot `conversation_references` use rows for the conversation ID and optional
 service URL. An unchanged row preserves an omitted `service_url`. The editor
 shows up to 101 rows so the loader remains responsible for rejecting more than
-its existing limit of 100 references. Other arrays, column mappings and nested rule
+its existing limit of 100 references. Values the loader accepts but a row editor
+cannot carry exactly, such as an address containing a comma, open in the escaped
+TOML fallback. Pressing Enter submits Validate and preview; Add and Remove act
+only when you choose those buttons. Other arrays, column mappings and nested rule
 conditions accept TOML values. For example, use `["soc-email"]` for channels
 and `{ any = [{ cvss_min = 9.0 }, { epss_min = 0.5 }] }` for a condition.
 The final blank row adds a rule, mapping or channel. Choose the new channel type
