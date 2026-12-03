@@ -108,20 +108,24 @@ def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str,
     return badges[:limit] if limit is not None else badges
 
 
-def _finding_groups(rows: list[dict]) -> list[dict]:
+def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None) -> list[dict]:
     """Group filtered rows by client and asset without changing their order."""
-    clients: dict[str, dict] = {}
+    inventory = inventory or {}
+    clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client = str(asset.get("client") or "").strip() or "No client"
-        client_group = clients.setdefault(client, {"label": client, "assets": {}})
+        client = str(asset.get("client") or "").strip()
+        client_key = client or None
+        client_group = clients.setdefault(
+            client_key, {"label": client or "Unassigned", "assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
-            asset_id, {"asset": asset, "asset_id": asset_id, "rows": []})
+            asset_id, {"rows": []})
         asset_group["rows"].append(row)
     groups = []
-    for label in sorted(clients, key=lambda value: (value == "No client", value.casefold(), value)):
-        source = clients[label]
+    for client_key in sorted(
+            clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
+        source = clients[client_key]
         assets = []
         counts: Counter = Counter()
         for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
@@ -130,18 +134,32 @@ def _finding_groups(rows: list[dict]) -> list[dict]:
                 row["finding"]["applicability"] for row in asset_group["rows"])
             counts.update(asset_counts)
             asset_group["count"] = len(asset_group["rows"])
-            asset_group["current"] = any(
-                row["current_inventory"] for row in asset_group["rows"])
+            current_asset = inventory.get(asset_id)
+            observed = {
+                Asset(**row["finding"]["asset"]).target_key
+                for row in asset_group["rows"]
+            }
+            header_key = (current_asset.target_key if current_asset else
+                          Asset(**asset_group["rows"][0]["finding"]["asset"]).target_key)
+            asset_group["asset"] = (
+                asdict(current_asset) if current_asset else asset_group["rows"][0]["finding"]["asset"])
+            asset_group["asset_id"] = asset_id
+            asset_group["current"] = current_asset is not None
+            asset_group["show_row_identity"] = (
+                len(observed) > 1 or any(key != header_key for key in observed))
+            asset_group["show_section_history"] = (
+                not asset_group["current"] and not asset_group["show_row_identity"])
             asset_group["badges"] = _finding_badges(asset_counts)
             assets.append(asset_group)
         groups.append({
-            "label": label,
+            "label": source["label"],
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
             "badges": _finding_badges(counts, limit=2),
         })
     return groups
+
 
 
 def _report_inventory_stamp(inventory, snapshot_directory):
@@ -532,7 +550,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         def summary_count(**changes):
             values = {**filters, **changes}
-            return sum(1 for row in data["findings"] if matches(row, values))
+            return sum(1 for row in rows if matches(row, values))
 
         summary = [
             {"label": "Affected", "value": summary_count(applicability="affected"),
@@ -583,7 +601,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 clear_filters_url=findings_url(view="coverage"),
                 back_url=url_for("findings"),
             )
-        groups = _finding_groups(rows)
+        groups = _finding_groups(rows, data["inventory"])
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])
         coverage_total = sum(coverage_counts.values())
         coverage_unknown = coverage_counts.get("coverage_unknown", 0)
@@ -592,7 +610,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "findings.html", data=data, rows=rows, filters=filters, summary=summary,
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
-            asset_count=sum(len(group["assets"]) for group in groups),
+            asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
             coverage_total=coverage_total, coverage_unknown=coverage_unknown,
             coverage_review=coverage_review,
             coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),

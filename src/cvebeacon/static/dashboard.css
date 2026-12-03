@@ -738,6 +738,8 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 .finding-table thead th.finding-exploited-cell { width: 16%; }
 .finding-table thead th.finding-observed-cell { width: 29%; }
 .finding-table .finding-row > td { border-bottom: 0; }
+.finding-row-identity { margin: 0 0 var(--space-1); font-size: .84rem; color: var(--text); overflow-wrap: anywhere; }
+.finding-row-identity a { overflow-wrap: anywhere; }
 .finding-table .finding-detail-row > td { padding-top: 0; }
 .finding-table .row-details { margin: 0; }
 .finding-table .row-details > summary { color: var(--link); font-size: .86rem; font-weight: 600; }

@@ -43,7 +43,9 @@ path = "inventory.csv"</pre>
 {% for e in f.evidence %}<details class="disclosure"><summary>{{ e.source }} · {{ e.role }} · {{ e.statement }}</summary><p>Retrieved {{ watch_stamp(e.retrieved_at) if e.retrieved_at else 'unknown' }} · Source timestamp {{ watch_stamp(e.source_timestamp) if e.source_timestamp else 'unknown' }}</p><p class="break">{{ e.source_url or 'No source URL' }}</p><pre>{{ e.details | tojson(indent=2) }}</pre></details>{% else %}<p>{{ badge('No supporting evidence recorded', 'warning') }} Treat applicability with caution.</p>{% endfor %}
 {% endmacro %}
 
-{% macro finding_table(rows, vulncheck_on=false, table_id='findings') %}
+{% macro asset_identity(asset) %}{% if asset.vendor %}{{ asset.vendor }}{% endif %}{% if asset.vendor and asset.product %} · {% endif %}{% if asset.product %}{{ asset.product }}{% endif %}{% if asset.version %}{% if asset.vendor or asset.product %} · {% endif %}Version {{ asset.version }}{% elif is_commit_only(asset) %}{% if asset.vendor or asset.product %} · {% endif %}Version unknown{% else %}{% if asset.vendor or asset.product %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% endmacro %}
+
+{% macro finding_table(rows, vulncheck_on=false, table_id='findings', show_row_identity=false) %}
 {% call table_wrap('Findings and their evidence') %}
 <table class="table-dense finding-table" role="table">
 <thead role="rowgroup"><tr role="row">
@@ -55,11 +57,11 @@ path = "inventory.csv"</pre>
 </tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set f = row.finding %}{% set score = f.vulnerability.cvss_score %}<tr class="finding-row" role="row">
-<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}</td>
+<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ f.asset.asset_id }}</a>{% else %}<span class="break">{{ f.asset.asset_id }}</span>{% endif %} · {{ asset_identity(f.asset) }}{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}</td>
 <td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ applicability_badge(f.applicability) }}</td>
 <td role="cell" headers="{{ table_id }}-severity" data-label="Severity (CVSS)">{% if score is none %}<span class="muted">Unknown</span>{% else %}{% set level = 'critical' if score >= 9 else 'high' if score >= 7 else 'medium' if score >= 4 else 'low' if score > 0 else 'none' %}{{ badge(level | capitalize, level if level in ['critical', 'high', 'medium', 'low'] else 'neutral') }} <span class="num">{{ score }}</span> {{ badge("CVSS " ~ f.vulnerability.cvss_version if f.vulnerability.cvss_version else "Version unknown") }}{% endif %}</td>
 <td role="cell" headers="{{ table_id }}-exploited" data-label="Known exploited">CISA: {{ 'Yes' if f.vulnerability.cisa_kev else 'No' if f.vulnerability.cisa_kev is not none else 'Unknown' }}<br>EU: {{ 'Yes' if f.vulnerability.eu_kev else 'No' if f.vulnerability.eu_kev is not none else 'Unknown' }}{% if vulncheck_on %}<br>VulnCheck: {{ 'Yes' if f.vulnerability.get('vulncheck_kev') else 'No' if f.vulnerability.get('vulncheck_kev') is not none else 'Unknown' }}{% endif %}</td>
-<td role="cell" headers="{{ table_id }}-observed" data-label="Last observed">{% if row.last_seen %}Last observed {{ watch_stamp(row.last_seen) }}{% else %}Not recorded{% endif %}{% if row.stale %}<p>{{ badge('Retained observation', 'warning') }} Not refreshed in the latest scan or over 24 hours old.</p>{% endif %}</td>
+<td role="cell" headers="{{ table_id }}-observed" data-label="Last observed">{% if row.last_seen %}{{ watch_stamp(row.last_seen) }}{% else %}Not recorded{% endif %}{% if row.stale %}<p>{{ badge('Retained observation', 'warning') }} Not refreshed in the latest scan or over 24 hours old.</p>{% endif %}</td>
 </tr>
 <tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed"><details class="row-details"><summary>Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on) }}</details></td></tr>
 {% else %}<tr role="row"><td role="cell" colspan="5">No matching observations. This is not proof of complete vulnerability coverage.</td></tr>{% endfor %}
@@ -67,7 +69,7 @@ path = "inventory.csv"</pre>
 {% endcall %}
 {% endmacro %}
 
-{% macro findings_table(rows, vulncheck_on=false) %}{% if rows and not rows[0].current_inventory %}<p>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.</p>{% endif %}{{ finding_table(rows, vulncheck_on) }}{% endmacro %}
+{% macro findings_table(rows, vulncheck_on=false) %}{{ finding_table(rows, vulncheck_on, show_row_identity=true) }}{% endmacro %}
 
 {% macro findings_groups(groups, vulncheck_on=false) %}
 {% for client in groups %}{% set client_index = loop.index %}
@@ -79,12 +81,12 @@ path = "inventory.csv"</pre>
 <header class="finding-asset-head">
 <div class="finding-asset-identity">
 <h3 class="finding-asset-title" id="{{ table_id }}-title">{% if asset['current'] %}<a href="{{ url_for('asset', asset_id=asset['asset_id']) }}">{{ asset['asset_id'] }}</a>{% else %}<span class="break">{{ asset['asset_id'] }}</span>{% endif %}</h3>
-<p class="finding-asset-meta">{% if asset['asset']['vendor'] %}{{ asset['asset']['vendor'] }}{% endif %}{% if asset['asset']['vendor'] and asset['asset']['product'] %} · {% endif %}{% if asset['asset']['product'] %}{{ asset['asset']['product'] }}{% endif %}{% if asset['asset']['version'] %}{% if asset['asset']['vendor'] or asset['asset']['product'] %} · {% endif %}Version {{ asset['asset']['version'] }}{% elif is_commit_only(asset['asset']) %}{% if asset['asset']['vendor'] or asset['asset']['product'] %} · {% endif %}Version unknown{% else %}{% if asset['asset']['vendor'] or asset['asset']['product'] %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}</p>
+<p class="finding-asset-meta">{{ asset_identity(asset['asset']) }}</p>
 </div>
 <div class="finding-asset-badges">{% for item in asset['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}</div>
 </header>
-{% if not asset['current'] %}<p>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.</p>{% endif %}
-{{ finding_table(asset['rows'], vulncheck_on, table_id) }}
+{% if asset['show_section_history'] %}<p>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.</p>{% endif %}
+{{ finding_table(asset['rows'], vulncheck_on, table_id, asset['show_row_identity']) }}
 </section>
 {% endfor %}
 </div>
