@@ -83,11 +83,102 @@ def _inventory_match(item: dict, assets: dict[str, Asset]) -> bool:
     return current is not None and current.target_key == asset.target_key
 
 
+def _page_number(values) -> int:
+    """Parse a bounded one-based page number the way the watch pages do."""
+    raw = _text(values, "page") or "1"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= _FINDINGS_MAX_PAGE:
+        abort(400)
+    return int(raw)
+
+
 def _commit_only_identity(asset) -> bool:
     """An exact repository commit is identified without a release version."""
     fields = asdict(asset) if isinstance(asset, Asset) else asset
     return bool(fields.get("commit")) and not any(
         fields.get(name) for name in ("purl", "cpe", "ecosystem"))
+
+
+_FINDING_BADGES = (
+    ("affected", "Affected", "danger"),
+    ("needs_review", "Needs review", "warning"),
+    ("coverage_unknown", "Coverage unknown", "warning"),
+    ("not_affected", "Not affected", "success"),
+)
+_FINDINGS_PAGE_SIZE = 100
+_FINDINGS_MAX_PAGE = 100_000
+
+
+def _finding_sort_key(row: dict) -> tuple:
+    """Stable client and asset order; the state order stays inside each asset."""
+    asset = row["finding"]["asset"]
+    client = str(asset.get("client") or "").strip()
+    asset_id = str(asset.get("asset_id") or "")
+    return (client == "", client.casefold(), client, asset_id.casefold(), asset_id)
+
+
+def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str, str]]:
+    """Applicability counts as text badges, in the page's reading order."""
+    badges = [
+        {"label": f"{counts[key]} {label.lower()}", "tone": tone}
+        for key, label, tone in _FINDING_BADGES
+        if counts[key]
+    ]
+    return badges[:limit] if limit is not None else badges
+
+
+def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None) -> list[dict]:
+    """Group filtered rows by client and asset without changing their order."""
+    inventory = inventory or {}
+    clients: dict[str | None, dict] = {}
+    for row in rows:
+        asset = row["finding"]["asset"]
+        client = str(asset.get("client") or "").strip()
+        client_key = client or None
+        client_group = clients.setdefault(
+            client_key, {"label": client or "Unassigned", "assets": {}})
+        asset_id = str(asset.get("asset_id") or "")
+        asset_group = client_group["assets"].setdefault(
+            asset_id, {"rows": []})
+        asset_group["rows"].append(row)
+    groups = []
+    for client_key in sorted(
+            clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
+        source = clients[client_key]
+        assets = []
+        counts: Counter = Counter()
+        for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
+            asset_group = source["assets"][asset_id]
+            asset_counts = Counter(
+                row["finding"]["applicability"] for row in asset_group["rows"])
+            counts.update(asset_counts)
+            asset_group["count"] = len(asset_group["rows"])
+            current_asset = inventory.get(asset_id)
+            observed = {
+                Asset(**row["finding"]["asset"]).target_key
+                for row in asset_group["rows"]
+            }
+            current_states = {bool(row.get("current_inventory")) for row in asset_group["rows"]}
+            header_key = (current_asset.target_key if current_asset else
+                          Asset(**asset_group["rows"][0]["finding"]["asset"]).target_key)
+            asset_group["asset"] = (
+                asdict(current_asset) if current_asset else asset_group["rows"][0]["finding"]["asset"])
+            asset_group["asset_id"] = asset_id
+            asset_group["current"] = current_asset is not None
+            asset_group["show_row_identity"] = (
+                len(observed) > 1 or len(current_states) > 1 or
+                any(key != header_key for key in observed))
+            asset_group["show_section_history"] = (
+                not asset_group["current"] and not asset_group["show_row_identity"])
+            asset_group["badges"] = _finding_badges(asset_counts)
+            assets.append(asset_group)
+        groups.append({
+            "label": source["label"],
+            "assets": assets,
+            "asset_count": len(assets),
+            "finding_count": sum(asset["count"] for asset in assets),
+            "badges": _finding_badges(counts, limit=2),
+        })
+    return groups
 
 
 def _report_inventory_stamp(inventory, snapshot_directory):
@@ -414,6 +505,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
+        view = _text(request.args, "view")
+        if view not in {"", "coverage"}:
+            abort(400)
+        page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
@@ -429,30 +524,34 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 raise ValueError
         except ValueError:
             abort(400)
-        rows = []
-        for row in data["findings"]:
+
+        def kev_label(value):
+            return "unknown" if value is None else "yes" if value else "no"
+
+        def matches(row, values):
             finding = row["finding"]
             asset, vuln = finding["asset"], finding["vulnerability"]
             identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
             fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
-            if any(filters[key].casefold() not in str(value).casefold() for key, value in fields.items()):
-                continue
-            if filters["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
-                continue
-            if filters["applicability"] and finding["applicability"] != filters["applicability"]:
-                continue
+            if any(values[key].casefold() not in str(value).casefold() for key, value in fields.items()):
+                return False
+            if values["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
+                return False
+            if values["applicability"] and finding["applicability"] != values["applicability"]:
+                return False
             score = vuln["cvss_score"]
             severity = "unknown" if score is None else "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
             if minimum is not None and (score is None or score < minimum):
-                continue
-            if filters["severity"] and severity != filters["severity"]:
-                continue
-            def kev_label(value):
-                return "unknown" if value is None else "yes" if value else "no"
-            if any(filters[key] and kev_label(vuln.get(field)) != filters[key] for key, field in kev_filters):
-                continue
-            rows.append(row)
+                return False
+            if values["severity"] and severity != values["severity"]:
+                return False
+            if any(values[key] and kev_label(vuln.get(field)) != values[key] for key, field in kev_filters):
+                return False
+            return True
+
+        rows = [row for row in data["findings"] if matches(row, filters)]
+        rows.sort(key=_finding_sort_key)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
@@ -460,7 +559,108 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             all(filters[key].casefold() in row["asset"].get(field, "").casefold() for key, field in
                 (("asset", "asset_id"), *((key, key) for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")))) and
             filters["q"].casefold() in " ".join(row["asset"].values()).casefold()]
-        return render_template("findings.html", data=data, rows=rows, filters=filters)
+
+        def findings_url(**changes):
+            values = {key: value for key, value in filters.items() if value}
+            for key, value in changes.items():
+                if value:
+                    values[key] = value
+                else:
+                    values.pop(key, None)
+            return url_for("findings", **values)
+
+        def summary_count(**changes):
+            values = {**filters, **changes}
+            return sum(1 for row in rows if matches(row, values))
+
+        summary = [
+            {"label": "Affected", "value": summary_count(applicability="affected"),
+             "help": "Known to apply", "tone": "critical",
+             "url": findings_url(applicability="affected")},
+            {"label": "Needs review", "value": summary_count(applicability="needs_review"),
+             "help": "A person must decide", "tone": "warning",
+             "url": findings_url(applicability="needs_review")},
+            {"label": "Coverage unknown", "value": summary_count(applicability="coverage_unknown"),
+             "help": "The scan could not check these", "tone": "warning",
+             "url": findings_url(applicability="coverage_unknown")},
+            {"label": "KEV", "value": summary_count(cisa="yes"),
+             "help": "CISA known exploited", "tone": None,
+             "url": findings_url(cisa="yes")},
+            {"label": "Not affected", "value": summary_count(applicability="not_affected"),
+             "help": "No match found", "tone": "success",
+             "url": findings_url(applicability="not_affected")},
+        ]
+
+        filter_labels = {
+            "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "version": "Version", "category": "Category", "system_id": "System",
+            "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
+            "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
+            "severity": "Severity", "cisa": "CISA KEV", "eu": "EU KEV",
+            "vulncheck": "VulnCheck KEV",
+        }
+        filter_values = {
+            "applicability": {"affected": "Affected", "not_affected": "Not affected",
+                              "needs_review": "Needs review", "coverage_unknown": "Coverage unknown"},
+            "severity": {"critical": "Critical", "high": "High", "medium": "Medium",
+                         "low": "Low", "none": "None", "unknown": "Unknown"},
+        }
+        filter_chips = []
+        for key in filter_keys:
+            value = filters[key]
+            if not value:
+                continue
+            shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
+            filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
+                                 "url": findings_url(**changes)})
+        clear_filters_url = url_for("findings")
+        if view == "coverage":
+            coverage_rows = sorted(
+                data["coverage"],
+                key=lambda row: (str(row["asset"].get("asset_id") or "").casefold(),
+                                 str(row["asset"].get("asset_id") or "")),
+            )
+            coverage_pages = max(
+                1, (len(coverage_rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+            page = min(page, coverage_pages)
+            coverage_start = (page - 1) * _FINDINGS_PAGE_SIZE
+            coverage_page = coverage_rows[coverage_start:coverage_start + _FINDINGS_PAGE_SIZE]
+            return render_template(
+                "findings_coverage.html", data=data, rows=coverage_page,
+                total_coverage=len(coverage_rows),
+                page=page, page_start=coverage_start + 1 if coverage_page else 0,
+                page_end=coverage_start + len(coverage_page),
+                previous_url=findings_url(view="coverage", page=str(page - 1)) if page > 1 else None,
+                next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
+                filter_chips=filter_chips, active_filter_count=len(filter_chips),
+                clear_filters_url=findings_url(view="coverage"),
+                back_url=findings_url(),
+            )
+        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+        page = min(page, total_pages)
+        start = (page - 1) * _FINDINGS_PAGE_SIZE
+        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
+        groups = _finding_groups(page_rows, data["inventory"])
+        previous_url = findings_url(page=str(page - 1)) if page > 1 else None
+        next_url = findings_url(page=str(page + 1)) if page < total_pages else None
+        coverage_counts = Counter(row["coverage"] for row in data["coverage"])
+        coverage_total = sum(coverage_counts.values())
+        coverage_unknown = coverage_counts.get("coverage_unknown", 0)
+        coverage_review = coverage_counts.get("needs_review", 0)
+        return render_template(
+            "findings.html", data=data, rows=page_rows, total_findings=len(rows),
+            filters=filters, summary=summary,
+            filter_chips=filter_chips, active_filter_count=len(filter_chips),
+            clear_filters_url=clear_filters_url, groups=groups,
+            asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
+            page=page, page_start=start + 1 if page_rows else 0,
+            page_end=start + len(page_rows), previous_url=previous_url, next_url=next_url,
+            coverage_total=coverage_total, coverage_unknown=coverage_unknown,
+            coverage_review=coverage_review,
+            coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),
+            coverage_url_review=findings_url(applicability="needs_review", view="coverage"),
+        )
 
     @app.get("/history")
     @requires("view")
