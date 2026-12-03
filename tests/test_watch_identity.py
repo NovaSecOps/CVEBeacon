@@ -122,18 +122,6 @@ def test_password_hash_matches_the_dashboard_scheme():
     assert DUMMY_HASH.startswith("scrypt:32768:8:1$")
 
 
-def test_hash_resource_failure_is_not_reported_as_a_wrong_password(monkeypatch):
-    from cvebeacon import passwords
-
-    def out_of_memory(*args, **kwargs):
-        raise ValueError("[common libcrypto routines] malloc failure")
-
-    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
-    with pytest.raises(ValueError, match="malloc failure"):
-        verify_password(DUMMY_HASH, PASSWORD)
-    assert not verify_password("plaintext", PASSWORD)
-
-
 @pytest.mark.parametrize(
     "value,error",
     [

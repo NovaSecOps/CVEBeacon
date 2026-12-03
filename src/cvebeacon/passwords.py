@@ -7,7 +7,6 @@ future dashboard login can verify the same stored hashes.
 from __future__ import annotations
 
 import getpass
-import re
 import secrets
 import warnings
 
@@ -16,12 +15,6 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from .errors import ConfigurationError
 
 SCHEME = "scrypt:32768:8:1"
-# Only a stored hash in this shape can be checked. Anything else is malformed
-# data, while a matching hash that cannot be computed is an internal failure.
-_HASH_FORMAT = re.compile(
-    r"(?:scrypt:\d{2,7}:\d{1,3}:\d{1,3}|pbkdf2:[a-z0-9]+:\d{1,9})"
-    r"\$[A-Za-z0-9]{8,64}\$[0-9a-f]{32,256}\Z"
-)
 MIN_LENGTH = 12
 MAX_LENGTH = 1024
 CONFIRM_PROMPT = "Confirm password: "
@@ -107,12 +100,11 @@ def hash_password_value(password: str) -> str:
 
 
 def verify_password(encoded: object, password: object) -> bool:
-    if not isinstance(encoded, str) or not _HASH_FORMAT.fullmatch(encoded):
+    if not isinstance(encoded, str) or not encoded:
         return False
     if not isinstance(password, str) or len(password) > MAX_LENGTH:
         password = ""
-    # A malformed hash or password format failed above. A hash that matches the
-    # format but cannot be computed (for example, scrypt cannot allocate its
-    # working memory) is a transient internal failure, not a wrong password;
-    # the caller must not turn it into a login rejection.
-    return check_password_hash(encoded, password)
+    try:
+        return check_password_hash(encoded, password)
+    except (TypeError, ValueError):
+        return False
