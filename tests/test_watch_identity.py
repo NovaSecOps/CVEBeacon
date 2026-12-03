@@ -11,13 +11,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from watch_support import NOW, write_config
 
-from cvebeacon import cli
-from cvebeacon.errors import ConfigurationError, StateError
+from cvebeacon import cli, passwords
+from cvebeacon.errors import ConfigurationError, PasswordCheckUnavailable, StateError
 from cvebeacon.passwords import (
     DUMMY_HASH,
     hash_password_value,
     read_new_password,
     validate_password,
+    valid_stored_hash,
     verify_password,
 )
 from cvebeacon.watch.records import ReportedMark, WatchRecord
@@ -119,6 +120,56 @@ def test_password_hash_matches_the_dashboard_scheme():
     assert not verify_password("plaintext", PASSWORD)
     assert len(DUMMY_HASH.split("$")) == 3
     assert DUMMY_HASH.startswith("scrypt:32768:8:1$")
+
+
+def test_hash_formats_the_application_writes_are_accepted():
+    encoded = hash_password_value(PASSWORD)
+    assert valid_stored_hash(encoded)
+    assert valid_stored_hash(DUMMY_HASH)
+    assert verify_password(DUMMY_HASH, PASSWORD) is False
+
+
+def test_hash_computation_failure_is_an_outage(monkeypatch):
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    encoded = hash_password_value(PASSWORD)
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    with pytest.raises(PasswordCheckUnavailable) as caught:
+        verify_password(encoded, PASSWORD)
+    assert str(caught.value) == PasswordCheckUnavailable.MESSAGE
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__ is True
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        "plaintext",
+        "pbkdf2:sha256:600000$" + "A" * 16 + "$" + "a" * 64,
+        "scrypt:32767:8:1$" + "A" * 16 + "$" + "a" * 128,
+        "scrypt:32768:8:1$short$" + "a" * 128,
+        "scrypt:32768:8:1$" + "!" * 16 + "$" + "a" * 128,
+        "scrypt:32768:8:1$" + "A" * 16 + "$" + "A" * 128,
+        "scrypt:32768:8:1$" + "A" * 16 + "$" + "a" * 127,
+        "scrypt:32768:8:1$" + "A" * 16 + "$" + "a" * 129,
+    ],
+)
+def test_malformed_stored_hashes_are_rejected_before_the_kdf(encoded, monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("a malformed hash reached the KDF")
+
+    monkeypatch.setattr(passwords, "check_password_hash", unexpected)
+    assert verify_password(encoded, PASSWORD) is False
+
+
+def test_unencodable_password_is_rejected_before_the_kdf(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("an unencodable password reached the KDF")
+
+    encoded = hash_password_value(PASSWORD)
+    monkeypatch.setattr(passwords, "check_password_hash", unexpected)
+    assert verify_password(encoded, "\ud800") is False
 
 
 @pytest.mark.parametrize(
@@ -275,6 +326,24 @@ def test_unknown_and_disabled_users_run_the_dummy_hash(
     calls.clear()
     assert store.authenticate("alice", PASSWORD) is None
     assert calls == [DUMMY_HASH]
+
+
+def test_authentication_outage_is_not_a_failed_login(tmp_path, monkeypatch):
+    store = UserStore(tmp_path / "users.db", clock=lambda: NOW)
+    store.add("alice", password=PASSWORD)
+    audit_before = store.audit_entries()
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    with pytest.raises(PasswordCheckUnavailable):
+        store.authenticate("alice", PASSWORD)
+    with pytest.raises(PasswordCheckUnavailable):
+        store.authenticate("nobody", PASSWORD)
+    current = store.find("alice")
+    assert current.failed_logins == 0 and current.locked_until is None
+    assert store.audit_entries() == audit_before
 
 
 def test_lockout_after_five_failures_and_unlock(tmp_path):
@@ -548,6 +617,132 @@ def test_authenticated_lockout_stays_generic_until_unlock(
     ) == 0
     assert cli.main([*base, "--user", "alice"]) == 0
     assert len(store.reported_entries()) == 1
+
+
+def test_users_passwd_outage_exits_without_changing_the_password(
+    tmp_path, monkeypatch, capsys
+):
+    config = config_with(tmp_path, reporting("authenticated"))
+    users = UserStore(config.watch.users_database, clock=lambda: NOW)
+    users.add("alice", password=PASSWORD)
+    with sqlite3.connect(users.path) as db:
+        before = db.execute(
+            "SELECT password_hash FROM cb_user WHERE username='alice'"
+        ).fetchone()[0]
+    audit_before = users.audit_entries()
+    prompt(monkeypatch, PASSWORD)
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    assert cli.main(
+        ["--config", str(config.config_path), "users", "passwd", "alice"]
+    ) == 2
+    error = capsys.readouterr().err
+    assert PasswordCheckUnavailable.MESSAGE in error
+    assert "Traceback" not in error
+    with sqlite3.connect(users.path) as db:
+        after = db.execute(
+            "SELECT password_hash FROM cb_user WHERE username='alice'"
+        ).fetchone()[0]
+    assert after == before
+    assert users.audit_entries() == audit_before
+
+
+def test_administrator_proof_outage_leaves_no_new_user(
+    tmp_path, monkeypatch, capsys
+):
+    config = config_with(tmp_path, reporting("authenticated"))
+    users = UserStore(config.watch.users_database, clock=lambda: NOW)
+    users.add("alice", password=PASSWORD, is_admin=True)
+    audit_before = users.audit_entries()
+    prompt(monkeypatch, PASSWORD)
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    assert cli.main(
+        [
+            "--config",
+            str(config.config_path),
+            "users",
+            "add",
+            "bob",
+            "--admin-user",
+            "alice",
+        ]
+    ) == 2
+    error = capsys.readouterr().err
+    assert PasswordCheckUnavailable.MESSAGE in error
+    assert "Traceback" not in error
+    assert users.find("bob") is None
+    assert users.audit_entries() == audit_before
+
+
+def test_watch_report_outage_leaves_no_mark(tmp_path, monkeypatch, capsys):
+    config = config_with(tmp_path, reporting("authenticated"))
+    store = seed(config)
+    users = UserStore(config.watch.users_database, clock=lambda: NOW)
+    users.add("alice", password=PASSWORD)
+    audit_before = users.audit_entries()
+    prompt(monkeypatch, PASSWORD)
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    assert cli.main(
+        [
+            "--config",
+            str(config.config_path),
+            "watch",
+            "report",
+            IDENTIFIER,
+            "--user",
+            "alice",
+        ]
+    ) == 2
+    error = capsys.readouterr().err
+    assert PasswordCheckUnavailable.MESSAGE in error
+    assert "Traceback" not in error
+    assert store.reported_entries() == ()
+    assert users.audit_entries() == audit_before
+
+
+def test_watch_unreport_outage_leaves_the_mark(tmp_path, monkeypatch, capsys):
+    config = config_with(tmp_path, reporting("authenticated"))
+    store = seed(config)
+    users = UserStore(config.watch.users_database, clock=lambda: NOW)
+    users.add("alice", password=PASSWORD, display_name="Alice Smith")
+    ReportService(store, users.path, "authenticated").report_cve(
+        IDENTIFIER, user="alice", password=PASSWORD
+    )
+    before = store.reported_entries()
+    audit_before = users.audit_entries()
+    prompt(monkeypatch, PASSWORD)
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    assert cli.main(
+        [
+            "--config",
+            str(config.config_path),
+            "watch",
+            "unreport",
+            IDENTIFIER,
+            "--user",
+            "alice",
+        ]
+    ) == 2
+    error = capsys.readouterr().err
+    assert PasswordCheckUnavailable.MESSAGE in error
+    assert "Traceback" not in error
+    assert store.reported_entries() == before
+    assert users.audit_entries() == audit_before
 
 
 def test_password_is_never_a_command_line_option(tmp_path, capsys):

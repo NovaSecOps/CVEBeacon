@@ -5,9 +5,9 @@ import warnings
 import pytest
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from cvebeacon import cli, dashboard, dashboard_auth
+from cvebeacon import cli, dashboard, dashboard_auth, passwords
 from cvebeacon.config import load_config
-from cvebeacon.errors import CVEBeaconError
+from cvebeacon.errors import CVEBeaconError, PasswordCheckUnavailable
 from test_dashboard import setup, post, dump, result
 
 PASSWORD = "Synthetic dashboard password"
@@ -105,6 +105,35 @@ def test_failures_throttle_origins_not_forwarded_headers(authenticated, monkeypa
         text = client.get(path).text
         assert encoded not in text and PASSWORD not in text
     assert PASSWORD not in caplog.text and "wrong private attempted password" not in caplog.text
+
+
+def test_shared_password_outage_is_a_retryable_503(authenticated, monkeypatch):
+    _, _, client = authenticated
+    app = client.application
+    auth = app.extensions["dashboard_auth"]
+    auth.clock = lambda: 100.0
+    original = passwords.check_password_hash
+    calls = []
+
+    def flaky(encoded, password):
+        calls.append(True)
+        if len(calls) == 1:
+            raise ValueError("[common libcrypto routines] malloc failure")
+        return original(encoded, password)
+
+    monkeypatch.setattr(passwords, "check_password_hash", flaky)
+    response = post(client, "/login", password=PASSWORD)
+    assert response.status_code == 503
+    assert PasswordCheckUnavailable.MESSAGE in response.text
+    assert "malloc failure" not in response.text and PASSWORD not in response.text
+    assert client.get("/").status_code == 303
+    assert auth.sessions == {}
+    assert auth.attempts == {}
+    assert auth.pending == set()
+
+    retry = post(client, "/login", password=PASSWORD)
+    assert retry.status_code == 303
+    assert client.get("/").status_code == 200
 
 
 def test_bounds_and_no_permanent_lockout(encoded):
