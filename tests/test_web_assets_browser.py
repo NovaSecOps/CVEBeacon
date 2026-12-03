@@ -298,6 +298,63 @@ def test_filter_panel_is_sticky_on_desktop_and_static_on_mobile(tmp_path, web):
     assert active["position"] == "static"
 
 
+def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a1", "a.example", "Alpha")])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var fields = Array.prototype.slice.call(
+          document.querySelectorAll('.filter-fields > *'));
+        var tops = fields.map(function (field) {
+          return Math.round(field.getBoundingClientRect().top);
+        });
+        finish({count: fields.length,
+                rows: new Set(tops).size,
+                width: document.documentElement.scrollWidth,
+                client: document.documentElement.clientWidth});
+      });
+    """)
+    result = report(dump_dom(render_page(tmp_path, client, {}, harness),
+                              width=1400, height=900))
+    assert result["count"] == 7
+    assert result["rows"] == 1
+    assert result["width"] == result["client"] == 1400
+
+
+def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [
+        product("web-a1", "a.example", "Alpha", category="web-server"),
+        product("web-a2", "a.example", "Beta", category="language"),
+        product("web-b1", "b.example", "Gamma", category="js-library"),
+    ])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var groups = Array.prototype.slice.call(
+          document.querySelectorAll('details.web-tech-group'));
+        finish({groups: groups.length,
+                open: groups.filter(function (group) { return group.open; }).length,
+                table: getComputedStyle(document.querySelector('.web-tech-table-wrap')).display,
+                cards: getComputedStyle(document.querySelector('.web-tech-groups')).display,
+                width: document.documentElement.scrollWidth,
+                client: document.documentElement.clientWidth});
+      });
+    """)
+    mobile = report(dump_dom(render_page(tmp_path, client, {"view": "tech"}, harness),
+                             width=380, height=800))
+    assert mobile["groups"] == 3
+    assert mobile["open"] == 0
+    assert mobile["table"] == "none"
+    assert mobile["cards"] == "grid"
+    assert mobile["width"] == mobile["client"]
+    desktop = report(dump_dom(render_page(tmp_path, client, {"view": "tech"}, harness),
+                              width=1400, height=900))
+    assert desktop["table"] == "block"
+    assert desktop["cards"] == "none"
+
+
 def render_report_page(tmp_path, client, query, harness):
     response = client.get("/web-assets/report", query_string={"client": "Acme", **query})
     assert response.status_code == 200, response.text
