@@ -684,6 +684,18 @@ def project_document(document, section):
     return document
 
 
+def diff_projection(document, section):
+    """Project a section for display and hide credential-shaped headings."""
+    projected = deepcopy(project_document(document, section))
+    if section == "inventory":
+        columns = document_get(projected, ("inventory", "columns"))
+        if isinstance(columns, dict):
+            for key, heading in list(columns.items()):
+                if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading):
+                    columns[key] = "[redacted]"
+    return redacted(projected)
+
+
 def document_get(document, path, default=None):
     result = document
     for key in path:
@@ -2266,6 +2278,8 @@ class FieldValidationError(ConfigurationError):
             "enabled_required": "is required when enabled; expected " + enabled_format,
             "duplicate_mapping": "must map each canonical inventory field only once",
             "missing_asset_id": "must include the required asset_id mapping",
+            "mapping_field": "must select a canonical field for the new mapping",
+            "mapping_heading": "must enter a source heading for the new mapping",
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
 
@@ -2680,25 +2694,28 @@ def _prepare_structured_config_form(section, document, form, *, count):
     if action is not None:
         abort(400)
     if add_key or add_heading:
-        if not add_key:
+        if not add_key or not add_heading:
+            draft = _column_draft(view, rows, add_key, add_heading)
             raise _StructuredDraftError(
-                control, "required",
-                draft={"g0_columns": _column_draft(view, rows, add_key, add_heading)})
+                control, "mapping_field" if not add_key else "mapping_heading",
+                draft={"g0_columns": draft}) from None
         if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
             abort(400)
         rows = [*rows, {"key": add_key, "heading": add_heading}]
         add_key, add_heading = "", ""
     draft = _column_draft(view, rows, add_key, add_heading)
-    try:
-        mapping = _mapping_from_rows(rows, control)
-    except FieldValidationError as exc:
-        raise _StructuredDraftError(
-            control, exc.reason, draft={"g0_columns": draft}) from None
     original_rows = view["rows"]
     unchanged = rows == original_rows
     if unchanged:
+        # Pass an untouched mapping through even when it is incomplete. The
+        # loader decides whether the current file may keep it.
         replacement = value(view["raw"]) if view["present"] else ""
     else:
+        try:
+            mapping = _mapping_from_rows(rows, control)
+        except FieldValidationError as exc:
+            raise _StructuredDraftError(
+                control, exc.reason, draft={"g0_columns": draft}) from None
         replacement = value(mapping)
     copied.pop("g0_columns_mode", None)
     for name in list(copied.keys()):
@@ -2758,7 +2775,14 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
             abort(400)
         rows = [row for index, row in enumerate(rows) if index != remove_index]
     else:
-        if not add_key or len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
+        if not add_key or not add_heading:
+            draft = _column_draft(view, rows, add_key, add_heading)
+            control["structured"] = draft
+            _retain_action_controls(groups, form, "inventory")
+            raise _StructuredDraftError(
+                control, "mapping_field" if not add_key else "mapping_heading",
+                draft={"g0_columns": draft}, groups=groups) from None
+        if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
             abort(400)
         rows = [*rows, {"key": add_key, "heading": add_heading}]
         add_key, add_heading = "", ""
@@ -3299,9 +3323,12 @@ def register_config(app, config, *, host):
                     if editor.pending_review(preview, section, ("full", None)) is None:
                         abort(400)
                     diff = "\n".join(difflib.unified_diff(
-                        dumps(redacted(project_document(document, section))).splitlines(),
-                        dumps(redacted(project_document(candidate, section))).splitlines(),
+                        dumps(diff_projection(document, section)).splitlines(),
+                        dumps(diff_projection(candidate, section)).splitlines(),
                         fromfile="current", tofile="proposed", lineterm=""))
+                    if (section == "inventory" and not diff
+                            and project_document(document, section) != project_document(candidate, section)):
+                        diff = "Inventory column mapping changed; credential-shaped heading values are hidden."
             if retained_form is None:
                 new_type = request.args.get("new_type", "smtp")
                 groups = groups_for(section, document, new_type=new_type,

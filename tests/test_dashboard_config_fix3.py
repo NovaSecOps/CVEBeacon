@@ -7,7 +7,7 @@ import tomllib
 import pytest
 
 from cvebeacon import dashboard_config as dc
-from cvebeacon.config import CANONICAL_FIELDS, OPTIONAL_FIELDS
+from cvebeacon.config import CANONICAL_FIELDS, OPTIONAL_FIELDS, load_config
 from test_dashboard import setup
 from test_dashboard_accounts import login
 from test_dashboard_config import account_fixture, accounts, form
@@ -161,6 +161,56 @@ def test_add_mapping_duplicate_keeps_the_editor_draft(accounts):
     assert retained["g0_column_heading_3"] == "duplicate asset"
 
 
+def test_add_mapping_without_a_canonical_field_keeps_the_draft(accounts):
+    path = _write_config(accounts, columns_table({"asset_id": "asset", "vendor": "vendor", "product": "product"}))
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+
+    page = client.get("/config/inventory")
+    data = _browser_form(page.text, click=("g0_columns_add", "yes"))
+    data.setlist("g0_column_heading_0", ["changed asset heading"])
+    data.setlist("g1_removal_grace_days", ["45"])
+    data.setlist("g0_column_add_key", [""])
+    data.setlist("g0_column_add_heading", ["kind"])
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 400, response.text
+    assert "select a canonical field" in html.unescape(response.text)
+    assert path.read_bytes() == before
+    retained = form(response.text)
+    assert retained["g0_column_heading_0"] == "changed asset heading"
+    assert retained["g1_removal_grace_days"] == "45"
+    assert retained["g0_column_add_key"] == ""
+    assert retained["g0_column_add_heading"] == "kind"
+    assert retained["g0_columns_count"] == "3"
+
+
+def test_add_mapping_with_an_empty_heading_keeps_the_draft(accounts):
+    path = _write_config(accounts, columns_table({"asset_id": "asset", "vendor": "vendor", "product": "product"}))
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+
+    page = client.get("/config/inventory")
+    data = _browser_form(page.text, click=("g0_columns_add", "yes"))
+    data.setlist("g0_column_heading_0", ["changed asset heading"])
+    data.setlist("g1_removal_grace_days", ["45"])
+    data.setlist("g0_column_add_key", ["category"])
+    data.setlist("g0_column_add_heading", [""])
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 400, response.text
+    assert "enter a source heading" in html.unescape(response.text)
+    assert path.read_bytes() == before
+    retained = form(response.text)
+    assert retained["g0_column_heading_0"] == "changed asset heading"
+    assert retained["g1_removal_grace_days"] == "45"
+    assert retained["g0_column_add_key"] == "category"
+    assert retained["g0_column_add_heading"] == ""
+    assert retained["g0_columns_count"] == "3"
+
+
 def test_removing_asset_id_mapping_reports_incomplete_mapping_with_draft(accounts):
     path = _write_config(accounts, columns_table({"asset_id": "asset", "vendor": "vendor", "product": "product"}))
     _, _, _, client = accounts
@@ -179,3 +229,29 @@ def test_removing_asset_id_mapping_reports_incomplete_mapping_with_draft(account
     assert retained["g1_removal_grace_days"] == "45"
     assert retained["g0_columns_count"] == "2"
     assert retained["g0_column_key_0"] == "vendor"
+
+
+def test_dormant_incomplete_mapping_does_not_block_a_web_edit(accounts):
+    path = accounts[0].config_path
+    document = {
+        "watch": {"enabled": True},
+        "inventory": {"columns": {"product": "Product"}},
+        "state": {"database": "state.db"},
+        "output": {"directory": "reports"},
+        "sources": {f"{name}_enabled": False for name in
+                    ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")},
+    }
+    path.write_text(dc.dumps(document), encoding="utf-8", newline="\n")
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    page = client.get("/config/inventory")
+    assert page.status_code == 200, page.text
+    data = form(page.text)
+    data["g1_removal_grace_days"] = "45"
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 200, response.text
+    assert confirm_saved(client, "inventory", response).status_code == 303
+    saved = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert saved["inventory"]["columns"] == {"product": "Product"}
+    assert load_config(path).web.removal_grace_days == 45

@@ -10,7 +10,7 @@ from cvebeacon.errors import ConfigurationError
 from test_dashboard import setup
 from test_dashboard_accounts import login
 from test_dashboard_config import account_fixture, accounts, form
-from test_dashboard_config_fix3 import columns_table
+from test_dashboard_config_fix3 import columns_table, confirm_saved
 from test_dashboard_config_structured import _write_config
 
 
@@ -57,3 +57,24 @@ def test_submitted_credential_shaped_heading_is_not_redisplayed(accounts):
     assert response.status_code == 400, response.text
     assert url not in html.unescape(response.text)
     assert path.read_bytes() == before
+
+
+def test_successful_inventory_preview_redacts_credential_shaped_headings(accounts):
+    stored = "https://example.invalid/synthetic-column-heading-old"
+    marker = "https://example.invalid/synthetic-column-heading"
+    path = _write_config(accounts, columns_table({"asset_id": "asset", "product": stored}))
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    data["g0_column_heading_1"] = marker
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 200, response.text
+    text = html.unescape(response.text)
+    assert marker not in text
+    assert stored not in text
+    assert "Inventory column mapping changed" in text
+    assert confirm_saved(client, "inventory", response).status_code == 303
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["inventory"]["columns"]["product"] == marker
