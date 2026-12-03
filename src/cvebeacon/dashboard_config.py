@@ -592,6 +592,10 @@ def _config_loader_field_key(error, document):
             prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
             if message.startswith(prefix):
                 return f"watch.rules[{index}].cvss_providers"
+            sole_euvd = (f"watch rule {row['name'].strip()!r} selects only "
+                         "the euvd CVSS provider")
+            if message.startswith(sole_euvd):
+                return f"watch.rules[{index}].cvss_providers.euvd"
     return _channel_loader_field_key(error, document)
 
 
@@ -617,7 +621,7 @@ def _field_error_control_id(section, identity):
     if section == "inventory" and identity == "inventory.columns":
         return "g0_columns"
     if section == "rules":
-        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers", identity or "")
+        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.euvd)?", identity or "")
         if match:
             return f"g{match.group(1)}_cvss_providers"
     return None
@@ -628,6 +632,9 @@ def _field_error_message(identity, fallback):
         return "Watch catalog settings are invalid. Include NVD and choose supported catalog names."
     if identity == "inventory.columns":
         return "Inventory column mappings are invalid. Include the required asset_id mapping and use a valid table."
+    if re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers\.euvd", identity or ""):
+        return ("CVSS provider settings are invalid. Enable the EUVD catalog "
+                "or choose an additional provider.")
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
     return fallback
@@ -2342,8 +2349,6 @@ class FieldValidationError(ConfigurationError):
             "missing_asset_id": "must include the required asset_id mapping",
             "mapping_field": "must select a canonical field for the new mapping",
             "mapping_heading": "must enter a source heading for the new mapping",
-            "fallback_not_kept": ("was not kept because it is not a safe TOML array "
-                                  "of provider names"),
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
 
@@ -2650,48 +2655,24 @@ def _structured_control(groups, key):
                 if control["key"] == key and "structured" in control)
 
 
-def _retained_fallback_text(control, text):
-    """Return a canonical provider list without echoing rejected text."""
-    try:
-        parsed = tomllib.loads("value = " + text)
-    except (ValueError, RecursionError):
-        parsed = None
-    if isinstance(parsed, dict) and set(parsed) == {"value"}:
-        item = parsed["value"]
-        if (isinstance(item, list)
-                and all(isinstance(provider, str) for provider in item)
-                and not any(_CREDENTIAL_TEXT.search(provider) for provider in item)):
-            return value(item)
-    error = FieldValidationError(control, "fallback_not_kept")
-    error.control_id = control["id"]
-    raise error
-
-
 def _list_control_post(form, control):
-    """Validate the exact checkbox or fallback contract for one provider list."""
+    """Validate the exact checkbox or text contract for one provider list."""
     view = control["structured"]
     control_id = control["id"]
     prefix = control.get("form_prefix", control_id)
     mode_name = prefix + "_mode"
     mode = _posted_one(form, mode_name)
-    if mode != view["mode"]:
-        abort(400)
     if mode == "text":
-        expected = {mode_name, control_id}
-        text = _posted_one(form, control_id)
-        if any(name.startswith(prefix + "_") and name not in expected for name in form):
+        # The ordinary TOML parser owns text mode: blank input is unset, a
+        # removed row skips its payload, and loader errors use its redisplay.
+        if control_id in form:
+            _posted_one(form, control_id)
+        if any(name.startswith(prefix + "_") and name != mode_name for name in form):
             abort(400)
-        unchanged = text == control["value"]
-        structured_value = (
-            deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
-        ) if unchanged else None
-        draft = None if unchanged else {
-            **view, "text": _retained_fallback_text(control, text)}
-        return {"draft": draft, "value": structured_value}
-
-    if control_id in form:
+        return {"draft": None, "value": None}
+    if mode != "checkboxes" or view["mode"] != "checkboxes":
         abort(400)
-    if mode != "checkboxes":
+    if control_id in form:
         abort(400)
     expected = {mode_name}
     selected = []
@@ -2720,13 +2701,7 @@ def _prepare_list_controls(groups, form):
         for control in group["controls"]:
             if control.get("structured", {}).get("kind") != "providers":
                 continue
-            try:
-                result = _list_control_post(form, control)
-            except FieldValidationError as error:
-                # Keep other provider drafts while the rejected edit shows the
-                # saved value and its field error.
-                error.structured_draft = drafts
-                raise
+            result = _list_control_post(form, control)
             if result["draft"] is not None:
                 drafts[control["id"]] = result["draft"]
             if result["value"] is not None:
@@ -3563,10 +3538,7 @@ def register_config(app, config, *, host):
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = (
-                _field_error_control_id(section, exc.identity)
-                or getattr(exc, "control_id", None)
-            )
+            field_error_control = _field_error_control_id(section, exc.identity)
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
             if getattr(exc, "structured_draft", None) is not None:
@@ -3593,10 +3565,7 @@ def register_config(app, config, *, host):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
-                        draft = structured_draft[control["id"]]
-                        control["structured"] = draft
-                        if draft.get("mode") == "text":
-                            control["value"] = draft["text"]
+                        control["structured"] = structured_draft[control["id"]]
                         continue
                     submitted = form.get(control["id"], control["value"])
                     if retained_form is not None and control["key"] == "name":

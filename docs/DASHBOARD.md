@@ -910,11 +910,12 @@ Alert rules show `cvss_providers` as provider checkboxes. An untouched
 selection keeps its original order, including an absent key, while an edited
 selection is written in the provider metadata order. A stored value the
 checkboxes cannot represent, such as an empty list or repeated or unknown
-provider names, uses an escaped TOML text field and is kept as it is until
-edited. A correction that is not a TOML array of provider names, or that
-contains credential-shaped text, is not redisplayed; the saved value returns
-with a field error. Comments are removed from a retained provider array. A
-stored value the loader rejects opens as an error page; fix it in the file
+provider names, uses the ordinary TOML text field. Clearing that field omits
+the key so the default providers apply. An invalid array or an unsupported
+provider is reported by the same loader path used for the configuration file,
+and a removed rule's text is not parsed. A rule that selects EUVD alone while
+the EUVD catalog is disabled links to its provider control with fixed guidance.
+A stored value the loader rejects opens as an error page; fix it in the file
 first.
 
 **Check against recent CVEs** is a read-only preview against the 100 most

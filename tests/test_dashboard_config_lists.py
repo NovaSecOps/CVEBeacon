@@ -2,6 +2,7 @@
 
 import html
 import re
+import tomllib
 
 import pytest
 from werkzeug.datastructures import MultiDict
@@ -294,31 +295,25 @@ def test_rule_error_keeps_provider_checkbox_edits(accounts):
     assert path.read_bytes() == before
 
 
-def test_provider_fallback_text_is_retained_after_a_loader_error(accounts):
+def test_blank_provider_fallback_verifies_and_omits_the_key(accounts):
     path = _write_config(
         accounts, _RULES + 'cvss_providers = ["NVD", "NVD"]\n' + _RULE_CHANNEL)
     _, _, _, client = accounts
     login(client, "admin")
-    before = path.read_bytes()
     page = client.get("/config/rules")
-
     assert page.status_code == 200, page.text
-    assert '<textarea name="g0_cvss_providers"' in page.text
     data = _browser_form(page.text)
-    _set(data, "g0_cvss_providers", '["example-provider"]')
-    response = client.post("/config/rules", data=data)
+    _set(data, "g0_cvss_providers", "")
 
-    assert response.status_code == 400
-    textarea = re.search(
-        r'<textarea name="g0_cvss_providers".*?>(.*?)</textarea>',
-        response.text, re.S,
-    )
-    assert textarea is not None
-    assert html.unescape(textarea.group(1)) == '["example-provider"]'
-    assert path.read_bytes() == before
+    preview = client.post("/config/rules", data=data)
+
+    assert preview.status_code == 200, _response_detail(preview)
+    saved = _confirm(client, "rules", preview)
+    assert saved.status_code == 303, saved.text
+    assert "cvss_providers" not in _document(path)["watch"]["rules"][0]
 
 
-def test_provider_fallback_escaped_assignment_is_not_echoed(accounts):
+def test_provider_fallback_authorization_is_withheld(accounts):
     path = _write_config(
         accounts, _RULES + 'cvss_providers = ["NVD", "NVD"]\n' + _RULE_CHANNEL)
     _, _, _, client = accounts
@@ -327,15 +322,13 @@ def test_provider_fallback_escaped_assignment_is_not_echoed(accounts):
     page = client.get("/config/rules")
     assert page.status_code == 200, page.text
     data = _browser_form(page.text)
-    _set(data, "g0_cvss_providers",
-         '["NVD", "INLINE-SYNTHETIC\\u003dPROVIDER"]')
+    _set(data, "g0_cvss_providers", '["Authorization: Bearer SYNTHETIC"]')
+
     response = client.post("/config/rules", data=data)
 
     assert response.status_code == 400
-    assert "INLINE-SYNTHETIC" not in response.text
-    assert "INLINE-SYNTHETIC=PROVIDER" not in html.unescape(response.text)
-    assert 'href="#control-g0_cvss_providers"' in response.text
-    assert "was not kept" in response.text
+    assert "SYNTHETIC" not in response.text
+    assert "Bearer" not in response.text
     textarea = re.search(
         r'<textarea name="g0_cvss_providers".*?>(.*?)</textarea>',
         response.text, re.S,
@@ -345,26 +338,159 @@ def test_provider_fallback_escaped_assignment_is_not_echoed(accounts):
     assert path.read_bytes() == before
 
 
-def test_provider_fallback_comments_are_removed_before_redisplay(accounts):
+def test_removed_rule_does_not_parse_its_provider_fallback(accounts):
     path = _write_config(
         accounts, _RULES + 'cvss_providers = ["NVD", "NVD"]\n' + _RULE_CHANNEL)
     _, _, _, client = accounts
     login(client, "admin")
     before = path.read_bytes()
     page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
     data = _browser_form(page.text)
-    _set(data, "g0_cvss_providers",
-         '["example-provider"] # INLINE-SYNTHETIC-COMMENT')
+    _set(data, "g0_cvss_providers", "[")
+    _set(data, "remove0", "yes")
+
+    preview = client.post("/config/rules", data=data)
+
+    assert preview.status_code == 200, _response_detail(preview)
+    saved = _confirm(client, "rules", preview)
+    assert saved.status_code == 303, saved.text
+    assert _document(path)["watch"].get("rules", []) == []
+    assert before != path.read_bytes()
+
+
+def test_early_provider_fallback_error_keeps_later_rule_edits(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["NVD", "NVD"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    data = _browser_form(page.text)
+    _set(data, "g0_cvss_providers", "[")
+    data.pop("g1_p_nvd")
+    _set(data, "g1_p_cna", "cna")
+    _set(data, "b1_cvss_min_value", "8.5")
+
     response = client.post("/config/rules", data=data)
 
     assert response.status_code == 400
-    assert "INLINE-SYNTHETIC" not in response.text
-    textarea = re.search(
-        r'<textarea name="g0_cvss_providers".*?>(.*?)</textarea>',
-        response.text, re.S,
+    assert "must be a valid TOML array or table" in response.text
+    assert 'name="g1_p_cna" value="cna" checked' in response.text
+    assert 'name="g1_p_nvd" value="nvd" checked' not in response.text
+    assert re.search(r'id="b1_cvss_min_value"[^>]*value="8\.5"', response.text)
+    assert path.read_bytes() == before
+
+
+def test_early_provider_fallback_does_not_block_rule_actions(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["NVD", "NVD"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    for button in ("match_rule", "edit_as_text"):
+        data = _browser_form(page.text)
+        _set(data, "g0_cvss_providers", "[")
+        data.pop("g1_p_nvd")
+        _set(data, "g1_p_cna", "cna")
+        _set(data, "b1_cvss_min_value", "8.5")
+        _set(data, button, "1")
+
+        response = client.post("/config/rules", data=data)
+
+        assert response.status_code == 200
+        assert 'name="g1_p_cna" value="cna" checked' in response.text
+        if button == "match_rule":
+            assert re.search(r'id="b1_cvss_min_value"[^>]*value="8\.5"', response.text)
+        else:
+            condition = re.search(
+                r'<textarea name="g1_condition"[^>]*>(.*?)</textarea>',
+                response.text, re.S,
+            )
+            assert condition is not None
+            assert tomllib.loads("condition = " + html.unescape(condition.group(1)))["condition"] == {
+                "cvss_min": 8.5,
+            }
+        assert path.read_bytes() == before
+
+
+def test_sole_euvd_loader_error_links_to_the_remapped_provider_control(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    data = _browser_form(page.text)
+    _set(data, "remove0", "yes")
+    data.pop("g1_p_nvd")
+    _set(data, "g1_p_euvd", "euvd")
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert 'href="#control-g1_cvss_providers"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g1_cvss_providers"[^>]*aria-invalid="true"',
+        response.text,
     )
-    assert textarea is not None
-    assert html.unescape(textarea.group(1)) == '["example-provider"]'
+    assert "EUVD catalog" in response.text
+    assert 'name="g1_p_euvd" value="euvd" checked' in response.text
     assert path.read_bytes() == before
 
 
