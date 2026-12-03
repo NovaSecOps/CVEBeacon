@@ -157,6 +157,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
                 Asset(**row["finding"]["asset"]).target_key
                 for row in asset_group["rows"]
             }
+            current_states = {bool(row.get("current_inventory")) for row in asset_group["rows"]}
             header_key = (current_asset.target_key if current_asset else
                           Asset(**asset_group["rows"][0]["finding"]["asset"]).target_key)
             asset_group["asset"] = (
@@ -164,7 +165,8 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             asset_group["asset_id"] = asset_id
             asset_group["current"] = current_asset is not None
             asset_group["show_row_identity"] = (
-                len(observed) > 1 or any(key != header_key for key in observed))
+                len(observed) > 1 or len(current_states) > 1 or
+                any(key != header_key for key in observed))
             asset_group["show_section_history"] = (
                 not asset_group["current"] and not asset_group["show_row_identity"])
             asset_group["badges"] = _finding_badges(asset_counts)
