@@ -742,6 +742,12 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 .finding-row-identity a { overflow-wrap: anywhere; }
 .finding-table .finding-detail-row > td { padding-top: 0; }
 .finding-table .row-details { margin: 0; }
+.finding-asset-collapse { margin-top: var(--space-3); }
+.finding-asset-collapse > summary {
+  display: list-item; width: fit-content; margin-bottom: var(--space-2);
+  color: var(--link); font-size: .86rem; font-weight: 600; cursor: pointer;
+}
+.finding-asset-collapse[open] > summary { color: var(--text); }
 .finding-table .row-details > summary { color: var(--link); font-size: .86rem; font-weight: 600; }
 .finding-table .row-details[open] > summary { color: var(--text); }
 

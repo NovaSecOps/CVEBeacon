@@ -86,7 +86,9 @@ path = "inventory.csv"</pre>
 <div class="finding-asset-badges">{% for item in asset['badges'] %}<span class="badge badge-{{ item['tone'] }}">{{ item['label'] }}</span>{% endfor %}</div>
 </header>
 {% if asset['show_section_history'] %}<p>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.</p>{% endif %}
+<details class="finding-asset-collapse" open><summary>Findings ({{ asset['count'] }})</summary>
 {{ finding_table(asset['rows'], vulncheck_on, table_id, asset['show_row_identity']) }}
+</details>
 </section>
 {% endfor %}
 </div>

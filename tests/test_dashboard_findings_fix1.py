@@ -217,3 +217,21 @@ def test_findings_paginate_server_side_with_full_totals(setup):
     assert clamped.status_code == 200
     assert "Page 2" in clamped.text
     assert clamped.text.count('<tr class="finding-row"') == 50
+
+
+def test_findings_asset_sections_collapse_and_show_last_observed_once(setup):
+    config, store, client = setup
+    write_inventory(config, ["a,Acme,Widget,1,Acme", "b,Beta,Server,2,Beta"])
+    add_finding(store, Asset("a", "Acme", "Widget", "1", client="Acme"),
+                "CVE-2026-0001")
+    add_finding(store, Asset("b", "Beta", "Server", "2", client="Beta"),
+                "CVE-2026-0002")
+
+    text = client.get("/findings").text
+    assert text.count('<details class="finding-asset-collapse" open>') == 2
+    assert text.count("<summary>Findings (1)</summary>") == 2
+    assert text.count(">Last observed</th>") == 2
+    rows = [part.split("</tr>", 1)[0]
+            for part in text.split('<tr class="finding-row"')[1:]]
+    assert len(rows) == 2
+    assert all(">Last observed " not in row for row in rows)
