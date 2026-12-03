@@ -501,7 +501,7 @@ def test_auto_zero_grace_publishes_on_detection_completion_and_restores(blank, m
         with monkeypatch.context() as patch:
             patch.setattr(web_assets.subprocess, "Popen",
                           lambda args, *, env, **kwargs: Child(env["CVEBEACON_WEB_RUN_ID"]))
-            assert web_assets.run_detection(config, "Acme", lock=lock) == 0
+            assert web_assets.run_detection(config, "Acme") == 0
     finally:
         lock.release()
     assert managed_rows(config) == [unsuffixed, unrelated, wrong_client]
@@ -816,11 +816,11 @@ def test_detection_requires_start_marker_and_blocks_unchanged_review_on_timeout(
             with monkeypatch.context() as patch:
                 patch.setattr(web_assets, "replace_bytes", refuse)
                 with pytest.raises(ConfigurationError, match="could not finish"):
-                    web_assets.run_detection(config, "Acme", lock=lock)
+                    web_assets.run_detection(config, "Acme")
             assert not started
         else:
             with pytest.raises(ConfigurationError, match=re.escape(web_assets.RUN_TIMEOUT_REASON)):
-                web_assets.run_detection(replace(config, managed_inventory=managed), "Acme", lock=lock)
+                web_assets.run_detection(replace(config, managed_inventory=managed), "Acme")
             assert started == [True]
     finally:
         lock.release()
@@ -1231,7 +1231,7 @@ def test_invalid_old_review_can_be_replaced_but_timeout_still_blocks_evidence(bl
     assert lock.acquire()
     try:
         with pytest.raises(ConfigurationError, match=re.escape(web_assets.RUN_TIMEOUT_REASON)):
-            web_assets.run_detection(config, "Acme", lock=lock)
+            web_assets.run_detection(config, "Acme")
     finally:
         lock.release()
     assert sync.WAITING in page(client)
@@ -1239,7 +1239,7 @@ def test_invalid_old_review_can_be_replaced_but_timeout_still_blocks_evidence(bl
     for _ in range(2):
         assert lock.acquire()
         try:
-            assert web_assets.run_detection(config, "Acme", lock=lock) == 0
+            assert web_assets.run_detection(config, "Acme") == 0
         finally:
             lock.release()
         if len(launches) == 2:
@@ -1275,7 +1275,7 @@ def test_successful_detection_can_retry_inventory_publication_on_get(blank, monk
     lock = OperationLock(config, "web-detect")
     assert lock.acquire()
     try:
-        assert web_assets.run_detection(config, "Acme", lock=lock) == 0
+        assert web_assets.run_detection(config, "Acme") == 0
     finally:
         lock.release()
     assert sync.WRITE_WARNING in caplog.text

@@ -144,14 +144,6 @@ class OperationLock:
                 return holder
         return None
 
-    def holds_for(self, config, operation: str = "client-inventory") -> bool:
-        """Whether this object holds the canonical locks for ``operation``."""
-        return (
-            tuple(lock.path for lock in self.locks) == operation_lock_paths(config, operation)
-            and bool(self.locks)
-            and all(lock.held for lock in self.locks)
-        )
-
     def snapshots(self) -> list[dict]:
         records = []
         for lock in self.locks:
@@ -261,10 +253,6 @@ class RunLock:
         self.command = command if command in labels else "run"
         self.holder: str | None = None
         self._descriptor: int | None = None
-
-    @property
-    def held(self) -> bool:
-        return self._descriptor is not None
 
     @property
     def owner_path(self) -> Path:

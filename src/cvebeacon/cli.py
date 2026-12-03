@@ -1428,7 +1428,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         if args.command == "web-detect":
             from .web_assets import run_detection
-            return run_detection(config, args.client, plan=args.plan, lock=lock)
+            return run_detection(config, args.client, plan=args.plan)
         if args.command == "backup":
             from .backup import cli as backup_cli
             return backup_cli(args, config)

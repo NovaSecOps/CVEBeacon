@@ -165,8 +165,8 @@ def replace_bytes(path, data):
         temporary.unlink(missing_ok=True)
 
 
-def run_detection(config, client, *, plan=False, lock=None):
-    """Detect web products; the caller passes the operation lock it already holds."""
+def run_detection(config, client, *, plan=False):
+    """Detect web products; the caller holds the operation lock."""
     assets, output = paths(config, client)
     document, _ = read_allowlist(assets, client)
     if not document["assets"]:
@@ -207,5 +207,5 @@ def run_detection(config, client, *, plan=False, lock=None):
         raise ConfigurationError(RUN_TIMEOUT_REASON) from exc
     if not plan and code == 0:
         output.with_name(output.name + ".removed").unlink(missing_ok=True)
-        web_inventory_sync.detection_finished(config, document["client"], run_id, lock=lock)
+        web_inventory_sync.detection_finished(config, document["client"], run_id)
     return code

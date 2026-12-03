@@ -27,8 +27,8 @@ from .inventory_journal import recover, stage_change, sync_directory
 from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
-    client_key, encode_profile, normalized_client, publish_managed_inventory, read_inventory, read_profile,
-    versions,
+    _publish_locked, client_key, encode_profile, normalized_client, publish_managed_inventory, read_inventory,
+    read_profile, versions,
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, read_bytes
@@ -142,15 +142,15 @@ def _commit_change(config, event, key, detail, changes, *, system=False, sync_cl
 
 
 def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
-             detail=None, system=False, lock=None):
-    """Publish a client change through the shared managed-inventory transaction."""
+             detail=None, system=False):
+    """Publish a client change while the caller holds the inventory operation lock."""
     users = UserStore(config.watch.users_database) if system else _users()
     try:
-        return publish_managed_inventory(
+        return _publish_locked(
             config, path, assets, expected_revision=_revision(previous), users=users,
             proof=None if system else g.entry.proof,
             mode="replace", client=profile["name"], profile=profile, sync=sync, sync_client=sync_client,
-            system=system, extra_detail=detail, audit_mode=mode, lock=lock,
+            system=system, extra_detail=detail, audit_mode=mode,
         )
     except InventoryPermissionDenied:
         if system:

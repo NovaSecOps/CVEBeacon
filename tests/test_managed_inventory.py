@@ -52,8 +52,8 @@ def writable(tmp_path):
     return config, users, users.authenticate("admin", PASSWORD)
 
 
-def test_publish_requires_the_held_inventory_lock(writable, tmp_path):
-    from cvebeacon.errors import StateError
+def test_publish_acquires_and_releases_the_inventory_lock(writable):
+    from cvebeacon.errors import ConfigurationError
     from cvebeacon.locking import OperationLock
     from cvebeacon.managed_inventory import client_key as managed_key, publish_managed_inventory
 
@@ -64,39 +64,58 @@ def test_publish_requires_the_held_inventory_lock(writable, tmp_path):
     profile = {"name": label, "notes": "", "contact": ""}
     candidate = [Asset("example", "Vendor", "Product", "1", client=label)]
 
-    def publish(lock):
+    def publish():
         return publish_managed_inventory(
             config, path, candidate, expected_revision="empty", users=users, proof=proof,
-            mode="replace", client=label, profile=profile, lock=lock,
+            mode="replace", client=label, profile=profile,
         )
 
     scan = OperationLock(config, "scan")
     assert scan.acquire()
     try:
         before = users.audit_entries()
-        for invalid in (OperationLock(config, "client-inventory"), object()):
-            with pytest.raises(StateError, match="lock"):
-                publish(invalid)
-        foreign = OperationLock(replace(config, database_path=tmp_path / "other" / "state.db"), "client-inventory")
-        assert foreign.acquire()
-        try:
-            with pytest.raises(StateError, match="lock"):
-                publish(foreign)
-        finally:
-            foreign.release()
+        with pytest.raises(ConfigurationError, match="in progress"):
+            publish()
         assert not path.exists() and not (directory / f"{path.stem}.client").exists()
         assert users.audit_entries() == before
     finally:
         scan.release()
 
-    held = OperationLock(config, "client-inventory")
-    assert held.acquire()
-    try:
-        rows = publish(held)
-    finally:
-        held.release()
+    rows = publish()
     assert [asset.asset_id for asset in rows] == ["example"]
     assert path.exists()
+    # The public publisher released its acquisition after publishing.
+    again = OperationLock(config, "client-inventory")
+    assert again.acquire()
+    again.release()
+
+
+def test_locked_publisher_does_not_acquire_the_lock_again(writable):
+    from cvebeacon.locking import OperationLock
+    from cvebeacon.managed_inventory import _publish_locked, client_key as managed_key
+
+    config, users, proof = writable
+    directory = config.inventory_directory
+    label = "Example client"
+    path = directory / f"{managed_key(label)}.json"
+    profile = {"name": label, "notes": "", "contact": ""}
+    candidate = [Asset("example", "Vendor", "Product", "1", client=label)]
+
+    lock = OperationLock(config, "client-inventory")
+    assert lock.acquire()
+    competitor = OperationLock(config, "client-inventory")
+    assert not competitor.acquire()
+    try:
+        rows = _publish_locked(
+            config, path, candidate, expected_revision="empty", users=users, proof=proof,
+            mode="replace", client=label, profile=profile,
+        )
+    finally:
+        lock.release()
+    assert [asset.asset_id for asset in rows] == ["example"]
+    assert path.exists()
+    assert competitor.acquire()
+    competitor.release()
 
 
 def test_merge_collisions_report_client_names_without_asset_ids(tmp_path):

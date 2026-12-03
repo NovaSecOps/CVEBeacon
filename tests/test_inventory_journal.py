@@ -301,7 +301,6 @@ def test_reserved_publish_refuses_the_configured_inventory_file(storage):
 
     from cvebeacon.config import InventoryConfig
     from cvebeacon.errors import ConfigurationError
-    from cvebeacon.locking import LOCK_NAME
     from cvebeacon.managed_inventory import publish_unassigned_inventory
 
     config, directory, users, actor, _, _ = storage
@@ -322,7 +321,6 @@ def test_reserved_publish_refuses_the_configured_inventory_file(storage):
     assert current.read_bytes() == previous
     assert users.audit_entries() == before
     assert not journal.pending_exists(directory)
-    assert not (config.database_path.parent / LOCK_NAME).exists()
 
 
 def test_history_ignores_files_outside_the_archive_scheme(storage):
