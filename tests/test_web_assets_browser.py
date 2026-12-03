@@ -405,6 +405,61 @@ FINDINGS_FILTER_HARNESS = finish_script("""
 """)
 
 
+
+def render_report_page(tmp_path, client, query, harness):
+    response = client.get("/web-assets/report", query_string={"client": "Acme", **query})
+    assert response.status_code == 200, response.text
+    static = Path(dashboard_web.__file__).parent / "static"
+    text = response.text
+    text = re.sub(r'<link rel="stylesheet" href="[^"]*tech_report\.css">',
+                  lambda match: "<style>\n" + (static / "tech_report.css").read_text(encoding="utf-8")
+                  + "\n</style>", text, count=1)
+    text = re.sub(r'<link rel="stylesheet" href="[^"]*dashboard\.css">',
+                  lambda match: "<style>\n" + (static / "dashboard.css").read_text(encoding="utf-8")
+                  + "\n</style>", text, count=1)
+    text = re.sub(r'<script src="[^"]*ui\.js"></script>',
+                  lambda match: "<script>\n" + (static / "ui.js").read_text(encoding="utf-8")
+                  + "\n</script>", text, count=1)
+    text = re.sub(r'<script src="[^"]*web-assets\.js" defer></script>',
+                  lambda match: "<script defer>\n"
+                  + (static / "web-assets.js").read_text(encoding="utf-8")
+                  + "\n</script>", text, count=1)
+    harness_path = tmp_path / "report-browser-harness.js"
+    harness_path.write_text(harness, encoding="utf-8", newline="\n")
+    text = text.replace("</body>", '<script src="report-browser-harness.js"></script></body>', 1)
+    page_path = tmp_path / "report-browser-page.html"
+    page_path.write_text(text, encoding="utf-8", newline="\n")
+    return page_path.as_uri()
+
+
+REPORT_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var panel = document.querySelector('details[data-filter-panel]');
+    var groups = document.querySelectorAll('details.report-site-group');
+    var table = groups[0].querySelector('.tech-report-site-table-wrap');
+    var cards = groups[0].querySelector('.report-tech-cards');
+    var out = {
+      width: document.documentElement.scrollWidth,
+      client: document.documentElement.clientWidth,
+      panelOpen: panel.open,
+      panelPosition: getComputedStyle(panel).position,
+      groups: groups.length,
+      firstOpen: groups[0].open,
+      secondOpen: groups[1].open,
+      columns: groups[0].querySelectorAll('thead th').length,
+      tableDisplay: getComputedStyle(table).display,
+      cardsDisplay: getComputedStyle(cards).display,
+      cards: groups[0].querySelectorAll('.report-tech-card').length
+    };
+    groups[1].open = true;
+    var wrap = groups[1].querySelector('.tech-report-site-table-wrap');
+    out.tableScroll = wrap.scrollWidth > wrap.clientWidth;
+    out.after = document.documentElement.scrollWidth;
+    finish(out);
+  });
+""")
+
+
 def seed_findings(config, store):
     config.inventory.path.write_text(
         "asset_id,vendor,product,version,client\n"
@@ -476,6 +531,92 @@ def test_findings_long_values_fit_the_mobile_page(tmp_path, setup):
     assert width["width"] == 380
     assert width["scrollWidth"] <= width["width"]
     assert width["groups"] == 1
+
+
+def test_report_groups_do_not_scroll_the_page_and_filters_stay_usable(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [
+        product(f"web-a{index:02d}", "a.example", f"Alpha{index:02d}") for index in range(8)
+    ] + [
+        product(f"web-b{index:02d}", "b.example", f"Beta{index:02d}") for index in range(8)
+    ])
+    desktop = report(dump_dom(render_report_page(tmp_path, client, {}, REPORT_HARNESS),
+                              width=1400, height=900))
+    assert desktop["panelOpen"] is True
+    assert desktop["panelPosition"] == "sticky"
+    assert desktop["groups"] == 2
+    assert desktop["firstOpen"] is True and desktop["secondOpen"] is False
+    assert desktop["columns"] == 9
+    assert desktop["tableDisplay"] == "block" and desktop["cardsDisplay"] == "none"
+    assert desktop["cards"] == 8
+    assert desktop["width"] == desktop["client"] == 1400
+    assert desktop["after"] == desktop["client"]
+    mobile = report(dump_dom(render_report_page(tmp_path, client, {}, REPORT_HARNESS),
+                             width=380, height=800))
+    assert mobile["panelOpen"] is False
+    assert mobile["panelPosition"] == "static"
+    assert mobile["groups"] == 2
+    assert mobile["columns"] == 9
+    assert mobile["tableDisplay"] == "none" and mobile["cardsDisplay"] == "grid"
+    assert mobile["cards"] == 8
+    assert mobile["width"] == mobile["client"]
+    assert mobile["client"] <= 640
+    assert mobile["after"] == mobile["client"]
+    assert mobile["tableScroll"] is False
+
+
+FLAT_WIDTH_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var wrap = document.querySelector('.tech-report-flat-table').closest('.table-wrap');
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            tableScroll: wrap.scrollWidth > wrap.clientWidth});
+  });
+""")
+
+
+LONG_WIDTH_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    function longest(selector) {
+      var lengths = Array.prototype.map.call(document.querySelectorAll(selector), function (item) {
+        return item.textContent.length;
+      });
+      return Math.max.apply(null, lengths);
+    }
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            site: longest('.report-site-group .group-title'),
+            technology: longest('.report-tech-card-head strong')});
+  });
+""")
+
+
+def test_report_page_does_not_scroll_with_long_unbroken_values(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    name = "W" * 200
+    site = "S" * 200 + ".example"
+    seed(config, [product("web-long", site, name, versions=("W" * 200,))])
+    result = report(dump_dom(render_report_page(tmp_path, client, {}, LONG_WIDTH_HARNESS),
+                             width=380, height=800))
+    assert result["site"] == len(site)
+    assert result["technology"] == len(name)
+    assert result["client"] <= 640
+    assert result["width"] == result["client"]
+
+
+def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [
+        product(f"web-a{index:02d}", "a.example", f"Alpha{index:02d}") for index in range(8)
+    ])
+    result = report(dump_dom(render_report_page(tmp_path, client, {"view": "tech"}, FLAT_WIDTH_HARNESS),
+                             width=380, height=800))
+    assert result["width"] == result["client"]
+    assert result["client"] <= 640
+    assert result["tableScroll"] is True
 
 
 def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
