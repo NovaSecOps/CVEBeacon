@@ -78,3 +78,46 @@ def test_successful_inventory_preview_redacts_credential_shaped_headings(account
     assert "Inventory column mapping changed" in text
     assert confirm_saved(client, "inventory", response).status_code == 303
     assert tomllib.loads(path.read_text(encoding="utf-8"))["inventory"]["columns"]["product"] == marker
+
+
+def test_untouched_nan_heading_does_not_report_a_hidden_change(accounts):
+    path = _write_config(accounts, columns_table({"asset_id": "Asset", "product": float("nan")}))
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+
+    page = client.get("/config/inventory")
+    assert page.status_code == 200, page.text
+    assert 'name="g0_columns_mode" value="text"' in page.text
+    response = client.post("/config/inventory", data=form(page.text))
+
+    assert response.status_code == 200, response.text
+    text = html.unescape(response.text)
+    assert "Inventory column mapping changed" not in text
+    assert "Nothing has changed" in text
+    assert path.read_bytes() == before
+
+
+def test_hidden_heading_change_is_shown_with_a_visible_web_diff(accounts):
+    stored = "https://example.invalid/heading-old"
+    submitted = "https://example.invalid/heading-new"
+    path = _write_config(accounts, columns_table({"asset_id": "Asset", "product": stored}))
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    data["g0_column_heading_1"] = submitted
+    data["g1_removal_grace_days"] = "45"
+    response = client.post("/config/inventory", data=data)
+
+    assert response.status_code == 200, response.text
+    text = html.unescape(response.text)
+    assert stored not in text
+    assert submitted not in text
+    assert "Inventory column mapping changed" in text
+    assert '"removal_grace_days" = 45' in text
+    assert confirm_saved(client, "inventory", response).status_code == 303
+    saved = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert saved["inventory"]["columns"]["product"] == submitted
+    assert saved["web"]["removal_grace_days"] == 45

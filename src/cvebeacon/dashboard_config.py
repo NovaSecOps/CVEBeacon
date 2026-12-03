@@ -684,6 +684,11 @@ def project_document(document, section):
     return document
 
 
+def _rendered_heading(heading):
+    """The heading value the review diff displays."""
+    return "[redacted]" if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading) else heading
+
+
 def diff_projection(document, section):
     """Project a section for display and hide credential-shaped headings."""
     projected = deepcopy(project_document(document, section))
@@ -694,6 +699,31 @@ def diff_projection(document, section):
                 if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading):
                     columns[key] = "[redacted]"
     return redacted(projected)
+
+
+INVENTORY_HIDDEN_HEADING_NOTICE = (
+    "Inventory column mapping changed; credential-shaped heading values are hidden.")
+
+
+def inventory_heading_change_hidden(document, candidate):
+    """Whether a key's heading changed but its rendered value did not."""
+    stored = get_table(document, "inventory").get("columns")
+    submitted = get_table(candidate, "inventory").get("columns")
+    stored = stored if isinstance(stored, dict) else {}
+    submitted = submitted if isinstance(submitted, dict) else {}
+    missing = object()
+    for key in set(stored) | set(submitted):
+        before = stored.get(key, missing)
+        after = submitted.get(key, missing)
+        if before is missing or after is missing:
+            # A mapping added or removed is visible in the diff.
+            continue
+        if value(before) == value(after):
+            # An untouched non-text scalar such as nan serializes identically.
+            continue
+        if _rendered_heading(before) == _rendered_heading(after):
+            return True
+    return False
 
 
 def document_get(document, path, default=None):
@@ -3326,9 +3356,10 @@ def register_config(app, config, *, host):
                         dumps(diff_projection(document, section)).splitlines(),
                         dumps(diff_projection(candidate, section)).splitlines(),
                         fromfile="current", tofile="proposed", lineterm=""))
-                    if (section == "inventory" and not diff
-                            and project_document(document, section) != project_document(candidate, section)):
-                        diff = "Inventory column mapping changed; credential-shaped heading values are hidden."
+                    if (section == "inventory"
+                            and inventory_heading_change_hidden(document, candidate)):
+                        diff = (INVENTORY_HIDDEN_HEADING_NOTICE + "\n\n" + diff if diff
+                                else INVENTORY_HIDDEN_HEADING_NOTICE)
             if retained_form is None:
                 new_type = request.args.get("new_type", "smtp")
                 groups = groups_for(section, document, new_type=new_type,
