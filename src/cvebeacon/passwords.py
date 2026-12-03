@@ -115,13 +115,15 @@ def verify_password(encoded: object, password: object) -> bool:
     if not isinstance(password, str) or len(password) > MAX_LENGTH:
         return False
     try:
-        password.encode("utf-8")
-    except UnicodeEncodeError:
-        return False
-    try:
+        try:
+            password.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
         return check_password_hash(encoded, password)
     except (TypeError, ValueError, MemoryError):
         # The stored value and the input are well formed, so a computation
-        # failure is an outage, not a wrong password. Keep the backend text
-        # and the hash out of the message and the exception chain.
-        raise PasswordCheckUnavailable() from None
+        # failure is an outage, not a wrong password. Raise outside the
+        # handler so the backend text and the hash are not retained in the
+        # exception chain, and suppress any context that remains.
+        pass
+    raise PasswordCheckUnavailable() from None

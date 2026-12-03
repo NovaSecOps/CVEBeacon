@@ -129,16 +129,44 @@ def test_hash_formats_the_application_writes_are_accepted():
     assert verify_password(DUMMY_HASH, PASSWORD) is False
 
 
-def test_hash_computation_failure_is_an_outage(monkeypatch):
-    def out_of_memory(*args, **kwargs):
-        raise ValueError("[common libcrypto routines] malloc failure")
+@pytest.mark.parametrize(
+    "error,detail",
+    [
+        (TypeError, "synthetic type detail"),
+        (ValueError, "[common libcrypto routines] malloc failure"),
+        (MemoryError, "synthetic allocation failure"),
+    ],
+)
+def test_hash_computation_failure_is_an_outage(monkeypatch, error, detail):
+    def unavailable(*args, **kwargs):
+        raise error(detail)
 
     encoded = hash_password_value(PASSWORD)
-    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    monkeypatch.setattr(passwords, "check_password_hash", unavailable)
     with pytest.raises(PasswordCheckUnavailable) as caught:
         verify_password(encoded, PASSWORD)
     assert str(caught.value) == PasswordCheckUnavailable.MESSAGE
     assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    assert caught.value.__suppress_context__ is True
+
+
+class MemoryStarvedText(str):
+    def encode(self, *args, **kwargs):
+        raise MemoryError("synthetic allocation failure")
+
+
+def test_encoding_allocation_failure_is_an_outage(monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("an unencodable password reached the KDF")
+
+    encoded = hash_password_value(PASSWORD)
+    monkeypatch.setattr(passwords, "check_password_hash", unexpected)
+    with pytest.raises(PasswordCheckUnavailable) as caught:
+        verify_password(encoded, MemoryStarvedText(PASSWORD))
+    assert str(caught.value) == PasswordCheckUnavailable.MESSAGE
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     assert caught.value.__suppress_context__ is True
 
 
