@@ -355,6 +355,53 @@ def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_pa
     assert desktop["cards"] == "none"
 
 
+LONG_SITE_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var name = document.querySelector('.site-name');
+    var identity = document.querySelector('.site-identity');
+    finish({width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth,
+            nameRight: name.getBoundingClientRect().right,
+            identityRight: identity.getBoundingClientRect().right});
+  });
+""")
+
+
+def test_long_hostname_wraps_without_page_scroll_on_mobile(tmp_path, web):
+    _, _, _, client = web
+    hostname = ".".join(["a" * 60, "b" * 60, "c" * 60, "example"])
+    assert save(client, hostname=hostname).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, LONG_SITE_HARNESS, path="/web-assets/sites"),
+        width=380, height=800))
+    assert result["width"] == result["client"]
+    assert result["nameRight"] <= result["identityRight"] + 1
+
+
+CHANGES_FORM_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var select = document.querySelector('#web-sync-removal');
+    var button = Array.prototype.find.call(
+      document.querySelectorAll('form.sync-settings-form button[type="submit"]'),
+      function (item) { return item.textContent.trim() === 'Save sync settings'; });
+    finish({gap: Math.round(button.getBoundingClientRect().top
+                            - select.getBoundingClientRect().bottom),
+            width: document.documentElement.scrollWidth,
+            client: document.documentElement.clientWidth});
+  });
+""")
+
+
+def test_changes_sync_settings_have_no_large_gap_at_1400(tmp_path, web):
+    _, _, _, client = web
+    assert save(client).status_code == 303
+    result = report(dump_dom(
+        render_page(tmp_path, client, {}, CHANGES_FORM_HARNESS, path="/web-assets/changes"),
+        width=1400, height=900))
+    assert result["width"] == result["client"] == 1400
+    assert result["gap"] < 56
+
+
 def render_report_page(tmp_path, client, query, harness):
     response = client.get("/web-assets/report", query_string={"client": "Acme", **query})
     assert response.status_code == 200, response.text

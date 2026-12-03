@@ -490,6 +490,9 @@ main > table { background: var(--surface); border: 1px solid var(--border); }
 /* Web detection results keep their tags together and constrain evidence panels. */
 .web-products-table { min-width: 0; table-layout: fixed; }
 .web-products-table td { min-width: 0; }
+.web-products-table th, .web-products-table td,
+.web-tech-table th, .web-tech-table td { padding: 10px 12px; }
+.web-products-table thead th, .web-tech-table thead th { font-size: .75rem; }
 /* Widths follow the header classes, so the optional select column cannot shift them. */
 .web-products-table thead th.web-select-cell { width: 2.75rem; }
 .web-products-table thead th.web-product-cell { width: 24%; }
