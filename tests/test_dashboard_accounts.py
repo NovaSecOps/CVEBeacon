@@ -348,6 +348,7 @@ def test_bootstrap_csrf_and_ipv6(setup):
     assert "closes it once an account exists" not in missing.text
 
 
+@pytest.mark.real_password_scheme
 def test_shared_mode_transitions_to_accounts_without_restart(setup, monkeypatch):
     from cvebeacon.passwords import hash_password_value
     config = setup[0]
@@ -530,6 +531,7 @@ def test_capabilities_grant_only_their_required_pages(accounts, permissions, pat
     assert response.status_code == status
 
 
+@pytest.mark.real_password_scheme
 def test_shared_password_protects_bootstrap(setup, monkeypatch):
     from cvebeacon.passwords import hash_password_value
     config = setup[0]
@@ -541,6 +543,7 @@ def test_shared_password_protects_bootstrap(setup, monkeypatch):
     assert submit(client, "/bootstrap", username="admin", password=PASSWORD).status_code == 303
 
 
+@pytest.mark.real_password_scheme
 @pytest.mark.parametrize("shared", [False, True])
 def test_missing_store_at_restart_cannot_downgrade_authentication(accounts, monkeypatch, shared):
     from cvebeacon.passwords import hash_password_value

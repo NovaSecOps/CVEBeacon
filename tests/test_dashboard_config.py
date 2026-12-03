@@ -119,6 +119,7 @@ def test_section_permissions(accounts, section, permission, grants):
         assert denied.status_code == 403
 
 
+@pytest.mark.real_password_scheme
 def test_shared_and_anonymous_modes_cannot_edit(setup, monkeypatch):
     config, _, client = setup
     assert client.get("/config/http").status_code == 403
