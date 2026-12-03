@@ -120,14 +120,15 @@ def test_failed_or_degraded_refresh_retains_old_finding_visibly(setup, health):
     assert 'class="badge badge-success"' not in response.text
 
 
-def test_findings_filter_disclosure_opens_when_filters_are_active(setup):
+def test_findings_filter_disclosure_starts_closed_with_active_filter_summary(setup):
     _, store, client = setup
     store.record_scan([result()])
     closed = client.get("/findings").text
-    assert '<details class="filter-panel" open data-filter-panel>' in closed
-    opened = client.get("/findings?applicability=affected").text
-    assert '<details class="filter-panel" open data-filter-panel data-active-filters>' in opened
-    assert "Filters (1 active)" in opened
+    assert '<details class="filter-panel findings-filter-panel" data-filter-panel>' in closed
+    active = client.get("/findings?applicability=affected").text
+    assert '<details class="filter-panel findings-filter-panel" data-filter-panel data-active-filters>' in active
+    assert "Filters (1 active)" in active
+    assert "open data-filter-panel" not in active
 
 
 def test_findings_safety_copy_and_retained_warning_styling(setup):

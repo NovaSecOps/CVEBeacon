@@ -763,6 +763,20 @@ details.danger-zone .card-danger { box-shadow: none; }
 .filter-panel { margin: 0 0 var(--space-3); }
 .filter-panel > summary { display: none; }
 .filter-panel > summary::-webkit-details-marker { display: none; }
+/* The Findings filter card is a disclosure at every width, including desktop
+   where it keeps the sticky outer panel. */
+.findings-filter-panel > summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  min-height: 44px; padding: var(--space-2) var(--space-4);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); font-weight: 650; cursor: pointer; list-style: none;
+}
+.findings-filter-panel > summary::-webkit-details-marker { display: none; }
+.findings-filter-panel[open] > summary { border-radius: var(--radius) var(--radius) 0 0; }
+.findings-filter-panel > summary .chevron { margin-left: auto; color: var(--text-muted); transition: transform .12s ease; }
+.findings-filter-panel[open] > summary .chevron { transform: rotate(180deg); }
+.findings-filter-panel > .filter-bar { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.findings-filter-panel:not([open]) > .filter-bar { display: none; }
 .filter-bar {
   display: grid; gap: var(--space-3); margin: 0 0 var(--space-3);
   padding: var(--space-4); background: var(--surface);

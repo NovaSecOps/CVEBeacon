@@ -363,7 +363,7 @@ def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_pat
         render_page(tmp_path, client, {}, STICKY_HARNESS, path="/findings",
                     name="findings-desktop.html", harness_name="findings-desktop.js"),
         width=1400, height=900))
-    assert desktop["open"] is True
+    assert desktop["open"] is False
     assert desktop["position"] == "sticky"
     assert desktop["zIndex"] == "20"
     assert desktop["scrollY"] > 0
@@ -381,6 +381,79 @@ def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_pat
     assert width["groups"] == 2
     assert width["panelOpen"] is False
     assert width["panelPosition"] == "static"
+
+
+FINDINGS_FILTER_HARNESS = finish_script("""
+  document.addEventListener('DOMContentLoaded', function () {
+    var panel = document.querySelector('details[data-filter-panel]');
+    var summary = panel.querySelector('summary');
+    var form = panel.querySelector('form');
+    var out = {initialOpen: panel.open,
+               summaryDisplay: window.getComputedStyle(summary).display,
+               summaryText: summary.textContent.trim(),
+               formHeight: Math.round(form.getBoundingClientRect().height)};
+    summary.click();
+    out.open = panel.open;
+    out.openFormHeight = Math.round(form.getBoundingClientRect().height);
+    out.position = window.getComputedStyle(panel).position;
+    out.cssTop = window.getComputedStyle(panel).top;
+    window.scrollTo(0, 700);
+    out.scrollY = window.scrollY;
+    out.stickyTop = panel.getBoundingClientRect().top;
+    finish(out);
+  });
+""")
+
+
+def seed_findings(config, store):
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\n"
+        "a,Acme,Widget,1.0,Acme\n"
+        "b,Acme,Gadget,1.0,Acme\n"
+        "c,Beta,Server,2.0,Beta\n"
+        "d,Beta,Library,3.0,Beta\n",
+        encoding="utf-8",
+    )
+    store.record_scan([
+        finding_result("a", "Acme", "Widget", "CVE-2026-0001"),
+        finding_result("b", "Acme", "Gadget", "CVE-2026-0002", Applicability.NEEDS_REVIEW),
+        finding_result("c", "Beta", "Server", "CVE-2026-0003"),
+        finding_result("d", "Beta", "Library", "CVE-2026-0004", Applicability.COVERAGE_UNKNOWN),
+    ])
+
+
+def test_findings_filter_disclosure_toggles_on_desktop_and_starts_closed_mobile(
+        tmp_path, setup):
+    config, store, client = setup
+    seed_findings(config, store)
+
+    desktop = report(dump_dom(
+        render_page(tmp_path, client, {}, FINDINGS_FILTER_HARNESS, path="/findings",
+                    name="findings-panel-desktop.html",
+                    harness_name="findings-panel-desktop.js"),
+        width=1400, height=900))
+    assert desktop["initialOpen"] is False
+    assert desktop["summaryDisplay"] != "none"
+    assert desktop["summaryText"].startswith("Filters")
+    assert desktop["formHeight"] == 0
+    assert desktop["open"] is True
+    assert desktop["openFormHeight"] > 0
+    assert desktop["position"] == "sticky"
+    assert desktop["scrollY"] > 0
+    assert desktop["stickyTop"] == float(desktop["cssTop"].removesuffix("px"))
+    assert desktop["stickyTop"] == 56
+
+    mobile = report(dump_dom(
+        render_page(tmp_path, client, {"applicability": "affected"},
+                    FINDINGS_FILTER_HARNESS, path="/findings",
+                    name="findings-panel-mobile.html",
+                    harness_name="findings-panel-mobile.js"),
+        width=380, height=800))
+    assert mobile["initialOpen"] is False
+    assert mobile["summaryDisplay"] != "none"
+    assert "Filters (1 active)" in mobile["summaryText"]
+    assert mobile["formHeight"] == 0
+    assert mobile["position"] == "static"
 
 
 def test_findings_long_values_fit_the_mobile_page(tmp_path, setup):

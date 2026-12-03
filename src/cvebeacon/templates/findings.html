@@ -10,7 +10,7 @@
 <p>CVSS is a 0-10 severity score; higher numbers mean more severe flaws. CVE is a public ID for one known security flaw. {% if data.vulncheck_on %}CISA, EU and VulnCheck KEV are lists of flaws known to be actively exploited.{% else %}CISA and EU KEV are lists of flaws known to be actively exploited.{% endif %} EPSS estimates the chance of exploitation in the next 30 days. Retained findings keep their original observation time. Removed assets and changed versions are labelled explicitly. The list is grouped by client and asset.</p>
 {% endcall %}
 {% call stat_grid() %}{% for item in summary %}{{ stat(item['value'], item['label'], item['help'], item['tone'], item['url']) }}{% endfor %}{% endcall %}
-<details class="filter-panel" open data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
+<details class="filter-panel findings-filter-panel" data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form method="get" class="filter-bar" action="{{ url_for('findings') }}" role="search" aria-label="Filter findings">
 <div class="filter-fields">
