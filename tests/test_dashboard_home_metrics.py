@@ -80,6 +80,14 @@ def home_secondary(page):
     return page[wrapper_start:end]
 
 
+def inventory_categories(page):
+    start = page.find("Inventory categories")
+    if start < 0:
+        return ""
+    end = page.find("Scan activity", start)
+    return page[start:end] if end >= 0 else page[start:]
+
+
 def _record_one_affected(config):
     asset = Asset("a", "Acme", "Widget", "1")
     StateStore(config.database_path).record_scan(
@@ -524,6 +532,30 @@ def test_unsearchable_web_snapshot_directory_shows_could_not_check_on_cards_and_
     assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
     assert "Inventory information could not be read." in page.text
     assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+
+
+@_POSIX_PERMISSIONS
+def test_inventory_categories_hides_partial_counts_for_unreadable_managed_file(tmp_path):
+    config, _, client = make_home(tmp_path)
+    _record_one_affected(config)
+    private_directory(config.inventory_directory, owner_only=True)
+    path = config.inventory_directory / "unassigned.json"
+    replace_bytes(path, json.dumps(
+        [asdict(Asset("web", "Acme", "Widget", "1", category="Web"))]
+    ).encode("utf-8"))
+    page = client.get("/")
+    assert "Web: 1 component(s)" in inventory_categories(page.text)
+
+    path.chmod(0)
+    try:
+        page = client.get("/")
+    finally:
+        path.chmod(0o600)
+    assert page.status_code == 200
+    assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
+    categories = inventory_categories(page.text)
+    assert "Could not check." in categories
+    assert "component(s)" not in categories
 
 
 @_POSIX_PERMISSIONS
