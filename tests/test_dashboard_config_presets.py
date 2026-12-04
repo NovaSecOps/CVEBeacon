@@ -5,6 +5,7 @@ import os
 import html
 import re
 import tomllib
+from urllib.parse import urlencode
 
 import pytest
 
@@ -107,6 +108,27 @@ def _click_preset(client, section, page, preset, *, changes=None):
     for key, value in (changes or {}).items():
         data.setlist(key, [value])
     return client.post("/config/" + section, data=data)
+
+
+def _first_enabled_submitter(page):
+    forms = re.findall(r"<form\b[^>]*>(.*?)</form>", page, re.S)
+    source = next(part for part in forms if 'name="action" value="preview"' in part)
+    for tag, contents in re.findall(r"(<button\b[^>]*>)(.*?)</button>", source, re.S):
+        attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
+        if attrs.get("type") != "submit" or " disabled" in tag:
+            continue
+        label = html.unescape(re.sub(r"<[^>]+>", "", contents)).strip()
+        return attrs, label
+    raise AssertionError("the form has no enabled submitter")
+
+
+def _input_value(page, name):
+    tag = re.search(rf'<input\b[^>]*name="{re.escape(name)}"[^>]*>', page).group(0)
+    return html.unescape(re.search(r'value="([^"]*)"', tag).group(1))
+
+
+def _encoded_length(data):
+    return len(urlencode(list(data.items(multi=True))).encode("utf-8"))
 
 
 def _patch_expected(document, patch):
@@ -504,6 +526,46 @@ def test_preset_labels_and_first_load_order_match_the_scoped_choices(accounts):
     backup = client.get("/config/backup").text
     assert backup.index(">7 days<") < backup.index(">30 days<")
     assert backup.index(">30 days<") < backup.index(">90 days<")
+
+
+@pytest.mark.parametrize(
+    "section,seed,previews",
+    [
+        ("watch", _SEED, True),
+        (
+            "watch",
+            _SEED.replace(
+                'sources = ["nvd", "eu_kev"]',
+                'sources = ["nvd", "eu_kev", "nvd"]',
+            ),
+            False,
+        ),
+        ("backup", _SEED, True),
+        ("inventory", _SEED, True),
+    ],
+    ids=["watch", "watch-text", "backup", "inventory"],
+)
+def test_first_enabled_submitter_previews_without_a_preset(
+    accounts, section, seed, previews
+):
+    _write_seed(accounts, seed)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/" + section)
+
+    attrs, label = _first_enabled_submitter(page.text)
+
+    assert "name" not in attrs
+    assert attrs.get("aria-hidden") == "true"
+    assert label == "Validate and preview"
+    if not previews:
+        assert "Watch catalog list (TOML)" in page.text
+        return
+    response = client.post(
+        "/config/" + section, data=_browser_form(page.text),
+    )
+    assert response.status_code == 200, _response_detail(response)
+    assert "Nothing has changed" in response.text
 
 
 def test_rejected_preset_posts_leave_the_file_byte_identical(accounts):
