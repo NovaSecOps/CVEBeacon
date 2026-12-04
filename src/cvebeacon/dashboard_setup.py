@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import fnmatch
 import os
 from pathlib import Path
 import sqlite3
@@ -513,24 +512,21 @@ def _backup_info(config: AppConfig, viewer: Viewer):
 def _has_web_snapshot(directory: Path) -> bool:
     """Whether an enabled Web snapshot directory holds at least one snapshot file.
 
-    A missing directory is empty. Listing uses os.scandir so an unreadable
-    directory raises instead of silently looking empty. Names are matched as
-    the loader's ``*.json`` glob matches them: case follows the platform and
-    sidecars are excluded by exact suffix.
+    A missing directory is empty. The directory is first opened with
+    os.scandir so an unreadable directory raises instead of silently looking
+    empty; files are then matched with the loader's own ``*.json`` glob and
+    sidecar exclusion, so Home and the loader agree on every platform.
     """
     try:
-        entries = os.scandir(directory)
+        with os.scandir(directory):
+            pass
     except FileNotFoundError:
         return False
-    with entries:
-        return any(
-            fnmatch.fnmatch(entry.name, "*.json")
-            and not entry.name.endswith(
-                (".manifest.json", ".review.json", ".reported.json")
-            )
-            and entry.is_file()
-            for entry in entries
-        )
+    return any(
+        not path.name.endswith((".manifest.json", ".review.json", ".reported.json"))
+        and path.is_file()
+        for path in directory.glob("*.json")
+    )
 
 
 def _is_regular_file(path: Path) -> bool:

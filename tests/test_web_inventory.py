@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cvebeacon import cli, dashboard
+from cvebeacon import cli, dashboard, web_inventory
 from cvebeacon.config import load_config
 from cvebeacon.dashboard_setup import INVENTORY_PRESENT, _has_web_snapshot, _inventory_info
 from cvebeacon.dashboard_config import groups_for, dumps
@@ -171,21 +171,35 @@ def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path
     ("saved.json.manifest.json", False),
     ("saved.json.review.json", False),
     ("saved.json.reported.json", False),
+    ("X.JSON.manifest.json", False),
     ("X.JSON.MANIFEST.JSON", os.name == "nt"),
+    ("saved.j\u017fon", None),
     (".hidden.json", True),
     ("notes.txt", False),
 ])
-def test_home_snapshot_presence_matches_the_loader_glob(tmp_path, name, expected):
-    """Home reports a snapshot exactly when the loader's glob would offer it."""
+def test_home_snapshot_presence_matches_the_loader(tmp_path, monkeypatch, name, expected):
+    """Home reports a snapshot exactly when the loader would try to read one.
+
+    ``None`` marks a name whose case matching depends on the platform's glob;
+    only agreement with the loader is checked.
+    """
     directory = tmp_path / "web-inventory"
     private_directory(directory, owner_only=True)
-    (directory / name).write_text("[]\n", encoding="utf-8", newline="\n")
-    offered = [
-        path for path in directory.glob("*.json")
-        if not path.name.endswith((".manifest.json", ".review.json", ".reported.json"))
-    ]
-    assert bool(offered) is expected
-    assert _has_web_snapshot(directory) is expected
+    try:
+        (directory / name).write_text("[]\n", encoding="utf-8", newline="\n")
+    except OSError:
+        pytest.skip("file name not supported on this file system")
+    offered = []
+
+    def record(path):
+        offered.append(path.name)
+        raise ValueError("not read in this test")
+
+    monkeypatch.setattr(web_inventory, "read_web_snapshot", record)
+    web_inventory.append_snapshots([], directory)
+    assert bool(offered) is _has_web_snapshot(directory)
+    if expected is not None:
+        assert _has_web_snapshot(directory) is expected
 
 
 def test_empty_web_only_inventory_is_not_clean(tmp_path):
