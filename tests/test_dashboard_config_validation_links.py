@@ -635,7 +635,7 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
     assert "not-a-cpe" not in _error_text(response.text)
 
 
-def test_pending_cpe_edit_survives_an_unrelated_mapping_error(accounts):
+def test_rejected_mapping_cpe_is_not_redisplayed(accounts):
     extra = '''
 [[product_mappings]]
 vendor = "Acme"
@@ -653,14 +653,15 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
     page = client.get("/config/product-mappings")
     assert page.status_code == 200, page.text
 
-    pending_cpe = "cpe:2.3:a:acme:widget:2:*:*:*:*:*:*:*"
+    rejected = "SYNTHETIC_REJECTED_CPE"
     response = _post(client, "product-mappings", page.text,
-                     {"g0_cpe": pending_cpe, "g1_cpe": "bad-cpe"})
+                     {"g0_cpe": "cpe:2.3:a:acme:widget:2:*:*:*:*:*:*:*",
+                      "g1_cpe": rejected})
 
     _assert_linked_error(response, "g1_cpe")
-    tags = _control_tags(response.text, "g0_cpe")
-    assert len(tags) == 1
-    assert f'value="{pending_cpe}"' in tags[0]
+    _assert_exact_error_text(
+        response, "product_mappings entry 2 must use a CPE 2.3 name")
+    assert rejected not in response.text
 
 
 def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts):

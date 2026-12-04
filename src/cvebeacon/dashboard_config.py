@@ -3491,7 +3491,7 @@ def retainable_form_value(control, submitted, section):
     """Retain safe ordinary input, without treating rejected text as validated."""
     key, spec = control["key"], control["spec"]
     if (control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file"))
-            or (section == "product-mappings" and key != "cpe")):
+            or section == "product-mappings"):
         return False
     if spec.kind == "enum":
         if not submitted.strip():
