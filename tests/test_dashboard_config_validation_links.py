@@ -546,6 +546,34 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
     assert "CPE 2.3" in _error_text(response.text)
 
 
+def test_pending_cpe_edit_survives_an_unrelated_mapping_error(accounts):
+    extra = '''
+[[product_mappings]]
+vendor = "Acme"
+product = "Widget"
+cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
+
+[[product_mappings]]
+vendor = "Beta"
+product = "Gadget"
+cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
+'''
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/product-mappings")
+    assert page.status_code == 200, page.text
+
+    pending_cpe = "cpe:2.3:a:acme:widget:2:*:*:*:*:*:*:*"
+    response = _post(client, "product-mappings", page.text,
+                     {"g0_cpe": pending_cpe, "g1_cpe": "bad-cpe"})
+
+    _assert_linked_error(response, "g1_cpe")
+    tags = _control_tags(response.text, "g0_cpe")
+    assert len(tags) == 1
+    assert f'value="{pending_cpe}"' in tags[0]
+
+
 def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts):
     _write_config(accounts)
     _, _, _, client = accounts
