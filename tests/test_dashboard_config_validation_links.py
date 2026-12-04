@@ -8,6 +8,7 @@ from werkzeug.datastructures import MultiDict
 
 from test_dashboard import setup
 from test_dashboard_accounts import accounts as account_fixture, login
+from test_dashboard_config_fixes import set_role
 
 
 @pytest.fixture
@@ -72,8 +73,16 @@ def _form_pairs(page, *, action="preview"):
     return pairs
 
 
+def _form_data(page):
+    data = MultiDict()
+    for name, value in _form_pairs(page):
+        if name not in data:
+            data.add(name, value)
+    return data
+
+
 def _post(client, section, page, changes):
-    data = MultiDict(_form_pairs(page))
+    data = _form_data(page)
     for name, value in changes.items():
         data.setlist(name, [value])
     return client.post("/config/" + section, data=data)
@@ -301,6 +310,64 @@ port = 587
 
     _assert_linked_error(response, "g1_port")
     assert "mail server port" in _error_text(response.text)
+
+
+def test_teams_conversation_reference_error_links_to_its_textarea(accounts):
+    secret = accounts[0].config_path.parent / "bot-secret.txt"
+    secret.write_text("Synthetic bot secret\n", encoding="utf-8", newline="\n")
+    secret.chmod(0o600)
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[watch.channels.bot]
+type = "teams_bot"
+tenant_id = "22222222-2222-2222-2222-222222222222"
+app_id = "33333333-3333-3333-3333-333333333333"
+client_secret_file = "bot-secret.txt"
+recipients = ["alerts@example.com"]
+'''
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    assert page.status_code == 200, page.text
+
+    long_url = "https://smba.trafficmanager.net/teams/" + "a" * 2001
+    reference = ('[{ conversation_id = "conversation-id", service_url = "'
+                 + long_url + '" }]')
+    response = _post(client, "channels", page.text,
+                     {"g0_conversation_references": reference})
+
+    _assert_linked_error(response, "g0_conversation_references")
+    assert "at most 2000 characters" in _error_text(response.text)
+
+
+def test_missing_webhook_reference_links_to_the_editable_url_env_control(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels", query_string={"new_type": "webhook"})
+
+    response = _post(client, "channels", page.text, {"g0_name": "hook"})
+
+    _assert_linked_error(response, "g0_url_env")
+    assert "requires url, url_env or url_file" in _error_text(response.text)
+
+
+def test_missing_webhook_reference_stays_page_level_without_an_editable_control(accounts):
+    _write_config(accounts)
+    _, users, _, client = accounts
+    set_role(users, "channel-editor", {"view", "edit_channels"})
+    login(client)
+    page = client.get("/config/channels", query_string={"new_type": "webhook"})
+
+    response = _post(client, "channels", page.text, {"g0_name": "hook"})
+
+    assert response.status_code == 400
+    assert "requires url, url_env or url_file" in _error_text(response.text)
+    assert 'href="#control-' not in response.text
+    assert 'aria-invalid="true"' not in response.text
 
 
 def test_mapping_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):

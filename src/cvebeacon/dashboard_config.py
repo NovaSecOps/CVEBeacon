@@ -601,7 +601,14 @@ def _channel_loader_field_row(error, document):
 def _channel_loader_field_key(error, document):
     """Return a fixed field key for loader errors used by the channel wizard."""
     match = _channel_loader_field_row(error, document)
-    return match[1] if match is not None else None
+    if match is None:
+        return None
+    key = match[1]
+    if key == "url" and " requires url, url_env or url_file" in str(error):
+        # The direct URL input only displays a retained legacy endpoint and is
+        # never editable, so point at the reference control instead.
+        return "url_env"
+    return key
 
 
 def _config_loader_field_key(error, document):
@@ -688,19 +695,20 @@ def _field_error_control_id(section, identity, groups=None, *, row=None):
             index = int(indexed.group(1))
             if index < len(groups):
                 for control in groups[index]["controls"]:
-                    if control["key"] == indexed.group(2):
+                    if control["key"] == indexed.group(2) and not control["readonly"]:
                         return control["id"]
         if section == "channels" and row is not None and 0 <= row < len(groups):
             for control in groups[row]["controls"]:
-                if control["key"] == identity:
+                if control["key"] == identity and not control["readonly"]:
                     return control["id"]
         exact = [control for group in groups for control in group["controls"]
-                 if control["identity"] == identity]
+                 if control["identity"] == identity and not control["readonly"]]
         if len(exact) == 1:
             return exact[0]["id"]
         if section in SCHEMAS and "." not in identity:
             suffix = [control for group in groups for control in group["controls"]
-                      if control["identity"].rsplit(".", 1)[-1] == identity]
+                      if control["identity"].rsplit(".", 1)[-1] == identity
+                      and not control["readonly"]]
             if len(suffix) == 1:
                 return suffix[0]["id"]
     return None

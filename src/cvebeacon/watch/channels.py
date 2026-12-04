@@ -546,13 +546,20 @@ def _parse_teams_bot(
         _fail(f"{label} conversation_references", "must be a list of at most 100 tables")
     parsed_references = []
     for reference in references:
-        reference = _table(reference, f"{label} conversation reference")
+        reference = _table(reference, f"{label} conversation_references")
         if set(reference) - {"conversation_id", "service_url"}:
-            _fail(f"{label} conversation reference", "has unknown fields")
-        conversation_id = _string(reference, "conversation_id", label, required=True, maximum=2048)
+            _fail(f"{label} conversation_references", "has unknown fields")
+        conversation_id = _string(
+            reference, "conversation_id", f"{label} conversation_references",
+            required=True, maximum=2048,
+        )
         endpoint = teams_service_url(
-            _string(reference, "service_url", label, maximum=2000) or service_url,
-            f"{label} conversation service_url", allow_insecure=common["allow_insecure"],
+            _string(
+                reference, "service_url", f"{label} conversation_references",
+                maximum=2000,
+            ) or service_url,
+            f"{label} conversation_references service_url",
+            allow_insecure=common["allow_insecure"],
         )
         item = (conversation_id, endpoint)
         if item not in parsed_references:
