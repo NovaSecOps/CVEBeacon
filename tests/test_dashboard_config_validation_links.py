@@ -1,0 +1,405 @@
+"""Field-linked validation errors for ordinary configuration controls."""
+
+import html
+import re
+
+import pytest
+from werkzeug.datastructures import MultiDict
+
+from test_dashboard import setup
+from test_dashboard_accounts import accounts as account_fixture, login
+
+
+@pytest.fixture
+def accounts(account_fixture):
+    account_fixture[0].config_path.chmod(0o644)
+    return account_fixture
+
+
+_BASE = '''[inventory]
+path = "inventory.csv"
+
+[state]
+database = "state.db"
+
+[output]
+directory = "reports"
+
+[sources]
+nvd_enabled = false
+cve_enabled = false
+euvd_enabled = false
+cisa_kev_enabled = false
+eu_kev_enabled = false
+epss_enabled = false
+'''
+
+_RULE_CHANNEL = '''[watch.channels.smtp]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["alerts@example.com"]
+'''
+
+
+def _write_config(accounts, extra=""):
+    path = accounts[0].config_path
+    path.write_text(extra + _BASE, encoding="utf-8", newline="\n")
+    return path
+
+
+def _form_pairs(page, *, action="preview"):
+    forms = re.findall(r"<form\b[^>]*>(.*?)</form>", page, re.S)
+    source = next(part for part in forms if f'name="action" value="{action}"' in part)
+    pairs = []
+    for tag in re.findall(r"<(?:input|button)\b[^>]*>", source):
+        attrs = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
+        name = attrs.get("name")
+        if not name:
+            continue
+        if tag.startswith("<button"):
+            continue
+        if attrs.get("type") == "checkbox" and "checked" not in tag:
+            continue
+        pairs.append((name, html.unescape(attrs.get("value", ""))))
+    for name, contents in re.findall(r'<textarea[^>]*\bname="([^"]+)"[^>]*>(.*?)</textarea>', source, re.S):
+        pairs.append((name, html.unescape(contents)))
+    for name, contents in re.findall(r'<select[^>]*\bname="([^"]+)"[^>]*>(.*?)</select>', source, re.S):
+        options = re.findall(r"<option([^>]*)>(.*?)</option>", contents, re.S)
+        selected = next((item for item in options if "selected" in item[0]), options[0] if options else ("", ""))
+        match = re.search(r'value="([^"]*)"', selected[0])
+        pairs.append((name, html.unescape(match[1] if match else selected[1])))
+    return pairs
+
+
+def _post(client, section, page, changes):
+    data = MultiDict(_form_pairs(page))
+    for name, value in changes.items():
+        data.setlist(name, [value])
+    return client.post("/config/" + section, data=data)
+
+
+def _control_tags(page, control_id):
+    return re.findall(
+        rf'<(?:input|select|textarea)\b[^>]*\bid="control-{re.escape(control_id)}"[^>]*>',
+        page,
+    )
+
+
+def _assert_linked_error(response, control_id):
+    assert response.status_code == 400, response.text
+    page = response.text
+    assert 'id="error-summary"' in page
+    assert f'href="#control-{control_id}"' in page
+    tags = _control_tags(page, control_id)
+    assert len(tags) == 1, (control_id, tags)
+    tag = tags[0]
+    assert 'aria-invalid="true"' in tag
+    described = re.search(r'aria-describedby="([^"]*)"', tag)
+    assert described is not None, tag
+    ids = set(re.findall(r'\bid="([^"]+)"', page))
+    for token in described.group(1).split():
+        assert token in ids, (token, control_id)
+    assert f'id="control-{control_id}-help"' in page
+    assert f'id="control-{control_id}-error"' in page
+
+
+def _error_text(page):
+    summary = re.search(
+        r'<div class="callout callout-danger".*?<div class="error-summary".*?</div>',
+        page,
+        re.S,
+    )
+    inline = re.findall(r'<p class="field-error"[^>]*>(.*?)</p>', page, re.S)
+    return " ".join([summary.group(0) if summary else "", *inline])
+
+
+@pytest.mark.parametrize("section,control,value", [
+    ("watch", "g0_backfill_days", "0"),
+    ("sources", "g0_minimum_request_interval", "0"),
+    ("inventory", "g0_header_row", "0"),
+    ("inventory", "g1_removal_grace_days", "400"),
+    ("dashboard", "g0_session_lifetime_seconds", "10"),
+    ("http", "g0_retries", "-1"),
+    ("backup", "g0_retention_days", "0"),
+])
+def test_scalar_loader_errors_link_to_their_ordinary_controls(accounts, section, control, value):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/" + section)
+    assert page.status_code == 200, page.text
+
+    response = _post(client, section, page.text, {control: value})
+
+    _assert_linked_error(response, control)
+    assert "Configuration could not be loaded or saved" in response.text
+
+
+def test_enum_field_error_links_to_the_select(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/reporting")
+
+    response = _post(client, "reporting", page.text, {"g0_identity": "invalid"})
+
+    _assert_linked_error(response, "g0_identity")
+    assert "watch.reporting.identity" in _error_text(response.text)
+
+
+def test_environment_field_error_links_to_the_text_input(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/notifications")
+
+    response = _post(client, "notifications", page.text,
+                     {"g0_webhook_env": "SYNTHETIC CREDENTIAL REFERENCE"})
+
+    _assert_linked_error(response, "g0_webhook_env")
+    assert "SYNTHETIC CREDENTIAL REFERENCE" not in _error_text(response.text)
+    assert "SYNTHETIC CREDENTIAL REFERENCE" not in response.text
+
+
+def test_boolean_field_error_links_to_the_checkbox(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/sources")
+
+    response = _post(client, "sources", page.text, {"g0_osv_enabled": "maybe"})
+
+    _assert_linked_error(response, "g0_osv_enabled")
+    assert 'type="checkbox"' in _control_tags(response.text, "g0_osv_enabled")[0]
+
+
+def test_rule_textarea_error_links_to_the_text_mode_control(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { not = { kev = "cisa" } }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    assert 'name="b0_mode" value="text"' in page.text
+
+    response = _post(client, "rules", page.text, {"g0_condition": "["})
+
+    _assert_linked_error(response, "g0_condition")
+    assert "<textarea" in _control_tags(response.text, "g0_condition")[0]
+
+
+def test_rule_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "remove-me"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "third"
+condition = { cvss_min = 7.0 }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "rules", page.text,
+                     {"remove1": "yes", "g2_name": "first"})
+
+    _assert_linked_error(response, "g2_name")
+    assert "already used" in _error_text(response.text)
+
+
+def test_channel_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
+    extra = '''[watch.channels.alerts]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["alerts@example.com"]
+port = 587
+
+[watch.channels.backup]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["alerts@example.com"]
+port = 587
+'''
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "channels", page.text,
+                     {"remove0": "yes", "g1_port": "70000"})
+
+    _assert_linked_error(response, "g1_port")
+    assert "mail server port" in _error_text(response.text)
+
+
+def test_mapping_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
+    extra = '''
+[[product_mappings]]
+vendor = "Acme"
+product = "Widget"
+cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
+
+[[product_mappings]]
+vendor = "Beta"
+product = "Gadget"
+cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
+'''
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/product-mappings")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "product-mappings", page.text,
+                     {"remove0": "yes", "g1_cpe": "not-a-cpe"})
+
+    _assert_linked_error(response, "g1_cpe")
+    assert "CPE 2.3" in _error_text(response.text)
+
+
+def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/system")
+
+    response = _post(client, "system", page.text,
+                     {"g1_directory": "update-status/reports"})
+
+    assert response.status_code == 400
+    assert 'id="error-summary"' in response.text
+    assert "configured paths must not use update status storage" in _error_text(response.text)
+    assert 'href="#control-' not in response.text
+    assert 'aria-invalid="true"' not in response.text
+
+
+def test_invalid_submission_writes_nothing_and_creates_no_preview(accounts):
+    path = _write_config(accounts)
+    _, _, app, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    editor = app.extensions["dashboard_config"]
+    pending = set(editor.pending)
+    page = client.get("/config/http")
+
+    response = _post(client, "http", page.text, {"g0_retries": "99"})
+
+    _assert_linked_error(response, "g0_retries")
+    assert path.read_bytes() == before
+    assert not editor.backups()
+    assert set(editor.pending) == pending
+    assert 'name="preview"' not in response.text
+
+
+def test_error_text_never_echoes_submitted_secrets_labels_or_addresses(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[product_mappings]]
+vendor = "Acme"
+product = "Widget"
+cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    rule_marker = "SYNTHETIC RULE LABEL MARKER"
+    page = client.get("/config/rules")
+    data = MultiDict(_form_pairs(page.text))
+    data.setlist("g0_name", [rule_marker])
+    data.setlist("g1_name", [rule_marker])
+    response = client.post("/config/rules", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g1_name")
+    assert rule_marker not in _error_text(response.text)
+
+    page = client.get("/config/channels")
+    data = MultiDict(_form_pairs(page.text))
+    data.setlist("g0_port", ["70000"])
+    data.setlist("g0_name", ["SYNTHETIC_CHANNEL_LABEL_MARKER"])
+    response = client.post("/config/channels", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g0_port")
+    assert "SYNTHETIC_CHANNEL_LABEL_MARKER" not in _error_text(response.text)
+
+    secret_marker = "SYNTHETIC SECRET VALUE MARKER"
+    page = client.get("/config/channels")
+    data = MultiDict(_form_pairs(page.text))
+    data.setlist("g0_port", ["70000"])
+    data.setlist("g0_password_file_new", [secret_marker])
+    response = client.post("/config/channels", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g0_port")
+    assert secret_marker not in response.text
+
+    page = client.get("/config/channels")
+    data = MultiDict(_form_pairs(page.text))
+    address_marker = "SYNTHETIC ADDRESS MARKER"
+    data.setlist("g0_to", [address_marker])
+    response = client.post("/config/channels", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g0_to")
+    assert address_marker not in _error_text(response.text)
+
+    page = client.get("/config/notifications")
+    data = MultiDict(_form_pairs(page.text))
+    data.setlist("g1_client_secret_env", ["SYNTHETIC CREDENTIAL REFERENCE"])
+    response = client.post("/config/notifications", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g1_client_secret_env")
+    assert "SYNTHETIC CREDENTIAL REFERENCE" not in _error_text(response.text)
+    assert "SYNTHETIC CREDENTIAL REFERENCE" not in response.text
+
+    page = client.get("/config/inventory")
+    data = MultiDict(_form_pairs(page.text))
+    heading_marker = "SYNTHETIC HEADING MARKER"
+    data.setlist("g0_column_heading_0", [heading_marker])
+    data.setlist("g0_header_row", ["0"])
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 400
+    _assert_linked_error(response, "g0_header_row")
+    assert heading_marker not in _error_text(response.text)

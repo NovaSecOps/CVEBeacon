@@ -579,11 +579,11 @@ def safe_error(error, document, path):
     return message
 
 
-def _channel_loader_field_key(error, document):
-    """Return a fixed field key for loader errors used by the channel wizard."""
+def _channel_loader_field_row(error, document):
+    """Return the candidate row and key for a per-channel loader error."""
     channels = get_table(document, "watch.channels")
     message = str(error)
-    for name, row in channels.items():
+    for index, (name, row) in enumerate(channels.items()):
         if not isinstance(name, str) or not isinstance(row, dict):
             continue
         marker = f"watch channel {name!r} "
@@ -591,20 +591,21 @@ def _channel_loader_field_key(error, document):
             continue
         detail = message[len(marker):]
         kind = str(row.get("type", "")).casefold()
-        keys = {
-            "smtp": {"port"},
-            "telegram": {"chat_id"},
-            "matrix": {"homeserver"},
-            "webhook": {"url"},
-        }.get(kind, set())
-        for key in keys:
+        keys = {"type", *COMMON_KEYS, *TYPE_KEYS.get(kind, ())}
+        for key in sorted(keys, key=len, reverse=True):
             if detail.startswith(key + " "):
-                return key
+                return index, key
     return None
 
 
+def _channel_loader_field_key(error, document):
+    """Return a fixed field key for loader errors used by the channel wizard."""
+    match = _channel_loader_field_row(error, document)
+    return match[1] if match is not None else None
+
+
 def _config_loader_field_key(error, document):
-    """Map loader-owned errors to structured controls without exposing values."""
+    """Map loader-owned errors to structured or ordinary controls."""
     message = str(error)
     if message.startswith(("watch.sources ", "unknown watch source:")):
         return "watch.sources"
@@ -612,36 +613,65 @@ def _config_loader_field_key(error, document):
         return "inventory.columns"
     rules = get_table(document, "watch").get("rules", [])
     if isinstance(rules, list):
+        indexed = re.match(r"watch\.rules\[(\d+)\]\.([a-z_]+) ", message)
+        if indexed:
+            return f"watch.rules[{indexed.group(1)}].{indexed.group(2)}"
+        duplicate = re.match(r"watch\.rules\[(\d+)\] duplicate watch rule name ", message)
+        if duplicate:
+            return f"watch.rules[{duplicate.group(1)}].name"
         for index, row in enumerate(rules):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
-            prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
-            if message.startswith(prefix):
-                return f"watch.rules[{index}].cvss_providers"
-            sole_euvd = (f"watch rule {row['name'].strip()!r} selects only "
+            name = row["name"].strip()
+            for key in RULE_FIELDS:
+                if message.startswith(f"watch rule {name!r} {key} "):
+                    return f"watch.rules[{index}].{key}"
+            sole_euvd = (f"watch rule {name!r} selects only "
                          "the euvd CVSS provider")
             if message.startswith(sole_euvd):
                 return f"watch.rules[{index}].cvss_providers.euvd"
-    return _channel_loader_field_key(error, document)
+    channel_key = _channel_loader_field_key(error, document)
+    if channel_key is not None:
+        return channel_key
+    mappings = document.get("product_mappings")
+    if isinstance(mappings, list):
+        entry = re.match(r"product_mappings entry (\d+) must use a CPE 2\.3 name", message)
+        if entry:
+            return f"product_mappings[{int(entry.group(1)) - 1}].cpe"
+        entry = re.match(r"product_mappings entry (\d+) requires ", message)
+        if entry:
+            return f"product_mappings[{int(entry.group(1)) - 1}].vendor"
+    for identity in _LOADER_FIELD_IDENTITIES:
+        if message.startswith(identity + " "):
+            return identity
+    bare = message.split(" ", 1)[0]
+    if bare in _BARE_FIELD_KEYS:
+        return bare
+    return None
+
+
+def _remap_form_row(index, attribute):
+    if not has_request_context():
+        return index
+    indices = getattr(g, attribute, None)
+    if not indices or index >= len(indices):
+        return index
+    return indices[index]
 
 
 def _remap_loader_field_key(identity):
-    """Translate a candidate rule index back to the submitted form row."""
+    """Translate a candidate row index back to the submitted form row."""
     if not identity or not has_request_context():
         return identity
-    indices = getattr(g, "config_rule_indices", None)
-    if not indices:
-        return identity
-    match = re.fullmatch(r"watch\.rules\[(\d+)\]\.(.+)", identity)
-    if match is None:
-        return identity
-    index = int(match.group(1))
-    if index >= len(indices):
-        return identity
-    return f"watch.rules[{indices[index]}].{match.group(2)}"
+    for prefix, attribute in (("watch.rules", "config_rule_indices"),
+                              ("product_mappings", "config_mapping_indices")):
+        match = re.fullmatch(re.escape(prefix) + r"\[(\d+)\]\.(.+)", identity)
+        if match is not None:
+            return f"{prefix}[{_remap_form_row(int(match.group(1)), attribute)}].{match.group(2)}"
+    return identity
 
 
-def _field_error_control_id(section, identity):
+def _field_error_control_id(section, identity, groups=None, *, row=None):
     if section == "watch" and identity == "watch.sources":
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
@@ -650,6 +680,28 @@ def _field_error_control_id(section, identity):
         match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.(?:euvd|references))?", identity or "")
         if match:
             return f"g{match.group(1)}_cvss_providers"
+    if identity and groups:
+        indexed = re.fullmatch(r"(?:watch\.rules|product_mappings)\[(\d+)\]\.([A-Za-z_]+)(?:\.(?:euvd|references))?",
+                               identity)
+        if indexed:
+            index = int(indexed.group(1))
+            if index < len(groups):
+                for control in groups[index]["controls"]:
+                    if control["key"] == indexed.group(2):
+                        return control["id"]
+        if section == "channels" and row is not None and 0 <= row < len(groups):
+            for control in groups[row]["controls"]:
+                if control["key"] == identity:
+                    return control["id"]
+        exact = [control for group in groups for control in group["controls"]
+                 if control["identity"] == identity]
+        if len(exact) == 1:
+            return exact[0]["id"]
+        if section in SCHEMAS and "." not in identity:
+            suffix = [control for group in groups for control in group["controls"]
+                      if control["identity"].rsplit(".", 1)[-1] == identity]
+            if len(suffix) == 1:
+                return suffix[0]["id"]
     return None
 
 
@@ -663,6 +715,13 @@ def _field_error_message(identity, fallback):
                 "or choose an additional provider.")
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
+    if re.fullmatch(r"watch\.rules\[\d+\]\.name", identity or ""):
+        return "This rule name is already used. Choose a different name."
+    if identity == "port":
+        return "The mail server port must be a number from 1 to 65535."
+    if re.fullmatch(r"product_mappings\[\d+\]\.vendor", identity or ""):
+        return ("This product mapping is incomplete. Enter vendor, product and "
+                "a CPE 2.3 name.")
     return fallback
 
 
@@ -1180,6 +1239,9 @@ class Editor:
             field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
+            channel_field = _channel_loader_field_row(error, document)
+            if channel_field is not None:
+                sanitized.field_row = _remap_form_row(channel_field[0], "config_channel_indices")
             raise sanitized from None
         except (TypeError, ValueError, AttributeError):
             raise ConfigurationError("Invalid configuration value type") from None
@@ -2353,6 +2415,7 @@ class FieldValidationError(ConfigurationError):
         # attach the message to the control that failed.  The text stays fixed.
         self.key = control.get("key") if isinstance(control, dict) else None
         self.identity = control.get("identity") if isinstance(control, dict) else None
+        self.control_id = control.get("id") if isinstance(control, dict) else None
         self.reason = reason
         if not isinstance(control, dict) or control.get("identity") not in FIELD_METADATA:
             super().__init__("Invalid configuration field; use the expected format")
@@ -2438,6 +2501,9 @@ def _field_metadata():
 
 
 FIELD_METADATA = _field_metadata()
+# Longest first so a dotted setting name cannot be shadowed by a shorter one.
+_LOADER_FIELD_IDENTITIES = tuple(sorted(FIELD_METADATA, key=len, reverse=True))
+_BARE_FIELD_KEYS = frozenset(identity.rsplit(".", 1)[-1] for identity in FIELD_METADATA)
 
 
 def _display(item):
@@ -3388,6 +3454,16 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                 index for index, row in enumerate(rows)
                 if row is not None and row.get("name")
             ]
+        if has_request_context() and section == "product-mappings":
+            g.config_mapping_indices = [
+                index for index, row in enumerate(rows)
+                if row is not None and row.get("vendor")
+            ]
+        if has_request_context() and section == "channels":
+            g.config_channel_indices = [
+                index for index, row in enumerate(rows)
+                if row is not None and row.get("name")
+            ]
         return candidate, staged, replacements
     except BaseException:
         editor.discard_staged(staged)
@@ -3736,10 +3812,10 @@ def register_config(app, config, *, host):
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = (getattr(exc, "control_id", None)
-                                   or _field_error_control_id(section, exc.identity))
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
+            field_error_control = (getattr(exc, "control_id", None)
+                                   or _field_error_control_id(section, exc.identity, groups))
             if getattr(exc, "structured_draft", None) is not None:
                 structured_draft = exc.structured_draft
         except ConfigurationError as exc:
@@ -3749,9 +3825,11 @@ def register_config(app, config, *, host):
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
-            error = _field_error_message(
-                field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
-            field_error_control = _field_error_control_id(section, field_key)
+            field_error_control = _field_error_control_id(
+                section, field_key, groups, row=getattr(exc, "field_row", None))
+            message = safe_error(exc, [document or {}, credential_inputs], editor.path)
+            error = (_field_error_message(field_key, message)
+                     if field_error_control is not None else message)
         except HTTPException as exc:
             if exc.code not in {400, 409}:
                 raise
