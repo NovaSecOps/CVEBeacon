@@ -1278,6 +1278,20 @@ def test_no_client_page_adds_through_the_inventory_page_not_a_client_route(deplo
     assert "Inventory rows" in page.text
 
 
+def test_inventory_pages_include_narrow_viewport_rules():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "src/cvebeacon/static/dashboard.css").read_text(encoding="utf-8")
+    assert "form.stack.inventory-add-form { flex-wrap: nowrap; }" in css
+    assert ".inventory-summary dl { grid-template-columns: minmax(0, 1fr);" in css
+    assert ".inventory-preview-title { overflow-wrap: anywhere; }" in css
+    inventory = (root / "src/cvebeacon/templates/inventory.html").read_text(encoding="utf-8")
+    assert 'class="stack inventory-add-form"' in inventory
+    preview = (root / "src/cvebeacon/templates/client_inventory_preview.html").read_text(encoding="utf-8")
+    assert "title_class='inventory-preview-title'" in preview
+
+
 def test_client_inventory_page_keeps_its_previous_sections(deployment):
     _, _, _, browser = deployment
     detail = add(browser)
