@@ -580,10 +580,12 @@ client; adding assets never requires a client profile. **Add these assets to
 the current inventory** is selected by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
 inventory** for an assigned list only when the file is complete. Review the
-preview before **Save inventory**. The saved inventory page shows its current
-rows and history. You can download the canonical JSON, restore one of five
-prior versions, or remove the inventory. The no-client inventory lives
-alongside client-assigned files in the private `inventories/` directory.
+preview before **Save inventory**. The **No client** detail page lists its saved
+rows and version history; a client's detail page shows its asset count, latest
+findings and version history, but not the row table. On either page you can
+download the canonical JSON, restore one of five prior versions, or remove the
+inventory. The no-client inventory lives alongside client-assigned files in
+the private `inventories/` directory.
 
 Clients remains the place to manage client profiles and view their combined
 findings. Each client page shows the asset count, the last inventory change and
@@ -600,11 +602,15 @@ Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
-should also be able to choose **Run a scan now**. The Inventory and client
-pages show whether the installed native schedule includes scans. For a
-watch-only schedule, use **Schedule** to select **both**, or start a scan from
-Operations. **Affected clients** on the CVE page reflects the latest successful
-scan. For format details, see the [user guide](USER_GUIDE.md#inventory-and-clients).
+should also be able to choose **Run a scan now**. When an inventory is
+readable, its detail page shows whether the installed native schedule includes
+scans; the Inventory index does not. Changing the schedule requires
+`manage_schedule`. For a watch-only schedule, use **Schedule** to select
+**both**, or start a scan from Operations. The **Both** command is offered only
+when watch mode is enabled and managed inventory is on or an inventory source
+is configured. **Affected clients** on the CVE page reflects the latest
+successful scan. For format details, see the
+[user guide](USER_GUIDE.md#inventory-and-clients).
 
 ## Freshness and failures
 

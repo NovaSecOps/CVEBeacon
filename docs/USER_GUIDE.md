@@ -176,9 +176,11 @@ dashboard uploads.
 Archived versions are used only when restored. The JSON download contains
 canonical inventory records and can be uploaded again. Run
 `cvebeacon inventory validate` or `cvebeacon doctor` to check the merged
-inventory. A corrupt inventory is skipped with a warning and a duplicate
-asset ID across inventories prevents the scan. Review or restore unreadable
-inventories from the Inventory page.
+inventory. A malformed configured file stops the inventory from loading and
+prevents the scan; a duplicate asset ID across inventories also prevents the
+scan. An invalid managed list is skipped with a warning. Restore an unreadable
+no-client list from `/inventory/unassigned`, or a client list from that
+client's page.
 
 ## 5. First scan
 

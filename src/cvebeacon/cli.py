@@ -1611,7 +1611,12 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if args.command != "export" or not managed_warnings:
                 raise
         if managed_warnings and args.command == "export":
-            print("Report unavailable because an inventory is unreadable. Review or restore it from the Inventory page.", file=sys.stderr)
+            print(
+                "Report unavailable because an inventory is unreadable. Restore the "
+                "no-client list from /inventory/unassigned or a client list from its "
+                "client page.",
+                file=sys.stderr,
+            )
             return 4
         results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
