@@ -22,7 +22,7 @@ from werkzeug.exceptions import HTTPException, SecurityError
 
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
-from .errors import CVEBeaconError, ConfigurationError, StateError
+from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
 from .inventory import load_inventory
 from .identity import normalize_asset
 from .managed_inventory import ManagedInventoryCollision, inventory_files
@@ -421,7 +421,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         code = exc.code if isinstance(exc, HTTPException) else 503
         if not isinstance(exc, HTTPException):
             LOG.error("dashboard request failed (%s)", type(exc).__name__)
-        return render_template("error.html", code=code), code
+        message = exc.MESSAGE if isinstance(exc, PasswordCheckUnavailable) else None
+        return render_template("error.html", code=code, message=message), code
 
     def snapshot():
         vulncheck_on = config.vulncheck_active()
