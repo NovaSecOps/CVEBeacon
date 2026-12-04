@@ -936,6 +936,23 @@ def test_no_client_detail_download_restore_remove_and_stale_revision(deployment)
     assert browser.get(detail + "/download").status_code == 404
 
 
+def test_no_client_save_takes_the_inventory_lock_and_writes_nothing_while_busy(deployment):
+    from cvebeacon.locking import OperationLock
+
+    config, _, _, browser = deployment
+    preview = general_upload(browser)
+    lock = OperationLock(config, "client-inventory")
+    assert lock.acquire()
+    try:
+        refused = general_submit(browser, preview)
+    finally:
+        lock.release()
+    assert refused.status_code == 400 and "in progress" in refused.text
+    assert not (config.inventory_directory / "unassigned.json").exists()
+    assert general_submit(browser, preview).status_code == 303
+    assert (config.inventory_directory / "unassigned.json").exists()
+
+
 def test_inventory_read_only_permissions_csrf_and_upload_request_limit(deployment, monkeypatch):
     config, users, app, manager = deployment
     assert general_submit(manager, general_upload(manager)).status_code == 303
