@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from io import BytesIO
 import sqlite3
 import pytest
 
+from cvebeacon import dashboard
 import cvebeacon.clients as clients_module
 
 from test_dashboard_watch import csrf, login, seeded
@@ -77,6 +79,78 @@ def test_clients_page_without_a_scan_explains_the_missing_state(tmp_path):
     assert "No successful inventory scan is available" in response.text
 
 
+def test_clients_empty_state_gives_viewers_a_permission_hint(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(replace(config, inventory=None)).test_client()
+    login(client, "reader")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "Ask someone who may manage inventories to add assets. Client is optional." in response.text
+    assert "To add assets, open Inventory → Add inventory" not in response.text
+
+
+def test_clients_empty_state_offers_add_inventory_to_a_manager(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(replace(config, inventory=None)).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "To add assets, open Inventory → Add inventory. Client is optional." in response.text
+
+
+def test_clients_empty_state_points_to_settings_when_managed_inventory_is_off(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "No inventory is set up yet." in response.text
+    assert "Open Inventory settings" in response.text
+    assert 'href="/config/inventory"' in response.text
+
+
+def test_clients_empty_state_after_a_scan_without_client_labels(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    asset = Asset("a1", "Acme", "Widget", "1")
+    state = StateStore(config.database_path)
+    state.record_scan([QueryResult(asset, (), ())])
+    labelled = Asset("a2", "Acme", "Widget", "2", client="Acme")
+    state.record_scan([QueryResult(labelled, (), ())], inventory_incomplete=True)
+    config.config_path.chmod(0o600)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "No clients in the latest successful scan" in response.text
+    assert (
+        "Client labels are optional. None was found in the latest successful scan."
+        in response.text
+    )
+    assert "No inventory is set up yet." not in response.text
+    assert "Open Inventory settings" in response.text
+    assert 'href="/config/inventory"' in response.text
+    assert client.get("/config/inventory").status_code == 200
+
+
+def test_clients_empty_state_gives_viewers_a_settings_hint_when_managed_inventory_is_off(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "reader")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert (
+        "Ask someone who can turn on managed inventories or configure a shared file."
+        in response.text
+    )
+    assert 'href="/config/inventory"' not in response.text
+
+
 def test_cve_detail_shows_affected_clients(tmp_path):
     _, _, _, _, client = with_scan(tmp_path)
     login(client, "reader")
@@ -86,6 +160,20 @@ def test_cve_detail_shows_affected_clients(tmp_path):
     assert "Affected clients" in text
     assert "Acme" in text and "Globex" in text
     assert "review" in text
+
+
+def test_cve_findings_label_empty_client_as_no_client(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    asset = Asset("asset-no-client", "Acme", "Widget", "1")
+    finding = Finding(
+        asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test"
+    )
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    login(client, "reader")
+    response = client.get("/watch/cve/CVE-2026-0001")
+    assert response.status_code == 200
+    assert "<td>No client</td>" in response.text
+    assert "Unassigned" not in response.text
 
 
 def test_cve_detail_without_a_scan_explains_the_missing_state(tmp_path):

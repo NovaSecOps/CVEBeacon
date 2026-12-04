@@ -135,7 +135,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
         client = str(asset.get("client") or "").strip()
         client_key = client or None
         client_group = clients.setdefault(
-            client_key, {"label": client or "Unassigned", "assets": {}})
+            client_key, {"label": client or "No client", "assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})

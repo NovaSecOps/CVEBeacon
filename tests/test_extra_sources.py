@@ -1487,7 +1487,7 @@ def test_off_exports_match_the_core_headers_and_keys(tmp_path):
         "Asset ID", "Vendor", "Product", "Version", "Advisory", "Applicability",
         "Confidence", "Reason", "CVSS", "CVSS Vector", "EPSS", "EPSS Percentile",
         "EPSS Date", "CISA KEV", "EU KEV", "Rejected", "Published", "Modified",
-        "Summary", "Sources", "Conflicts",
+        "Summary", "Sources", "Conflicts", "Client",
     ]
     assert list(workbook["Source Health"].iter_rows(values_only=True))[1][1] == "cve_list"
     assert list(workbook["Evidence"].iter_rows(values_only=True))[1][2] == "cve_list"

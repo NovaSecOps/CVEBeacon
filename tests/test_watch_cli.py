@@ -385,6 +385,19 @@ def test_inventory_commands_fail_clearly_without_inventory(tmp_path, capsys):
         error = capsys.readouterr().err
         assert "requires an inventory" in error
         assert "[inventory] path" in error
+        assert "add or restore an inventory from the Inventory page" in error
+        assert "client inventory" not in error.casefold()
+        assert "Clients page" not in error
+
+
+def test_doctor_without_inventory_points_to_the_inventory_page(tmp_path, capsys):
+    config = write_config(
+        tmp_path, inventory=False, enabled=False,
+        extra="[inventory]\nmanaged = true\n",
+    )
+    assert cli.main(["--config", str(config.config_path), "doctor"]) == 0
+    checks = json.loads(capsys.readouterr().out)
+    assert checks["inventory"] == "skipped (add or restore an inventory from the Inventory page)"
 
 
 def test_inventory_validate_accepts_an_explicit_path_without_inventory(tmp_path, capsys):
@@ -398,6 +411,29 @@ def test_inventory_validate_accepts_an_explicit_path_without_inventory(tmp_path,
         ["--config", str(config.config_path), "inventory", "validate", str(inventory)]
     ) == 0
     assert "valid: 1 asset(s)" in capsys.readouterr().out
+
+
+def test_unreadable_managed_inventory_reports_restore_requirements(tmp_path, capsys):
+    from cvebeacon.private_storage import private_directory
+
+    config = write_config(
+        tmp_path, inventory=False, enabled=False,
+        extra="[inventory]\nmanaged = true\n",
+    )
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    (directory / "unassigned.json").write_text(
+        "this is not a valid inventory\n", encoding="utf-8", newline="\n"
+    )
+    command = ["--config", str(config.config_path)]
+    for args in (["asset", "example"], ["export"]):
+        assert cli.main([*command, *args]) == 4
+        error = capsys.readouterr().err
+        assert "Restore the no-client list from /inventory/unassigned" in error
+        assert "a client list from its client page" in error
+        assert "usable saved version and readable storage" in error
+        assert "the page is not available" in error
+        assert "ask an administrator" in error
 
 
 def test_dashboard_accepts_watch_only_config_without_inventory(tmp_path):
