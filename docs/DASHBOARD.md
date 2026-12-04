@@ -876,6 +876,19 @@ errors identify the setting without repeating the resolved target path. The
 condition editor lists valid leaves, values and examples from
 the parser's schema; for example, `kev` accepts `"cisa"`, `"eu"` or `"any"`, and
 `kev = true` reports the exact condition path and accepted values.
+
+When a validation error names a setting that is rendered on the current page,
+the form shows an error summary at the top with a link to that control and an
+inline error beside it. The same applies to loader errors for ordinary scalar
+settings and to fields in a rule, channel or product-mapping row; row links
+follow the submitted row after earlier rows are removed. The control is marked
+`aria-invalid="true"` and its `aria-describedby` references the existing help and
+error elements for number inputs, text inputs, selects, checkboxes and
+textareas. If the error does not name a control shown on this page, only the
+page-level message is shown. Inline text is fixed guidance or the sanitized
+loader message; it never repeats submitted secrets, credential references,
+addresses, row labels or unvalidated values.
+
 Field labels use plain words such as **Watch for new flaws**, **Watch catalogs**
 and **Inventory file**; the corresponding setting key appears beside the
 label in muted text.
