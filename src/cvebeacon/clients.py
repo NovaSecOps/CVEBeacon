@@ -318,6 +318,40 @@ def affected_clients_and_unassigned(
     return _read(path, read, ({}, {}))
 
 
+def _client_cves_from_run(
+    db: sqlite3.Connection,
+    run_id: str,
+    wanted: Sequence[str],
+    *,
+    cve_id: str | None = None,
+) -> tuple[tuple[str, ...], bool]:
+    exact = " AND sf.identifier=?" if cve_id else ""
+    limit = 1 if cve_id else MAX_CLIENT_CVES + 1
+    placeholders = ",".join("?" for _ in wanted)
+    cursor = db.execute(
+        "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
+        "CROSS JOIN scan_findings sf "
+        "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
+        f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
+        "AND sf.applicability IN ('affected','needs_review') "
+        "AND sf.identifier LIKE 'CVE-%'" + exact + " ORDER BY sf.identifier LIMIT ?",
+        (run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), limit),
+    )
+    rows = cursor.fetchmany(limit)
+    return (tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES]),
+            not cve_id and len(rows) > MAX_CLIENT_CVES)
+
+
+def _unassigned_cves_from_run(
+    db: sqlite3.Connection, run_id: str
+) -> tuple[tuple[str, ...], bool]:
+    rows = _unassigned_impact_rows(
+        db, run_id, cves_only=True, limit=MAX_CLIENT_CVES
+    )
+    identifiers = tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES])
+    return identifiers, len(rows) > MAX_CLIENT_CVES
+
+
 def unassigned_cve_filter(path: str | Path) -> tuple[tuple[str, ...], bool]:
     """Return bounded CVEs with no-client affected or needs-review findings."""
 
@@ -325,11 +359,7 @@ def unassigned_cve_filter(path: str | Path) -> tuple[tuple[str, ...], bool]:
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
-        rows = _unassigned_impact_rows(
-            db, scan.run_id, cves_only=True, limit=MAX_CLIENT_CVES
-        )
-        identifiers = tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES])
-        return identifiers, len(rows) > MAX_CLIENT_CVES
+        return _unassigned_cves_from_run(db, scan.run_id)
 
     return _read(path, read, ((), False))
 
@@ -503,21 +533,46 @@ def client_cve_filter(
         scan = _latest_successful_scan(db)
         if scan is None:
             return (), False
-        exact = " AND sf.identifier=?" if cve_id else ""
-        limit = 1 if cve_id else MAX_CLIENT_CVES + 1
-        placeholders = ",".join("?" for _ in wanted)
-        cursor = db.execute(
-            "SELECT DISTINCT sf.identifier FROM scan_asset_clients sac "
-            "CROSS JOIN scan_findings sf "
-            "ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id "
-            f"WHERE sac.run_id=? AND sac.client_key IN ({placeholders}) "
-            "AND sf.applicability IN ('affected','needs_review') "
-            "AND sf.identifier LIKE 'CVE-%'" + exact + " ORDER BY sf.identifier LIMIT ?",
-            (scan.run_id, *wanted, *((cve_id.upper(),) if cve_id else ()), limit),
-        )
-        rows = cursor.fetchmany(limit)
-        return (tuple(str(row["identifier"]) for row in rows[:MAX_CLIENT_CVES]),
-                not cve_id and len(rows) > MAX_CLIENT_CVES)
+        return _client_cves_from_run(db, scan.run_id, wanted, cve_id=cve_id)
+
+    return _read(path, read, ((), False))
+
+
+def explorer_cve_filter(
+    path: str | Path,
+    name: str | tuple[str, ...] = (),
+    *,
+    unassigned: bool = False,
+) -> tuple[tuple[str, ...], bool]:
+    """Return the explorer's client and no-client CVEs from one scan snapshot.
+
+    Both selections share one read transaction and one successful-scan choice,
+    so a scan committed during the request cannot mix snapshots. The union is
+    deduplicated before the result limit applies.
+    """
+    names = (name,) if isinstance(name, str) else name
+    wanted = tuple(dict.fromkeys(item.strip().casefold() for item in names if item.strip()))
+    if not wanted and not unassigned:
+        return (), False
+
+    def read(db: sqlite3.Connection):
+        scan = _latest_successful_scan(db)
+        if scan is None:
+            return (), False
+        selected: set[str] = set()
+        if wanted:
+            identifiers, overflow = _client_cves_from_run(db, scan.run_id, wanted)
+            if overflow:
+                return (), True
+            selected.update(identifiers)
+        if unassigned:
+            identifiers, overflow = _unassigned_cves_from_run(db, scan.run_id)
+            if overflow:
+                return (), True
+            selected.update(identifiers)
+        if len(selected) > MAX_CLIENT_CVES:
+            return (), True
+        return tuple(sorted(selected)), False
 
     return _read(path, read, ((), False))
 

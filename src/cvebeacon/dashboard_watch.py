@@ -32,7 +32,6 @@ from flask import (
 
 from .config import AppConfig
 from .clients import (
-    MAX_CLIENT_CVES,
     affected_clients,
     affected_clients_and_unassigned,
     cve_findings,
@@ -40,9 +39,9 @@ from .clients import (
     client_name,
     client_options,
     client_page,
+    explorer_cve_filter,
     impacts_for,
     latest_successful_scan,
-    unassigned_cve_filter,
     unassigned_impacts_for,
 )
 from .dashboard import _text, requires
@@ -544,24 +543,13 @@ def explorer():
     filters["client"] = tuple(dict.fromkeys(name.strip() for name in names if name.strip()))
     selected = None
     if filters["client"] or filters["unassigned"]:
-        selected_ids = set()
-        if filters["client"]:
-            named_selected, overflow = client_cve_filter(
-                config.database_path, filters["client"]
-            )
-            if overflow:
-                abort(400, description="Client filter exceeds the local result limit")
-            selected_ids.update(named_selected)
-        if filters["unassigned"]:
-            unassigned_selected, overflow = unassigned_cve_filter(
-                config.database_path
-            )
-            if overflow:
-                abort(400, description="Client filter exceeds the local result limit")
-            selected_ids.update(unassigned_selected)
-        if len(selected_ids) > MAX_CLIENT_CVES:
+        selected, overflow = explorer_cve_filter(
+            config.database_path,
+            filters["client"],
+            unassigned=bool(filters["unassigned"]),
+        )
+        if overflow:
             abort(400, description="Client filter exceeds the local result limit")
-        selected = tuple(sorted(selected_ids))
     page = _page_number()
     try:
         result = store.search(query=filters["q"], **{field: filters[field] for field in EXPLORER_CHOICES},
