@@ -906,6 +906,18 @@ builder cannot split safely open in text mode with an explanation. **Use the
 builder** is offered when the text condition can be represented without
 changing it.
 
+Alert rules show `cvss_providers` as provider checkboxes. An untouched
+selection keeps its original order, including an absent key, while an edited
+selection is written in the provider metadata order. A stored value the
+checkboxes cannot represent, such as an empty list or repeated or unknown
+provider names, uses the ordinary TOML text field. Clearing that field omits
+the key so the default providers apply. An invalid array or an unsupported
+provider is reported by the same loader path used for the configuration file,
+and a removed rule's text is not parsed. A rule that selects EUVD alone while
+the EUVD catalog is disabled links to its provider control with fixed guidance.
+A stored value the loader rejects opens as an error page; fix it in the file
+first.
+
 **Check against recent CVEs** is a read-only preview against the 100 most
 recently modified stored CVEs. It reports the match count and shows up to ten
 matching IDs; it does not queue or send alerts or change watch state. A rule
