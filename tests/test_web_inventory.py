@@ -167,17 +167,24 @@ def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path
 
 @pytest.mark.parametrize("name,expected", [
     ("saved.json", True),
-    ("X.JSON", True),
+    ("X.JSON", os.name == "nt"),
     ("saved.json.manifest.json", False),
     ("saved.json.review.json", False),
     ("saved.json.reported.json", False),
-    ("X.JSON.MANIFEST.JSON", False),
+    ("X.JSON.MANIFEST.JSON", os.name == "nt"),
+    (".hidden.json", True),
     ("notes.txt", False),
 ])
-def test_home_snapshot_presence_uses_json_names(tmp_path, name, expected):
+def test_home_snapshot_presence_matches_the_loader_glob(tmp_path, name, expected):
+    """Home reports a snapshot exactly when the loader's glob would offer it."""
     directory = tmp_path / "web-inventory"
     private_directory(directory, owner_only=True)
     (directory / name).write_text("[]\n", encoding="utf-8", newline="\n")
+    offered = [
+        path for path in directory.glob("*.json")
+        if not path.name.endswith((".manifest.json", ".review.json", ".reported.json"))
+    ]
+    assert bool(offered) is expected
     assert _has_web_snapshot(directory) is expected
 
 

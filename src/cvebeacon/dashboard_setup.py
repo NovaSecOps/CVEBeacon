@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import fnmatch
 import os
 from pathlib import Path
 import sqlite3
@@ -513,7 +514,9 @@ def _has_web_snapshot(directory: Path) -> bool:
     """Whether an enabled Web snapshot directory holds at least one snapshot file.
 
     A missing directory is empty. Listing uses os.scandir so an unreadable
-    directory raises instead of silently looking empty.
+    directory raises instead of silently looking empty. Names are matched as
+    the loader's ``*.json`` glob matches them: case follows the platform and
+    sidecars are excluded by exact suffix.
     """
     try:
         entries = os.scandir(directory)
@@ -521,8 +524,8 @@ def _has_web_snapshot(directory: Path) -> bool:
         return False
     with entries:
         return any(
-            entry.name.lower().endswith(".json")
-            and not entry.name.lower().endswith(
+            fnmatch.fnmatch(entry.name, "*.json")
+            and not entry.name.endswith(
                 (".manifest.json", ".review.json", ".reported.json")
             )
             and entry.is_file()
