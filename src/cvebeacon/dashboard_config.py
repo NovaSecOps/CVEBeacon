@@ -666,7 +666,7 @@ def _remap_loader_field_key(identity):
     return identity
 
 
-def _field_error_control_id(section, identity, groups=None):
+def _field_error_control_id(section, identity, groups=None, document=None):
     if section == "watch" and identity == "watch.sources":
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
@@ -683,22 +683,52 @@ def _field_error_control_id(section, identity, groups=None):
             if index < len(groups):
                 for control in groups[index]["controls"]:
                     if control["key"] == indexed.group(2) and not control["readonly"]:
-                        return control["id"]
+                        editable = _editable_rendered_control(
+                            section, groups, control["id"], document)
+                        if editable is not None:
+                            return editable["id"]
         exact = [control for group in groups for control in group["controls"]
                  if control["identity"] == identity and not control["readonly"]]
         if len(exact) == 1:
-            return exact[0]["id"]
+            editable = _editable_rendered_control(
+                section, groups, exact[0]["id"], document)
+            if editable is not None:
+                return editable["id"]
     return None
 
 
-def _editable_rendered_control(groups, control_id):
+def _control_rendered(section, index, control, groups, document):
+    """Whether the page renders this control with its ordinary control ID."""
+    if section != "rules" or control["key"] not in {"condition", "channels", "events"}:
+        return True
+    if has_request_context():
+        state = getattr(g, "rule_builder", None)
+        rows = state.get("rows") if isinstance(state, dict) else None
+        if isinstance(rows, dict) and isinstance(rows.get(index), dict):
+            return rows[index].get("mode") == "text"
+    if document is None:
+        return False
+    try:
+        from .dashboard_rule_builder import render_rule_builder_rows
+    except ModuleNotFoundError as error:
+        if error.name != f"{__package__}.dashboard_rule_builder":
+            raise
+        return False
+    stored = render_rule_builder_rows(document, len(groups))
+    return stored.get(index, {}).get("mode") == "text"
+
+
+def _editable_rendered_control(section, groups, control_id, document=None):
     """Return the rendered control when that control accepts edits."""
     if groups is None or not control_id:
         return None
-    for group in groups:
+    for index, group in enumerate(groups):
         for control in group["controls"]:
             if control["id"] == control_id:
-                return None if control["readonly"] else control
+                if control["readonly"] or not _control_rendered(
+                        section, index, control, groups, document):
+                    return None
+                return control
     return None
 
 
@@ -3661,6 +3691,7 @@ def register_config(app, config, *, host):
         field_error_control = None
         preset_definition = None
         preset_form = None
+        rules_over_limit = False
         status = 400
         try:
             document, _, _, version, current_config = editor.read()
@@ -3781,6 +3812,7 @@ def register_config(app, config, *, host):
                 groups = groups_for(section, document, new_type=new_type,
                                     can_manage="manage_secrets" in g.permissions,
                                     can_admin=g.user.is_admin)
+                read_only = editor.read_only() or rules_over_limit
                 return render_template("config_section.html", section=section,
                                        groups=groups,
                                        **_field_labels_render_context(),
@@ -3792,16 +3824,18 @@ def register_config(app, config, *, host):
                                        channel_names=[channel.name for channel in current_config.watch.channels],
                                        toml_value=value, saved=request.args.get("saved") == "1",
                                        source_states=source_effective_states(current_config),
-                                       read_only=editor.read_only() or rules_over_limit)
+                                       read_only=read_only)
         except FieldValidationError as exc:
             error = str(exc)
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
-            control = _editable_rendered_control(groups, getattr(exc, "control_id", None))
+            control = _editable_rendered_control(
+                section, groups, getattr(exc, "control_id", None), document)
             if control is not None:
                 field_error_control = control["id"]
             elif getattr(exc, "control_id", None) is None:
-                field_error_control = _field_error_control_id(section, exc.identity, groups)
+                field_error_control = _field_error_control_id(
+                    section, exc.identity, groups, document)
             if getattr(exc, "structured_draft", None) is not None:
                 structured_draft = exc.structured_draft
         except ConfigurationError as exc:
@@ -3811,7 +3845,8 @@ def register_config(app, config, *, host):
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
-            field_error_control = _field_error_control_id(section, field_key, groups)
+            field_error_control = _field_error_control_id(
+                section, field_key, groups, document)
             error = _field_error_message(
                 field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
         except HTTPException as exc:
@@ -3822,6 +3857,9 @@ def register_config(app, config, *, host):
             editor.discard_staged(staged)
         if error is not None and preset_definition is not None and preset_form is not None:
             retained_form = preset_form
+        read_only = editor.read_only() or rules_over_limit
+        if read_only:
+            field_error_control = None
         if groups is not None and (
                 retained_form is not None or status == 400 and request.form.get("action") == "preview"):
             if retained_form is not None:
@@ -3855,9 +3893,9 @@ def register_config(app, config, *, host):
                                    match=match, channel_types=sorted(TYPE_KEYS),
                                    channel_names=[channel.name for channel in current_config.watch.channels],
                                    source_states=source_effective_states(current_config),
-                                   read_only=editor.read_only() or rules_over_limit), status
+                                   read_only=read_only), status
         return render_template("config_error.html", error=error,
-                               read_only=editor.read_only()), status
+                               read_only=read_only), status
 
     for section, permission in SECTIONS.items():
         def route(section=section, permission=permission):

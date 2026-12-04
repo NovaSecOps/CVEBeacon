@@ -287,6 +287,39 @@ events = ["match"]
     assert "cvss_min" in _error_text(response.text)
 
 
+def test_blank_builder_rule_error_stays_page_level_and_text_rows_still_link(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { not = { kev = "cisa" } }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    assert 'name="b0_mode" value="text"' in page.text
+    assert 'name="b1_mode" value="builder"' in page.text
+
+    response = _post(client, "rules", page.text, {"g1_name": "   "})
+
+    _assert_page_level_error(
+        response,
+        "watch.rules.condition is required; expected a nonempty TOML array or table")
+
+    page = client.get("/config/rules")
+    response = _post(client, "rules", page.text, {"g0_condition": "["})
+
+    _assert_linked_error(response, "g0_condition")
+    _assert_exact_error_text(
+        response, "watch.rules.condition must be a valid TOML array or table")
+
+
 def test_reserved_rule_name_keeps_the_loader_guidance(accounts):
     extra = '''[watch]
 enabled = true
@@ -485,6 +518,30 @@ def test_read_only_environment_reference_error_stays_page_level(accounts):
         response,
         "watch.channels.webhook.url_env (row 1) must be an environment variable "
         "name, for example EXAMPLE_SECRET")
+
+
+def test_validation_error_on_a_page_that_becomes_read_only_stays_page_level(accounts, monkeypatch):
+    _write_config(accounts)
+    _, _, app, client = accounts
+    login(client, "admin")
+    page = client.get("/config/http")
+    assert page.status_code == 200, page.text
+
+    editor = app.extensions["dashboard_config"]
+    checks = []
+
+    def read_only_after_the_initial_check():
+        checks.append(True)
+        return len(checks) > 2
+
+    monkeypatch.setattr(editor, "read_only", read_only_after_the_initial_check)
+
+    response = _post(client, "http", page.text, {"g0_retries": "many"})
+
+    _assert_page_level_error(
+        response, "http.retries must be a TOML number")
+    assert "Read-only configuration" in response.text
+    assert len(checks) >= 3
 
 
 def test_disabled_boolean_error_stays_page_level(accounts):
