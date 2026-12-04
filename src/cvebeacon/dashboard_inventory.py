@@ -53,6 +53,7 @@ class PendingUpload:
     expires: float
     client: str = ""
     profile: dict | None = None
+    mapping: tuple[tuple[str, str], ...] = ()
 
 
 class PendingUploads:
@@ -620,7 +621,7 @@ def create_blueprint(config):
             preview = _preview(data, suffix, client)
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
-                client=client, profile=profile,
+                client=client, profile=profile, mapping=tuple(preview.mapping.items()),
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
@@ -689,6 +690,18 @@ def create_blueprint(config):
         preview = None
         try:
             preview = _preview(pending.data, pending.suffix, pending.client, choices, page=page)
+            mapping = tuple(preview.mapping.items())
+            if mapping != pending.mapping:
+                token = pending_uploads.add(PendingUpload(
+                    pending.session, pending.key, pending.data, pending.suffix, pending.previous,
+                    monotonic() + PREVIEW_TTL, client=pending.client, profile=pending.profile, mapping=mapping,
+                ))
+                if action == "save":
+                    return preview_page(
+                        key, profile, pending.client, preview, token, mode,
+                        general=general, unassigned=unassigned,
+                        error="Review the updated column mapping, then save again.",
+                    )
             if action != "save":
                 return preview_page(
                     key, profile, pending.client, preview, token, mode,

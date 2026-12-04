@@ -71,7 +71,7 @@ def paste_upload(browser, detail, text, format="csv", *, file=None):
     return browser.post(path_for(detail, "upload"), data=data, content_type="multipart/form-data")
 
 
-def submit(browser, detail, preview, *, action="save", mode="replace", product="2", **options):
+def _review_form(preview, action, mode, product, options):
     fields = {
         "csrf": re.search(r'name="csrf" value="([^"]+)"', preview.text)[1],
         "token": re.search(r'name="token" value="([^"]+)"', preview.text)[1],
@@ -79,7 +79,20 @@ def submit(browser, detail, preview, *, action="save", mode="replace", product="
         "action": action, "mode": mode, "page": "1",
     }
     fields.update(options)
-    return browser.post(path_for(detail, "review"), data=fields)
+    return fields
+
+
+def submit(browser, detail, preview, *, action="save", mode="replace", product="2", review=True, **options):
+    if action == "save" and review and "csrf" not in options:
+        preview = browser.post(
+            path_for(detail, "review"),
+            data=_review_form(preview, "preview", mode, product, options),
+        )
+        assert preview.status_code == 200
+    return browser.post(
+        path_for(detail, "review"),
+        data=_review_form(preview, action, mode, product, options),
+    )
 
 
 def current(browser, detail):
@@ -751,15 +764,17 @@ def general_paste(browser, text, format="csv", *, client="", new_client=""):
     }, content_type="multipart/form-data")
 
 
-def general_submit(browser, preview, *, action="save", mode="add", product="2", **options):
-    fields = {
-        "csrf": re.search(r'name="csrf" value="([^"]+)"', preview.text)[1],
-        "token": re.search(r'name="token" value="([^"]+)"', preview.text)[1],
-        "asset_id": "0", "vendor": "1", "product": product, "version": "3",
-        "action": action, "mode": mode, "page": "1",
-    }
-    fields.update(options)
-    return browser.post("/inventory/review", data=fields)
+def general_submit(browser, preview, *, action="save", mode="add", product="2", review=True, **options):
+    if action == "save" and review and "csrf" not in options:
+        preview = browser.post(
+            "/inventory/review",
+            data=_review_form(preview, "preview", mode, product, options),
+        )
+        assert preview.status_code == 200
+    return browser.post(
+        "/inventory/review",
+        data=_review_form(preview, action, mode, product, options),
+    )
 
 
 def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
@@ -860,6 +875,62 @@ def test_inventory_add_uses_the_same_client_options_as_web_assets(deployment, mo
     for name in names:
         assert f'<option value="{name}">{name}</option>' in add_page
         assert f'<option value="{name}">' in web_page
+
+
+def test_inventory_save_refuses_a_client_profile_created_after_preview(deployment):
+    config, users, _, browser = deployment
+    preview = general_upload(browser, new_client="Example Team")
+    assert preview.status_code == 200 and "Preview inventory for Example Team" in preview.text
+
+    add(browser, "EXAMPLE TEAM")
+    key = client_key("Example Team")
+    profile_path = config.inventory_directory / f"{key}.client"
+    profile_before = profile_path.read_bytes()
+    audits_before = [entry.action for entry in users.audit_entries()]
+
+    result = general_submit(browser, preview)
+    assert result.status_code == 409
+    assert "This inventory changed" in result.text
+    assert profile_path.read_bytes() == profile_before
+    assert json.loads(profile_path.read_text(encoding="utf-8"))["name"] == "EXAMPLE TEAM"
+    assert not (config.inventory_directory / f"{key}.json").exists()
+    assert [entry.action for entry in users.audit_entries()] == audits_before
+
+
+def test_inventory_save_requires_review_of_a_changed_mapping(deployment):
+    config, users, _, browser = deployment
+    valid = b"asset_id,vendor,product,version\nmapped-asset,Example,Widget,1.0\n"
+    detail = add(browser)
+
+    def saved_audits():
+        return [entry.action for entry in users.audit_entries()
+                if entry.action.startswith("inventory_saved:")]
+
+    preview = upload(browser, detail, valid)
+    assert preview.status_code == 200 and "0 warnings" in preview.text
+    audits_before = saved_audits()
+    changed = submit(browser, detail, preview, review=False, version="")
+    assert changed.status_code == 200
+    assert "Review the updated column mapping, then save again." in changed.text
+    assert not (config.inventory_directory / f"{client_key('Example client')}.json").exists()
+    assert saved_audits() == audits_before
+
+    saved = submit(browser, detail, changed, review=False, version="")
+    assert saved.status_code == 303
+    assert current(browser, detail)[0]["version"] == ""
+
+    general_preview = general_upload(
+        browser, b"asset_id,vendor,product,version\nunassigned-asset,Example,Widget,1.0\n",
+    )
+    assert general_preview.status_code == 200 and "0 warnings" in general_preview.text
+    changed_general = general_submit(browser, general_preview, review=False, version="")
+    assert changed_general.status_code == 200
+    assert "Review the updated column mapping, then save again." in changed_general.text
+    assert not (config.inventory_directory / "unassigned.json").exists()
+
+    saved_general = general_submit(browser, changed_general, review=False, version="")
+    assert saved_general.status_code == 303, saved_general.text
+    assert current(browser, "/inventory/unassigned")[0]["version"] == ""
 
 
 def test_inventory_new_client_publish_failure_leaves_no_half_created_profile(deployment, monkeypatch):

@@ -376,6 +376,18 @@ def _publish_locked(
     if precondition is not None and not precondition(previous):
         raise InventoryRevisionConflict()
 
+    # A client can be created after an upload is previewed. Its profile fixes the
+    # canonical label for this key, so refuse to write rows labeled differently.
+    if not is_unassigned:
+        profile_path = path.with_suffix(".client")
+        if profile_path.exists() or profile_path.is_symlink():
+            try:
+                existing_name = read_profile(directory, path.stem)["name"]
+            except (OSError, ValueError, ConfigurationError, StateError) as exc:
+                raise InventoryRevisionConflict() from exc
+            if existing_name != normalized_client(client):
+                raise InventoryRevisionConflict()
+
     # A caller may pass a reader so the version is read and validated only
     # after the lock is held and the revision matches.
     if callable(restore_stamp):
