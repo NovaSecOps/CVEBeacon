@@ -547,6 +547,13 @@ def safe_error(error, document, path):
     known.update(key for keys in TYPE_KEYS.values() for key in keys)
     def collect(item):
         if isinstance(item, dict):
+            watch = item.get("watch")
+            if isinstance(watch, dict) and isinstance(watch.get("channels"), dict):
+                # Channel names are TOML keys. Collect every one explicitly so
+                # a name that happens to match schema vocabulary is still
+                # removed from loader messages.
+                strings.extend(name for name in watch["channels"]
+                               if isinstance(name, str) and name)
             for key, child in item.items():
                 if key not in known:
                     strings.append(key)

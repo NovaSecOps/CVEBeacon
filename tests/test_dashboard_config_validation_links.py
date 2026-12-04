@@ -429,6 +429,44 @@ def test_invalid_submission_writes_nothing_and_creates_no_preview(accounts):
     assert 'name="preview"' not in response.text
 
 
+def test_stored_channel_name_matching_schema_vocabulary_is_redacted(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[watch.channels.inventory]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["alerts@example.com"]
+'''
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "channels", page.text, {"g0_port": "70000"})
+
+    _assert_linked_error(response, "g0_port")
+    assert "inventory" not in _error_text(response.text)
+
+
+def test_submitted_channel_name_matching_schema_vocabulary_is_redacted(accounts):
+    _write_config(accounts, _RULE_CHANNEL)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "channels", page.text,
+                     {"g0_name": "inventory", "g0_host": "a" * 254})
+
+    _assert_linked_error(response, "g0_host")
+    assert "at most 253 characters" in _error_text(response.text)
+    assert "inventory" not in _error_text(response.text)
+
+
 def test_error_text_never_echoes_submitted_secrets_labels_or_addresses(accounts):
     extra = '''[watch]
 enabled = true
