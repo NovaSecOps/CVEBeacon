@@ -169,6 +169,8 @@ def home_cache_key(config) -> tuple:
         inventory_settings,
         _directory_fingerprint(managed_directory),
         _directory_fingerprint(snapshot_directory) if inventory and inventory.web_snapshots else (),
+        bool(config.vulncheck_active()),
+        bool(config.cvedb_active()),
     )
 
 

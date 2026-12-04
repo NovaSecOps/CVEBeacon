@@ -24,7 +24,8 @@ def _no_host_scheduler(monkeypatch):
     monkeypatch.setattr(dashboard_setup, "schedule_scan_state", lambda config: "none")
 
 
-def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=False):
+def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=False,
+              vulncheck_key_file=None):
     path = tmp_path / "config.toml"
     text = "[state]\ndatabase = 'state.db'\n[output]\ndirectory = 'reports'\n"
     if inventory:
@@ -37,6 +38,13 @@ def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=Fa
         f"{name}_enabled = false"
         for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")
     ) + "\n"
+    if vulncheck_key_file:
+        text += "vulncheck_enabled = true\n"
+        text += f"vulncheck_api_key_file = '{vulncheck_key_file}'\n"
+        text += "vulncheck_api_key_env = 'CVEBeacon_TEST_UNSET_VULNCHECK_TOKEN'\n"
+        key_file = tmp_path / vulncheck_key_file
+        key_file.write_text("", encoding="utf-8", newline="\n")
+        key_file.chmod(0o600)
     path.write_text(text, encoding="utf-8", newline="\n")
     if inventory:
         (tmp_path / "inventory.csv").write_text(
@@ -453,6 +461,30 @@ def test_home_cache_key_includes_inventory_reader_settings(tmp_path):
     changed_inventory = replace(config.inventory, delimiter=";")
     changed_config = replace(config, inventory=changed_inventory)
     assert home_cache_key(changed_config) != original_key
+
+
+def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    asset = Asset("a", "Acme", "Widget", "1")
+    vulnerability = Vulnerability(
+        "CVE-2026-5555", summary="Synthetic finding", cvss_score=8.0,
+        cisa_kev=False, eu_kev=False, vulncheck_kev=True,
+    )
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset, (Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence"),), ()
+    )])
+    page = client.get("/")
+    assert "VulnCheck KEV CVEs" not in home_secondary(page.text)
+    assert config.vulncheck_active() is False
+
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    assert config.vulncheck_active() is True
+    secondary = home_secondary(client.get("/").text)
+    assert "VulnCheck KEV CVEs" in secondary
+    assert ('<strong class="home-secondary-value">1</strong>'
+            '<span class="home-secondary-label">VulnCheck KEV CVEs</span>') in secondary
 
 
 def test_home_cache_expires_and_failed_refresh_does_not_reuse_old_value():
