@@ -152,7 +152,7 @@ def test_summary_tiles_count_only_rows_that_pass_active_filters(setup):
     assert 'href="/findings?applicability=not_affected&amp;cisa=yes"' in text
 
 
-def test_unassigned_group_is_distinct_from_a_client_named_no_client(setup):
+def test_empty_client_group_uses_the_no_client_label(setup):
     config, store, client = setup
     write_inventory(config, ["u,Acme,Widget,1,", "n,Acme,Widget,2,No client"])
     add_finding(store, Asset("u", "Acme", "Widget", "1"), "CVE-2026-0001")
@@ -161,8 +161,8 @@ def test_unassigned_group_is_distinct_from_a_client_named_no_client(setup):
 
     text = client.get("/findings").text
     assert text.count('<details class="product-group finding-group" open>') == 2
-    assert '<span class="group-title">Unassigned</span>' in text
-    assert '<span class="group-title">No client</span>' in text
+    assert text.count('<span class="group-title">No client</span>') == 2
+    assert "Unassigned" not in text
 
 
 def test_findings_result_counts_distinct_assets_across_clients(setup):
