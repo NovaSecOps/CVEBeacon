@@ -476,6 +476,14 @@ def _field_error(item: WizardType, index: int, exc: FieldValidationError) -> tup
 
 def _loader_field_error(item: WizardType, index: int, exc: ConfigurationError):
     key = getattr(exc, "field_key", None)
+    allowed = {
+        "smtp": {"port"},
+        "telegram": {"chat_id"},
+        "matrix": {"homeserver"},
+        "webhook": {"url"},
+    }.get(item.kind, set())
+    if key not in allowed:
+        return None
     if item.kind == "webhook" and key == "url":
         key = "url_file"
     field = next((value for value in item.fields if value.key == key), None)
