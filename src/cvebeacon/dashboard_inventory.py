@@ -216,6 +216,18 @@ def create_blueprint(config):
                         return {"name": normalized_client(name), "notes": "", "contact": ""}
             except ConfigurationError:
                 pass
+        inventory_path = active_path(key)
+        if (config.managed_inventory and inventory_path is not None and not directory.is_symlink()
+                and (inventory_path.exists() or inventory_path.is_symlink())):
+            try:
+                private_directory(directory, owner_only=True)
+                data = _current(inventory_path)
+                if data is not None:
+                    rows = read_inventory(data)
+                    if rows and client_key(rows[0].client) == key:
+                        return {"name": normalized_client(rows[0].client), "notes": "", "contact": ""}
+            except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                pass
         abort(404)
 
     def locked():
@@ -393,9 +405,14 @@ def create_blueprint(config):
                             continue
                         profile = by_key.get(path.stem)
                         if profile is None:
-                            storage_warning = True
-                            continue
-                        rows = read_inventory(data, client=profile["name"])
+                            rows = read_inventory(data)
+                            if client_key(rows[0].client) != path.stem:
+                                raise ValueError("file key does not match the client label")
+                            profile = {
+                                "name": normalized_client(rows[0].client), "notes": "", "contact": "",
+                            }
+                        else:
+                            rows = read_inventory(data, client=profile["name"])
                         clients.append({
                             "name": profile["name"], "key": path.stem, "count": len(rows),
                             "url": detail_url(path.stem, profile),

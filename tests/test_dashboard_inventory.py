@@ -811,6 +811,37 @@ def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
     assert "/inventory/unassigned" in page and ">1</td>" in page and "Last saved" in page
 
 
+def test_inventory_lists_a_valid_named_file_without_a_profile(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    label = "Legacy client"
+    key = client_key(label)
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(
+        config.inventory_directory / f"{key}.json",
+        encode_records([Asset("legacy-asset", "Example", "Widget", "1.0", client=label)]),
+    )
+
+    page = browser.get("/inventory")
+    assert page.status_code == 200
+    assert label in page.text
+    assert "Inventory storage could not be read" not in page.text
+    assert f"/watch/clients/{key}" in page.text
+    assert ">1</td>" in page.text
+
+    detail = browser.get(f"/watch/clients/{key}?name=Legacy%20client")
+    assert detail.status_code == 200
+    assert "Assets in the uploaded inventory" in detail.text
+    assert ">1<" in detail.text
+    direct = browser.get(f"/watch/clients/{key}")
+    assert direct.status_code == 200
+    assert "Assets in the uploaded inventory" in direct.text
+
+
 def test_inventory_lists_client_only_and_mixed_sources(deployment):
     _, _, _, browser = deployment
     client_detail = add(browser, "Example client")
