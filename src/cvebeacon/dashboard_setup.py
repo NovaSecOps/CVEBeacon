@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Callable, Mapping
 
 from flask import current_app, g, url_for
@@ -528,11 +529,20 @@ def _has_web_snapshot(directory: Path) -> bool:
         )
 
 
+def _is_regular_file(path: Path) -> bool:
+    """Whether a path is a regular file; unreadable metadata raises."""
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(mode)
+
+
 def _inventory_info(config: AppConfig):
     """Check that an inventory source is present without reading its contents."""
     try:
         source = config.inventory
-        exists = bool(source and source.path is not None and source.path.is_file())
+        exists = bool(source and source.path is not None and _is_regular_file(source.path))
         if config.managed_inventory and has_managed_inventory(config.inventory_directory):
             exists = True
         if source and source.web_snapshots:

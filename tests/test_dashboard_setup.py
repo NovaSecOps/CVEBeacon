@@ -897,6 +897,35 @@ def test_configured_file_presence_marks_inventory_done_without_parsing_it(tmp_pa
     assert item.detail == INVENTORY_PRESENT
 
 
+def test_configured_path_permission_error_makes_inventory_unknown(tmp_path, monkeypatch):
+    config, app = make_app(tmp_path, inventory=True)
+    path = config.inventory.path
+    path.write_text(
+        "asset_id,vendor,product,version\na,Acme,Widget,1\n",
+        encoding="utf-8", newline="\n",
+    )
+    original_stat = Path.stat
+
+    def denied_stat(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("inventory secret detail")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied_stat)
+    assert dashboard_setup._inventory_info(config) is None
+    page = app.test_client().get("/")
+    assert page.status_code == 200
+    assert "Inventory information could not be read." in page.text
+    assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+    assert "inventory secret detail" not in page.text
+
+
+def test_configured_path_that_is_not_a_regular_file_is_absent(tmp_path):
+    config, _ = make_app(tmp_path, inventory=True)
+    config.inventory.path.mkdir()
+    assert dashboard_setup._inventory_info(config) == InventoryInfo(exists=False)
+
+
 def test_client_managed_inventory_presence_is_done_without_parsing_it(tmp_path):
     config, app = make_app(tmp_path, inventory=False)
     directory = config.inventory_directory
