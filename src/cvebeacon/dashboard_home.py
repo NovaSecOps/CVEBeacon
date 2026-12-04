@@ -10,7 +10,7 @@ from threading import RLock
 import time
 
 from .errors import CVEBeaconError
-from .state import StateStore, coverage_week_keys
+from .state import coverage_week_keys
 HOME_CACHE_EXTENSION = "dashboard_home_metrics_cache"
 HOME_CACHE_SECONDS = 30
 ALERT_DESCRIPTION = (
@@ -343,7 +343,7 @@ def _coverage_path(points: list[dict]) -> str:
     )
 
 
-def _coverage_chart(inventory_configured: bool, *, state_store, now: datetime) -> dict:
+def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datetime) -> dict:
     chart = {
         "id": "home-coverage-chart",
         "title": "Coverage warnings by week",
@@ -366,15 +366,11 @@ def _coverage_chart(inventory_configured: bool, *, state_store, now: datetime) -
         "plot_bottom": 216,
         "max_value": 1,
     }
-    if not inventory_configured:
+    if inventory_state == "not_configured":
         chart["state"] = "not_configured"
         chart["state_message"] = "Add inventory to see these numbers."
         return chart
-    if state_store is None:
-        return chart
-    try:
-        runs = state_store.coverage_runs_by_week(now=now)
-    except (CVEBeaconError, OSError, sqlite3.Error, ValueError):
+    if inventory_state == "could_not_check" or runs is None:
         return chart
     if not runs:
         chart["state"] = "no_scan_recorded"
@@ -393,6 +389,8 @@ def _coverage_chart(inventory_configured: bool, *, state_store, now: datetime) -
             or row["coverage_unknown_count"] < 0
             or row["week"] in by_week
         ):
+            chart["state"] = "could_not_check"
+            chart["state_message"] = "Could not check."
             return chart
         by_week[row["week"]] = row
 
@@ -468,13 +466,10 @@ def build_home_context(
     *,
     inventory_configured: bool,
     links: dict[str, str],
-    state_store=None,
     now: datetime | None = None,
 ) -> dict:
     """Build five Home cards from the existing scan aggregation and Watch rows."""
     now = now or datetime.now(timezone.utc)
-    if state_store is None and inventory_configured:
-        state_store = StateStore(config.database_path)
     latest = data.get("latest")
     scan_error = bool(data.get("home_scan_error"))
     inventory_source_incomplete = bool(
@@ -627,7 +622,7 @@ def build_home_context(
         "secondary": _secondary_metrics(data, inventory_state, freshness=freshness),
         "severity_chart": _severity_chart(data, inventory_state, freshness=freshness),
         "coverage_chart": _coverage_chart(
-            inventory_configured, state_store=state_store, now=now
+            inventory_state, data.get("coverage_weeks"), now=now
         ),
         "inventory_state": inventory_state,
         "scan_error": scan_error,
@@ -670,7 +665,9 @@ def unavailable_home_context(*, inventory_configured: bool, watch_enabled: bool,
             {}, "not_configured" if not inventory_configured else "could_not_check", freshness=""
         ),
         "coverage_chart": _coverage_chart(
-            inventory_configured, state_store=None, now=datetime.now(timezone.utc)
+            "not_configured" if not inventory_configured else "could_not_check",
+            None,
+            now=datetime.now(timezone.utc),
         ),
         "inventory_state": "not_configured" if not inventory_configured else "could_not_check",
         "scan_error": True,

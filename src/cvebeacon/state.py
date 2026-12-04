@@ -111,19 +111,6 @@ class StateStore:
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"cannot open state database {self.path}: {exc}") from exc
 
-    def _connect_readonly(self) -> sqlite3.Connection:
-        try:
-            connection = sqlite3.connect(
-                f"{self.path.resolve().as_uri()}?mode=ro",
-                uri=True,
-                timeout=30,
-            )
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA query_only = ON")
-            return connection
-        except (sqlite3.Error, OSError, ValueError) as exc:
-            raise StateError(f"cannot read state database {self.path}: {exc}") from exc
-
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         connection = self._connect()
@@ -514,7 +501,13 @@ class StateStore:
                        (_timestamp(), "completed" if successful else "failed",
                         "Scan and configured deliveries completed" if successful else "Scan failed, coverage was incomplete, or delivery failed; inspect scanner logs", identifier))
 
-    def dashboard_snapshot(self, *, include_cvedb_only: bool = True) -> dict:
+    def dashboard_snapshot(
+        self,
+        *,
+        include_cvedb_only: bool = True,
+        include_coverage_weeks: bool = False,
+        now: datetime | None = None,
+    ) -> dict:
         """Read one consistent view without changing findings, events or delivery state."""
         self.initialize()
         with closing(self._connect()) as db:
@@ -548,37 +541,39 @@ class StateStore:
                 "deliveries": [dict(row) for row in db.execute("SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,e.asset_id,e.cve_id FROM deliveries d JOIN events e ON e.event_id=d.event_id ORDER BY d.updated_at DESC LIMIT 20")],
                 "delivery_counts": [dict(row) for row in db.execute("SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
             }
+            if include_coverage_weeks:
+                window_end = _utc(now or datetime.now(timezone.utc))
+                window_start = _coverage_week_start(window_end) - timedelta(
+                    weeks=COVERAGE_WEEKS - 1
+                )
+                snapshot["coverage_weeks"] = [
+                    dict(row) for row in db.execute(
+                        """
+                        SELECT week, completed_at, status, asset_count, coverage_unknown_count
+                        FROM (
+                            SELECT strftime('%Y-%W', completed_at) AS week,
+                                   completed_at, status, asset_count, coverage_unknown_count,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY strftime('%Y-%W', completed_at)
+                                       ORDER BY datetime(completed_at) DESC, run_id DESC
+                                   ) AS week_position
+                            FROM runs
+                            WHERE datetime(completed_at) >= datetime(?)
+                              AND datetime(completed_at) <= datetime(?)
+                        )
+                        WHERE week_position = 1
+                        ORDER BY datetime(completed_at), week
+                        LIMIT ?
+                        """,
+                        (
+                            window_start.isoformat(),
+                            window_end.isoformat(),
+                            COVERAGE_WEEKS,
+                        ),
+                    )
+                ]
             db.rollback()
             return snapshot
-
-    def coverage_runs_by_week(
-        self, *, now: datetime | None = None
-    ) -> list[dict[str, object]]:
-        """Return the latest run in each week of the rolling 12-week window."""
-        now = _utc(now or datetime.now(timezone.utc))
-        window_start = _coverage_week_start(now) - timedelta(weeks=COVERAGE_WEEKS - 1)
-        with closing(self._connect_readonly()) as db:
-            rows = db.execute(
-                """
-                SELECT week, completed_at, status, asset_count, coverage_unknown_count
-                FROM (
-                    SELECT strftime('%Y-%W', completed_at) AS week,
-                           completed_at, status, asset_count, coverage_unknown_count,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY strftime('%Y-%W', completed_at)
-                               ORDER BY datetime(completed_at) DESC, run_id DESC
-                           ) AS week_position
-                    FROM runs
-                    WHERE datetime(completed_at) >= datetime(?)
-                      AND datetime(completed_at) <= datetime(?)
-                )
-                WHERE week_position = 1
-                ORDER BY datetime(completed_at), week
-                LIMIT ?
-                """,
-                (window_start.isoformat(), now.isoformat(), COVERAGE_WEEKS),
-            ).fetchall()
-        return [dict(row) for row in rows]
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

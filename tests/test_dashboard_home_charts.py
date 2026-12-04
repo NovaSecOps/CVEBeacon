@@ -384,6 +384,8 @@ def test_unreadable_scan_data_shows_could_not_check_in_chart(tmp_path, monkeypat
     page = client.get("/").text
     _assert_chart_is_could_not_check(page)
     assert "private scan database detail" not in page
+
+
 def insert_run(
     database_path,
     *,
@@ -509,7 +511,7 @@ class CoverageChartMarkup(HTMLParser):
             self.table_rows = None
 
 
-def test_coverage_runs_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
+def test_coverage_weeks_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
     database = tmp_path / "state.db"
     insert_run(database, run_id="week-older", completed_at="2026-11-23T08:00:00+00:00",
                coverage_unknown_count=5)
@@ -521,7 +523,9 @@ def test_coverage_runs_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
                coverage_unknown_count=6)
 
     now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
-    rows = StateStore(database).coverage_runs_by_week(now=now)
+    rows = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=now
+    )["coverage_weeks"]
 
     assert [row["week"] for row in rows] == ["2026-46", "2026-47"]
     assert rows[0]["completed_at"] == "2026-11-18T08:00:00+00:00"
@@ -529,11 +533,11 @@ def test_coverage_runs_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
     assert rows[0]["asset_count"] == 1
     assert rows[0]["coverage_unknown_count"] == 6
     assert rows[1]["coverage_unknown_count"] == 2
-    # 2026-45 had no run, so it is absent rather than present as zero.
+    # The week of 9 November had no run, so it is absent rather than zero.
     assert "2026-45" not in {row["week"] for row in rows}
 
 
-def test_coverage_runs_exclude_a_run_thirteen_weeks_old(tmp_path):
+def test_coverage_weeks_exclude_a_run_thirteen_weeks_old(tmp_path):
     database = tmp_path / "state.db"
     now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
     for offset in range(12):
@@ -550,7 +554,9 @@ def test_coverage_runs_exclude_a_run_thirteen_weeks_old(tmp_path):
         coverage_unknown_count=99,
     )
 
-    rows = StateStore(database).coverage_runs_by_week(now=now)
+    rows = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=now
+    )["coverage_weeks"]
 
     assert len(rows) == 12
     assert rows[0]["week"] == "2026-36"
@@ -615,14 +621,12 @@ def test_coverage_chart_empty_window_says_no_scan_in_the_last_twelve_weeks(tmp_p
 def test_coverage_chart_database_error_says_could_not_check_without_points_or_zeros(
     tmp_path, monkeypatch
 ):
-    config, client = make_home(tmp_path)
-    asset = Asset("a", "Acme", "Widget", "1")
-    record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0500", 8.0)])])
+    _config, client = make_home(tmp_path)
 
-    def unreadable(_store, *, now=None):
+    def unreadable(_store, **_kwargs):
         raise StateError("private coverage database detail")
 
-    monkeypatch.setattr(StateStore, "coverage_runs_by_week", unreadable)
+    monkeypatch.setattr(StateStore, "dashboard_snapshot", unreadable)
     page = client.get("/")
 
     assert page.status_code == 200
@@ -632,6 +636,19 @@ def test_coverage_chart_database_error_says_could_not_check_without_points_or_ze
     assert "home-chart-point-value" not in chart
     assert "<circle" not in chart
     assert "private coverage database detail" not in page.text
+
+
+def test_coverage_chart_inventory_read_error_says_could_not_check(tmp_path):
+    _config, client = make_home(tmp_path)
+    (tmp_path / "inventory.csv").write_text(
+        "not a valid inventory\n", encoding="utf-8", newline="\n"
+    )
+
+    chart = coverage_chart_fragment(client.get("/").text)
+
+    assert "Could not check." in chart
+    assert "<svg" not in chart
+    assert "home-chart-point-value" not in chart
 
 
 def test_coverage_chart_without_inventory_uses_the_home_inventory_state(tmp_path):
@@ -660,6 +677,9 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     parser = CoverageChartMarkup()
     parser.feed(chart)
 
+    assert page.index('id="home-severity-chart-card"') < page.index(
+        'id="home-coverage-chart-card"'
+    )
     assert len(parser.images) == 1
     image = parser.images[0]
     assert image.get("id") == "home-coverage-chart"
@@ -682,6 +702,7 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     assert "Each point is the latest scan recorded in that week; the count includes " \
         "assets marked needs review or coverage unknown." in chart
     assert "A change to the inventory can change these counts." in chart
+    assert "%" not in chart
     assert "<details" in chart and "<details open" not in chart
     assert "<caption>" in chart
     assert not parser.style_attribute
@@ -689,17 +710,25 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     assert not parser.inline_scripts
 
 
-def test_coverage_chart_data_uses_the_cached_home_context(tmp_path, monkeypatch):
-    _, client = make_home(tmp_path)
-    original = StateStore.coverage_runs_by_week
-    calls = 0
+def test_coverage_chart_data_uses_the_cached_home_snapshot(tmp_path, monkeypatch):
+    config, client = make_home(tmp_path)
+    insert_run(
+        config.database_path,
+        run_id="cached",
+        completed_at=utc_now().isoformat(),
+        coverage_unknown_count=3,
+    )
+    original = StateStore.dashboard_snapshot
+    calls = []
 
-    def counted(store, *, now=None):
-        nonlocal calls
-        calls += 1
-        return original(store, now=now)
+    def counted(store, **kwargs):
+        calls.append(kwargs.get("include_coverage_weeks"))
+        return original(store, **kwargs)
 
-    monkeypatch.setattr(StateStore, "coverage_runs_by_week", counted)
-    assert client.get("/").status_code == 200
-    assert client.get("/").status_code == 200
-    assert calls == 1
+    monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
+    first = client.get("/")
+    second = client.get("/")
+    assert first.status_code == second.status_code == 200
+    assert calls == [True]
+    assert "home-coverage-chart" in first.text
+    assert "home-coverage-chart" in second.text

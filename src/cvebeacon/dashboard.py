@@ -474,10 +474,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         message = exc.MESSAGE if isinstance(exc, PasswordCheckUnavailable) else None
         return render_template("error.html", code=code, message=message), code
 
-    def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False):
+    def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
+                 now: datetime | None = None):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
-        data = store.dashboard_snapshot(include_cvedb_only=cvedb_on)
+        now = now or datetime.now(timezone.utc)
+        data = store.dashboard_snapshot(
+            include_cvedb_only=cvedb_on,
+            include_coverage_weeks=home,
+            now=now,
+        )
         findings = []
         for row in data["findings"]:
             row["finding"] = filter_payload(
@@ -490,7 +496,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["health"] = filter_health(
             data["health"], vulncheck=vulncheck_on, cvedb=cvedb_on
         )
-        now = datetime.now(timezone.utc)
         inventory = inventory_config if inventory_resolved else config.effective_inventory
         data["inventory_warnings"] = []
         snapshot_unreadable = bool(
@@ -624,14 +629,20 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         }
 
         def build():
-            data = snapshot(home=True, inventory_config=inventory_config, inventory_resolved=True)
+            now = datetime.now(timezone.utc)
+            data = snapshot(
+                home=True,
+                inventory_config=inventory_config,
+                inventory_resolved=True,
+                now=now,
+            )
             home = build_home_context(
                 config,
                 data,
                 app.extensions["dashboard_watch"]["store"],
                 inventory_configured=inventory_configured,
                 links=links,
-                state_store=store,
+                now=now,
             )
             return data, home
 
