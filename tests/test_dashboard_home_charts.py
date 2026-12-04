@@ -537,6 +537,49 @@ def test_coverage_weeks_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
     assert "2026-11-09" not in {row["week"] for row in rows}
 
 
+def test_coverage_weeks_choose_the_later_run_within_the_same_second(tmp_path):
+    database = tmp_path / "state.db"
+    insert_run(
+        database,
+        run_id="zzzz-earlier",
+        completed_at="2026-11-25T10:00:00.100000+00:00",
+        coverage_unknown_count=1,
+    )
+    insert_run(
+        database,
+        run_id="aaaa-later",
+        completed_at="2026-11-25T10:00:00.900000+00:00",
+        coverage_unknown_count=9,
+    )
+
+    now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
+    rows = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=now
+    )["coverage_weeks"]
+
+    assert len(rows) == 1
+    assert rows[0]["week"] == "2026-11-23"
+    assert rows[0]["completed_at"] == "2026-11-25T10:00:00.900000+00:00"
+    assert rows[0]["coverage_unknown_count"] == 9
+
+
+def test_coverage_weeks_exclude_a_run_after_now_in_the_same_second(tmp_path):
+    database = tmp_path / "state.db"
+    insert_run(
+        database,
+        run_id="future",
+        completed_at="2026-11-26T12:00:00.900000+00:00",
+        coverage_unknown_count=1,
+    )
+
+    now = datetime(2026, 11, 26, 12, 0, 0, 100000, tzinfo=timezone.utc)
+    rows = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=now
+    )["coverage_weeks"]
+
+    assert rows == []
+
+
 def test_coverage_weeks_exclude_a_run_thirteen_weeks_old(tmp_path):
     database = tmp_path / "state.db"
     now = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)

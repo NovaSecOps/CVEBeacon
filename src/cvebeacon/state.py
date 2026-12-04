@@ -558,11 +558,11 @@ class StateStore:
                                    completed_at, status, asset_count, coverage_unknown_count,
                                    ROW_NUMBER() OVER (
                                        PARTITION BY {week_start}
-                                       ORDER BY datetime(completed_at) DESC, run_id DESC
+                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, run_id DESC
                                    ) AS week_position
                             FROM runs
-                            WHERE datetime(completed_at) >= datetime(?)
-                              AND datetime(completed_at) <= datetime(?)
+                            WHERE strftime('%Y-%m-%d %H:%M:%f', completed_at) >= strftime('%Y-%m-%d %H:%M:%f', ?)
+                              AND strftime('%Y-%m-%d %H:%M:%f', completed_at) <= strftime('%Y-%m-%d %H:%M:%f', ?)
                         )
                         WHERE week_position = 1
                         ORDER BY week
