@@ -527,14 +527,14 @@ def test_coverage_weeks_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
         include_coverage_weeks=True, now=now
     )["coverage_weeks"]
 
-    assert [row["week"] for row in rows] == ["2026-46", "2026-47"]
+    assert [row["week"] for row in rows] == ["2026-11-16", "2026-11-23"]
     assert rows[0]["completed_at"] == "2026-11-18T08:00:00+00:00"
     assert rows[0]["status"] == "completed"
     assert rows[0]["asset_count"] == 1
     assert rows[0]["coverage_unknown_count"] == 6
     assert rows[1]["coverage_unknown_count"] == 2
     # The week of 9 November had no run, so it is absent rather than zero.
-    assert "2026-45" not in {row["week"] for row in rows}
+    assert "2026-11-09" not in {row["week"] for row in rows}
 
 
 def test_coverage_weeks_exclude_a_run_thirteen_weeks_old(tmp_path):
@@ -559,10 +559,33 @@ def test_coverage_weeks_exclude_a_run_thirteen_weeks_old(tmp_path):
     )["coverage_weeks"]
 
     assert len(rows) == 12
-    assert rows[0]["week"] == "2026-36"
-    assert rows[-1]["week"] == "2026-47"
-    assert "2026-34" not in {row["week"] for row in rows}
+    assert rows[0]["week"] == "2026-09-07"
+    assert rows[-1]["week"] == "2026-11-23"
+    assert "2026-08-31" not in {row["week"] for row in rows}
     assert 99 not in {row["coverage_unknown_count"] for row in rows}
+
+
+def test_coverage_weeks_do_not_split_at_new_year(tmp_path):
+    database = tmp_path / "state.db"
+    insert_run(database, run_id="new-year-eve", completed_at="2026-12-31T23:00:00+00:00",
+               coverage_unknown_count=2)
+    insert_run(database, run_id="new-year-day", completed_at="2027-01-01T00:30:00+00:00",
+               coverage_unknown_count=5)
+    insert_run(database, run_id="sunday", completed_at="2027-01-03T23:00:00+00:00",
+               coverage_unknown_count=7)
+    insert_run(database, run_id="monday", completed_at="2027-01-04T00:30:00+00:00",
+               coverage_unknown_count=3)
+
+    now = datetime(2027, 1, 7, 12, 0, tzinfo=timezone.utc)
+    rows = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=now
+    )["coverage_weeks"]
+
+    assert [row["week"] for row in rows] == ["2026-12-28", "2027-01-04"]
+    assert rows[0]["completed_at"] == "2027-01-03T23:00:00+00:00"
+    assert rows[0]["coverage_unknown_count"] == 7
+    assert rows[1]["completed_at"] == "2027-01-04T00:30:00+00:00"
+    assert rows[1]["coverage_unknown_count"] == 3
 
 
 def test_coverage_chart_marks_a_failed_run_incomplete_and_not_as_a_count(tmp_path):

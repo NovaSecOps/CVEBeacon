@@ -45,10 +45,10 @@ def _coverage_week_start(value: datetime) -> datetime:
 
 
 def coverage_week_keys(now: datetime | None = None) -> list[str]:
-    """Return the week keys of the rolling coverage window, oldest first."""
+    """Return the Monday dates of the rolling coverage window, oldest first."""
     start = _coverage_week_start(now or datetime.now(timezone.utc))
     return [
-        (start - timedelta(weeks=offset)).strftime("%Y-%W")
+        (start - timedelta(weeks=offset)).date().isoformat()
         for offset in range(COVERAGE_WEEKS - 1, -1, -1)
     ]
 
@@ -542,19 +542,22 @@ class StateStore:
                 "delivery_counts": [dict(row) for row in db.execute("SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
             }
             if include_coverage_weeks:
+                # Group by the UTC Monday that starts each week so a week that
+                # spans 31 December and 1 January stays in one bucket.
+                week_start = "date(completed_at, '-6 days', 'weekday 1')"
                 window_end = _utc(now or datetime.now(timezone.utc))
                 window_start = _coverage_week_start(window_end) - timedelta(
                     weeks=COVERAGE_WEEKS - 1
                 )
                 snapshot["coverage_weeks"] = [
                     dict(row) for row in db.execute(
-                        """
+                        f"""
                         SELECT week, completed_at, status, asset_count, coverage_unknown_count
                         FROM (
-                            SELECT strftime('%Y-%W', completed_at) AS week,
+                            SELECT {week_start} AS week,
                                    completed_at, status, asset_count, coverage_unknown_count,
                                    ROW_NUMBER() OVER (
-                                       PARTITION BY strftime('%Y-%W', completed_at)
+                                       PARTITION BY {week_start}
                                        ORDER BY datetime(completed_at) DESC, run_id DESC
                                    ) AS week_position
                             FROM runs
@@ -562,7 +565,7 @@ class StateStore:
                               AND datetime(completed_at) <= datetime(?)
                         )
                         WHERE week_position = 1
-                        ORDER BY datetime(completed_at), week
+                        ORDER BY week
                         LIMIT ?
                         """,
                         (

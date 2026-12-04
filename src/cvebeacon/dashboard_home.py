@@ -334,6 +334,8 @@ _COVERAGE_CHART_DESCRIPTION = (
     "needs review or coverage unknown."
 )
 _COVERAGE_CHART_NOTE = "A change to the inventory can change these counts."
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def _coverage_path(points: list[dict]) -> str:
@@ -341,6 +343,12 @@ def _coverage_path(points: list[dict]) -> str:
         f"{'M' if index == 0 else 'L'} {point['x']} {point['y']}"
         for index, point in enumerate(points)
     )
+
+
+def _coverage_week_label(week: str) -> tuple[str, str]:
+    day = datetime.fromisoformat(week)
+    readable = f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+    return f"Week of {readable}", f"{day.day} {_MONTHS[day.month - 1]}"
 
 
 def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datetime) -> dict:
@@ -407,9 +415,11 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
     points = []
     for index, key in enumerate(keys):
         row = by_week.get(key)
+        label, short_label = _coverage_week_label(key)
         point = {
             "week": key,
-            "short_label": f"W{key[-2:]}",
+            "label": label,
+            "short_label": short_label,
             "x": round(chart["plot_left"] + step * index, 1),
             "status": row["status"] if row else "missing",
             "count": None,
@@ -439,12 +449,12 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
 
     for point in points:
         if point["status"] == "completed":
-            cells = [point["week"], "Finished", point["count"]]
+            cells = [point["label"], "Finished", point["count"]]
         elif point["status"] == "failed":
-            cells = [point["week"], "Incomplete", "Incomplete"]
+            cells = [point["label"], "Incomplete", "Incomplete"]
         else:
             continue
-        chart["rows"].append({"label": point["week"], "cells": cells})
+        chart["rows"].append({"label": point["label"], "cells": cells})
 
     chart.update({
         "state": "available",
