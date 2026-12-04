@@ -25,6 +25,9 @@ MANIFEST_KEYS = {"contract", "collector", "collector_version", "source_id", "gen
 WEB_ASSET_ID = re.compile(r"web-[0-9a-f]{32}")
 WEB_SYNC_SCHEMA = 2
 UNSAFE_ID_TEXT = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+SNAPSHOT_SUFFIX = ".json"
+SNAPSHOT_SIDECARS = (".manifest.json", ".review.json", ".reported.json")
+SNAPSHOT_NAMES_IGNORE_CASE = os.name == "nt"
 
 
 def web_asset_id(client, scheme, hostname, port, path, vendor="", product=""):
@@ -268,6 +271,17 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
+def is_snapshot_name(name: str) -> bool:
+    """Whether a directory entry name is a Web snapshot rather than a sidecar.
+
+    The loader's former ``*.json`` glob matched case-insensitively on Windows
+    and case-sensitively elsewhere. Sidecar suffixes are excluded exactly.
+    """
+    matches = (name.lower().endswith(SNAPSHOT_SUFFIX) if SNAPSHOT_NAMES_IGNORE_CASE
+               else name.endswith(SNAPSHOT_SUFFIX))
+    return matches and not name.endswith(SNAPSHOT_SIDECARS)
+
+
 def append_snapshots(assets, directory: Path):
     from .errors import StateError
     if not directory.exists() and not directory.is_symlink():
@@ -275,9 +289,17 @@ def append_snapshots(assets, directory: Path):
     private_directory(directory, owner_only=True)
     seen = {asset.asset_id.casefold() for asset in assets}
     merged = list(assets)
-    for path in sorted(directory.glob("*.json")):
-        if path.name.endswith((".manifest.json", ".review.json", ".reported.json")):
-            continue
+    # A directory that cannot be listed contributes no snapshots, as the
+    # former glob did; Home reports the failure separately.
+    try:
+        with os.scandir(directory) as entries:
+            paths = sorted(
+                directory / entry.name for entry in entries
+                if is_snapshot_name(entry.name)
+            )
+    except OSError:
+        return merged
+    for path in paths:
         try:
             rows, manifest = read_web_snapshot(path)
         except (OSError, ValueError, InventoryValidationError, StateError):
