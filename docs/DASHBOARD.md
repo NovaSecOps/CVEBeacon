@@ -86,9 +86,10 @@ unknown coverage. Scan-dependent values show **No scan recorded** when there is
 no scan, and show the stored value with a stale-data warning after 24 hours.
 
 When no inventory is configured, the first three cards explain that inventory
-is needed. When no scan is recorded, they say so instead of showing zero. A
-partly read or unreadable inventory source shows **Could not check** for all
-three inventory cards and links to the Inventory page. Counts from a scan older
+is needed. When no scan is recorded, they say so instead of showing zero. When
+the configured inventory file or a managed inventory entry cannot be read, or
+the Web snapshot folder cannot be listed, all three inventory cards show
+**Could not check** and link to the Inventory page. Counts from a scan older
 than 24 hours remain visible with the scan time, age, and **Stale scan data**
 warning. A zero for affected findings means no affected finding was recorded
 for the current inventory; it does not establish complete coverage.
@@ -102,12 +103,12 @@ sent.
 
 The **Latest scan** card shows the latest stored run time and result. It shows
 the most recent attempt separately when that attempt differs from the latest
-stored run. Scan activity, recent changes, inventory-scan notification
-delivery and source observations remain below the cards.
+stored run. Scan activity, recent changes, notification delivery and source
+observations remain below the cards.
 
 ## Views and investigation
 
-- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, inventory-scan notification delivery and source observations. Watch delivery counts are shown as global activity, separate from inventory findings.
+- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, notification delivery and source observations. Watch delivery counts are shown as global activity, separate from inventory findings.
 - **Findings:** a summary strip links to the affected, needs-review, coverage-unknown, KEV and not-affected views, and each tile counts only rows that pass all active filters. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. A coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
 - **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.

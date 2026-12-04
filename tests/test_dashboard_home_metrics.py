@@ -139,23 +139,16 @@ def test_home_shows_five_linked_kpis_and_restores_four_secondary_numbers(tmp_pat
     assert secondary.count('class="home-secondary-value">No scan recorded') == 3
 
 
-@pytest.mark.parametrize("source", ["managed_client", "no_client", "web_snapshot"])
+@pytest.mark.parametrize("source", ["managed_client", "no_client"])
 def test_partial_inventory_sources_hide_all_three_inventory_card_counts(tmp_path, source):
-    config, _, client = make_home(
-        tmp_path, web_snapshots=source == "web_snapshot"
-    )
+    config, _, client = make_home(tmp_path)
     _record_one_affected(config)
+    private_directory(config.inventory_directory, owner_only=True)
     if source == "managed_client":
-        private_directory(config.inventory_directory, owner_only=True)
-        bad_path = config.inventory_directory / f"{client_key('Broken client')}.json"
-        replace_bytes(bad_path, b"not-json")
-    elif source == "no_client":
-        private_directory(config.inventory_directory, owner_only=True)
-        replace_bytes(config.inventory_directory / "unassigned.json", b"not-json")
+        path = config.inventory_directory / f"{client_key('Broken client')}.json"
     else:
-        snapshot_directory = config.database_path.parent / "web-inventory"
-        private_directory(snapshot_directory, owner_only=True)
-        save_allowlist(snapshot_directory / "broken.json", {"bad": "snapshot"})
+        path = config.inventory_directory / "unassigned.json"
+    replace_bytes(path, b"not-json")
 
     page = client.get("/")
     kpis = home_kpis(page.text)
@@ -370,10 +363,10 @@ def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, mon
     original = StateStore.dashboard_snapshot
     calls = 0
 
-    def counted(store):
+    def counted(store, **kwargs):
         nonlocal calls
         calls += 1
-        return original(store)
+        return original(store, **kwargs)
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
@@ -389,10 +382,10 @@ def test_home_cache_invalidates_when_inventory_source_is_added_replaced_or_remov
     original = StateStore.dashboard_snapshot
     calls = 0
 
-    def counted(store):
+    def counted(store, **kwargs):
         nonlocal calls
         calls += 1
-        return original(store)
+        return original(store, **kwargs)
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
