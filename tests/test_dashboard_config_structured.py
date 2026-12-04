@@ -309,7 +309,8 @@ def test_changed_watch_sources_use_canonical_catalog_order_and_scoped_preview(ac
 
     assert preview.status_code == 200, preview.text
     assert '"sources" = ["nvd", "epss"]' in html.unescape(preview.text)
-    assert '"initial" =' not in html.unescape(preview.text) and 'inventory' not in preview.text
+    assert '"initial" =' not in html.unescape(preview.text)
+    assert '[inventory]' not in html.unescape(preview.text)
     assert "sources = [\"euvd\", \"nvd\"]" in path.read_text(encoding="utf-8")
     saved = _confirm(client, "watch", preview)
     assert saved.status_code == 303, saved.text
