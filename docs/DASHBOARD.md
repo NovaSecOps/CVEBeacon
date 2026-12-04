@@ -31,8 +31,8 @@ a backup. The inventory step is Done when a configured file, a dashboard-managed
 inventory with or without a client, or a valid enabled web snapshot is available.
 Its detail reads “An inventory is available.” Scan status stays in the Scan
 activity card. A client is optional; a no-client-only inventory can complete
-the step. With no inventory, the step stays To do and links to
-**Inventory → Add inventory**. When managed inventories are disabled, it instead
+the step. With no inventory, the step stays To do and links to the
+**Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
 someone who can enable managed inventories or configure a shared file. If the
 check cannot read its state, the step
