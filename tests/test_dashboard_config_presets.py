@@ -469,6 +469,28 @@ def test_source_and_column_presets_apply_from_text_fallbacks(accounts):
     assert {key: saved_columns[key] for key in _REQUIRED_COLUMNS} == _REQUIRED_COLUMNS
 
 
+def test_preset_submitter_fits_the_request_limit(accounts):
+    _write_seed(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    data = _browser_form(page.text)
+    data.setlist("g0_column_heading_5", [""])
+    heading = "a" * (8180 - _encoded_length(data))
+    data.setlist("g0_column_heading_5", [heading])
+    assert _encoded_length(data) == 8180
+
+    preview = client.post("/config/inventory", data=data)
+    assert preview.status_code == 200, _response_detail(preview)
+    preset = data.copy()
+    preset.setlist("preset", ["inventory-general-inventory"])
+    assert _encoded_length(preset) == 8215
+    response = client.post("/config/inventory", data=preset)
+
+    assert response.status_code == 200, _response_detail(response)
+    assert "Review changes" in response.text
+
+
 def test_matching_preset_shows_the_normal_no_change_preview(accounts):
     seed = _SEED.replace(
         'sources = ["nvd", "eu_kev"]',

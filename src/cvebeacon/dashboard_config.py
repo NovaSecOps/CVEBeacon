@@ -252,6 +252,10 @@ _CONFIG_PRESETS = {
     "backup-30-days": ("backup", "fields", {"retention_days": 30}),
     "backup-90-days": ("backup", "fields", {"retention_days": 90}),
 }
+# The ordinary form limit plus the encoded preset submitter it may carry.
+CONFIG_PRESET_REQUEST_BYTES = 8192 + max(
+    len(f"&preset={name}") for name in _CONFIG_PRESETS
+)
 
 
 # This security allowlist is deliberately independent of presentation metadata.
