@@ -10,6 +10,7 @@ import sqlite3
 
 import pytest
 
+import cvebeacon.clients as clients_module
 from cvebeacon import dashboard, dashboard_watch
 from cvebeacon.errors import CVEBeaconError, ConfigurationError
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
@@ -329,6 +330,112 @@ def test_explorer_no_client_filter_validates_and_round_trips(watch, monkeypatch)
     assert "client=Acme" in response.text
     assert client.get("/watch/cves?unassigned=maybe").status_code == 400
     assert client.get("/watch/cves?unassigned=yes&unassigned=no").status_code == 400
+
+
+def _record_explorer_snapshot(config, asset, cve_id):
+    StateStore(config.database_path).record_scan(
+        [
+            QueryResult(
+                asset,
+                (
+                    Finding(
+                        asset,
+                        Vulnerability(cve_id=cve_id),
+                        Applicability.AFFECTED,
+                        "high",
+                        "test",
+                    ),
+                ),
+                (),
+            )
+        ]
+    )
+
+
+def _commit_snapshot_after_lookup(monkeypatch, state, results, lookup=1):
+    original = clients_module._latest_successful_scan
+    calls = 0
+
+    def lookup_then_commit(db):
+        nonlocal calls
+        scan = original(db)
+        calls += 1
+        if calls == lookup:
+            state.record_scan(results)
+        return scan
+
+    monkeypatch.setattr(clients_module, "_latest_successful_scan", lookup_then_commit)
+
+
+def test_explorer_combined_client_filter_uses_one_scan_snapshot(watch, monkeypatch):
+    config, _, _, _, client = watch
+    named = Asset("named-acme", "Acme", "Widget", "1", client="Acme")
+    _record_explorer_snapshot(config, named, "CVE-2026-0001")
+    unassigned = Asset("no-client", "Acme", "Widget", "2")
+    _commit_snapshot_after_lookup(
+        monkeypatch,
+        StateStore(config.database_path),
+        [
+            QueryResult(
+                unassigned,
+                (
+                    Finding(
+                        unassigned,
+                        Vulnerability(cve_id="CVE-2026-0002"),
+                        Applicability.AFFECTED,
+                        "high",
+                        "test",
+                    ),
+                ),
+                (),
+            )
+        ],
+    )
+    login(client, "reader")
+
+    response = client.get("/watch/cves?client=Acme&unassigned=yes")
+
+    assert response.status_code == 200
+    assert "CVE-2026-0001" in response.text
+    assert "CVE-2026-0002" not in response.text
+
+
+def test_explorer_combined_client_filter_applies_cap_to_one_snapshot(
+    watch, monkeypatch
+):
+    config, _, _, _, client = watch
+    named = Asset("named-acme", "Acme", "Widget", "1", client="Acme")
+    _record_explorer_snapshot(config, named, "CVE-2026-0001")
+    unassigned = Asset("no-client", "Acme", "Widget", "2")
+    _commit_snapshot_after_lookup(
+        monkeypatch,
+        StateStore(config.database_path),
+        [
+            QueryResult(
+                unassigned,
+                (
+                    Finding(
+                        unassigned,
+                        Vulnerability(cve_id="CVE-2026-0002"),
+                        Applicability.AFFECTED,
+                        "high",
+                        "test",
+                    ),
+                ),
+                (),
+            )
+        ],
+    )
+    monkeypatch.setattr(clients_module, "MAX_CLIENT_CVES", 1)
+    # Keep any module that imported the limit at import time in step too.
+    monkeypatch.setattr(dashboard_watch, "MAX_CLIENT_CVES", 1, raising=False)
+    login(client, "reader")
+
+    response = client.get("/watch/cves?client=Acme&unassigned=yes")
+
+    assert response.status_code == 200
+    assert "CVE-2026-0001" in response.text
+    assert "CVE-2026-0002" not in response.text
 
 
 def test_overview_shows_database_cursors_sync_health_and_initial_state(watch):
