@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError, ConfigurationError, SourceError
-from .http import DEADLINE_MESSAGE, HttpClient, run_before_deadline
+from .http import DeadlineExceeded, HttpClient, run_before_deadline
 from .private_storage import private_directory
 from .web_assets import client_key, directories, read_allowlist, replace_bytes
 from .web_attestation import validate_attestation
@@ -644,8 +644,6 @@ def parse_response(ip: str, body: bytes) -> dict:
 
 def _request_failure_code(exc: SourceError) -> str:
     message = str(exc).casefold()
-    if DEADLINE_MESSAGE in message:
-        return "deadline"
     if "compressed response" in message or "unsupported content encoding" in message:
         return "unsupported-encoding"
     if "size limit" in message:
@@ -669,6 +667,8 @@ def fetch(http, ip: str, *, guard=None, deadline: float | None = None,
             identity_only=True,
             counter=counter,
         ))
+    except DeadlineExceeded:
+        raise
     except SourceError as exc:
         if exc.status_code == 404:
             return {"status": "no-data", "ports": [], "cpes": [], "hostnames": [],
@@ -735,6 +735,49 @@ def _guard(
         raise _Cancelled() from None
 
 
+def _merge_fresh_cache(
+    hosts: list[str],
+    host_rows: list[dict],
+    document: dict,
+    results: list[dict],
+    cached: int,
+    moment: datetime,
+) -> tuple[list[dict], list[dict], int]:
+    """Keep fresh cached rows for attested hosts a partial run did not finish.
+
+    Completed resolutions keep their new address mapping. A host whose
+    resolution was interrupted keeps the mapping from the prior state, and its
+    fresh ``ok`` or ``no-data`` rows are copied with their original query
+    timestamps. Hosts no longer on the attested allowlist are dropped.
+    """
+    selected = {host.casefold(): host for host in hosts}
+    merged_hosts = [row for row in host_rows if row["host"].casefold() in selected]
+    known = {row["host"].casefold() for row in merged_hosts}
+    for row in document["hosts"]:
+        key = row["host"].casefold()
+        if key in selected and key not in known:
+            merged_hosts.append(
+                {"host": selected[key], "addresses": list(row["addresses"])}
+            )
+            known.add(key)
+    addresses = {address for row in merged_hosts for address in row["addresses"]}
+    merged_results = list(results)
+    present = {item["ip"] for item in merged_results}
+    for item in document["results"]:
+        if len(merged_results) >= MAX_ADDRESSES:
+            break
+        if (
+            item["ip"] in addresses
+            and item["ip"] not in present
+            and item["status"] in {"ok", "no-data"}
+            and _fresh(item["queried_at"], moment)
+        ):
+            merged_results.append(item)
+            present.add(item["ip"])
+            cached += 1
+    return merged_hosts[:MAX_HOSTS], merged_results[:MAX_ADDRESSES], cached
+
+
 def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                now: datetime | None = None, actor: str = "web-detect",
                timeout: float = LOOKUP_TIMEOUT,
@@ -776,10 +819,17 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         def resolve(host):
             remaining = expires - monotonic()
             if remaining <= 0:
-                raise SourceError(SOURCE, DEADLINE_MESSAGE)
+                raise DeadlineExceeded(SOURCE)
             return resolve_addresses(host, timeout=min(DNS_TIMEOUT, remaining))
     else:
         resolve = resolver
+
+    def resolve_once(host: str, attempt) -> tuple[str, ...]:
+        # The resolver may be a generator; materialise it in the worker so a
+        # slow iteration stays inside the bounded operation.
+        attempt.checkpoint()
+        return tuple(resolve(host))
+
     host_rows, unique, seen = [], [], set()
     address_hosts: dict[str, list[str]] = {}
     truncated_addresses = 0
@@ -787,6 +837,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
     deadline_hit = False
     results, queried, cached, errors = [], 0, 0, 0
     codes: set[str] = set()
+    previous = {item["ip"]: item for item in document["results"]}
 
     def guard(host=None, address=None):
         _guard(
@@ -804,24 +855,22 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                 deadline_hit = True
                 break
             try:
-                values = tuple(run_before_deadline(
-                    lambda host=host: resolve(host),
+                values = run_before_deadline(
+                    lambda attempt, host=host: resolve_once(host, attempt),
                     expires,
                     monotonic=monotonic,
                     source=SOURCE,
-                ))
+                    guard=lambda host=host: guard(host=host),
+                )
             except _Cancelled:
                 raise
-            except Exception as exc:
-                if DEADLINE_MESSAGE in str(exc) or monotonic() >= expires:
-                    deadline_hit = True
-                    break
+            except DeadlineExceeded:
+                deadline_hit = True
+                break
+            except Exception:
                 errors += 1
                 codes.add("lookup-failed")
                 values = ()
-            if monotonic() >= expires:
-                deadline_hit = True
-                break
             addresses = []
             for value in values:
                 canonical = public_address(value)
@@ -845,7 +894,6 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     seen.add(address)
                     unique.append(address)
 
-        previous = {item["ip"]: item for item in document["results"]}
         owned = http is None
         client_http = None
         try:
@@ -865,7 +913,8 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                         continue
                     if client_http is None:
                         client_http = (
-                            HttpClient(config.http, monotonic=monotonic)
+                            HttpClient(config.http, monotonic=monotonic,
+                                       lazy_client=True)
                             if owned else http
                         )
                     attempts = [0]
@@ -878,18 +927,18 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                         )
                     except _Cancelled:
                         raise
+                    except DeadlineExceeded:
+                        deadline_hit = True
+                        break
                     except _LookupFailure as exc:
-                        if exc.code == "deadline" or monotonic() >= expires:
-                            deadline_hit = True
-                            break
+                        # A classified response failure keeps its own code and
+                        # row even when the clock passed the deadline while it
+                        # was being classified.
                         errors += 1
                         codes.add(exc.code)
                         result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
                                   "tags": [], "vulns": [], "detail": exc.code}
                     except Exception:
-                        if monotonic() >= expires:
-                            deadline_hit = True
-                            break
                         errors += 1
                         codes.add("lookup-failed")
                         result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
@@ -899,6 +948,9 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                             queried += 1
                     result.update(ip=ip, queried_at=moment.isoformat())
                     results.append(result)
+                    if monotonic() >= expires:
+                        deadline_hit = True
+                        break
         finally:
             if owned and client_http is not None:
                 client_http.close()
@@ -917,6 +969,10 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         elif errors:
             status = "partial"
     finally:
+        if status == "partial":
+            host_rows, results, cached = _merge_fresh_cache(
+                hosts, host_rows, document, results, cached, moment,
+            )
         last_error = ""
         if status == "cancelled":
             last_error = "cancelled"
