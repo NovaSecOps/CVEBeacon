@@ -343,7 +343,13 @@ def _publish_locked(
     is_unassigned = path == directory / f"{UNASSIGNED_KEY}.json"
     if sync is not None and (is_unassigned or sync_client is None):
         raise StateError("Invalid inventory change target.")
-    if mode not in {"add", "replace", "restore", "remove"}:
+    allowed_modes = (
+        {"add", "replace", "restore"} if is_unassigned and not blank_only else
+        {"add", "replace", "restore", "remove"}
+    )
+    if mode not in allowed_modes:
+        if is_unassigned:
+            raise ConfigurationError("Choose Add, Replace or Restore for this inventory.")
         raise ConfigurationError("Choose Add, Replace, Restore or Remove for this inventory.")
     if (path.parent != directory
             or (is_unassigned and (client is not None or profile is not None))
@@ -363,7 +369,7 @@ def _publish_locked(
             raise StateError("The inventory path could not be resolved. Check the inventory directory.")
         if configured_target is not None and target == configured_target:
             raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
-    if restore_stamp is not None and mode != "restore":
+    if restore_stamp is not None and (mode != "restore" or (is_unassigned and not blank_only)):
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
@@ -589,11 +595,19 @@ def _publish_unassigned_locked(
 ):
     """Publish the reserved inventory; the caller holds the inventory operation lock.
 
-    Revision conflicts stay typed so a page can show its stale-revision response.
+    Default calls report a stale revision as the original configuration error.
+    The no-client dashboard pages keep the typed conflict for their 409 response.
     """
     path = config.inventory_directory / f"{UNASSIGNED_KEY}.json"
-    return _publish_locked(
-        config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
-        restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
-        blank_only=blank_only,
-    )
+    try:
+        return _publish_locked(
+            config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
+            restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
+            blank_only=blank_only,
+        )
+    except InventoryRevisionConflict as exc:
+        if blank_only:
+            raise
+        raise ConfigurationError(
+            "This inventory changed. Review the current inventory before continuing."
+        ) from exc
