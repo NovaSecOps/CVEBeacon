@@ -30,8 +30,9 @@ choosing an alert rule, adding an inventory, installing a schedule, and making
 a backup. The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
-read the inventory. Skipped Web snapshots are logged. Scan status stays in
-the Scan activity card. A client is optional; a no-client-only inventory can complete
+read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
+individual snapshots that fail validation are skipped and logged. Scan status
+stays in the Scan activity card. A client is optional; a no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask

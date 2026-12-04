@@ -473,9 +473,13 @@ def test_inventory_done_detail_is_presence_only():
 def test_setup_docs_quote_the_presence_only_inventory_text():
     docs = Path(__file__).resolve().parents[1] / "docs"
     for name in ("DASHBOARD.md", "SETUP.md"):
-        text = (docs / name).read_text(encoding="utf-8")
+        text = " ".join((docs / name).read_text(encoding="utf-8").split())
         assert "“An inventory is set up.”" in text
-        assert "Skipped Web snapshots are logged." in text
+        assert "If a snapshot folder cannot be listed, Home shows Unknown;" in text
+        assert (
+            "individual snapshots that fail validation are skipped and logged."
+            in text
+        )
         assert "Inventory problems are reported" not in text
 
 
