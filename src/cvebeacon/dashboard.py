@@ -77,6 +77,21 @@ def _text(values, name: str, *, required=False, limit=256) -> str:
     return value
 
 
+def _cvss_severity(score: float | None) -> str:
+    """Return the shared dashboard severity key for a CVSS score."""
+    if score is None:
+        return "unknown"
+    if score >= 9:
+        return "critical"
+    if score >= 7:
+        return "high"
+    if score >= 4:
+        return "medium"
+    if score > 0:
+        return "low"
+    return "none"
+
+
 def _unreadable_snapshot_directory(path: Path) -> bool:
     """Whether the Web snapshot folder cannot be checked; a missing one is empty."""
     from .dashboard_setup import _has_web_snapshot
@@ -543,6 +558,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["coverage"] = coverage
 
         affected = needs_review = 0
+        affected_severity = Counter()
         cisa_kev = set()
         eu_kev = set()
         vulncheck_kev = set()
@@ -555,6 +571,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 finding = row["finding"]
                 if finding["applicability"] == "affected":
                     affected += 1
+                    affected_severity[_cvss_severity(finding["vulnerability"].get("cvss_score"))] += 1
                 elif finding["applicability"] == "needs_review":
                     needs_review += 1
                 vulnerability = finding["vulnerability"]
@@ -573,6 +590,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "Assets needing coverage review": coverage_review,
             "CISA KEV CVEs": len(cisa_kev),
             "EU KEV CVEs": len(eu_kev)}
+        data["affected_severity"] = dict(affected_severity)
         if vulncheck_on:
             data["counts"]["VulnCheck KEV CVEs"] = len(vulncheck_kev)
         if home:
@@ -705,7 +723,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if values["applicability"] and finding["applicability"] != values["applicability"]:
                 return False
             score = vuln["cvss_score"]
-            severity = "unknown" if score is None else "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
+            severity = _cvss_severity(score)
             if minimum is not None and (score is None or score < minimum):
                 return False
             if values["severity"] and severity != values["severity"]:
