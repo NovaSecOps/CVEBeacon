@@ -40,10 +40,15 @@ _INVENTORY_CARDS = (
 )
 
 _SECONDARY_CARDS = (
-    ("Assets", "Assets", "Total assets in the current inventory."),
-    ("Assets to check", "Assets needing coverage review", "Assets whose latest scan needs coverage review."),
-    ("CISA KEV CVEs", "CISA KEV CVEs", "Unique CISA KEV CVEs matched to current inventory findings."),
-    ("EU KEV CVEs", "EU KEV CVEs", "Unique EU KEV CVEs matched to current inventory findings."),
+    ("Assets", "Assets", "Software and systems in your inventory."),
+    ("Assets to check", "Assets needing coverage review", "Assets whose scan result is unclear and should be checked."),
+    ("CISA KEV CVEs", "CISA KEV CVEs", "Vulnerabilities on the US government list of known exploited flaws."),
+    ("EU KEV CVEs", "EU KEV CVEs", "Vulnerabilities on the European list of known exploited flaws."),
+)
+_VULNCHECK_CARD = (
+    "VulnCheck KEV CVEs",
+    "VulnCheck KEV CVEs",
+    "Vulnerabilities on the VulnCheck known exploited list matched to current inventory findings.",
 )
 
 
@@ -242,8 +247,11 @@ def _inventory_card_value(state: str, counts: dict, count_key: str) -> int | str
 def _secondary_metrics(data: dict, inventory_state: str, *, freshness: str) -> list[dict]:
     counts = data.get("counts") or {}
     source_incomplete = bool(data.get("inventory_incomplete") or data.get("inventory_error"))
+    cards = list(_SECONDARY_CARDS)
+    if data.get("vulncheck_on") and "VulnCheck KEV CVEs" in counts:
+        cards.append(_VULNCHECK_CARD)
     result = []
-    for title, count_key, description in _SECONDARY_CARDS:
+    for title, count_key, description in cards:
         if inventory_state == "not_configured":
             value, help_text = "Add inventory", "Add inventory to see this number."
         elif inventory_state == "could_not_check":

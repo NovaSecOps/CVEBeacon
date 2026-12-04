@@ -413,6 +413,29 @@ def test_inventory_validate_accepts_an_explicit_path_without_inventory(tmp_path,
     assert "valid: 1 asset(s)" in capsys.readouterr().out
 
 
+def test_unreadable_managed_inventory_reports_restore_requirements(tmp_path, capsys):
+    from cvebeacon.private_storage import private_directory
+
+    config = write_config(
+        tmp_path, inventory=False, enabled=False,
+        extra="[inventory]\nmanaged = true\n",
+    )
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    (directory / "unassigned.json").write_text(
+        "this is not a valid inventory\n", encoding="utf-8", newline="\n"
+    )
+    command = ["--config", str(config.config_path)]
+    for args in (["asset", "example"], ["export"]):
+        assert cli.main([*command, *args]) == 4
+        error = capsys.readouterr().err
+        assert "Restore the no-client list from /inventory/unassigned" in error
+        assert "a client list from its client page" in error
+        assert "usable saved version and readable storage" in error
+        assert "the page is not available" in error
+        assert "ask an administrator" in error
+
+
 def test_dashboard_accepts_watch_only_config_without_inventory(tmp_path):
     config = write_config(tmp_path, inventory=False)
     dashboard.create_app(config)

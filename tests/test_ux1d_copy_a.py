@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -218,6 +219,13 @@ def test_home_inventory_notice_is_plain_language(watch_only):
     # The technical alternative is still available, but closed by default.
     assert "[inventory]" in text
     assert "[inventory]" not in visible(text)
+
+
+def test_home_inventory_notice_keeps_the_application_url_prefix(watch_only):
+    _, _, client = watch_only
+    text = client.get("/", environ_overrides={"SCRIPT_NAME": "/monitor"}).text
+    assert 'href="/monitor/inventory">Inventory page</a>' in text
+    assert 'href="/inventory">Inventory page</a>' not in text
 
 
 def test_operations_account_less_copy(watch_only, monkeypatch):
@@ -462,3 +470,48 @@ def test_footer_copy_is_plain_language(signed_in):
         "Data shows when it was last checked, not now. Scheduled and manual "
         "tasks run separately from this page."
     ) in text
+
+
+def test_schedule_docs_describe_form_and_timer_limits():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    dashboard = flat("DASHBOARD.md")
+    upgrading = flat("UPGRADING.md")
+    user_guide = flat("USER_GUIDE.md")
+    assert (
+        "The **Both** command appears only on the **Install or update** form"
+        in dashboard
+    )
+    assert "A monitoring timer's editor changes timing only." in dashboard
+    assert "To start a scan from **Operations**, you need `run`." in dashboard
+    assert "on the **Install or update** form" in upgrading
+    assert (
+        "when watch mode is enabled and managed inventory is on or an inventory "
+        "source is configured"
+    ) in upgrading
+    assert "select **both** for a dashboard-managed schedule" not in upgrading
+    assert "when the **Install or update** form is shown" in user_guide
+    assert "the `run` permission" in user_guide
+
+
+def test_inventory_recovery_docs_state_restore_requirements():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    assert (
+        "Restoring needs a usable saved version and readable storage; if the "
+        "storage cannot be read, ask an administrator."
+    ) in flat("DASHBOARD.md")
+    assert (
+        "Restoring needs a usable saved version and readable storage; if the "
+        "storage cannot be read or the page is not available, ask an administrator."
+    ) in flat("USER_GUIDE.md")
+    assert (
+        "Restore an unreadable no-client list from `/inventory/unassigned`, or a "
+        "client list from that client's page."
+    ) in flat("USER_GUIDE.md")

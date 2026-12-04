@@ -14,6 +14,7 @@ from cvebeacon import backup, dashboard, dashboard_setup
 from cvebeacon.config import AppConfig, WatchConfig
 from cvebeacon.dashboard_jobs import Job, MAX_HISTORY, build_command
 from cvebeacon.dashboard_setup import (
+    INVENTORY_PRESENT,
     STALE_BACKUP_DAYS,
     STALE_SYNC_DAYS,
     WATCH_UNREADABLE,
@@ -456,11 +457,30 @@ def test_inventory_step_viewer_without_edit_permission_gets_a_hint_when_uploads_
     )
 
 
-def test_inventory_step_reports_done_as_soon_as_an_inventory_is_available():
+def test_inventory_step_reports_done_when_a_source_is_present():
     item = step(steps_for(unit_config(), inventory_info=InventoryInfo(exists=True)), "inventory")
     assert item.state == "done"
     assert item.title == "Add inventory"
-    assert item.detail == "An inventory is available."
+    assert item.detail == INVENTORY_PRESENT
+    assert item.action_url is None
+
+
+def test_inventory_done_detail_is_presence_only():
+    item = step(steps_for(unit_config(), inventory_info=InventoryInfo(exists=True)), "inventory")
+    assert item.detail == "An inventory is set up."
+
+
+def test_setup_docs_quote_the_presence_only_inventory_text():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("DASHBOARD.md", "SETUP.md"):
+        text = " ".join((docs / name).read_text(encoding="utf-8").split())
+        assert "“An inventory is set up.”" in text
+        assert "If a snapshot folder cannot be listed, Home shows Unknown;" in text
+        assert (
+            "individual snapshots that fail validation are skipped and logged."
+            in text
+        )
+        assert "Inventory problems are reported" not in text
 
 
 def test_inventory_step_reports_unreadable_information():
@@ -773,7 +793,7 @@ def test_fresh_scan_install_marks_an_existing_inventory_done(tmp_path):
     page = app.test_client().get("/")
     assert page.status_code == 200
     assert "1 of 6 steps done" in page.text
-    assert "An inventory is available." in page.text
+    assert INVENTORY_PRESENT in page.text
     assert "Turn on watching and get the first data" in page.text
     assert "Watch mode is off" in page.text
 
@@ -882,27 +902,56 @@ def test_home_reports_unreadable_inventory_information(tmp_path, monkeypatch):
     assert "inventory secret detail" not in page.text
 
 
-def test_configured_file_inventory_is_available_without_a_scan(tmp_path):
+def test_configured_file_presence_marks_inventory_done_without_parsing_it(tmp_path):
     config, _ = make_app(tmp_path, inventory=True)
     config.inventory.path.write_text(
-        "asset_id,vendor,product,version\na,Acme,Widget,1\n",
+        "this is not a valid inventory file\n",
         encoding="utf-8", newline="\n",
     )
     info = dashboard_setup._inventory_info(config)
     assert info.exists is True
     item = step(steps_for(config, inventory_info=info), "inventory")
     assert item.state == "done"
-    assert item.detail == "An inventory is available."
+    assert item.detail == INVENTORY_PRESENT
 
 
-def test_client_managed_inventory_is_available_without_a_scan(tmp_path):
+def test_configured_path_permission_error_makes_inventory_unknown(tmp_path, monkeypatch):
+    config, app = make_app(tmp_path, inventory=True)
+    path = config.inventory.path
+    path.write_text(
+        "asset_id,vendor,product,version\na,Acme,Widget,1\n",
+        encoding="utf-8", newline="\n",
+    )
+    original_stat = Path.stat
+
+    def denied_stat(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("inventory secret detail")
+        return original_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", denied_stat)
+    assert dashboard_setup._inventory_info(config) is None
+    page = app.test_client().get("/")
+    assert page.status_code == 200
+    assert "Inventory information could not be read." in page.text
+    assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+    assert "inventory secret detail" not in page.text
+
+
+def test_configured_path_that_is_not_a_regular_file_is_absent(tmp_path):
+    config, _ = make_app(tmp_path, inventory=True)
+    config.inventory.path.mkdir()
+    assert dashboard_setup._inventory_info(config) == InventoryInfo(exists=False)
+
+
+def test_client_managed_inventory_presence_is_done_without_parsing_it(tmp_path):
     config, app = make_app(tmp_path, inventory=False)
     directory = config.inventory_directory
     directory.mkdir()
     from cvebeacon.managed_inventory import client_key
     key = client_key("Acme")
     (directory / f"{key}.json").write_text(
-        '[{"asset_id":"router-1","vendor":"Acme","product":"Router","version":"1","client":"Acme"}]',
+        "this is not a valid client inventory\n",
         encoding="utf-8", newline="\n",
     )
     (directory / f"{key}.client").write_text(
@@ -914,25 +963,52 @@ def test_client_managed_inventory_is_available_without_a_scan(tmp_path):
     assert info.exists is True
     item = step(steps_for(config, inventory_info=info), "inventory")
     assert item.state == "done"
-    assert item.detail == "An inventory is available."
+    assert item.detail == INVENTORY_PRESENT
     checklist = checklist_text(app.test_client().get("/").text)
     assert '<li class="setup-step setup-done" id="setup-inventory">' in checklist
     assert "Add a client" not in checklist
 
 
-def test_no_client_managed_inventory_is_available_without_a_scan(tmp_path):
+def test_no_client_managed_inventory_presence_is_done_without_parsing_it(tmp_path):
     config, _ = make_app(tmp_path, inventory=False)
     directory = config.inventory_directory
     directory.mkdir()
     (directory / "unassigned.json").write_text(
-        '[{"asset_id":"router-1","vendor":"Acme","product":"Router","version":"1"}]',
+        "this is not a valid no-client inventory\n",
         encoding="utf-8", newline="\n",
     )
     info = dashboard_setup._inventory_info(config)
     assert info.exists is True
     item = step(steps_for(config, inventory_info=info), "inventory")
     assert item.state == "done"
-    assert item.detail == "An inventory is available."
+    assert item.detail == INVENTORY_PRESENT
+
+
+def test_enabled_web_snapshot_presence_is_done_without_parsing_it(tmp_path):
+    config, _ = make_app(tmp_path, inventory=True)
+    config = replace(
+        config, inventory=replace(config.inventory, path=None, web_snapshots=True),
+    )
+    directory = config.database_path.parent / "web-inventory"
+    directory.mkdir()
+    (directory / "snapshot.json").write_text(
+        "this is not a valid snapshot\n",
+        encoding="utf-8", newline="\n",
+    )
+    info = dashboard_setup._inventory_info(config)
+    assert info.exists is True
+    item = step(steps_for(config, inventory_info=info), "inventory")
+    assert item.state == "done"
+    assert item.detail == INVENTORY_PRESENT
+
+
+def test_no_inventory_source_is_not_done(tmp_path):
+    config, _ = make_app(tmp_path, inventory=False)
+    info = dashboard_setup._inventory_info(config)
+    assert info.exists is False
+    item = step(steps_for(config, inventory_info=info), "inventory")
+    assert item.state == "todo"
+    assert item.detail == "No inventory has been added yet, so there is nothing to scan."
 
 
 def test_home_inventory_action_links_to_inventory_add(tmp_path):
