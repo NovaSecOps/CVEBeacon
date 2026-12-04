@@ -217,6 +217,13 @@ def test_home_inventory_notice_is_plain_language(watch_only):
     assert "[inventory]" not in visible(text)
 
 
+def test_home_inventory_notice_keeps_the_application_url_prefix(watch_only):
+    _, _, client = watch_only
+    text = client.get("/", environ_overrides={"SCRIPT_NAME": "/monitor"}).text
+    assert 'href="/monitor/inventory">Inventory page</a>' in text
+    assert 'href="/inventory">Inventory page</a>' not in text
+
+
 def test_operations_account_less_copy(watch_only, monkeypatch):
     # The fake scheduler output is cron output; read it as Linux on every runner.
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
