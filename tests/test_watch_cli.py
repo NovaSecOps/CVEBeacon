@@ -432,6 +432,7 @@ def test_unreadable_managed_inventory_reports_restore_requirements(tmp_path, cap
         assert "Restore the no-client list from /inventory/unassigned" in error
         assert "a client list from its client page" in error
         assert "usable saved version and readable storage" in error
+        assert "the page is not available" in error
         assert "ask an administrator" in error
 
 

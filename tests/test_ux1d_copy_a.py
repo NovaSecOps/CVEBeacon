@@ -484,7 +484,11 @@ def test_schedule_docs_describe_form_and_timer_limits():
     )
     assert "A monitoring timer's editor changes timing only." in dashboard
     assert "To start a scan from **Operations**, you need `run`." in dashboard
-    assert "when the **Install or update** form is shown" in upgrading
+    assert "on the **Install or update** form" in upgrading
+    assert (
+        "when watch mode is enabled and managed inventory is on or an inventory "
+        "source is configured"
+    ) in upgrading
     assert "select **both** for a dashboard-managed schedule" not in upgrading
     assert "when the **Install or update** form is shown" in user_guide
     assert "the `run` permission" in user_guide
@@ -496,11 +500,14 @@ def test_inventory_recovery_docs_state_restore_requirements():
     def flat(name):
         return " ".join((docs / name).read_text(encoding="utf-8").split())
 
-    for name in ("USER_GUIDE.md", "DASHBOARD.md"):
-        assert (
-            "Restoring needs a usable saved version and readable storage; if the "
-            "storage cannot be read, ask an administrator."
-        ) in flat(name)
+    assert (
+        "Restoring needs a usable saved version and readable storage; if the "
+        "storage cannot be read, ask an administrator."
+    ) in flat("DASHBOARD.md")
+    assert (
+        "Restoring needs a usable saved version and readable storage; if the "
+        "storage cannot be read or the page is not available, ask an administrator."
+    ) in flat("USER_GUIDE.md")
     assert (
         "Restore an unreadable no-client list from `/inventory/unassigned`, or a "
         "client list from that client's page."

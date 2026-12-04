@@ -1588,7 +1588,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 "Inventory is incomplete. Restore the no-client list from "
                 "/inventory/unassigned or a client list from its client page, then "
                 "retry. Restoring needs a usable saved version and readable storage; "
-                "if the storage cannot be read, ask an administrator.",
+                "if the storage cannot be read or the page is not available, ask an "
+                "administrator.",
                 file=sys.stderr,
             )
             return 4
@@ -1621,7 +1622,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 "Report unavailable because an inventory is unreadable. Restore the "
                 "no-client list from /inventory/unassigned or a client list from its "
                 "client page. Restoring needs a usable saved version and readable "
-                "storage; if the storage cannot be read, ask an administrator.",
+                "storage; if the storage cannot be read or the page is not available, "
+                "ask an administrator.",
                 file=sys.stderr,
             )
             return 4

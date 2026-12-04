@@ -280,9 +280,10 @@ fi
    backups with their original service ownership, and restart the previous executable.
 
 A watch-only schedule or service that invokes `watch run` continues to run watch
-jobs only after an upload. For a dashboard-managed schedule, choose **Both**
-when the **Install or update** form is shown; a monitoring timer's editor
-changes timing only. Alternatively, update the managed service command to
+jobs only after an upload. For a dashboard-managed schedule, choose **Both** on
+the **Install or update** form when watch mode is enabled and managed inventory
+is on or an inventory source is configured; a monitoring timer's editor changes
+timing only. Alternatively, update the managed service command to
 `cvebeacon --config CONFIG run`. The combined command runs watch jobs before the
 first upload and includes scans once an inventory is available.
 
