@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sqlite3
 from typing import Callable, Mapping
@@ -37,6 +38,9 @@ SCHEDULE_TITLE = "Run CVEBeacon automatically"
 BACKUP_TITLE = "Make a backup"
 WATCH_UNREADABLE = "The watch data could not be read. Open the Watch overview for details."
 INVENTORY_UNREADABLE = "Inventory information could not be read. Open Inventory for details."
+INVENTORY_PRESENT = (
+    "An inventory is set up. Inventory problems are reported on the Inventory page and in Findings."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +58,7 @@ class Step:
 
 @dataclass(frozen=True, slots=True)
 class InventoryInfo:
-    """Whether an inventory source is available."""
+    """Whether an inventory source is present."""
 
     exists: bool
 
@@ -360,8 +364,7 @@ def _inventory_step(
         )
     if inventory_info.exists:
         return _step(
-            "inventory", INVENTORY_TITLE, "done",
-            "An inventory is available.",
+            "inventory", INVENTORY_TITLE, "done", INVENTORY_PRESENT,
         )
     detail = "No inventory has been added yet, so there is nothing to scan."
     if not managed_inventory_enabled:
@@ -507,21 +510,37 @@ def _backup_info(config: AppConfig, viewer: Viewer):
         return None
 
 
+def _has_web_snapshot(directory: Path) -> bool:
+    """Whether an enabled Web snapshot directory holds at least one snapshot file.
+
+    A missing directory is empty. Listing uses os.scandir so an unreadable
+    directory raises instead of silently looking empty.
+    """
+    try:
+        entries = os.scandir(directory)
+    except FileNotFoundError:
+        return False
+    with entries:
+        return any(
+            entry.name.endswith(".json")
+            and not entry.name.endswith(
+                (".manifest.json", ".review.json", ".reported.json")
+            )
+            and entry.is_file()
+            for entry in entries
+        )
+
+
 def _inventory_info(config: AppConfig):
+    """Check that an inventory source is present without reading its contents."""
     try:
         source = config.inventory
         exists = bool(source and source.path is not None and source.path.is_file())
         if config.managed_inventory and has_managed_inventory(config.inventory_directory):
             exists = True
         if source and source.web_snapshots:
-            from .web_inventory import append_snapshots
-            errors = []
-            snapshots = append_snapshots(
-                [], config.database_path.parent / "web-inventory", errors=errors
-            )
-            if errors:
-                return None
-            exists = exists or bool(snapshots)
+            if _has_web_snapshot(config.database_path.parent / "web-inventory"):
+                exists = True
         return InventoryInfo(exists=exists)
     except READ_FAILURES:
         return None

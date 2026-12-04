@@ -268,7 +268,7 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
-def append_snapshots(assets, directory: Path, *, errors: list[Exception] | None = None):
+def append_snapshots(assets, directory: Path):
     from .errors import StateError
     if not directory.exists() and not directory.is_symlink():
         return assets
@@ -280,9 +280,7 @@ def append_snapshots(assets, directory: Path, *, errors: list[Exception] | None 
             continue
         try:
             rows, manifest = read_web_snapshot(path)
-        except (OSError, ValueError, InventoryValidationError, StateError) as exc:
-            if errors is not None:
-                errors.append(exc)
+        except (OSError, ValueError, InventoryValidationError, StateError):
             LOG.warning("Skipping invalid web snapshot %s; check its snapshot and manifest", path.name)
             continue
         for asset in rows:
