@@ -24,16 +24,19 @@ def test_xlsx_has_practical_sheets(tmp_path):
     assert workbook["Findings"]["E2"].value == "CVE-2026-1234"
 
 
-def test_findings_report_shows_no_client_without_changing_json(tmp_path):
+@pytest.mark.parametrize("optional_sources", [{}, {"vulncheck": True, "cvedb": True}])
+def test_findings_report_shows_no_client_without_changing_json(tmp_path, optional_sources):
     unassigned = Asset("asset-1", "Acme", "Widget", "1")
     assigned = Asset("asset-2", "Acme", "Widget", "1", client="Example client")
     finding = Finding(unassigned, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
     assigned_finding = Finding(assigned, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
     results = [QueryResult(unassigned, (finding,), ()), QueryResult(assigned, (assigned_finding,), ())]
 
-    workbook = load_workbook(write_xlsx(results, tmp_path / "report.xlsx"))
+    workbook = load_workbook(write_xlsx(results, tmp_path / "report.xlsx", **optional_sources))
     findings = workbook["Findings"]
-    client_column = next(cell.column for cell in findings[1] if cell.value == "Client")
+    headers = [cell.value for cell in findings[1]]
+    assert headers[-1] == "Client"
+    client_column = headers.index("Client") + 1
     assert findings.cell(2, client_column).value == "No client"
     assert findings.cell(3, client_column).value == "Example client"
 
