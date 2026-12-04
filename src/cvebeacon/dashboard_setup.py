@@ -10,8 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from typing import Callable, Mapping
 
 from flask import current_app, g, url_for
@@ -27,7 +29,7 @@ from .watch.reported import format_timestamp
 STALE_SYNC_DAYS = 3
 STALE_BACKUP_DAYS = 7
 STEP_STATES = frozenset({"done", "todo", "attention", "unknown", "na"})
-READ_FAILURES = (CVEBeaconError, OSError)
+READ_FAILURES = (CVEBeaconError, OSError, sqlite3.Error)
 
 SOURCES_TITLE = "Turn on watching and get the first data"
 CHANNEL_TITLE = "Set up and test a way to receive alerts"
@@ -37,6 +39,7 @@ SCHEDULE_TITLE = "Run CVEBeacon automatically"
 BACKUP_TITLE = "Make a backup"
 WATCH_UNREADABLE = "The watch data could not be read. Open the Watch overview for details."
 INVENTORY_UNREADABLE = "Inventory information could not be read. Open Inventory for details."
+INVENTORY_PRESENT = "An inventory is set up."
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +57,7 @@ class Step:
 
 @dataclass(frozen=True, slots=True)
 class InventoryInfo:
-    """Whether an inventory source is available."""
+    """Whether an inventory source is present."""
 
     exists: bool
 
@@ -360,8 +363,7 @@ def _inventory_step(
         )
     if inventory_info.exists:
         return _step(
-            "inventory", INVENTORY_TITLE, "done",
-            "An inventory is available.",
+            "inventory", INVENTORY_TITLE, "done", INVENTORY_PRESENT,
         )
     detail = "No inventory has been added yet, so there is nothing to scan."
     if not managed_inventory_enabled:
@@ -507,21 +509,45 @@ def _backup_info(config: AppConfig, viewer: Viewer):
         return None
 
 
+def _has_web_snapshot(directory: Path) -> bool:
+    """Whether an enabled Web snapshot directory holds at least one snapshot file.
+
+    A missing directory is empty. The directory is first opened with
+    os.scandir so an unreadable directory raises instead of silently looking
+    empty; files are then matched with the loader's own ``*.json`` glob and
+    sidecar exclusion, so Home and the loader agree on every platform.
+    """
+    try:
+        with os.scandir(directory):
+            pass
+    except FileNotFoundError:
+        return False
+    return any(
+        not path.name.endswith((".manifest.json", ".review.json", ".reported.json"))
+        and _is_regular_file(path)
+        for path in directory.glob("*.json")
+    )
+
+
+def _is_regular_file(path: Path) -> bool:
+    """Whether a path is a regular file; unreadable metadata raises."""
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(mode)
+
+
 def _inventory_info(config: AppConfig):
+    """Check that an inventory source is present without reading its contents."""
     try:
         source = config.inventory
-        exists = bool(source and source.path is not None and source.path.is_file())
+        exists = bool(source and source.path is not None and _is_regular_file(source.path))
         if config.managed_inventory and has_managed_inventory(config.inventory_directory):
             exists = True
         if source and source.web_snapshots:
-            from .web_inventory import append_snapshots
-            errors = []
-            snapshots = append_snapshots(
-                [], config.database_path.parent / "web-inventory", errors=errors
-            )
-            if errors:
-                return None
-            exists = exists or bool(snapshots)
+            if _has_web_snapshot(config.database_path.parent / "web-inventory"):
+                exists = True
         return InventoryInfo(exists=exists)
     except READ_FAILURES:
         return None

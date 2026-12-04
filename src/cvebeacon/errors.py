@@ -13,6 +13,15 @@ class ConfigurationError(CVEBeaconError):
     """Configuration is missing, invalid, or unsafe."""
 
 
+class PasswordCheckUnavailable(CVEBeaconError):
+    """A well-formed stored password hash could not be computed."""
+
+    MESSAGE = "The password could not be checked right now. Try again."
+
+    def __init__(self) -> None:
+        super().__init__(self.MESSAGE)
+
+
 @dataclass(frozen=True, slots=True)
 class ValidationIssue:
     message: str

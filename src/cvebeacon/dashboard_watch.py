@@ -33,12 +33,16 @@ from flask import (
 from .config import AppConfig
 from .clients import (
     affected_clients,
+    affected_clients_and_unassigned,
     cve_findings,
     client_cve_filter,
     client_name,
     client_options,
     client_page,
+    explorer_cve_filter,
+    impacts_for,
     latest_successful_scan,
+    unassigned_impacts_for,
 )
 from .dashboard import _text, requires
 from .errors import CVEBeaconError, ConfigurationError, StateError
@@ -86,14 +90,18 @@ MARKS = {
 }
 
 bp = Blueprint("watch", __name__, url_prefix="/watch")
+WEB_INVENTORY_REQUEST_BYTES = 512 * 1024
 
 
 def register_watch(app, config: AppConfig) -> None:
     """Attach the watch blueprint and its per-application state."""
+    from .dashboard_config import CONFIG_PRESET_REQUEST_BYTES
     from .dashboard_inventory import UPLOAD_REQUEST_BYTES
+    from .web_assets_import import IMPORT_REQUEST_BYTES, ImportFormDataParser
 
     app.config["MAX_CONTENT_LENGTH"] = max(
-        int(app.config.get("MAX_CONTENT_LENGTH") or 0), MAX_REQUEST_BYTES, UPLOAD_REQUEST_BYTES
+        int(app.config.get("MAX_CONTENT_LENGTH") or 0), MAX_REQUEST_BYTES, UPLOAD_REQUEST_BYTES,
+        WEB_INVENTORY_REQUEST_BYTES, IMPORT_REQUEST_BYTES,
     )
 
     def limit_request_body():
@@ -109,6 +117,18 @@ def register_watch(app, config: AppConfig) -> None:
             request.max_content_length = UPLOAD_REQUEST_BYTES
             request.max_form_memory_size = 128 * 1024
             request.max_form_parts = 8
+        elif request.endpoint in {"web.inventory_preview", "web.inventory_save", "web.reported"}:
+            # Up to 2,000 picked products and their typed versions travel as plain form fields.
+            request.max_content_length = WEB_INVENTORY_REQUEST_BYTES
+            request.max_form_memory_size = WEB_INVENTORY_REQUEST_BYTES
+        elif request.endpoint in {"web.import_preview", "web.import_save"}:
+            # A bounded CSV file or pasted text, carried again as one hidden field on save.
+            if request.mimetype != "multipart/form-data" and (request.mimetype or request.content_length):
+                abort(400)
+            request.max_content_length = IMPORT_REQUEST_BYTES
+            request.max_form_memory_size = IMPORT_REQUEST_BYTES
+            request.max_form_parts = 8
+            request.form_data_parser_class = ImportFormDataParser
         elif request.endpoint == "config_editor.rules" and request.method == "POST":
             # Reject before the shared CSRF guard reads the body.
             if not app.extensions["dashboard_users"].dashboard_accounts():
@@ -119,6 +139,12 @@ def register_watch(app, config: AppConfig) -> None:
                 abort(400, "Use the configuration form to submit rules.")
             request.max_content_length = RULES_REQUEST_BYTES
             request.max_form_memory_size = RULES_REQUEST_BYTES
+        elif (request.endpoint in {"config_editor.watch", "config_editor.backup",
+                                   "config_editor.inventory"}
+              and request.method == "POST"):
+            # A preset submitter adds one encoded field to the ordinary form.
+            request.max_content_length = CONFIG_PRESET_REQUEST_BYTES
+            request.max_form_memory_size = CONFIG_PRESET_REQUEST_BYTES
         else:
             request.max_content_length = 8192
             request.max_form_memory_size = 8192
@@ -473,7 +499,21 @@ def explorer():
     if len(request.query_string) > 8192:
         abort(400, description="Explorer filters are too long")
     config, store = _state()
-    filters = {name: _text(request.args, name) for name in ("q", "has_events", "reported", "sort")}
+    filters = {
+        name: _text(request.args, name)
+        for name in ("q", "has_events", "reported", "sort")
+    }
+    unassigned_values = request.args.getlist("unassigned")
+    if (
+        len(unassigned_values) > 1
+        or unassigned_values and unassigned_values[0] not in {"", "yes"}
+    ):
+        abort(400)
+    filters["unassigned"] = (
+        "yes"
+        if unassigned_values and unassigned_values[0] == "yes"
+        else ""
+    )
     for field, choices in EXPLORER_CHOICES.items():
         selected_values = request.args.getlist(field)
         if len(selected_values) > len(choices) + (2 if field == "kev" else 0):
@@ -509,8 +549,12 @@ def explorer():
         abort(400, description="Enter up to 10 client names of at most 256 characters each")
     filters["client"] = tuple(dict.fromkeys(name.strip() for name in names if name.strip()))
     selected = None
-    if filters["client"]:
-        selected, overflow = client_cve_filter(config.database_path, filters["client"])
+    if filters["client"] or filters["unassigned"]:
+        selected, overflow = explorer_cve_filter(
+            config.database_path,
+            filters["client"],
+            unassigned=bool(filters["unassigned"]),
+        )
         if overflow:
             abort(400, description="Client filter exceeds the local result limit")
     page = _page_number()
@@ -801,16 +845,16 @@ def statement(cve_id):
                     identifier, error=str(exc), status=400
                 )
         output = Path(directory) / f"statement{output_suffix}"
-        impacts = affected_clients(
+        clients, unassigned = affected_clients_and_unassigned(
             config.database_path, (identifier,)
-        ).get(identifier.upper(), ())
+        )
         statement_args = {
             "catalogs": config.watch.sources,
             "template": template_path,
             "out": output,
+            "client_impacts": impacts_for(clients, identifier),
+            "unassigned_impacts": unassigned_impacts_for(unassigned, identifier),
         }
-        if impacts:
-            statement_args["client_impacts"] = impacts
         try:
             write_statement(
                 store,

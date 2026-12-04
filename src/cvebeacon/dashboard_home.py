@@ -41,10 +41,15 @@ _INVENTORY_CARDS = (
 )
 
 _SECONDARY_CARDS = (
-    ("Assets", "Assets", "Total assets in the current inventory."),
-    ("Assets to check", "Assets needing coverage review", "Assets whose latest scan needs coverage review."),
-    ("CISA KEV CVEs", "CISA KEV CVEs", "Unique CISA KEV CVEs matched to current inventory findings."),
-    ("EU KEV CVEs", "EU KEV CVEs", "Unique EU KEV CVEs matched to current inventory findings."),
+    ("Assets", "Assets", "Software and systems in your inventory."),
+    ("Assets to check", "Assets needing coverage review", "Assets whose scan result is unclear and should be checked."),
+    ("CISA KEV CVEs", "CISA KEV CVEs", "Vulnerabilities on the US government list of known exploited flaws."),
+    ("EU KEV CVEs", "EU KEV CVEs", "Vulnerabilities on the European list of known exploited flaws."),
+)
+_VULNCHECK_CARD = (
+    "VulnCheck KEV CVEs",
+    "VulnCheck KEV CVEs",
+    "Vulnerabilities on the VulnCheck known exploited list matched to current inventory findings.",
 )
 
 _SEVERITY_BANDS = (
@@ -108,7 +113,8 @@ def _path_fingerprint(path) -> tuple:
         except OSError:
             stamps.append(None)
         else:
-            stamps.append((details.st_mtime_ns, details.st_size, details.st_mode, details.st_uid))
+            stamps.append((details.st_mtime_ns, details.st_size, details.st_mode,
+                           details.st_uid, details.st_gid, details.st_ctime_ns))
     return tuple(stamps)
 
 
@@ -119,25 +125,30 @@ def _directory_fingerprint(path) -> tuple:
     path = Path(path)
     try:
         directory = path.lstat()
+    except FileNotFoundError:
+        return (("missing",), ())
     except OSError:
-        return ((None, None, None), ())
+        return (("stat_error",), ())
     if not stat.S_ISDIR(directory.st_mode):
-        return (("", directory.st_size, directory.st_mtime_ns), ())
+        return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode,
+                 directory.st_uid, directory.st_gid, directory.st_ctime_ns), ())
     try:
         candidates = sorted(path.iterdir(), key=lambda item: (item.name.casefold(), item.name))
     except OSError:
-        return ((None, None, None), ())
+        return (("unreadable", directory.st_mode, directory.st_uid, directory.st_gid,
+                 directory.st_mtime_ns, directory.st_ctime_ns), ())
     entries = []
     for candidate in candidates:
         try:
             details = candidate.lstat()
         except OSError:
-            entries.append((candidate.name, None, None, None, None))
+            entries.append((candidate.name, None, None, None, None, None, None))
         else:
             entries.append((candidate.name, details.st_size, details.st_mtime_ns,
-                            details.st_mode, details.st_uid))
-    return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode, directory.st_uid),
-            tuple(entries))
+                            details.st_mode, details.st_uid, details.st_gid,
+                            details.st_ctime_ns))
+    return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode,
+             directory.st_uid, directory.st_gid, directory.st_ctime_ns), tuple(entries))
 
 
 def home_cache_key(config) -> tuple:
@@ -168,6 +179,8 @@ def home_cache_key(config) -> tuple:
         inventory_settings,
         _directory_fingerprint(managed_directory),
         _directory_fingerprint(snapshot_directory) if inventory and inventory.web_snapshots else (),
+        bool(config.vulncheck_active()),
+        bool(config.cvedb_active()),
     )
 
 
@@ -252,8 +265,11 @@ def _inventory_card_value(state: str, counts: dict, count_key: str) -> int | str
 def _secondary_metrics(data: dict, inventory_state: str, *, freshness: str) -> list[dict]:
     counts = data.get("counts") or {}
     source_incomplete = bool(data.get("inventory_incomplete") or data.get("inventory_error"))
+    cards = list(_SECONDARY_CARDS)
+    if data.get("vulncheck_on") and "VulnCheck KEV CVEs" in counts:
+        cards.append(_VULNCHECK_CARD)
     result = []
-    for title, count_key, description in _SECONDARY_CARDS:
+    for title, count_key, description in cards:
         if inventory_state == "not_configured":
             value, help_text = "Add inventory", "Add inventory to see this number."
         elif inventory_state == "could_not_check":

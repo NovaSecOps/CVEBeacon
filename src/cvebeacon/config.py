@@ -6,7 +6,7 @@ import os
 import math
 import stat
 import tomllib
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,11 +36,71 @@ WATCH_SETTINGS = {
 }
 
 
+UPDATE_STATUS_DIR = "update-status"
+
+
 def _resolve(base: Path, value: str | Path) -> Path:
     path = Path(value).expanduser()
     if not path.is_absolute():
         path = base / path
-    return path.resolve()
+    resolved = path.resolve()
+    reserved = base / UPDATE_STATUS_DIR
+    if (Path(os.path.abspath(path)).is_relative_to(reserved)
+            or resolved.is_relative_to(reserved.resolve())):
+        raise ConfigurationError("configured paths must not use update status storage")
+    return resolved
+
+
+def _validate_status_paths(config):
+    def paths(value):
+        if isinstance(value, Path):
+            yield value
+        elif is_dataclass(value):
+            for member in fields(value):
+                yield from paths(getattr(value, member.name))
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from paths(item)
+
+    directories = {parent / UPDATE_STATUS_DIR
+                   for parent in (config.config_path.parent, config.watch.database.parent)}
+    reserved = directories | {path.resolve() for path in directories}
+    if any(path.is_relative_to(directory) for path in paths(config) for directory in reserved):
+        raise ConfigurationError("configured paths must not use update status storage")
+
+
+def _validate_managed_inventory_path(config):
+    """Reject a configured source that would collide with managed inventory storage."""
+    inventory = config.inventory
+    if inventory is None or inventory.path is None:
+        return
+    from .managed_inventory import is_managed_storage_name
+
+    folder = config.inventory_directory
+    try:
+        managed = folder.resolve()
+    except (OSError, RuntimeError):
+        # A looping folder has no destination to collide with. Managed storage
+        # reports its own failure when it is used.
+        return
+    if folder.is_symlink():
+        try:
+            folder.stat()
+        except OSError:
+            # A dangling or looping symlink has no managed storage behind it.
+            return
+    path = inventory.path.resolve()
+    if not is_managed_storage_name(path.name, ignore_case=True):
+        return
+    try:
+        same_parent = os.path.samefile(path.parent, managed)
+    except OSError:
+        same_parent = str(path.parent).casefold() == str(managed).casefold()
+    if same_parent:
+        raise ConfigurationError(
+            f"inventory.path {path} must not use a managed file name in the managed inventory folder {managed}. "
+            "Move the inventory file out of the managed folder or choose a different name."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +138,10 @@ class SourceConfig:
     cisa_kev_enabled: bool = True
     eu_kev_enabled: bool = True
     epss_enabled: bool = True
+    vulncheck_enabled: bool = True
+    vulncheck_api_key_env: str = "VULNCHECK_API_TOKEN"
+    vulncheck_api_key_file: Path | None = None
+    shodan_cvedb_enabled: bool = False
     nvd_api_key_env: str = "NVD_API_KEY"
     nvd_api_key_file: Path | None = None
     minimum_request_interval: float = 6.0
@@ -149,6 +213,16 @@ class BackupConfig:
     compress: bool = True
 
 
+WEB_SYNC_MODES = ("off", "review", "auto")
+
+
+@dataclass(frozen=True, slots=True)
+class WebConfig:
+    inventory_sync: str = "off"
+    removal_grace_days: int = 30
+    inventory_auto_remove: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class AppConfig:
     config_path: Path
@@ -166,6 +240,7 @@ class AppConfig:
     backup: BackupConfig = field(default_factory=BackupConfig)
     managed_inventory: bool = True
     managed_inventory_explicit: bool = False
+    web: WebConfig = field(default_factory=WebConfig)
 
     @property
     def inventory_directory(self) -> Path:
@@ -201,17 +276,31 @@ class AppConfig:
             raise ConfigurationError(f"required environment variable is not set: {env_name}")
         return value
 
-    def nvd_api_key(self) -> str | None:
-        value = self.secret(self.sources.nvd_api_key_env)
+    def _api_key(self, env_name: str, path: Path | None) -> str | None:
+        value = self.secret(env_name)
         if value and value.strip():
             return value.strip()
-        path = self.sources.nvd_api_key_file
         if path is None:
             return None
         try:
             return path.read_text(encoding="utf-8").strip() or None
         except (OSError, UnicodeError):
             return None
+
+    def nvd_api_key(self) -> str | None:
+        return self._api_key(self.sources.nvd_api_key_env, self.sources.nvd_api_key_file)
+
+    def vulncheck_api_key(self) -> str | None:
+        return self._api_key(
+            self.sources.vulncheck_api_key_env, self.sources.vulncheck_api_key_file
+        )
+
+    def vulncheck_active(self) -> bool:
+        """Whether the effective scan and display state has a usable token."""
+        return bool(self.sources.vulncheck_enabled and self.vulncheck_api_key())
+
+    def cvedb_active(self) -> bool:
+        return bool(self.sources.shodan_cvedb_enabled)
 
 
 def _table(data: dict[str, Any], key: str) -> dict[str, Any]:
@@ -233,10 +322,10 @@ def _positive_number(value: Any, name: str, *, minimum: float = 0) -> float:
     return number
 
 
-def _boolean(table: dict[str, Any], key: str, default: bool) -> bool:
+def _boolean(table: dict[str, Any], key: str, default: bool, name: str) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
-        raise ConfigurationError(f"{key} must be true or false")
+        raise ConfigurationError(f"{name} must be true or false")
     return value
 
 
@@ -270,11 +359,17 @@ def load_config(
     base = config_path.parent
     state = _table(data, "state")
     state_database = _resolve(base, state.get("database", ".cvebeacon/state.db"))
+    web = _table(data, "web")
+    if set(web) - {"inventory_sync", "removal_grace_days", "inventory_auto_remove"}:
+        raise ConfigurationError("unknown web setting")
+    sync_mode = web.get("inventory_sync", "off")
+    if sync_mode not in WEB_SYNC_MODES:
+        raise ConfigurationError("web.inventory_sync must be off, review, or auto")
     watch_data = _table(data, "watch")
     unknown_watch = sorted(set(watch_data) - WATCH_SETTINGS)
     if unknown_watch:
         raise ConfigurationError("unknown watch setting: " + ", ".join(unknown_watch))
-    watch_enabled = _boolean(watch_data, "enabled", False)
+    watch_enabled = _boolean(watch_data, "enabled", False, "watch.enabled")
     raw_watch_sources = watch_data.get("sources", list(WATCH_SOURCES))
     if not isinstance(raw_watch_sources, list) or not all(
         isinstance(value, str) and value.strip() for value in raw_watch_sources
@@ -381,7 +476,7 @@ def load_config(
         backup_directory = _resolve(base, raw_backup_directory.strip())
     backup_retention = _bounded_int(backup_data.get("retention_days", 7), "backup.retention_days", 1, 3650)
     backup_keep_min = _bounded_int(backup_data.get("keep_min", 3), "backup.keep_min", 0, 1000)
-    backup_compress = _boolean(backup_data, "compress", True)
+    backup_compress = _boolean(backup_data, "compress", True, "backup.compress")
     repository = update_data.get("repository", "NovaSecOps/CVEBeacon")
     if not valid_repository(repository):
         raise ConfigurationError("update.repository must be an owner/repository name")
@@ -401,8 +496,10 @@ def load_config(
     email_data = notification_data.get("email", {})
     if not isinstance(teams_data, dict) or not isinstance(email_data, dict):
         raise ConfigurationError("notification channel settings must be tables")
-    teams_enabled = _boolean(teams_data, "enabled", False)
-    email_enabled = _boolean(email_data, "enabled", False)
+    teams_enabled = _boolean(
+        teams_data, "enabled", False, "notifications.teams.enabled")
+    email_enabled = _boolean(
+        email_data, "enabled", False, "notifications.email.enabled")
 
     retries = http_data.get("retries", 3)
     if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= 10:
@@ -413,28 +510,35 @@ def load_config(
     nvd_api_key_env = source_data.get("nvd_api_key_env", "NVD_API_KEY")
     if not isinstance(nvd_api_key_env, str) or not nvd_api_key_env.strip():
         raise ConfigurationError("sources.nvd_api_key_env cannot be blank")
-    raw_nvd_key_file = source_data.get("nvd_api_key_file")
-    nvd_api_key_file: Path | None = None
-    if raw_nvd_key_file is not None:
-        if not isinstance(raw_nvd_key_file, str) or not raw_nvd_key_file.strip():
-            raise ConfigurationError("sources.nvd_api_key_file must be a nonempty path")
-        nvd_api_key_file = _resolve(base, raw_nvd_key_file.strip())
+
+    def secret_file(key: str) -> Path | None:
+        raw = source_data.get(key)
+        if raw is None:
+            return None
+        if not isinstance(raw, str) or not raw.strip():
+            raise ConfigurationError(f"sources.{key} must be a nonempty path")
+        path = _resolve(base, raw.strip())
         try:
-            details = nvd_api_key_file.stat()
+            details = path.stat()
         except OSError as exc:
-            raise ConfigurationError(
-                "sources.nvd_api_key_file cannot be read"
-            ) from exc
-        if not nvd_api_key_file.is_file():
-            raise ConfigurationError(
-                "sources.nvd_api_key_file must be a file"
-            )
+            raise ConfigurationError(f"sources.{key} cannot be read") from exc
+        if not path.is_file():
+            raise ConfigurationError(f"sources.{key} must be a file")
         if details.st_size > 16 * 1024:
-            raise ConfigurationError("sources.nvd_api_key_file must be at most 16384 bytes")
+            raise ConfigurationError(f"sources.{key} must be at most 16384 bytes")
         if os.name == "posix" and stat.S_IMODE(details.st_mode) & 0o077:
             raise ConfigurationError(
-                "sources.nvd_api_key_file must not be group or other accessible"
+                f"sources.{key} must not be group or other accessible"
             )
+        return path
+
+    nvd_api_key_file = secret_file("nvd_api_key_file")
+    vulncheck_api_key_env = source_data.get(
+        "vulncheck_api_key_env", "VULNCHECK_API_TOKEN"
+    )
+    if not isinstance(vulncheck_api_key_env, str) or not vulncheck_api_key_env.strip():
+        raise ConfigurationError("sources.vulncheck_api_key_env cannot be blank")
+    vulncheck_api_key_file = secret_file("vulncheck_api_key_file")
     raw_recipients = notification_recipients(email_data.get("recipients", []))
     sender = str(email_data.get("sender", "")).strip()
     if email_enabled and (not sender or not raw_recipients):
@@ -467,13 +571,17 @@ def load_config(
         mapping_keys.add(key)
         mappings.append(ProductMapping(vendor, product, cpe))
 
-    return AppConfig(
+    config = AppConfig(
         config_path=config_path,
         inventory=inventory_config,
         managed_inventory=managed,
         managed_inventory_explicit=inv.get("managed") is True,
         database_path=state_database,
         output_dir=_resolve(base, output.get("directory", "reports")),
+        web=WebConfig(sync_mode, _bounded_int(web.get("removal_grace_days", 30),
+                                              "web.removal_grace_days", 0, 365),
+                      _boolean(web, "inventory_auto_remove", False,
+                               "web.inventory_auto_remove")),
         http=HttpConfig(
             connect_timeout=_positive_number(
                 http_data.get("connect_timeout", 10), "http.connect_timeout"
@@ -488,13 +596,27 @@ def load_config(
             user_agent=user_agent,
         ),
         sources=SourceConfig(
-            osv_enabled=_boolean(source_data, "osv_enabled", True),
-            nvd_enabled=_boolean(source_data, "nvd_enabled", True),
-            cve_enabled=_boolean(source_data, "cve_enabled", True),
-            euvd_enabled=_boolean(source_data, "euvd_enabled", True),
-            cisa_kev_enabled=_boolean(source_data, "cisa_kev_enabled", True),
-            eu_kev_enabled=_boolean(source_data, "eu_kev_enabled", True),
-            epss_enabled=_boolean(source_data, "epss_enabled", True),
+            osv_enabled=_boolean(source_data, "osv_enabled", True,
+                                 "sources.osv_enabled"),
+            nvd_enabled=_boolean(source_data, "nvd_enabled", True,
+                                 "sources.nvd_enabled"),
+            cve_enabled=_boolean(source_data, "cve_enabled", True,
+                                 "sources.cve_enabled"),
+            euvd_enabled=_boolean(source_data, "euvd_enabled", True,
+                                  "sources.euvd_enabled"),
+            cisa_kev_enabled=_boolean(source_data, "cisa_kev_enabled", True,
+                                      "sources.cisa_kev_enabled"),
+            eu_kev_enabled=_boolean(source_data, "eu_kev_enabled", True,
+                                    "sources.eu_kev_enabled"),
+            epss_enabled=_boolean(source_data, "epss_enabled", True,
+                                  "sources.epss_enabled"),
+            vulncheck_enabled=_boolean(source_data, "vulncheck_enabled", True,
+                                       "sources.vulncheck_enabled"),
+            vulncheck_api_key_env=vulncheck_api_key_env.strip(),
+            vulncheck_api_key_file=vulncheck_api_key_file,
+            shodan_cvedb_enabled=_boolean(
+                source_data, "shodan_cvedb_enabled", False,
+                "sources.shodan_cvedb_enabled"),
             nvd_api_key_env=nvd_api_key_env.strip(),
             nvd_api_key_file=nvd_api_key_file,
             minimum_request_interval=_positive_number(
@@ -503,8 +625,15 @@ def load_config(
             ),
         ),
         product_mappings=tuple(mappings),
-        dashboard=DashboardConfig(hash_env.strip(), lifetime, _boolean(dashboard_data, "secure_cookie", False), idle),
-        update=UpdateConfig(_boolean(update_data, "enabled", False), _boolean(update_data, "daily", False), repository, _boolean(update_data, "allow_prereleases", False)),
+        dashboard=DashboardConfig(
+            hash_env.strip(), lifetime,
+            _boolean(dashboard_data, "secure_cookie", False,
+                     "dashboard.secure_cookie"), idle),
+        update=UpdateConfig(
+            _boolean(update_data, "enabled", False, "update.enabled"),
+            _boolean(update_data, "daily", False, "update.daily"), repository,
+            _boolean(update_data, "allow_prereleases", False,
+                     "update.allow_prereleases")),
         backup=BackupConfig(backup_directory, backup_retention, backup_keep_min, backup_compress),
         teams=TeamsConfig(
             enabled=teams_enabled,
@@ -543,3 +672,6 @@ def load_config(
             reporting_identity=reporting_identity,
         ),
     )
+    _validate_status_paths(config)
+    _validate_managed_inventory_path(config)
+    return config

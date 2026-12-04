@@ -9,7 +9,7 @@
 {% endcall %}
 {% if error %}{% call callout('danger', 'Inventory could not be checked') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 <section class="card">
-  <form method="post" class="stack" enctype="multipart/form-data" action="{{ url_for('client_inventory.inventory_upload') }}">
+  <form method="post" class="stack inventory-add-form" enctype="multipart/form-data" action="{{ url_for('client_inventory.inventory_upload') }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="field">
       <label for="inventory-client">Client (optional)</label>
@@ -60,7 +60,7 @@
   <thead><tr><th scope="col">Source</th><th scope="col" class="num">Rows</th><th scope="col">Saved</th></tr></thead>
   <tbody>
   {% if no_client %}<tr><th scope="row"><a href="{{ url_for('client_inventory.unassigned_detail') }}">No client</a></th><td class="num">{{ no_client.count }}</td><td>Last saved {{ inventory_timestamp(no_client.last_saved) }}</td></tr>{% endif %}
-  {% for item in clients %}<tr><th scope="row"><a href="{{ item.url }}">{{ item.name }}</a></th><td class="num">{{ item.count }}</td><td>Dashboard inventory</td></tr>{% endfor %}
+  {% for item in clients %}<tr><th scope="row">{% if item.url %}<a href="{{ item.url }}">{{ item.name }}</a>{% else %}{{ item.name }}{% endif %}</th><td class="num">{{ item.count }}</td><td>{% if item.url %}Dashboard inventory{% else %}Read-only reserved inventory{% endif %}</td></tr>{% endfor %}
   {% if configured %}<tr><th scope="row">Set in the configuration file</th><td class="num">{{ configured.count if configured.readable else 'Could not read' }}</td><td>Configuration</td></tr>{% endif %}
   <tr><th scope="row">Web asset results</th><td class="num">{{ web_count }}</td><td><a href="{{ url_for('web.index') }}">Web assets</a></td></tr>
   </tbody>
