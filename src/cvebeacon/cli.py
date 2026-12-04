@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
     affected_clients,
@@ -28,9 +29,9 @@ from .clients import (
     unassigned_impacts_for,
 )
 from .engine import QueryEngine
-from .errors import CVEBeaconError, InventoryValidationError, SourceError
+from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import inspect_inventory, load_inventory
+from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Asset, HealthStatus
@@ -61,6 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     scan.add_argument("--report", choices=("xlsx", "json"), help="write an on-demand report")
     run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
+    run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
     query = commands.add_parser("query", help="query a product or package without changing monitoring or delivery state")
     for field in ("vendor", "product", "version", "ecosystem", "purl", "cpe", "repository", "commit"):
         query.add_argument("--" + field, default="")
@@ -134,6 +136,9 @@ def _parser() -> argparse.ArgumentParser:
     add = schedule_sub.add_parser("install"); add.add_argument("--every", "--hours", dest="every"); add.add_argument("--times", help="comma-separated local times such as 07:00,19:00"); add.add_argument("--command", dest="schedule_target", choices=("scan", "watch", "both"), help="what the schedule runs"); add.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); add.add_argument("--run-logged-out", action="store_true", help="Windows: run whether the account is logged on (stored password)"); add.add_argument("--account", help="Windows: account for the stored-password task; requires --run-logged-out"); add.add_argument("--password-stdin", action="store_true", help="read the Windows account password from one stdin line"); add.add_argument("--dry-run", action="store_true"); add.add_argument("--yes", action="store_true")
     schedule_status = schedule_sub.add_parser("status"); schedule_status.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto")
     delete = schedule_sub.add_parser("remove"); delete.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); delete.add_argument("--yes", action="store_true")
+    timer_control = schedule_sub.add_parser("timer-control", help="enable or inspect dashboard control of a systemd timer")
+    timer_control.add_argument("action", choices=("enable", "disable", "status"))
+    timer_control.add_argument("--data-dir", help="administrator-approved data directory for enable")
     watch = commands.add_parser("watch", help="keep a local database of recently changed CVEs")
     watch_sub = watch.add_subparsers(dest="watch_command", required=True)
     watch_refresh = watch_sub.add_parser("refresh", help="fetch or refresh exactly one CVE and evaluate its rules")
@@ -229,7 +234,7 @@ def _parser() -> argparse.ArgumentParser:
 def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, channel: str) -> int:
     rows = store.pending_events(channel)
     if not rows: return 0
-    items = alert_items(rows)
+    items = alert_items(rows, vulncheck=config.vulncheck_active())
     ids = [item.event_id for item in items]
     try:
         if channel == "teams":
@@ -997,6 +1002,16 @@ def _live_source_checks(
             operations.append(("eu_kev", kev.eu))
         if wanted("epss", config.sources.epss_enabled):
             operations.append(("epss", lambda: EPSSSource(http).scores([target])))
+        if wanted("vulncheck", config.sources.vulncheck_enabled):
+            token = config.vulncheck_api_key()
+            if token:
+                from .sources.vulncheck import VulnCheckSource
+                operations.append(("vulncheck", lambda: VulnCheckSource(http).kev(token)))
+            else:
+                checks["vulncheck"] = "skipped: no token"
+        if wanted("shodan_cvedb", config.sources.shodan_cvedb_enabled):
+            from .sources.shodan_cvedb import fetch_cve
+            operations.append(("shodan_cvedb", lambda: fetch_cve(http, target)))
         for name, operation in operations:
             try:
                 operation()
@@ -1354,6 +1369,17 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "update":
         from .updater import cli as update_cli
         return update_cli(args)
+    if args.command == "schedule" and args.schedule_command == "timer-control":
+        if args.action == "enable":
+            config_path = None if args.config == "cvebeacon.toml" else args.config
+            print(scheduling.timer_control(
+                "enable", config_path=config_path, data_directory=args.data_dir,
+            ))
+        elif args.data_dir is not None:
+            raise SchedulingError("--data-dir is only used with timer-control enable")
+        else:
+            print(scheduling.timer_control(args.action))
+        return 0
     from .update_transaction import ensure_ready
     ensure_ready(args.command)
     if args.command == "dashboard":
@@ -1419,6 +1445,16 @@ def run(args: argparse.Namespace) -> int:
         if args.command == "watch":
             return _run_watch(args, config)
         if args.command == "run":
+            if args.if_due:
+                try:
+                    due = scheduling.should_run_scheduled(config.database_path.parent)
+                except SchedulingError as exc:
+                    LOG.error("scheduled run skipped: %s", exc)
+                    return 2
+                if not due:
+                    LOG.info("scheduled run not due")
+                    return 0
+                LOG.info("scheduled run due")
             return _run_all(config, yes=args.yes)
         if args.command == "migrate" or (args.command == "doctor" and config.effective_inventory is None and args.allow_watch_only):
             from .update_state import migrate
@@ -1556,8 +1592,10 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         print(json.dumps(result[0].to_dict(), indent=2)); return 0
     if args.command == "query":
         try:
-            asset = normalize_asset(Asset(args.asset_id.strip(), **{field: getattr(args, field).strip() for field in
-                ("vendor", "product", "version", "ecosystem", "purl", "cpe", "repository", "commit")}))
+            values = {field: getattr(args, field).strip() for field in
+                ("vendor", "product", "ecosystem", "purl", "cpe", "repository", "commit")}
+            values["version"] = normalize_version(args.version)
+            asset = normalize_asset(Asset(args.asset_id.strip(), **values))
         except ValueError as exc:
             raise CVEBeaconError(str(exc)) from exc
         result = _run_query(config, [asset])
@@ -1594,7 +1632,11 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                     print("Report not written because a client inventory is unreadable.", file=sys.stderr)
                 else:
                     path = _report_path(config, args.report)
-                    (write_xlsx if args.report == "xlsx" else write_json)(results, path)
+                    (write_xlsx if args.report == "xlsx" else write_json)(
+                        results, path,
+                        vulncheck=config.vulncheck_active(),
+                        cvedb=config.cvedb_active(),
+                    )
                     print(path)
             warnings = sum(result.coverage is not None for result in results)
             degraded = any(health.status in {HealthStatus.DEGRADED, HealthStatus.FAILED} for result in results for health in result.source_health)
@@ -1606,12 +1648,15 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")
-        (write_xlsx if args.format == "xlsx" else write_json)(results, path); print(path); return 0
+        (write_xlsx if args.format == "xlsx" else write_json)(
+            results, path, vulncheck=config.vulncheck_active(),
+            cvedb=config.cvedb_active(),
+        ); print(path); return 0
     if args.command == "history":
         print(json.dumps(store.history(asset_id=args.asset_id, cve_id=args.cve_id, limit=args.limit), indent=2)); return 0
     if args.command == "notify":
         sample = [{"event_id": 0, "asset_id": "test-asset", "cve_id": "CVE-2099-9999", "event_type": "test", "payload_json": json.dumps({"applicability": "needs_review", "vulnerability": {"cvss_score": None, "cisa_kev": False, "eu_kev": False}})}]
-        items = alert_items(sample)
+        items = alert_items(sample, vulncheck=config.vulncheck_active())
         channels = configured_channels(config) if args.channel == "all" else (args.channel,)
         if not channels: raise CVEBeaconError("no notification channels are enabled")
         with HttpClient(config.http) as http:

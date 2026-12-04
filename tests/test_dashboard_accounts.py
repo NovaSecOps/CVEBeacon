@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from cvebeacon import dashboard
+from cvebeacon import dashboard, passwords
 from cvebeacon.config import AppConfig, DashboardConfig, WatchConfig, load_config
-from cvebeacon.errors import ConfigurationError
+from cvebeacon.errors import ConfigurationError, PasswordCheckUnavailable
 from cvebeacon.watch.permissions import PERMISSIONS
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard import setup
@@ -98,7 +98,8 @@ def test_every_route_declares_and_enforces_its_permission(accounts, path, endpoi
     login(client)
     path = path.replace("<username>", "reader").replace("<int:event_id>", "1").replace("<int:job_id>", "1")
     if needed & (PERMISSIONS | {"admin"}):
-        response = client.open(path, method=method, data={"csrf": csrf(client)})
+        content_type = "multipart/form-data" if endpoint in {"web.import_preview", "web.import_save"} else None
+        response = client.open(path, method=method, data={"csrf": csrf(client)}, content_type=content_type)
         assert response.status_code == 403
         if method == "GET":
             assert client.head(path).status_code == 403
@@ -124,8 +125,9 @@ def test_every_post_rejects_missing_and_foreign_csrf(accounts, path, endpoint, m
     stranger = app.test_client()
     foreign = csrf(stranger, "/login")
     path = path.replace("<username>", "reader")
-    assert client.post(path).status_code == 400
-    assert client.post(path, data={"csrf": foreign}).status_code == 400
+    content_type = "multipart/form-data" if endpoint in {"web.import_preview", "web.import_save"} else None
+    assert client.post(path, content_type=content_type).status_code == 400
+    assert client.post(path, data={"csrf": foreign}, content_type=content_type).status_code == 400
 
 
 def test_bootstrap_cannot_claim_existing_non_admin_store(setup):
@@ -183,6 +185,66 @@ def test_generic_failure_lockout_and_unlock(accounts, caplog):
     now[0] += 61
     login(client)
     assert "Wrong password value" not in caplog.text and PASSWORD not in caplog.text
+
+
+def test_account_login_outage_is_not_a_failed_attempt(accounts, monkeypatch):
+    _, users, app, client = accounts
+    throttle = app.extensions["account_login_throttle"]
+    throttle.clock = lambda: 100.0
+    audit_before = users.audit_entries()
+    original = passwords.check_password_hash
+    calls = []
+
+    def flaky(encoded, password):
+        calls.append(True)
+        if len(calls) == 1:
+            raise ValueError("[common libcrypto routines] malloc failure")
+        return original(encoded, password)
+
+    monkeypatch.setattr(passwords, "check_password_hash", flaky)
+    response = submit(client, "/login", username="reader", password=PASSWORD)
+    assert response.status_code == 503
+    assert PasswordCheckUnavailable.MESSAGE in response.text
+    assert "malloc failure" not in response.text and PASSWORD not in response.text
+    assert client.get("/").status_code == 303
+    assert app.extensions["account_sessions"].sessions == {}
+    assert throttle.attempts == {}
+    assert throttle.pending == set()
+    assert users.find("reader").failed_logins == 0
+    assert users.audit_entries() == audit_before
+
+    retry = submit(client, "/login", username="reader", password=PASSWORD)
+    assert retry.status_code == 303
+    assert client.get("/").status_code == 200
+
+
+def test_account_password_change_outage_keeps_the_password(accounts, monkeypatch):
+    _, users, app, client = accounts
+    login(client)
+    audit_before = users.audit_entries()
+    original = passwords.check_password_hash
+
+    def out_of_memory(*args, **kwargs):
+        raise ValueError("[common libcrypto routines] malloc failure")
+
+    monkeypatch.setattr(passwords, "check_password_hash", out_of_memory)
+    response = submit(
+        client,
+        "/account",
+        action="password",
+        current_password=PASSWORD,
+        password=PASSWORD + " changed",
+    )
+    assert response.status_code == 503
+    assert PasswordCheckUnavailable.MESSAGE in response.text
+    assert "malloc failure" not in response.text
+    assert client.get("/").status_code == 200
+    assert users.find("reader").failed_logins == 0
+    assert users.audit_entries() == audit_before
+
+    monkeypatch.setattr(passwords, "check_password_hash", original)
+    assert users.authenticate("reader", PASSWORD) is not None
+    assert users.authenticate("reader", PASSWORD + " changed") is None
 
 
 def test_missing_and_disabled_accounts_use_dummy_hash(accounts, monkeypatch):
@@ -346,6 +408,7 @@ def test_bootstrap_csrf_and_ipv6(setup):
     assert "closes it once an account exists" not in missing.text
 
 
+@pytest.mark.real_password_scheme
 def test_shared_mode_transitions_to_accounts_without_restart(setup, monkeypatch):
     from cvebeacon.passwords import hash_password_value
     config = setup[0]
@@ -528,6 +591,7 @@ def test_capabilities_grant_only_their_required_pages(accounts, permissions, pat
     assert response.status_code == status
 
 
+@pytest.mark.real_password_scheme
 def test_shared_password_protects_bootstrap(setup, monkeypatch):
     from cvebeacon.passwords import hash_password_value
     config = setup[0]
@@ -539,6 +603,7 @@ def test_shared_password_protects_bootstrap(setup, monkeypatch):
     assert submit(client, "/bootstrap", username="admin", password=PASSWORD).status_code == 303
 
 
+@pytest.mark.real_password_scheme
 @pytest.mark.parametrize("shared", [False, True])
 def test_missing_store_at_restart_cannot_downgrade_authentication(accounts, monkeypatch, shared):
     from cvebeacon.passwords import hash_password_value

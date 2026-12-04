@@ -863,12 +863,15 @@ the limit even without them is sent unchanged, client details included, as
 documents were sent before client correlation existed. A separate
 `unassigned_assets` object contains only `affected` and `needs_review` integer
 counts, and is present only when at least one count is non-zero. It never
-contains asset IDs or names. Its bytes are included in the serialized-size
-check while client details are trimmed. Both impact fields are absent when
-their corresponding counts are zero; documents without either impact remain
-byte-identical to earlier version-2 output. Notice events can carry both
-fields. Client labels and no-client counts come only from local state and are
-never sent to public sources.
+contains asset IDs or names. The object takes no part in the client-detail
+reduction or in deciding the over-limit exception; it is added only when the
+final UTF-8 body still fits 32,768 bytes and is omitted otherwise, so a
+request that fits without it is never made larger than the limit. Both impact
+fields are absent when their corresponding counts are zero; documents without
+either impact remain byte-identical to earlier version-2 output. Notice events
+may carry `affected_clients` and always omit `unassigned_assets`. Client
+labels and no-client counts come only from local state and are never sent to
+public sources.
 
 Client correlation opens the live inventory database with SQLite `mode=ro` and
 reads one transaction. SQLite may need writable directory access to create WAL

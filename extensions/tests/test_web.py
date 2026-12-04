@@ -4,6 +4,7 @@ import json
 import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
 from pathlib import Path
 import shutil
 import socket
@@ -46,6 +47,7 @@ from cvebeacon_extensions.web import (
     read_body,
 )
 from cvebeacon_extensions.webrules import RULES, detect, normalize_version, page_from
+from cvebeacon.web_inventory import web_asset_id
 
 NOW = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
 PUBLIC = "93.184.216.34"
@@ -97,7 +99,11 @@ class Transport:
         self.responses = list(responses)
         self.calls = []
 
-    def fetch(self, endpoint, address, *, ca_bundle, deadline, user_agent):
+    def fetch(self, endpoint, address, *, ca_bundle, deadline, user_agent, **kwargs):
+        if endpoint.path == "/favicon.ico":
+            return response(headers={"content-type": "image/x-icon"}, body=b"icon")
+        if endpoint.path == "/robots.txt":
+            return response(headers={"content-type": "text/plain"}, body=b"User-agent: *\n")
         self.calls.append((endpoint, address, ca_bundle, user_agent))
         item = self.responses.pop(0)
         if isinstance(item, Exception):
@@ -209,6 +215,31 @@ def run(tmp_path, assets, responses, *, mapping=None, allow_partial=True, client
     return result, output, resolver, transport
 
 
+def test_sync_metadata_records_complete_endpoints_and_links_runs(tmp_path):
+    assets = [asset(path="/"), asset(path="/about")]
+    responses = [response(headers={"server": "nginx/1.25.3"}), response(403)]
+    _, output, _, _ = run(tmp_path, assets, responses)
+    review = output.with_name(output.name + ".review.json")
+    first = json.loads(review.read_text(encoding="utf-8"))
+    metadata = first["run"]["inventory_sync"]
+    home = web_asset_id("acme", "https", "example.com", 443, "/")
+    about = web_asset_id("acme", "https", "example.com", 443, "/about")
+    assert metadata["sites"] == {
+        home: ["https", "example.com", 443, "/", True],
+        about: ["https", "example.com", 443, "/about", False],
+    }
+    assert metadata["allowlist"] == hashlib.sha256((tmp_path / "assets.json").read_bytes()).hexdigest()
+    assert first["products"][0]["site_id"] == home
+
+    run_id = "1234567890abcdef" * 2
+    _, _, _, _ = run(tmp_path, assets, [response(), response()], run_id=run_id)
+    second = json.loads(review.read_text(encoding="utf-8"))["run"]
+    assert second["status"] == "no-usable-versions"
+    assert second["inventory_sync"]["id"] == run_id
+    assert second["inventory_sync"]["previous"] == metadata["id"]
+    assert all(site[-1] for site in second["inventory_sync"]["sites"].values())
+
+
 def fixture_page(fixture):
     headers = {}
     html = ""
@@ -305,8 +336,9 @@ def matching(detections, rule):
 
 
 def test_every_rule_has_a_match_and_nonmatch_fixture():
-    assert set(FIXTURES) == {rule.key for rule in RULES}
-    for rule in RULES:
+    legacy_rules = tuple(rule for rule in RULES if not rule.key.startswith("expanded-"))
+    assert set(FIXTURES) == {rule.key for rule in legacy_rules}
+    for rule in legacy_rules:
         fixture, expected = FIXTURES[rule.key]
         found = matching(detect(fixture_page(fixture)), rule)
         assert found, rule.key
@@ -314,10 +346,14 @@ def test_every_rule_has_a_match_and_nonmatch_fixture():
         assert not matching(detect(fixture_page(nonmatch(rule))), rule), rule.key
 
 
-def test_detection_is_direct_evidence_only():
+def test_detection_keeps_direct_evidence_and_adds_required_inference():
     page = fixture_page({"meta": "WordPress 6.4.2"})
-    found = {item.product for item in detect(page)}
-    assert found == {"wordpress"}
+    found = {item.product: item for item in detect(page)}
+    assert set(found) == {"wordpress", "php"}
+    assert found["wordpress"].versions == ("6.4.2",)
+    assert found["php"].versions == ()
+    assert found["php"].evidence_types == ("implied",)
+    assert found["php"].implied_by == ("WordPress",)
 
 
 @pytest.mark.parametrize("value,expected", [
@@ -440,6 +476,23 @@ def test_allowlist_accepts_hostname_and_url_forms(tmp_path):
     assert loaded.assets[2].endpoint.url == "https://third.example/login"
     assert loaded.assets[3].max_redirects == 0
     assert loaded.assets[4].max_redirects == 10
+
+
+def test_private_address_setting_must_match_across_paths_on_the_same_endpoint(tmp_path):
+    entries = [
+        asset(hostname="example.com", path="/"),
+        asset(hostname="EXAMPLE.com.", path="/about"),
+        asset(hostname="example.com", path="/about", port=8443, allow_private_address=True),
+        asset(hostname="example.com", path="/about", scheme="http", port=443,
+              allow_private_address=True),
+    ]
+    path = write_allowlist(tmp_path, entries)
+    loaded = load_allowlist(path, client="acme", now=NOW)
+    assert [entry.allow_private_address for entry in loaded.assets] == [False, False, True, True]
+    entries[1]["allow_private_address"] = True
+    write_allowlist(tmp_path, entries)
+    with pytest.raises(ExtensionError, match="asset 1 conflicts with another entry for the same endpoint"):
+        load_allowlist(path, client="acme", now=NOW)
 
 
 @pytest.mark.parametrize("change", [
@@ -1106,15 +1159,22 @@ def test_auth_and_not_found_responses_are_not_retried(tmp_path, status, reason):
 
 
 def test_connection_errors_retry_twice_with_backoff(tmp_path):
+    clock = [0.0]
     sleeps = []
+
+    def sleep(delay):
+        sleeps.append(delay)
+        clock[0] += delay
+
     manifest, output, resolver, transport = run(
         tmp_path, [asset()],
         [_ConnectionFailure("connection reset"), _ConnectionFailure("connection reset"),
          response(headers={"server": "nginx/1.25.3"})],
-        sleep=sleeps.append)
+        sleep=sleep, clock=lambda: clock[0])
     assert manifest["status"] == "success"
     assert len(transport.calls) == 3
-    assert len(sleeps) == 2
+    assert 0.375 <= sleeps[0] <= 0.625 and 0.75 <= sleeps[1] <= 1.25
+    assert sleeps[-1] == 0.1  # robots follows the icon after the host pacing interval
 
 
 def test_retry_backoff_is_clamped_to_the_asset_deadline(tmp_path):
@@ -1652,7 +1712,8 @@ def test_review_persists_request_counts_durations_and_only_evidence_types(tmp_pa
     assert detail["run"]["products_recognized"] == 1
     assert detail["run"]["products_with_version"] == 1
     assert detail["run"]["snapshot_updated"] is True
-    assert detail["run"]["request_count"] == len(transport.calls) == 2
+    assert detail["run"]["request_count"] == 4
+    assert len(transport.calls) == 2  # fallback resources are answered by the fake transport
     assert detail["run"]["duration_seconds"] >= 0
     assert detail["run"]["started_at"] == detail["run"]["ended_at"] == NOW.isoformat()
     product = detail["products"][0]

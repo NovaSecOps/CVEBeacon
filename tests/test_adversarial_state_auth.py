@@ -95,7 +95,7 @@ def test_populated_migration_failure_restores_every_historical_row(tmp_path):
 
 
 def test_throttle_exhaustion_does_not_deny_an_unrelated_origin(monkeypatch):
-    monkeypatch.setattr(dashboard_auth, "check_password_hash", lambda encoded, password: password == "correct")
+    monkeypatch.setattr(dashboard_auth, "verify_password", lambda encoded, password: password == "correct")
     auth = dashboard_auth.DashboardAuth("synthetic", 60, clock=lambda: 100)
     auth.max_origins = 2
     assert auth.login("192.0.2.1", "wrong") is None
@@ -106,13 +106,14 @@ def test_throttle_exhaustion_does_not_deny_an_unrelated_origin(monkeypatch):
 
 def test_concurrent_failures_reserve_before_hashing(monkeypatch):
     calls = []
-    monkeypatch.setattr(dashboard_auth, "check_password_hash", lambda *args: calls.append(True) or False)
+    monkeypatch.setattr(dashboard_auth, "verify_password", lambda *args: calls.append(True) or False)
     auth = dashboard_auth.DashboardAuth("synthetic", 60, clock=lambda: 100)
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert list(pool.map(lambda _: auth.login("2001:db8::1", "wrong"), range(32))) == [None] * 32
     assert calls == [True]
 
 
+@pytest.mark.real_password_scheme
 def test_cookie_forgery_restart_parallel_sessions_and_public_errors(authenticated):
     # Existing fixture creates realistic inventory/history. All requests below
     # challenge the gate before any protected data is loaded.

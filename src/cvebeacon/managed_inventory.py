@@ -13,7 +13,9 @@ import unicodedata
 
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
-from .inventory_journal import UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory
+from .inventory_journal import (
+    ARCHIVE, MARKER, PARTS, SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
+)
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
 
@@ -33,6 +35,9 @@ class ManagedInventoryCollision(InventoryValidationError):
 
 class InventoryRevisionConflict(ConfigurationError):
     """The inventory changed after the caller prepared its candidate."""
+
+    def __init__(self, message="This inventory changed. Review the current inventory before continuing."):
+        super().__init__(message)
 
 
 class InventoryPermissionDenied(ConfigurationError):
@@ -63,7 +68,26 @@ def _names(directory):
 
 
 def is_managed_file(path):
-    return MANAGED_FILE.fullmatch(path.name) is not None
+    return MANAGED_FILE.fullmatch(path.name) is not None or is_web_sync_file(path)
+
+
+def is_managed_storage_name(name, *, ignore_case=False):
+    """Whether managed storage reads, writes, archives, prunes or recovers this file name."""
+    if ignore_case:
+        # A case-insensitive filesystem aliases these names, so reserve every
+        # ASCII spelling without changing how stored files are enumerated.
+        flags = re.IGNORECASE | re.ASCII
+        return (
+            re.fullmatch(MANAGED_FILE.pattern, name, flags) is not None
+            or re.fullmatch(SYNC_STATE_NAME.pattern, name, flags) is not None
+            or any(re.fullmatch(re.escape(value), name, flags) is not None
+                   for value in (MARKER, *PARTS.values()))
+        )
+    return is_managed_file(Path(name)) or name == MARKER or name in PARTS.values()
+
+
+def is_web_sync_file(path):
+    return SYNC_STATE_NAME.fullmatch(path.name) is not None
 
 
 def inventory_files(directory, *, configured=None):
@@ -79,11 +103,11 @@ def has_managed_inventory(directory):
 
 
 def has_managed_storage(directory):
-    return pending_exists(directory) or any(is_managed_file(path) for path in _names(directory))
+    return pending_exists(directory) or any(MANAGED_FILE.fullmatch(path.name) for path in _names(directory))
 
 
-def read_inventory(data, *, client=None):
-    assets = read_contract(data)
+def read_inventory(data, *, client=None, preserve_client=False):
+    assets = read_contract(data, preserve_client=preserve_client)
     label = assets[0].client
     if not label or any(asset.client != label for asset in assets) or (client is not None and label != client):
         raise ValueError("inventory rows must belong to the same client")
@@ -177,6 +201,11 @@ def read_profile(directory: Path, key: str):
 
 def profiles(directory, users_path=None):
     recover(directory, users_path)
+    return read_profiles(directory)
+
+
+def read_profiles(directory):
+    """Client profiles without replaying or cleaning up the inventory journal."""
     paths = [path for path in _names(directory) if path.suffix == ".client" and KEY.fullmatch(path.stem)]
     if not paths:
         return ()
@@ -208,11 +237,12 @@ def encode_profile(profile):
 
 
 def versions(path):
-    return sorted(
-        (item for item in path.parent.glob(f"{path.stem}.*.json")
-         if VERSION.fullmatch(item.name.split(".")[1])),
-        reverse=True,
-    )
+    found = []
+    for item in path.parent.glob(f"{path.stem}.*.json"):
+        match = ARCHIVE.fullmatch(item.name)
+        if match is not None and match.group("key") == path.stem:
+            found.append(item)
+    return sorted(found, reverse=True)
 
 
 def archive_path(path):
@@ -245,17 +275,70 @@ def publish_managed_inventory(
     restore_stamp=None,
     precondition=None,
     after_publish=None,
+    sync=None,
+    sync_client=None,
+    system=False,
+    extra_detail=None,
+    audit_mode=None,
 ):
     """Publish a client or no-client inventory through one journal transaction.
 
-    ``client`` selects client-name validation; omitting it selects the reserved
-    blank-or-one-label rule. Client profiles are staged only for client targets.
+    This public entry point always takes the canonical inventory lock, so callers
+    that already hold it use :func:`_publish_locked` instead.
     """
-    from .inventory import MAX_CONTRACT_ROWS, load_inventory
     from .locking import OperationLock
 
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        return _publish_locked(
+            config, path, assets, expected_revision=expected_revision, users=users, proof=proof,
+            mode=mode, client=client, profile=profile, restore_stamp=restore_stamp,
+            precondition=precondition, after_publish=after_publish, sync=sync, sync_client=sync_client,
+            system=system, extra_detail=extra_detail, audit_mode=audit_mode,
+        )
+    finally:
+        lock.release()
+
+
+def _publish_locked(
+    config,
+    path,
+    assets,
+    *,
+    expected_revision,
+    users,
+    proof,
+    mode,
+    client=None,
+    profile=None,
+    restore_stamp=None,
+    precondition=None,
+    after_publish=None,
+    sync=None,
+    sync_client=None,
+    system=False,
+    extra_detail=None,
+    audit_mode=None,
+):
+    """Publish through the journal; the caller holds the inventory operation lock.
+
+    ``client`` selects client-name validation; omitting it selects the reserved
+    blank-or-one-label rule. Client profiles and web sync state are staged only
+    for client targets.
+    """
+    from .inventory import MAX_CONTRACT_ROWS, load_inventory
+
+    if system:
+        from .watch.users import UserStore
+        users = UserStore(config.watch.users_database)
+        if not users.path.is_file():
+            raise StateError("The account database is required to audit inventory sync.")
     directory = config.inventory_directory
     is_unassigned = path == directory / f"{UNASSIGNED_KEY}.json"
+    if sync is not None and (is_unassigned or sync_client is None):
+        raise StateError("Invalid inventory change target.")
     allowed_modes = {"add", "replace", "restore"} if is_unassigned else {
         "add", "replace", "restore", "remove",
     }
@@ -270,142 +353,170 @@ def publish_managed_inventory(
                 or client is None or client_key(client) != path.stem
             ))):
         raise StateError("Invalid inventory change target.")
+    if is_unassigned:
+        try:
+            target = path.resolve()
+            configured = config.inventory.path if config.inventory is not None else None
+            configured_target = configured.resolve() if configured is not None else None
+        except (OSError, RuntimeError) as exc:
+            raise StateError("The inventory path could not be resolved. Check the inventory directory.") from exc
+        if path.is_symlink() and not path.exists():
+            raise StateError("The inventory path could not be resolved. Check the inventory directory.")
+        if configured_target is not None and target == configured_target:
+            raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
     if restore_stamp is not None and (is_unassigned or mode != "restore"):
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
 
-    lock = OperationLock(config, "client-inventory")
-    if not lock.acquire():
-        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    recover(directory, users.path)
+    private_directory(directory, owner_only=True)
     try:
-        recover(directory, users.path)
-        private_directory(directory, owner_only=True)
+        previous = read_bytes(path)
+    except FileNotFoundError:
+        previous = None
+    revision = hashlib.sha256(previous).hexdigest() if previous is not None else "empty"
+    if revision != expected_revision:
+        raise InventoryRevisionConflict()
+    if precondition is not None and not precondition(previous):
+        raise InventoryRevisionConflict()
+
+    # A caller may pass a reader so the version is read and validated only
+    # after the lock is held and the revision matches.
+    if callable(restore_stamp):
+        restore_stamp = restore_stamp()
+    if restore_stamp is not None:
+        if not VERSION.fullmatch(restore_stamp):
+            raise ConfigurationError("That version is no longer available.")
+        version = path.with_name(f"{path.stem}.{restore_stamp}.json")
+        if version not in versions(path)[:HISTORY_LIMIT]:
+            raise ConfigurationError("That version is no longer available.")
         try:
-            previous = read_bytes(path)
-        except FileNotFoundError:
-            previous = None
-        revision = hashlib.sha256(previous).hexdigest() if previous is not None else "empty"
-        if revision != expected_revision:
-            raise InventoryRevisionConflict()
-        if precondition is not None and not precondition(previous):
-            raise InventoryRevisionConflict()
+            proposed = read_inventory(read_bytes(version), client=client)
+        except (InventoryValidationError, ValueError) as exc:
+            raise ConfigurationError(
+                "That saved version cannot be used. Choose another version or upload the file again."
+            ) from exc
+    else:
+        proposed = list(assets or ())
 
-        # A caller may pass a reader so the version is read and validated only
-        # after the lock is held and the revision matches.
-        if callable(restore_stamp):
-            restore_stamp = restore_stamp()
-        if restore_stamp is not None:
-            if not VERSION.fullmatch(restore_stamp):
-                raise ConfigurationError("That version is no longer available.")
-            version = path.with_name(f"{path.stem}.{restore_stamp}.json")
-            if version not in versions(path)[:HISTORY_LIMIT]:
-                raise ConfigurationError("That version is no longer available.")
-            try:
-                proposed = read_inventory(read_bytes(version), client=client)
-            except (InventoryValidationError, ValueError) as exc:
-                raise ConfigurationError(
-                    "That saved version cannot be used. Choose another version or upload the file again."
-                ) from exc
-        else:
-            proposed = list(assets or ())
-
-        previous_assets = None
-        if mode == "add" and previous is not None:
-            try:
-                previous_assets = (
-                    read_unassigned_inventory(previous) if is_unassigned
-                    else read_inventory(previous, client=client)
-                )
-            except (InventoryValidationError, ValueError) as exc:
-                message = (
-                    "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
-                    if is_unassigned else
-                    "The current inventory is unreadable. Choose Replace only if you intend to discard it."
-                )
-                raise ConfigurationError(message) from exc
-            except ConfigurationError as exc:
-                if not is_unassigned:
-                    raise
-                raise ConfigurationError(
-                    "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
-                ) from exc
-        if mode == "add" and previous_assets is not None:
+    previous_assets = None
+    if mode == "add" and previous is not None:
+        try:
+            previous_assets = (
+                read_unassigned_inventory(previous) if is_unassigned
+                else read_inventory(previous, client=client)
+            )
+        except (InventoryValidationError, ValueError) as exc:
+            message = (
+                "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
+                if is_unassigned else
+                "The current inventory is unreadable. Choose Replace only if you intend to discard it."
+            )
+            raise ConfigurationError(message) from exc
+        except ConfigurationError as exc:
             if not is_unassigned:
-                seen = {asset.asset_id.casefold() for asset in previous_assets}
-                if any(asset.asset_id.casefold() in seen for asset in proposed):
-                    raise ConfigurationError(
-                        "An uploaded asset ID is already in this client's inventory. "
-                        "Use unique IDs to add rows, or choose Replace if you intend to remove assets not in this file."
-                    )
-            proposed = [*previous_assets, *proposed]
-        if not proposed and is_unassigned:
-            raise ConfigurationError("Save at least one inventory row.")
-        if len(proposed) > MAX_CONTRACT_ROWS:
-            raise ConfigurationError("This inventory would exceed 100,000 rows. Import fewer rows.")
-
-        data = encode_records(proposed) if proposed else None
-        if data is None:
-            rows = []
-        else:
-            rows = read_unassigned_inventory(data) if is_unassigned else read_inventory(data, client=client)
-            try:
-                load_inventory(
-                    config.inventory_for_management(),
-                    snapshot_directory=config.database_path.parent / "web-inventory",
-                    managed_candidate=(path, rows),
-                )
-            except ManagedInventoryCollision:
                 raise
-            except (InventoryValidationError, OSError, ValueError, StateError) as exc:
+            raise ConfigurationError(
+                "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
+            ) from exc
+    if mode == "add" and previous_assets is not None:
+        if not is_unassigned:
+            seen = {asset.asset_id.casefold() for asset in previous_assets}
+            if any(asset.asset_id.casefold() in seen for asset in proposed):
                 raise ConfigurationError(
-                    "The other inventories could not be checked. Ask an administrator to check the inventory settings."
-                ) from exc
+                    "An uploaded asset ID is already in this client's inventory. "
+                    "Use unique IDs to add rows, or choose Replace if you intend to remove assets not in this file."
+                )
+        proposed = [*previous_assets, *proposed]
+    if not proposed and is_unassigned:
+        raise ConfigurationError("Save at least one inventory row.")
+    if len(proposed) > MAX_CONTRACT_ROWS:
+        raise ConfigurationError("This inventory would exceed 100,000 rows. Import fewer rows.")
 
-        changes = {"current": (path, data)}
-        if not is_unassigned and profile is not None:
-            profile_path = path.with_suffix(".client")
-            if not profile_path.exists() and not profile_path.is_symlink():
-                changes["profile"] = (profile_path, encode_profile(profile))
-        if previous is not None:
-            try:
-                if is_unassigned:
-                    read_unassigned_inventory(previous)
-                else:
-                    read_inventory(previous, client=client)
-            except (InventoryValidationError, ValueError, ConfigurationError):
-                if not is_unassigned:
-                    raise
-                pass  # An unreadable current file is replaceable without archiving it.
-            else:
-                changes["archive"] = (archive_path(path), previous)
-
-        label = rows[0].client if is_unassigned else client
-        detail = {"client": label, "row_count": len(rows), "mode": mode}
-        sync_directory(directory.parent)
+    data = encode_records(proposed) if proposed else None
+    if data is None:
+        rows = []
+    else:
+        rows = read_unassigned_inventory(data) if is_unassigned else read_inventory(data, client=client)
         try:
-            with users.transaction() as db:
+            load_inventory(
+                config.inventory_for_management(),
+                snapshot_directory=config.database_path.parent / "web-inventory",
+                managed_candidate=(path, rows),
+            )
+        except ManagedInventoryCollision:
+            raise
+        except (InventoryValidationError, OSError, ValueError, StateError) as exc:
+            raise ConfigurationError(
+                "The other inventories could not be checked. Ask an administrator to check the inventory settings."
+            ) from exc
+
+    changes = {"current": (path, data)}
+    if sync is not None:
+        changes["sync"] = sync
+    if not is_unassigned and profile is not None:
+        profile_path = path.with_suffix(".client")
+        if not profile_path.exists() and not profile_path.is_symlink():
+            changes["profile"] = (profile_path, encode_profile(profile))
+    if previous is not None:
+        try:
+            if is_unassigned:
+                read_unassigned_inventory(previous)
+            else:
+                read_inventory(previous, client=client)
+        except (InventoryValidationError, ValueError):
+            pass  # An unreadable current file is replaceable without archiving it.
+        except ConfigurationError:
+            if not is_unassigned:
+                raise
+        else:
+            changes["archive"] = (archive_path(path), previous)
+
+    label = rows[0].client if is_unassigned else client
+    detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
+              **(extra_detail or {})}
+    sync_directory(directory.parent)
+    try:
+        with users.transaction() as db:
+            if system:
+                actor = "system (inventory sync)"
+            else:
                 try:
                     actor = users.require_permission_in(db, proof, "manage_inventory")
                     users.require_permission_in(db, proof, "view")
                 except ConfigurationError as exc:
                     raise InventoryPermissionDenied() from exc
-                event = "inventory_saved" if is_unassigned or data is not None else "inventory_removed"
-                stage_change(directory, db, users, actor, event, path.stem, detail, changes)
-        finally:
-            recover(directory, users.path)
-        if after_publish is not None:
-            after_publish()
-        return rows
+            event = "inventory_saved" if is_unassigned or data is not None else "inventory_removed"
+            sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
+            stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
+    finally:
+        recover(directory, users.path)
+    if after_publish is not None:
+        after_publish()
+    return rows
+
+
+def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace"):
+    """Publish the reserved inventory while holding the operation lock."""
+    from .locking import OperationLock
+
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        return _publish_unassigned_locked(
+            config, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
+        )
     finally:
         lock.release()
 
 
-def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace"):
-    """Publish the reserved inventory using the shared managed-write transaction."""
+def _publish_unassigned_locked(config, assets, *, expected_revision, users, proof, mode="replace"):
+    """Publish the reserved inventory; the caller holds the inventory operation lock."""
     path = config.inventory_directory / f"{UNASSIGNED_KEY}.json"
     try:
-        return publish_managed_inventory(
+        return _publish_locked(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
         )
     except InventoryRevisionConflict as exc:

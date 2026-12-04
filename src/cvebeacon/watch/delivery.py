@@ -21,6 +21,7 @@ from ..clients import (
     ClientImpacts,
     UnassignedAssetImpacts,
     affected_clients_and_unassigned,
+    unassigned_impacts_for,
 )
 from ..errors import ConfigurationError
 from ..http import HttpClient, HttpResult
@@ -405,21 +406,19 @@ def _webhook_body(
             document, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
 
-    payload = webhook_payload(events, names, clients, unassigned_assets)
-    if clients and len(
-        serialize(webhook_payload(events, names, None, unassigned_assets))
-    ) > CHANNEL_LIMITS["webhook"]:
-        # The budget governs only client details. When the document, including
-        # its compact no-client counts, is already over it, trimming cannot
-        # help: send the document unchanged.
+    payload = webhook_payload(events, names, clients)
+    if clients and len(serialize(webhook_payload(events, names, None))) > CHANNEL_LIMITS["webhook"]:
+        # The budget governs only client details. When the document is over
+        # it even without them, trimming cannot help: send it unchanged, as
+        # documents were sent before client correlation existed.
         return serialize(payload)
     while True:
         body = serialize(payload)
         if len(body) <= CHANNEL_LIMITS["webhook"]:
-            return body
+            break
         entries = [entry for entry in payload["events"] if entry.get("affected_clients")]
         if not entries:
-            return body
+            break
         # Reduce details across the document in at most six rounds. Counts
         # survive even if all names must be omitted to fit the request budget.
         cap = max(len(entry["affected_clients"]) for entry in entries) // 2
@@ -432,6 +431,25 @@ def _webhook_body(
                     entry["affected_clients"] = details[:cap]
                 else:
                     del entry["affected_clients"]
+    if unassigned_assets:
+        # No-client counts are optional extras. They take no part in the size
+        # probe or client trimming above; add them only while the final body
+        # still fits the budget.
+        for entry in payload["events"]:
+            if entry["kind"] in NOTICE_KINDS:
+                continue
+            impacts = unassigned_impacts_for(
+                unassigned_assets, entry["cve_id"]
+            )
+            if impacts:
+                entry["unassigned_assets"] = {
+                    "affected": impacts.affected,
+                    "needs_review": impacts.needs_review,
+                }
+        candidate = serialize(payload)
+        if len(candidate) <= CHANNEL_LIMITS["webhook"]:
+            body = candidate
+    return body
 
 
 def _webhook_url(channel: ChannelConfig) -> str:
