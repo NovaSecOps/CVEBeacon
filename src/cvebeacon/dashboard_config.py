@@ -23,7 +23,8 @@ import time as clock
 import tomllib
 from weakref import WeakSet
 
-from flask import Blueprint, abort, g, redirect, render_template, request, url_for
+from flask import (Blueprint, abort, g, has_request_context, redirect, render_template,
+                   request, url_for)
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
@@ -55,6 +56,7 @@ _RELOADING = ContextVar("config_reload", default=None)
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _EDITORS = {}
+_STRUCTURED_ABSENT = object()
 
 
 def _config_thread_lock(path):
@@ -480,16 +482,24 @@ def check_document(document):
     # permits names, never pasted URLs or credential assignments. A channel
     # may itself be named something like data_env, so only string values of
     # credential fields are references.
-    def references(item):
+    def references(item, path=()):
         if isinstance(item, dict):
             for key, child in item.items():
                 if (key.endswith("_env") and isinstance(child, str)
                         and child.strip() and ENV_NAME_PATTERN.fullmatch(child.strip()) is None):
-                    raise ConfigurationError("Credential references must be environment variable names")
-                references(child)
+                    error = ConfigurationError(
+                        "Credential references must be environment variable names")
+                    if (len(path) >= 4 and path[0] == "watch" and path[1] == "rules"
+                            and path[3] == "cvss_providers"):
+                        # The provider text control owns this value; the
+                        # ".references" suffix keeps the document-check message
+                        # while naming the rule field for the form link.
+                        error.field_key = f"watch.rules[{path[2]}].cvss_providers.references"
+                    raise error
+                references(child, (*path, key))
         elif isinstance(item, list):
-            for child in item:
-                references(child)
+            for index, child in enumerate(item):
+                references(child, (*path, index))
     references(document)
 
 
@@ -576,13 +586,41 @@ def _channel_loader_field_key(error, document):
 
 
 def _config_loader_field_key(error, document):
-    """Map loader-owned source and column errors to their structured controls."""
+    """Map loader-owned errors to structured controls without exposing values."""
     message = str(error)
     if message.startswith(("watch.sources ", "unknown watch source:")):
         return "watch.sources"
     if message.startswith(("inventory.columns ", "Inventory column mappings")):
         return "inventory.columns"
+    rules = get_table(document, "watch").get("rules", [])
+    if isinstance(rules, list):
+        for index, row in enumerate(rules):
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                continue
+            prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
+            if message.startswith(prefix):
+                return f"watch.rules[{index}].cvss_providers"
+            sole_euvd = (f"watch rule {row['name'].strip()!r} selects only "
+                         "the euvd CVSS provider")
+            if message.startswith(sole_euvd):
+                return f"watch.rules[{index}].cvss_providers.euvd"
     return _channel_loader_field_key(error, document)
+
+
+def _remap_loader_field_key(identity):
+    """Translate a candidate rule index back to the submitted form row."""
+    if not identity or not has_request_context():
+        return identity
+    indices = getattr(g, "config_rule_indices", None)
+    if not indices:
+        return identity
+    match = re.fullmatch(r"watch\.rules\[(\d+)\]\.(.+)", identity)
+    if match is None:
+        return identity
+    index = int(match.group(1))
+    if index >= len(indices):
+        return identity
+    return f"watch.rules[{indices[index]}].{match.group(2)}"
 
 
 def _field_error_control_id(section, identity):
@@ -590,6 +628,10 @@ def _field_error_control_id(section, identity):
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
         return "g0_columns"
+    if section == "rules":
+        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.(?:euvd|references))?", identity or "")
+        if match:
+            return f"g{match.group(1)}_cvss_providers"
     return None
 
 
@@ -598,6 +640,11 @@ def _field_error_message(identity, fallback):
         return "Watch catalog settings are invalid. Include NVD and choose supported catalog names."
     if identity == "inventory.columns":
         return "Inventory column mappings are invalid. Include the required asset_id mapping and use a valid table."
+    if re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers\.euvd", identity or ""):
+        return ("CVSS provider settings are invalid. Enable the EUVD catalog "
+                "or choose an additional provider.")
+    if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
+        return "CVSS provider settings are invalid. Choose supported providers."
     return fallback
 
 
@@ -1090,7 +1137,13 @@ class Editor:
         return document, content, info, version, config
 
     def validate(self, document):
-        check_document(document)
+        try:
+            check_document(document)
+        except ConfigurationError as error:
+            field_key = _remap_loader_field_key(getattr(error, "field_key", None))
+            if field_key is not None:
+                error.field_key = field_key
+            raise
         try:
             content = dumps(document).encode("utf-8")
         except (TypeError, ValueError, RecursionError):
@@ -1106,7 +1159,7 @@ class Editor:
             return config, content
         except ConfigurationError as error:
             sanitized = ConfigurationError(safe_error(error, document, temporary))
-            field_key = _config_loader_field_key(error, document)
+            field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
             raise sanitized from None
@@ -2447,6 +2500,41 @@ def _inventory_columns_view(raw):
             "limit": INVENTORY_COLUMN_ROW_LIMIT}
 
 
+def _list_text_view(kind, raw, present, reason):
+    return {"kind": kind, "mode": "text", "present": present,
+            "reason": reason, "raw": deepcopy(raw) if present else None}
+
+
+def _cvss_providers_view(raw, choices):
+    present = raw is not _SESSION_ABSENT
+    item = raw if present else list(choices)
+    kind = "providers"
+    if not isinstance(item, list) or not all(isinstance(provider, str) for provider in item):
+        return _list_text_view(
+            kind, raw, present,
+            "This value is not a list of provider names; edit it as TOML text.",
+        )
+    if not item:
+        return _list_text_view(
+            kind, raw, present,
+            "This list is empty; edit it as TOML text.",
+        )
+    if any(provider not in choices for provider in item):
+        return _list_text_view(
+            kind, raw, present,
+            "This list contains an unsupported provider name; edit it as TOML text.",
+        )
+    if len(set(item)) != len(item):
+        return _list_text_view(
+            kind, raw, present,
+            "This list contains repeated providers; edit it as TOML text.",
+        )
+    return {"kind": kind, "mode": "checkboxes", "present": present,
+            "reason": None, "selected": tuple(item),
+            "raw": deepcopy(item) if present else None,
+            "choices": tuple(choices)}
+
+
 def groups_for(section, document, *, new_type="smtp", row_types=None, count=None,
                can_manage=False, can_admin=False):
     groups = []
@@ -2542,6 +2630,12 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
             elif section == "inventory" and key == "columns":
                 control["structured"] = _inventory_columns_view(
                     data[key] if key in data else _SESSION_ABSENT)
+            elif section == "rules" and key == "cvss_providers":
+                control["structured"] = _cvss_providers_view(
+                    data[key] if key in data else _SESSION_ABSENT,
+                    spec.item_choices,
+                )
+                control["form_prefix"] = f"g{index}_p"
             controls.append(control)
         output.append({"label": label, "controls": controls, "data": data, "prefix": prefix,
                        "readonly_reason": (
@@ -2573,6 +2667,64 @@ def _copy_form(form):
 def _structured_control(groups, key):
     return next(control for group in groups for control in group["controls"]
                 if control["key"] == key and "structured" in control)
+
+
+def _list_control_post(form, control):
+    """Validate the exact checkbox or text contract for one provider list."""
+    view = control["structured"]
+    control_id = control["id"]
+    prefix = control.get("form_prefix", control_id)
+    mode_name = prefix + "_mode"
+    mode = _posted_one(form, mode_name)
+    if mode == "text":
+        # The ordinary TOML parser owns text mode: blank input is unset, a
+        # removed row skips its payload, and loader errors use its redisplay.
+        if control_id in form:
+            _posted_one(form, control_id)
+        if any(name.startswith(prefix + "_") and name != mode_name for name in form):
+            abort(400)
+        return {"draft": {**view, "mode": "text"}, "value": None}
+    if mode != "checkboxes" or view["mode"] != "checkboxes":
+        abort(400)
+    if control_id in form:
+        abort(400)
+    expected = {mode_name}
+    selected = []
+    for choice in view["choices"]:
+        name = f"{prefix}_{choice}"
+        expected.add(name)
+        values = form.getlist(name)
+        if len(values) > 1 or values and values[0] != choice:
+            abort(400)
+        if values:
+            selected.append(choice)
+    if any(name.startswith(prefix + "_") and name not in expected for name in form):
+        abort(400)
+    unchanged = set(selected) == set(view["selected"])
+    structured_value = (
+        deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
+    ) if unchanged else [choice for choice in view["choices"] if choice in selected]
+    return {"draft": {**view, "mode": "checkboxes", "selected": tuple(selected)},
+            "value": structured_value}
+
+
+def _prepare_list_controls(groups, form):
+    copied = _copy_form(form)
+    drafts, values = {}, {}
+    for group in groups:
+        for control in group["controls"]:
+            if control.get("structured", {}).get("kind") != "providers":
+                continue
+            result = _list_control_post(form, control)
+            if result["draft"] is not None:
+                drafts[control["id"]] = result["draft"]
+            if result["value"] is not None:
+                values[control["id"]] = result["value"]
+            prefix = control.get("form_prefix", control["id"])
+            for name in list(copied.keys()):
+                if name.startswith(prefix + "_"):
+                    copied.pop(name, None)
+    return copied, drafts, values
 
 
 def _parse_column_rows(form, view):
@@ -2843,8 +2995,9 @@ def _retain_action_controls(groups, form, section):
 
 
 def parse_form(editor, section, document, current_config, permissions, *, can_admin=False, count=None,
-               form=None, append_channels=False):
+               form=None, append_channels=False, structured_values=None):
     form = request.form if form is None else form
+    structured_values = structured_values or {}
     if append_channels and section != "channels":
         abort(400)
     can_manage = "manage_secrets" in permissions
@@ -2870,6 +3023,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
             for control in group["controls"]:
                 key, name = control["key"], control["id"]
                 expected.add(name)
+                if name in structured_values:
+                    parsed_value = structured_values[name]
+                    if not remove and parsed_value is not _STRUCTURED_ABSENT:
+                        row[key] = deepcopy(parsed_value)
+                    continue
                 text = form.get(name, "")
                 if not remove and (text != "" if control["kind"] == "string" else text.strip() != ""):
                     if control["kind"] in {"string", "enum"}:
@@ -2913,7 +3071,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                             if control["kind"] == "number" and (isinstance(row[key], bool) or not isinstance(row[key], (int, float))):
                                 raise ValueError
                         except (ValueError, RecursionError):
-                            raise FieldValidationError(control, "value") from None
+                            error = FieldValidationError(control, "value")
+                            if control.get("structured", {}).get("kind") == "providers":
+                                error.control_id = control["id"]
+                            raise error from None
                 if control["secret"]:
                     secret_name = name + "_new"
                     expected.add(secret_name)
@@ -3060,6 +3221,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
             if path.name.startswith(SECRET_PREFIX) and str(path) not in referenced:
                 editor.discard_staged((path,))
                 staged.remove(path)
+        if has_request_context() and section == "rules":
+            g.config_rule_indices = [
+                index for index, row in enumerate(rows)
+                if row is not None and row.get("name")
+            ]
         return candidate, staged, replacements
     except BaseException:
         editor.discard_staged(staged)
@@ -3270,6 +3436,7 @@ def register_config(app, config, *, host):
         match = None
         retained_form = None
         structured_draft = None
+        structured_values = {}
         field_error_control = None
         status = 400
         try:
@@ -3320,13 +3487,15 @@ def register_config(app, config, *, host):
                 if rule_action:
                     from .dashboard_rule_builder import match_preview, retain_rule_action_form
 
-                    retained_form, error = retain_rule_action_form(
-                        request.form, document, current_config, count)
-                    if match_request(request.form):
-                        match = match_preview(request.form, document, current_config)
                     groups = groups_for(section, document, count=count,
                                         can_manage="manage_secrets" in g.permissions,
                                         can_admin=g.user.is_admin)
+                    prepared, structured_draft, structured_values = _prepare_list_controls(
+                        groups, request.form)
+                    retained_form, error = retain_rule_action_form(
+                        prepared, document, current_config, count)
+                    if match_request(request.form):
+                        match = match_preview(request.form, document, current_config)
                     status = 200
                 else:
                     row_types = [request.form.get(f"g{index}_type") for index in range(count)] if section == "channels" else None
@@ -3336,14 +3505,21 @@ def register_config(app, config, *, host):
                     if section in {"watch", "inventory"}:
                         prepared, structured_draft = _prepare_structured_config_form(
                             section, document, request.form, count=count)
+                    prepared, list_draft, structured_values = _prepare_list_controls(
+                        groups, prepared)
+                    if structured_draft is None:
+                        structured_draft = {}
+                    structured_draft.update(list_draft)
                     if section == "rules":
                         # The visual builder rewrites its posted fields into the
                         # same values the text form sends, before the checks run.
                         from .dashboard_rule_builder import prepare_rules_form
-                        prepared = prepare_rules_form(request.form, document, current_config, count)
-                    candidate, staged, replacements = parse_form(editor, section, document, current_config,
-                                                                 g.permissions, can_admin=g.user.is_admin,
-                                                                 count=count, form=prepared)
+                        prepared = prepare_rules_form(prepared, document, current_config, count)
+                    candidate, staged, replacements = parse_form(
+                        editor, section, document, current_config, g.permissions,
+                        can_admin=g.user.is_admin, count=count, form=prepared,
+                        structured_values=structured_values,
+                    )
                     preview, lockout = editor.preview(
                         section, candidate, version, staged, replacements,
                         current_document=document, current_config=current_config,
@@ -3379,7 +3555,8 @@ def register_config(app, config, *, host):
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = _field_error_control_id(section, exc.identity)
+            field_error_control = (getattr(exc, "control_id", None)
+                                   or _field_error_control_id(section, exc.identity))
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
             if getattr(exc, "structured_draft", None) is not None:
@@ -3388,6 +3565,9 @@ def register_config(app, config, *, host):
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
             field_key = getattr(exc, "field_key", None)
+            if (section != "rules" and isinstance(field_key, str)
+                    and field_key.startswith("watch.rules[")):
+                field_key = None
             error = _field_error_message(
                 field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
             field_error_control = _field_error_control_id(section, field_key)
@@ -3406,8 +3586,10 @@ def register_config(app, config, *, host):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
-                        control["structured"] = structured_draft[control["id"]]
-                        continue
+                        draft = structured_draft[control["id"]]
+                        control["structured"] = draft
+                        if draft.get("mode") != "text":
+                            continue
                     submitted = form.get(control["id"], control["value"])
                     if retained_form is not None and control["key"] == "name":
                         # Rule actions keep valid labels without redisplaying unvalidated ones.
