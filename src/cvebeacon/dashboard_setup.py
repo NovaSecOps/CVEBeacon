@@ -27,7 +27,7 @@ from .watch.reported import format_timestamp
 STALE_SYNC_DAYS = 3
 STALE_BACKUP_DAYS = 7
 STEP_STATES = frozenset({"done", "todo", "attention", "unknown", "na"})
-READ_FAILURES = (CVEBeaconError, OSError)
+READ_FAILURES = (CVEBeaconError, OSError, sqlite3.Error)
 
 SOURCES_TITLE = "Turn on watching and get the first data"
 CHANNEL_TITLE = "Set up and test a way to receive alerts"

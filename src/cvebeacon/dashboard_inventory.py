@@ -16,7 +16,7 @@ import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
-from . import dashboard_web, web_assets
+from . import web_assets
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -27,12 +27,13 @@ from .inventory_journal import recover, stage_change, sync_directory
 from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
-    UNASSIGNED_KEY, client_key, encode_profile, inventory_files, normalized_client,
-    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory,
-    read_profile, read_unassigned_inventory, versions,
+    UNASSIGNED_KEY, _publish_locked, client_key, encode_profile, inventory_files, normalized_client,
+    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
+    read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, read_bytes, read_web_snapshot
+from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
 MAX_PASTE_BYTES = 100_000
@@ -52,6 +53,7 @@ class PendingUpload:
     expires: float
     client: str = ""
     profile: dict | None = None
+    mapping: tuple[tuple[str, str], ...] = ()
 
 
 class PendingUploads:
@@ -129,15 +131,49 @@ def _notes():
     return value
 
 
-def _commit_change(config, event, key, detail, changes):
-    users = _users()
+def _commit_change(config, event, key, detail, changes, *, system=False, sync_client=None):
+    users = UserStore(config.watch.users_database) if system else _users()
+    if system and not users.path.is_file():
+        raise StateError("The account database is required to audit inventory sync.")
     sync_directory(config.inventory_directory.parent)
     try:
         with users.transaction() as db:
-            actor = _require_writer(db)
-            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes)
+            actor = "system (inventory sync)" if system else _require_writer(db)
+            sync_target = {"sync_client": sync_client} if sync_client is not None else {}
+            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes,
+                         **sync_target)
     finally:
         recover(config.inventory_directory, users.path)
+
+
+def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
+             detail=None, system=False):
+    """Publish a client change while the caller holds the inventory operation lock."""
+    users = UserStore(config.watch.users_database) if system else _users()
+    try:
+        return _publish_locked(
+            config, path, assets, expected_revision=_revision(previous), users=users,
+            proof=None if system else g.entry.proof,
+            mode="replace", client=profile["name"], profile=profile, sync=sync, sync_client=sync_client,
+            system=system, extra_detail=detail, audit_mode=mode,
+        )
+    except InventoryPermissionDenied:
+        if system:
+            raise
+        abort(403)
+
+
+def inventory_lock(config):
+    """Take the inventory lock and finish any interrupted change; the caller releases it."""
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        recover(config.inventory_directory, config.watch.users_database)
+    except BaseException:
+        lock.release()
+        raise
+    return lock
 
 
 def _require_writer(db):
@@ -180,18 +216,22 @@ def create_blueprint(config):
                         return {"name": normalized_client(name), "notes": "", "contact": ""}
             except ConfigurationError:
                 pass
+        inventory_path = active_path(key)
+        if (config.managed_inventory and inventory_path is not None and not directory.is_symlink()
+                and (inventory_path.exists() or inventory_path.is_symlink())):
+            try:
+                private_directory(directory, owner_only=True)
+                data = _current(inventory_path)
+                if data is not None:
+                    rows = read_inventory(data)
+                    if rows and client_key(rows[0].client) == key:
+                        return {"name": normalized_client(rows[0].client), "notes": "", "contact": ""}
+            except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                pass
         abort(404)
 
     def locked():
-        lock = OperationLock(config, "client-inventory")
-        if not lock.acquire():
-            raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
-        try:
-            recover(directory, config.watch.users_database)
-        except BaseException:
-            lock.release()
-            raise
-        return lock
+        return inventory_lock(config)
 
     def detail_url(key, profile, **kwargs):
         return url_for(".detail", key=key, name=profile["name"], **kwargs)
@@ -202,6 +242,7 @@ def create_blueprint(config):
     ):
         path = active_path(key)
         warning = None
+        read_only = False
         data = None
         count = None
         assets = []
@@ -220,11 +261,18 @@ def create_blueprint(config):
                 private_directory(directory, owner_only=True)
                 data = _current(path)
                 if data is not None:
-                    assets = (
-                        read_unassigned_inventory(data) if unassigned
-                        else read_inventory(data, client=profile["name"])
-                    )
-                    count = len(assets)
+                    if unassigned:
+                        rows = read_unassigned_inventory(data)
+                        if any(asset.client for asset in rows):
+                            # A uniformly labelled reserved inventory belongs to
+                            # its client and is not changeable from the no-client page.
+                            read_only = True
+                        else:
+                            assets = rows
+                            count = len(rows)
+                    else:
+                        assets = read_inventory(data, client=profile["name"])
+                        count = len(assets)
         except (OSError, ValueError, InventoryValidationError, StateError):
             warning = "The current inventory could not be read. Upload a replacement or ask an administrator to check storage."
         if unassigned:
@@ -264,6 +312,15 @@ def create_blueprint(config):
             )
         else:
             row_next = None
+        history = []
+        if path is not None and config.managed_inventory and not directory.is_symlink() and not read_only:
+            for item in versions(path)[:HISTORY_LIMIT]:
+                if unassigned:
+                    try:
+                        read_unassigned_inventory(read_bytes(item), blank_only=True)
+                    except (OSError, ValueError, InventoryValidationError, StateError):
+                        continue
+                history.append(item.name.split(".")[1])
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
@@ -271,15 +328,13 @@ def create_blueprint(config):
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,
-            revision=_revision(data), present=data is not None,
+            revision=_revision(data), present=data is not None and not read_only, read_only=read_only,
             is_unassigned=unassigned, detail_href=detail_href, download_href=download_href,
             change_href=change_href, upload_href=upload_href, all_inventory_url=url_for(".index"),
             row_page=row_page, row_pages=row_pages,
             row_start=row_start + 1 if count else 0,
             row_end=min(row_start + len(display_assets), count or 0),
-            row_previous=row_previous, row_next=row_next,
-            history=[item.name.split(".")[1] for item in versions(path)[:HISTORY_LIMIT]]
-            if path is not None and config.managed_inventory and not directory.is_symlink() else [],
+            row_previous=row_previous, row_next=row_next, history=history,
         ), status
 
     @bp.app_template_global()
@@ -342,18 +397,29 @@ def create_blueprint(config):
                             continue
                         if path.name == f"{UNASSIGNED_KEY}.json":
                             rows = read_unassigned_inventory(data)
-                            upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
-                            no_client = {
-                                "count": len(rows),
-                                "last_saved": upload[1] if upload else datetime.fromtimestamp(
-                                    path.stat().st_mtime, timezone.utc).isoformat(),
-                            }
+                            label = rows[0].client if rows else ""
+                            if label:
+                                clients.append({
+                                    "name": normalized_client(label), "key": "", "count": len(rows), "url": None,
+                                })
+                            else:
+                                upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
+                                no_client = {
+                                    "count": len(rows),
+                                    "last_saved": upload[1] if upload else datetime.fromtimestamp(
+                                        path.stat().st_mtime, timezone.utc).isoformat(),
+                                }
                             continue
                         profile = by_key.get(path.stem)
                         if profile is None:
-                            storage_warning = True
-                            continue
-                        rows = read_inventory(data, client=profile["name"])
+                            rows = read_inventory(data)
+                            if client_key(rows[0].client) != path.stem:
+                                raise ValueError("file key does not match the client label")
+                            profile = {
+                                "name": normalized_client(rows[0].client), "notes": "", "contact": "",
+                            }
+                        else:
+                            rows = read_inventory(data, client=profile["name"])
                         clients.append({
                             "name": profile["name"], "key": path.stem, "count": len(rows),
                             "url": detail_url(path.stem, profile),
@@ -382,9 +448,14 @@ def create_blueprint(config):
             can_manage=can_manage, storage_warning=storage_warning,
         )
 
+    def inventory_client_names():
+        from . import dashboard_web
+
+        return dashboard_web._inventory_clients(config)
+
     def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv"):
         return render_template(
-            "inventory.html", add_page=True, error=error, clients=dashboard_web._inventory_clients(config),
+            "inventory.html", add_page=True, error=error, clients=inventory_client_names(),
             selected_client=client, new_client_name=new_client, pasted_text=pasted_text,
             paste_format=paste_format,
         ), status
@@ -398,7 +469,7 @@ def create_blueprint(config):
     def resolve_inventory_target(selected, typed_name):
         if selected and typed_name:
             raise ConfigurationError("Choose an existing client or enter a new client name, not both.")
-        candidates = dashboard_web._inventory_clients(config)
+        candidates = inventory_client_names()
         if selected:
             wanted_key = client_key(normalized_client(selected))
             name = next((candidate for candidate in candidates
@@ -554,7 +625,7 @@ def create_blueprint(config):
             review_url = url_for(".inventory_review")
         else:
             back_url = detail_url(key, profile)
-            back_label = "Back to " + profile["name"]
+            back_label = "Back to client inventory"
             review_url = url_for(".review", key=key, name=profile["name"])
         return render_template(
             "client_inventory_preview.html", key=key, profile=profile, preview=preview,
@@ -584,11 +655,27 @@ def create_blueprint(config):
             data, suffix, keep_pasted_text, paste_format = read_upload_payload()
             if directory.exists() or directory.is_symlink():
                 private_directory(directory, owner_only=True)
-            previous = _revision(_current(path))
+            previous_data = _current(path)
+            if not unassigned and previous_data is not None:
+                profile_path = path.with_suffix(".client")
+                if not profile_path.exists() and not profile_path.is_symlink():
+                    # A keyed inventory saved before profiles existed fixes its
+                    # label in the file. Preview and profile use that label from
+                    # the same bytes that produce the preview revision.
+                    try:
+                        stored = normalized_client(read_inventory(previous_data)[0].client)
+                        if client_key(stored) != key:
+                            raise ValueError("file key does not match the client label")
+                    except (ValueError, InventoryValidationError):
+                        pass
+                    else:
+                        client = stored
+                        profile = {"name": stored, "notes": "", "contact": ""}
+            previous = _revision(previous_data)
             preview = _preview(data, suffix, client)
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
-                client=client, profile=profile,
+                client=client, profile=profile, mapping=tuple(preview.mapping.items()),
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
@@ -657,6 +744,18 @@ def create_blueprint(config):
         preview = None
         try:
             preview = _preview(pending.data, pending.suffix, pending.client, choices, page=page)
+            mapping = tuple(preview.mapping.items())
+            if mapping != pending.mapping:
+                token = pending_uploads.add(PendingUpload(
+                    pending.session, pending.key, pending.data, pending.suffix, pending.previous,
+                    monotonic() + PREVIEW_TTL, client=pending.client, profile=pending.profile, mapping=mapping,
+                ))
+                if action == "save":
+                    return preview_page(
+                        key, profile, pending.client, preview, token, mode,
+                        general=general, unassigned=unassigned,
+                        error="Review the updated column mapping, then save again.",
+                    )
             if action != "save":
                 return preview_page(
                     key, profile, pending.client, preview, token, mode,
@@ -672,7 +771,7 @@ def create_blueprint(config):
             if unassigned:
                 publisher(
                     config, preview.assets, expected_revision=pending.previous, users=_users(),
-                    proof=g.entry.proof, mode=mode,
+                    proof=g.entry.proof, mode=mode, blank_only=True,
                     precondition=lambda previous: pending_uploads.get(token, key) is not None,
                     after_publish=lambda: pending_uploads.remove(token),
                 )
@@ -721,13 +820,18 @@ def create_blueprint(config):
         path = active_path(key)
         if path is None or not config.managed_inventory or directory.is_symlink():
             abort(404)
+        if unassigned:
+            try:
+                recover(directory, config.watch.users_database)
+            except (OSError, StateError):
+                abort(409)
         try:
             private_directory(directory, owner_only=True)
             data = _current(path)
             if data is None:
                 abort(404)
             if unassigned:
-                read_unassigned_inventory(data)
+                read_unassigned_inventory(data, blank_only=True)
             else:
                 read_inventory(data, client=profile["name"])
         except (OSError, ValueError, StateError, InventoryValidationError):
@@ -767,7 +871,7 @@ def create_blueprint(config):
             if unassigned:
                 publish_unassigned_inventory(
                     config, [], expected_revision=expected, users=_users(), proof=g.entry.proof,
-                    mode=action, restore_stamp=restore_stamp, precondition=precondition,
+                    mode=action, restore_stamp=restore_stamp, precondition=precondition, blank_only=True,
                 )
             else:
                 publish_managed_inventory(
