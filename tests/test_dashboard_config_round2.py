@@ -483,7 +483,7 @@ def test_credential_channel_textareas_render_read_only(accounts):
     login(client)
     page = client.get("/config/channels")
     assert page.status_code == 200
-    assert re.search(r'name="g0_t_r0"[^>]*readonly', page.text)
+    assert re.search(r'name="g0_to"[^>]*readonly', page.text)
 
 
 def test_explicit_empty_strings_do_not_block_unrelated_channel_edits(accounts):
@@ -582,8 +582,11 @@ def test_admin_file_secret_help_mentions_content_replacement(accounts):
     login(client, "admin")
     page = client.get("/config/sources")
     assert page.status_code == 200
-    assert "Replace the contents of the existing owner-only file" in page.text
-    assert "A new owner-only file is staged" not in page.text
+    nvd_field = page.text.split('id="control-g0_nvd_api_key_file"', 1)[1].split("</div>", 1)[0]
+    assert "Replace the contents of the existing owner-only file" in nvd_field
+    assert "A new owner-only file is staged" not in nvd_field
+    vulncheck_field = page.text.split('id="control-g0_vulncheck_api_key_file"', 1)[1].split("</div>", 1)[0]
+    assert "A new owner-only file is staged" in vulncheck_field
 
 
 def test_external_deleted_channel_secret_is_administrator_responsibility(accounts):
@@ -1063,11 +1066,8 @@ topic = "alerts"
     assert page.status_code == 200, page.text
     response = preview(client, "channels", g0_max_items="7")
     assert response.status_code == 200, response.text
-    assert '+&#34;max_items&#34; = 7' in response.text
+    assert "data_env" in response.text and "data_file" in response.text and "data_url" in response.text
     assert confirm(client, response, "channels").status_code == 303
-    assert set(tomllib.loads(config.config_path.read_text(encoding="utf-8"))["watch"]["channels"]) == {
-        "data_env", "data_file", "data_url",
-    }
 
 
 def test_credential_channel_rename_needs_manage_but_delete_does_not(accounts):

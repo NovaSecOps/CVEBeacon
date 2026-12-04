@@ -96,55 +96,6 @@
 <p class="help" id="control-{{ field.id }}-help">{{ field.help }}</p>
 {% endif %}
 {% if not read_only and not field.readonly %}<div class="form-actions preset-actions"><button type="submit" class="btn btn-secondary" name="preset" value="inventory-required-columns">CVEBeacon required columns</button><button type="submit" class="btn btn-secondary" name="preset" value="inventory-general-inventory">CVEBeacon general inventory</button></div>{% endif %}
-{% elif field.structured.kind in ['address_rows', 'bot_recipient_rows', 'conversation_references'] %}
-{% set form_prefix = field.form_prefix %}
-{% if field.structured.mode == 'rows' %}
-<input type="hidden" name="{{ form_prefix }}_mode" value="rows">
-<input type="hidden" name="{{ form_prefix }}_count" value="{{ field.structured.rows|length }}">
-{% if field.structured.kind == 'address_rows' %}
-<p class="help" id="control-{{ field.id }}-help">{% if field.identity == 'notifications.email.recipients' %}This list accepts legacy recipient names or addresses, including email addresses, in the order shown. {% else %}This list accepts email addresses. {% endif %}Each row stays in its original position unless you edit, add or remove it.</p>
-{% elif field.structured.kind == 'bot_recipient_rows' %}
-<p class="help" id="control-{{ field.id }}-help">Enter Teams object IDs or user principal names. No email-only formatting is applied; the channel loader validates each value.</p>
-{% else %}
-<p class="help" id="control-{{ field.id }}-help">Enter a conversation ID and, if needed, a service URL. The service URL may be omitted; the loader validates each row and allows up to 100 references.</p>
-{% endif %}
-<div class="structured-list-rows">
-{% for row in field.structured.rows %}
-<div class="structured-list-row">
-{% if field.structured.kind == 'conversation_references' %}
-<div class="field"><label for="control-{{ field.id }}-row-{{ loop.index0 }}-conversation">Conversation ID</label><input type="text" name="{{ form_prefix }}_r{{ loop.index0 }}c" id="control-{{ field.id }}-row-{{ loop.index0 }}-conversation" value="{{ row.conversation_id }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-error"{% endif %}></div>
-<div class="field"><label for="control-{{ field.id }}-row-{{ loop.index0 }}-service">Optional service URL</label><input type="text" name="{{ form_prefix }}_r{{ loop.index0 }}u" id="control-{{ field.id }}-row-{{ loop.index0 }}-service" value="{{ row.service_url }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-error"{% endif %}><input type="hidden" name="{{ form_prefix }}_r{{ loop.index0 }}p" value="{{ 'yes' if row.service_present else 'no' }}"></div>
-{% else %}
-<div class="field"><label for="control-{{ field.id }}-row-{{ loop.index0 }}">{% if field.structured.kind == 'bot_recipient_rows' %}Object ID or user principal name{% elif field.identity == 'notifications.email.recipients' %}Legacy recipient name or address{% else %}Email address{% endif %}</label><input type="text" name="{{ form_prefix }}_r{{ loop.index0 }}" id="control-{{ field.id }}-row-{{ loop.index0 }}" value="{{ row }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-error"{% endif %}></div>
-{% endif %}
-<div class="field structured-list-action"><span class="field-label">Action</span><button type="submit" class="btn btn-secondary" name="{{ form_prefix }}_remove" value="{{ loop.index0 }}" {% if read_only or field.readonly %}disabled{% endif %}>Remove</button></div>
-</div>
-{% endfor %}
-{% if field.structured.rows|length < field.structured.limit %}
-<div class="structured-list-row structured-list-add">
-{% if field.structured.kind == 'conversation_references' %}
-<div class="field"><label for="control-{{ field.id }}-add-conversation">Add conversation ID</label><input type="text" name="{{ form_prefix }}_add_c" id="control-{{ field.id }}-add-conversation" value="{{ field.structured.add_conversation_id }}" {% if field.readonly or read_only %}readonly{% endif %}></div>
-<div class="field"><label for="control-{{ field.id }}-add-service">Optional service URL</label><input type="text" name="{{ form_prefix }}_add_u" id="control-{{ field.id }}-add-service" value="{{ field.structured.add_service_url }}" {% if field.readonly or read_only %}readonly{% endif %}></div>
-{% else %}
-<div class="field"><label for="control-{{ field.id }}-add-value">Add {% if field.structured.kind == 'bot_recipient_rows' %}recipient{% elif field.identity == 'notifications.email.recipients' %}legacy recipient{% else %}email address{% endif %}</label><input type="text" name="{{ form_prefix }}_add_value" id="control-{{ field.id }}-add-value" value="{{ field.structured.add_value }}" {% if field.readonly or read_only %}readonly{% endif %}></div>
-{% endif %}
-<div class="field structured-list-action"><span class="field-label">Action</span><button type="submit" class="btn btn-secondary" name="{{ form_prefix }}_add" value="yes" {% if read_only or field.readonly %}disabled{% endif %}>Add</button></div>
-</div>
-{% else %}<p class="help">The row editor has reached its limit of {{ field.structured.limit }}.</p>{% endif %}
-</div>
-{% else %}
-{% if field.structured.kind == 'address_rows' %}
-<label for="control-{{ field.id }}-text">{{ field_label }} (single-line fallback)</label>
-<input type="hidden" name="{{ form_prefix }}_mode" value="text">
-<input type="text" name="{{ field.id }}" id="control-{{ field.id }}-text" value="{{ field.value }}" {% if field.readonly or read_only %}readonly{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-reason control-{{ field.id }}-error"{% endif %}>
-{% else %}
-<label for="control-{{ field.id }}-text">{{ field_label }} (TOML fallback)</label>
-<input type="hidden" name="{{ form_prefix }}_mode" value="text">
-<textarea name="{{ field.id }}" id="control-{{ field.id }}-text" rows="3" cols="60" {% if invalid %}aria-invalid="true" aria-describedby="control-{{ field.id }}-help control-{{ field.id }}-reason control-{{ field.id }}-error"{% endif %} {% if field.readonly or read_only %}readonly{% endif %}>{{ field.value }}</textarea>
-{% endif %}
-<p class="help" id="control-{{ field.id }}-reason">{{ field.structured.reason }}</p>
-<p class="help" id="control-{{ field.id }}-help">{{ field.help }}</p>
-{% endif %}
 {% endif %}
 {% if invalid %}<p class="field-error" id="control-{{ field.id }}-error">{{ error }}</p>{% endif %}
 </fieldset>
@@ -166,6 +117,13 @@
 
 {% call card('Before you change anything', 'Leave a field empty to use the default. Lists use square brackets, for example ["email"].') %}
 <p>A short note under each field explains it.</p>
+{% if section == 'sources' %}
+{% call callout('info', 'Current source state') %}
+<p>VulnCheck KEV: <strong>{{ source_states.vulncheck }}</strong>. {% if source_states.vulncheck == 'off: no token' %}VulnCheck needs an API token; get a free community token at vulncheck.com and set it here or in {{ source_states.vulncheck_env }}.{% elif source_states.vulncheck == 'off: disabled' %}VulnCheck is disabled in this configuration.{% else %}VulnCheck KEV is on.{% endif %}</p>
+<p>Shodan CVE database: <strong>{{ source_states.shodan_cvedb }}</strong>. Sends product CPE identifiers and CVE IDs to cvedb.shodan.io. No client names, hostnames or IP addresses.</p>
+<p>Check Shodan's and VulnCheck's terms of use for your use case.</p>
+{% endcall %}
+{% endif %}
 <p>All settings are checked before you can confirm them. Monitoring and scan settings apply from the next run.</p>
 {% if section == 'notifications' %}{% call callout('info', 'Scan-report notifications') %}<p><strong>Scan-report notifications (legacy).</strong> They send scan findings by email or chat. Watch alerts use separate <a href="{{ url_for('config_editor.channels') }}">watch alert channels</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>These settings use the <code>[notifications.teams]</code> and <code>[notifications.email]</code> tables in the configuration file. Secret values are read from environment variables.</p>{% endcall %}{% endif %}
 {% if section == 'channels' %}{% call callout('info', 'Watch alert settings') %}<p><strong>Watch alert channels.</strong> They decide where watch alerts go. Scan reports use the older <a href="{{ url_for('config_editor.notifications') }}">scan-report notifications</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>Watch alert channels use <code>[watch.channels.*]</code> tables in the configuration file. Scan-report notifications use <code>[notifications.teams]</code> and <code>[notifications.email]</code>; their secret values are read from environment variables.</p>{% endcall %}{% endif %}
@@ -183,6 +141,7 @@
 {% endcall %}{% endif %}
 
 <form method="post" class="stack configuration-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="row_count" value="{{ groups|length }}">
+{% if section == 'inventory' and not read_only %}<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Validate and preview</button>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% call card(group_title) %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}

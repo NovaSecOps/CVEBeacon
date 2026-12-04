@@ -9,7 +9,7 @@ import re
 from openpyxl import Workbook
 import pytest
 
-from cvebeacon import dashboard_inventory, inventory_journal
+from cvebeacon import dashboard_inventory, inventory_journal, managed_inventory
 from cvebeacon.dashboard import create_app
 from cvebeacon.inventory import load_inventory
 from cvebeacon.inventory_preview import FIELDS, preview_upload
@@ -486,6 +486,44 @@ def test_restore_after_removing_the_only_inventory_and_restarting(tmp_path):
     assert current(restarted, detail)[0]["asset_id"] == "private-asset"
 
 
+def test_corrupt_current_inventory_can_be_replaced_restored_and_removed(deployment):
+    config, users, _, browser = deployment
+    detail = add(browser)
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    path = config.inventory_directory / f"{client_key('Example client')}.json"
+    marker = b"CORRUPT-CURRENT-INVENTORY"
+    assert len(managed_inventory.versions(path)) == 1
+
+    def corrupt():
+        path.write_bytes(marker)
+
+    def audits():
+        return [entry for entry in users.audit_entries() if entry.action.startswith("inventory_")]
+
+    before = len(audits())
+    corrupt()
+    assert submit(browser, detail, upload(browser, detail, CSV.replace(b"private-asset", b"replacement"))).status_code == 303
+    assert len(audits()) == before + 1
+    assert [row["asset_id"] for row in current(browser, detail)] == ["replacement"]
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+    before = len(audits())
+    corrupt()
+    version = re.search(r'name="version" value="([0-9TZ]+)"', browser.get(detail).text)[1]
+    assert change(browser, detail, "restore", version=version).status_code == 303
+    assert len(audits()) == before + 1
+    assert [row["asset_id"] for row in current(browser, detail)] == ["private-asset"]
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+    before = len(audits())
+    corrupt()
+    assert change(browser, detail, "remove", confirm="remove").status_code == 303
+    assert len(audits()) == before + 1
+    assert not path.exists()
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+
 def test_corrupt_version_gives_recovery_guidance(deployment):
     config, _, _, browser = deployment
     detail = add(browser)
@@ -516,6 +554,9 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
         output = "\n".join(lines).encode()
 
     def fake_scheduler(argv, **kwargs):
+        if argv[:2] == ["systemctl", "show"]:
+            assert argv[-1] == "cvebeacon.timer"
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
         assert argv == ["crontab", "-l"]
         return SimpleNamespace(returncode=0, stdout=output, stderr=b"")
 
@@ -673,6 +714,8 @@ def test_dashboard_creates_private_inventory_directory_and_journal(deployment, m
         staged.append(set(changes))
 
     monkeypatch.setattr(dashboard_inventory, "stage_change", check_staged)
+    # Uploads publish through the shared managed inventory transaction.
+    monkeypatch.setattr(managed_inventory, "stage_change", check_staged)
     detail = add(manager)
     assert submit(manager, detail, upload(manager, detail)).status_code == 303
     newer = CSV.replace(b"private-asset", b"newer-asset")
@@ -680,3 +723,15 @@ def test_dashboard_creates_private_inventory_directory_and_journal(deployment, m
     assert staged == [{"profile"}, {"current"}, {"archive", "current"}]
     assert not list(directory.glob(".inventory-pending*"))
     assert current(manager, detail)[0]["asset_id"] == "newer-asset"
+
+
+def test_restore_with_stale_revision_reports_the_change_before_checking_the_version(deployment):
+    _, _, _, browser = deployment
+    detail = add(browser)
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    response = browser.post(detail.split("?")[0] + "/inventory", data={
+        "csrf": csrf(browser, detail), "revision": "0" * 64, "action": "restore",
+        "confirm": "", "version": "not-a-version",
+    })
+    assert response.status_code == 409
+    assert "This inventory changed." in response.text

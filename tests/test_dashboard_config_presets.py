@@ -114,6 +114,8 @@ def _patch_expected(document, patch):
     for table, values in patch.items():
         if table == "inventory" and "columns" in values:
             expected.setdefault(table, {}).setdefault("columns", {}).update(values["columns"])
+            # Any Inventory save also writes the default web table.
+            expected.setdefault("web", {})
         else:
             expected.setdefault(table, {}).update(deepcopy(values))
     return expected

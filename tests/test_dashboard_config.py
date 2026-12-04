@@ -74,30 +74,7 @@ def preview(client, section="http", **changes):
     assert page.status_code == 200, page.text
     if section != "rules":
         data = form(page.text)
-        for field, value in changes.items():
-            match = re.fullmatch(r"g(\d+)_(to|cc|bcc|recipients)", field)
-            if match and field not in data:
-                index, key = match.groups()
-                prefix = f"g{index}_" + {"to": "t", "cc": "c", "bcc": "b", "recipients": "r"}[key]
-                mode = data.get(prefix + "_mode")
-                if mode == "rows":
-                    if isinstance(value, str) and value.lstrip().startswith("["):
-                        try:
-                            values = tomllib.loads("value = " + value)["value"]
-                        except tomllib.TOMLDecodeError:
-                            values = [value]
-                    else:
-                        values = [part.strip() for part in value.split(",")] if value else []
-                    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
-                        values = [value]
-                    data[prefix + "_count"] = str(len(values))
-                    for name in tuple(data):
-                        if re.fullmatch(re.escape(prefix) + r"_r\d+", name):
-                            data.pop(name)
-                    for row, item in enumerate(values):
-                        data[f"{prefix}_r{row}"] = item
-                    continue
-            data[field] = value
+        data.update(changes)
         return client.post(path, data=data)
 
     data = page_form(page.text)
@@ -145,6 +122,7 @@ def test_section_permissions(accounts, section, permission, grants):
         assert denied.status_code == 403
 
 
+@pytest.mark.real_password_scheme
 def test_shared_and_anonymous_modes_cannot_edit(setup, monkeypatch):
     config, _, client = setup
     assert client.get("/config/http").status_code == 403
@@ -265,6 +243,37 @@ def test_lockout_change_requires_additional_confirmation(accounts):
     assert config.config_path.read_bytes() == original
     assert confirm(client, response, "dashboard", lockout="yes").status_code == 303
     assert load_config(config.config_path).dashboard.session_lifetime_seconds == 120
+
+
+def test_untouched_dashboard_save_applies_a_live_auth_change(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+    document.setdefault("dashboard", {})["session_idle_seconds"] = 120
+    config.config_path.write_text(dumps(document), encoding="utf-8", newline="\n")
+
+    page = client.get("/config/dashboard")
+    response = client.post("/config/dashboard", data=form(page.text))
+    assert response.status_code == 200, response.text
+    assert 'name="lockout"' in response.text
+    saved = confirm(client, response, "dashboard", lockout="yes")
+    assert saved.status_code == 303
+    assert saved.headers["Location"].endswith("/login")
+    assert load_config(config.config_path).dashboard.session_idle_seconds == 120
+    assert client.get("/").status_code == 303
+
+
+def test_settings_save_of_an_absent_web_table_creates_it(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    assert "web" not in tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+
+    page = client.get("/config/inventory")
+    data = form(page.text)
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 200, response.text
+    assert confirm(client, response, "inventory").status_code == 303
+    assert tomllib.loads(config.config_path.read_text(encoding="utf-8"))["web"] == {}
 
 
 def test_rollback_validates_previews_backs_up_and_reloads(accounts):

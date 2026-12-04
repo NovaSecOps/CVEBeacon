@@ -238,6 +238,7 @@ def test_permissions_for_the_wizard(wizard):
     assert client.get("/config/channels/new/slack").status_code == 200
 
 
+@pytest.mark.real_password_scheme
 def test_account_less_mode_is_forbidden(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     monkeypatch.setenv(config.dashboard.password_hash_env, hash_password_value(PASSWORD))

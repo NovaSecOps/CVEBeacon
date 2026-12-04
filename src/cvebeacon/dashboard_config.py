@@ -23,13 +23,14 @@ import time as clock
 import tomllib
 from weakref import WeakSet
 
-from flask import Blueprint, abort, g, redirect, render_template, request, url_for
+from flask import (Blueprint, abort, g, has_request_context, redirect, render_template,
+                   request, url_for)
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
 from .config import (CANONICAL_FIELDS, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
                      EmailConfig, HttpConfig, InventoryConfig, SourceConfig,
-                     TeamsConfig, WatchConfig, WATCH_SOURCES, load_config,
+                     TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
 from .dashboard_config_fields import metadata
 from .errors import CVEBeaconError, ConfigurationError
@@ -44,9 +45,6 @@ from .watch.users import UserStore
 MAX_CONFIG = 256 * 1024
 RULES_ROW_LIMIT = 101
 INVENTORY_COLUMN_ROW_LIMIT = len(CANONICAL_FIELDS) + len(OPTIONAL_FIELDS)
-LIST_ROW_LIMIT = 101
-LEGACY_RECIPIENT_ROW_LIMIT = 1000
-CONVERSATION_REFERENCE_ROW_LIMIT = 101
 KEEP_BACKUPS = 10
 PREVIEW_SECONDS = 600
 MAX_PENDING_PER_SESSION = 32
@@ -214,7 +212,7 @@ SCHEMAS = {
     "watch": [("watch", WATCH_FIELDS)],
     "sources": [("sources", defaults(SourceConfig))],
     "reporting": [("watch.reporting", {"identity": "open"})],
-    "inventory": [("inventory", INVENTORY_FIELDS)],
+    "inventory": [("inventory", INVENTORY_FIELDS), ("web", defaults(WebConfig))],
     "dashboard": [("dashboard", defaults(DashboardConfig))],
     "http": [("http", defaults(HttpConfig))],
     "system": [("state", {"database": ".cvebeacon/state.db"}), ("output", {"directory": "reports"})],
@@ -231,11 +229,13 @@ SECTIONS = {
 }
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
-BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported", "compress"}
+BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
+                  "compress", "inventory_auto_remove"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
-                 "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min"}
+                 "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min",
+                 "removal_grace_days"}
 COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns",
                   "to", "cc", "bcc", "recipients", "conversation_references"}
 _PRESET_REQUIRED_COLUMNS = {key: key for key in CANONICAL_FIELDS}
@@ -259,8 +259,11 @@ _CONFIG_PRESETS = {
 _SESSION_SAFE_TABLES = {
     "watch": {"enabled", "sources", "initial", "backfill_days", "overlap_minutes", "language"},
     "sources": {"osv_enabled", "nvd_enabled", "cve_enabled", "euvd_enabled", "cisa_kev_enabled",
-                "eu_kev_enabled", "epss_enabled", "nvd_api_key_env", "nvd_api_key_file", "minimum_request_interval"},
+                "eu_kev_enabled", "epss_enabled", "vulncheck_enabled", "vulncheck_api_key_env",
+                "vulncheck_api_key_file", "shodan_cvedb_enabled", "nvd_api_key_env",
+                "nvd_api_key_file", "minimum_request_interval"},
     "inventory": {"path", "format", "worksheet", "header_row", "records_path", "delimiter", "encoding", "web_snapshots", "managed"},
+    "web": {"inventory_sync", "removal_grace_days", "inventory_auto_remove"},
     "http": {"connect_timeout", "read_timeout", "retries", "backoff_seconds", "user_agent"},
     "state": {"database"}, "output": {"directory"},
     "backup": {"directory", "retention_days", "keep_min", "compress"},
@@ -415,7 +418,7 @@ def session_settings_changed(before, after):
         }),
         "product_mappings": lambda old, new: _session_rows_changed(old, new, "mapping"),
     }
-    for section in ("sources", "http", "state", "output"):
+    for section in ("sources", "http", "state", "output", "web"):
         nested[section] = lambda a, b, section=section: _session_table_changed(a, b, _SESSION_SAFE_TABLES[section])
     nested["backup"] = lambda a, b: _session_table_changed(a, b, _SESSION_SAFE_TABLES["backup"])
     return _session_table_changed(before, after, set(), nested)
@@ -473,7 +476,9 @@ def check_document(document):
         allowed_columns = set(CANONICAL_FIELDS) | set(OPTIONAL_FIELDS)
         if set(columns) - allowed_columns:
             raise ConfigurationError("Unrecognized inventory column keys; review the file before editing")
-        # The loader stringifies non-string headings. The row editor cannot
+        if any(isinstance(item, (dict, list)) for item in columns.values()):
+            raise ConfigurationError("Inventory column mappings must not be arrays or tables")
+        # The loader stringifies scalar headings. The row editor cannot
         # represent them faithfully, so those tables use the TOML fallback.
     rules = get_table(document, "watch").get("rules", [])
     mappings = document.get("product_mappings", [])
@@ -491,16 +496,24 @@ def check_document(document):
     # permits names, never pasted URLs or credential assignments. A channel
     # may itself be named something like data_env, so only string values of
     # credential fields are references.
-    def references(item):
+    def references(item, path=()):
         if isinstance(item, dict):
             for key, child in item.items():
                 if (key.endswith("_env") and isinstance(child, str)
                         and child.strip() and ENV_NAME_PATTERN.fullmatch(child.strip()) is None):
-                    raise ConfigurationError("Credential references must be environment variable names")
-                references(child)
+                    error = ConfigurationError(
+                        "Credential references must be environment variable names")
+                    if (len(path) >= 4 and path[0] == "watch" and path[1] == "rules"
+                            and path[3] == "cvss_providers"):
+                        # The provider text control owns this value; the
+                        # ".references" suffix keeps the document-check message
+                        # while naming the rule field for the form link.
+                        error.field_key = f"watch.rules[{path[2]}].cvss_providers.references"
+                    raise error
+                references(child, (*path, key))
         elif isinstance(item, list):
-            for child in item:
-                references(child)
+            for index, child in enumerate(item):
+                references(child, (*path, index))
     references(document)
 
 
@@ -593,38 +606,35 @@ def _config_loader_field_key(error, document):
         return "watch.sources"
     if message.startswith(("inventory.columns ", "Inventory column mappings")):
         return "inventory.columns"
-    if message.startswith("notifications.email.recipients "):
-        return "notifications.email.recipients"
     rules = get_table(document, "watch").get("rules", [])
     if isinstance(rules, list):
         for index, row in enumerate(rules):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
-            prefix = f"watch rule {row['name']!r} cvss_providers"
+            prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
             if message.startswith(prefix):
                 return f"watch.rules[{index}].cvss_providers"
-    channels = get_table(document, "watch.channels")
-    if isinstance(channels, dict):
-        for index, (name, row) in enumerate(channels.items()):
-            if not isinstance(name, str) or not isinstance(row, dict):
-                continue
-            marker = f"watch channel {name!r} "
-            if not message.startswith(marker):
-                continue
-            detail = message[len(marker):]
-            kind = str(row.get("type", "")).strip().casefold()
-            keys = {"to", "cc", "bcc"} if kind in {"smtp", "graph"} else set()
-            if kind == "teams_bot":
-                keys = {"recipients", "conversation_references", "conversation_id"}
-                if detail.startswith(("conversation reference ", "conversation service_url ")):
-                    return f"watch.channels[{index}].conversation_references"
-                if detail.startswith("must have at most 100 destinations"):
-                    return f"watch.channels[{index}].conversation_references"
-            for key in keys:
-                if detail.startswith((key + " ", key + "[")):
-                    identity = "conversation_references" if key == "conversation_id" else key
-                    return f"watch.channels[{index}].{identity}"
+            sole_euvd = (f"watch rule {row['name'].strip()!r} selects only "
+                         "the euvd CVSS provider")
+            if message.startswith(sole_euvd):
+                return f"watch.rules[{index}].cvss_providers.euvd"
     return _channel_loader_field_key(error, document)
+
+
+def _remap_loader_field_key(identity):
+    """Translate a candidate rule index back to the submitted form row."""
+    if not identity or not has_request_context():
+        return identity
+    indices = getattr(g, "config_rule_indices", None)
+    if not indices:
+        return identity
+    match = re.fullmatch(r"watch\.rules\[(\d+)\]\.(.+)", identity)
+    if match is None:
+        return identity
+    index = int(match.group(1))
+    if index >= len(indices):
+        return identity
+    return f"watch.rules[{indices[index]}].{match.group(2)}"
 
 
 def _field_error_control_id(section, identity):
@@ -632,19 +642,10 @@ def _field_error_control_id(section, identity):
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
         return "g0_columns"
-    if section == "notifications" and identity == "notifications.email.recipients":
-        return "g1_recipients"
     if section == "rules":
-        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers", identity or "")
+        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.(?:euvd|references))?", identity or "")
         if match:
             return f"g{match.group(1)}_cvss_providers"
-    if section == "channels":
-        match = re.fullmatch(
-            r"watch\.channels\[(\d+)\]\.(?:to|cc|bcc|recipients|conversation_references)",
-            identity or "",
-        )
-        if match:
-            return f"g{match.group(1)}_{identity.rsplit('.', 1)[-1]}"
     return None
 
 
@@ -653,17 +654,11 @@ def _field_error_message(identity, fallback):
         return "Watch catalog settings are invalid. Include NVD and choose supported catalog names."
     if identity == "inventory.columns":
         return "Inventory column mappings are invalid. Include the required asset_id mapping and use a valid table."
-    if identity == "notifications.email.recipients":
-        return "Legacy notification recipients are invalid. Review the recipient rows."
+    if re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers\.euvd", identity or ""):
+        return ("CVSS provider settings are invalid. Enable the EUVD catalog "
+                "or choose an additional provider.")
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
-    if identity and identity.startswith("watch.channels["):
-        if identity.endswith(".recipients"):
-            return "Teams bot recipients are invalid. Use an object ID or user principal name."
-        if identity.endswith(".conversation_references"):
-            return "Teams bot conversation references are invalid. Check the conversation ID and optional service URL."
-        if identity.endswith((".to", ".cc", ".bcc")):
-            return "Email recipient settings are invalid. Review the address rows."
     return fallback
 
 
@@ -750,6 +745,48 @@ def project_document(document, section):
     return document
 
 
+def _rendered_heading(heading):
+    """The heading value the review diff displays."""
+    return "[redacted]" if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading) else heading
+
+
+def diff_projection(document, section):
+    """Project a section for display and hide credential-shaped headings."""
+    projected = deepcopy(project_document(document, section))
+    if section == "inventory":
+        columns = document_get(projected, ("inventory", "columns"))
+        if isinstance(columns, dict):
+            for key, heading in list(columns.items()):
+                if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading):
+                    columns[key] = "[redacted]"
+    return redacted(projected)
+
+
+INVENTORY_HIDDEN_HEADING_NOTICE = (
+    "Inventory column mapping changed; credential-shaped heading values are hidden.")
+
+
+def inventory_heading_change_hidden(document, candidate):
+    """Whether a key's heading changed but its rendered value did not."""
+    stored = get_table(document, "inventory").get("columns")
+    submitted = get_table(candidate, "inventory").get("columns")
+    stored = stored if isinstance(stored, dict) else {}
+    submitted = submitted if isinstance(submitted, dict) else {}
+    missing = object()
+    for key in set(stored) | set(submitted):
+        before = stored.get(key, missing)
+        after = submitted.get(key, missing)
+        if before is missing or after is missing:
+            # A mapping added or removed is visible in the diff.
+            continue
+        if value(before) == value(after):
+            # An untouched non-text scalar such as nan serializes identically.
+            continue
+        if _rendered_heading(before) == _rendered_heading(after):
+            return True
+    return False
+
+
 def document_get(document, path, default=None):
     result = document
     for key in path:
@@ -795,6 +832,8 @@ def effective_environment(document, path):
         return value.strip()
     if path == ("sources", "nvd_api_key_env"):
         return defaults(SourceConfig)["nvd_api_key_env"]
+    if path == ("sources", "vulncheck_api_key_env"):
+        return defaults(SourceConfig)["vulncheck_api_key_env"]
     return None
 
 
@@ -804,6 +843,8 @@ def effective_environment_row(row, key, prefix):
         return value.strip()
     if prefix == ("sources",) and key == "nvd_api_key_env":
         return defaults(SourceConfig)["nvd_api_key_env"]
+    if prefix == ("sources",) and key == "vulncheck_api_key_env":
+        return defaults(SourceConfig)["vulncheck_api_key_env"]
     return None
 
 
@@ -813,6 +854,20 @@ def environment_precedence(name):
     except (TypeError, ValueError):
         return False
     return bool(value and value.strip())
+
+
+def source_effective_states(config):
+    """The configured state shown in Settings; never includes a secret value."""
+    sources = config.sources
+    return {
+        "vulncheck": (
+            "on" if sources.vulncheck_enabled and config.vulncheck_api_key()
+            else "off: no token" if sources.vulncheck_enabled
+            else "off: disabled"
+        ),
+        "vulncheck_env": sources.vulncheck_api_key_env,
+        "shodan_cvedb": "on" if sources.shodan_cvedb_enabled else "off: disabled",
+    }
 
 
 def generated_file_paths(config, current_config):
@@ -837,6 +892,8 @@ def _config_reference_paths(configs):
     for config in configs:
         if config.sources is not None and config.sources.nvd_api_key_file is not None:
             result.add(config.sources.nvd_api_key_file.resolve())
+        if config.sources is not None and config.sources.vulncheck_api_key_file is not None:
+            result.add(config.sources.vulncheck_api_key_file.resolve())
         for channel in config.watch.channels:
             for key in CREDENTIAL_FIELDS.get(channel.type, ()):
                 if not key.endswith("_file"):
@@ -1094,7 +1151,13 @@ class Editor:
         return document, content, info, version, config
 
     def validate(self, document):
-        check_document(document)
+        try:
+            check_document(document)
+        except ConfigurationError as error:
+            field_key = _remap_loader_field_key(getattr(error, "field_key", None))
+            if field_key is not None:
+                error.field_key = field_key
+            raise
         try:
             content = dumps(document).encode("utf-8")
         except (TypeError, ValueError, RecursionError):
@@ -1110,7 +1173,7 @@ class Editor:
             return config, content
         except ConfigurationError as error:
             sanitized = ConfigurationError(safe_error(error, document, temporary))
-            field_key = _config_loader_field_key(error, document)
+            field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
             raise sanitized from None
@@ -1524,6 +1587,10 @@ class Editor:
             if env_changed and "manage_secrets" not in early_permissions:
                 abort(403)
             updated, content = self.validate(pending.document)
+            if updated.web != checks_config.web or updated.web != self.config.web:
+                if "manage_inventory" not in early_permissions:
+                    abort(403)
+                permission = {*permission, "manage_inventory"}
             if ((path_authority_changed(updated, checks_config, self.config)
                     or dashboard_authority_changed(updated, checks_config, self.config))
                     and not probe.is_admin):
@@ -1768,6 +1835,8 @@ def effective_reference_path(config, reference):
     """Resolve a raw TOML reference position through the loader's config."""
     if reference == ("sources", "nvd_api_key_file"):
         return config.sources.nvd_api_key_file
+    if reference == ("sources", "vulncheck_api_key_file"):
+        return config.sources.vulncheck_api_key_file
     if (len(reference) >= 4 and reference[0] == "watch"
             and reference[1] == "channels" and reference[-1].endswith("_file")):
         channel = next((item for item in config.watch.channels
@@ -1785,6 +1854,10 @@ def credential_identities(config):
         ("source", "nvd_api_key"): (
             "source", config.sources.nvd_api_key_env,
             config.sources.nvd_api_key_file,
+        ),
+        ("source", "vulncheck_api_key"): (
+            "source", config.sources.vulncheck_api_key_env,
+            config.sources.vulncheck_api_key_file,
         ),
         ("notifications", "teams"): config.teams,
         ("notifications", "email"): config.email,
@@ -1893,6 +1966,7 @@ def _channel_owner_replaced(candidate_info, baseline_info, name):
 
 DEFAULT_REFERENCES = {
     ("sources", "nvd_api_key_env"): defaults(SourceConfig)["nvd_api_key_env"],
+    ("sources", "vulncheck_api_key_env"): defaults(SourceConfig)["vulncheck_api_key_env"],
     ("dashboard", "password_hash_env"): defaults(DashboardConfig)["password_hash_env"],
     ("notifications", "teams", "webhook_env"): defaults(TeamsConfig)["webhook_env"],
     ("notifications", "email", "tenant_id_env"): defaults(EmailConfig)["tenant_id_env"],
@@ -1930,6 +2004,7 @@ def _raw_reference_map(document, base):
 def _config_reference_map(config):
     values = dict(DEFAULT_REFERENCES)
     values[("sources", "nvd_api_key_env")] = config.sources.nvd_api_key_env
+    values[("sources", "vulncheck_api_key_env")] = config.sources.vulncheck_api_key_env
     values[("dashboard", "password_hash_env")] = config.dashboard.password_hash_env
     values[("notifications", "teams", "webhook_env")] = config.teams.webhook_env
     values[("notifications", "email", "tenant_id_env")] = config.email.tenant_id_env
@@ -1937,6 +2012,8 @@ def _config_reference_map(config):
     values[("notifications", "email", "client_secret_env")] = config.email.client_secret_env
     if config.sources.nvd_api_key_file is not None:
         values[("sources", "nvd_api_key_file")] = str(config.sources.nvd_api_key_file)
+    if config.sources.vulncheck_api_key_file is not None:
+        values[("sources", "vulncheck_api_key_file")] = str(config.sources.vulncheck_api_key_file)
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2012,6 +2089,8 @@ def effective_paths(config):
         values[("inventory",)] = config.inventory.path
     if config.sources.nvd_api_key_file is not None:
         values[("source", "nvd_api_key_file")] = config.sources.nvd_api_key_file
+    if config.sources.vulncheck_api_key_file is not None:
+        values[("source", "vulncheck_api_key_file")] = config.sources.vulncheck_api_key_file
     for channel in config.watch.channels:
         for key in CREDENTIAL_FIELDS.get(channel.type, ()):
             if not key.endswith("_file"):
@@ -2295,8 +2374,20 @@ class FieldValidationError(ConfigurationError):
             "required": "is required; expected " + required,
             "enabled_required": "is required when enabled; expected " + enabled_format,
             "duplicate_mapping": "must map each canonical inventory field only once",
+            "missing_asset_id": "must include the required asset_id mapping",
+            "mapping_field": "must select a canonical field for the new mapping",
+            "mapping_heading": "must enter a source heading for the new mapping",
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
+
+
+class _StructuredDraftError(FieldValidationError):
+    """A structured-control error that keeps the submitted inventory draft."""
+
+    def __init__(self, control, reason, *, draft, groups=None):
+        super().__init__(control, reason)
+        self.structured_draft = draft
+        self.groups = groups
 
 
 def form_row_count(form=None):
@@ -2383,6 +2474,13 @@ def _watch_sources_view(raw):
             "raw": deepcopy(item) if present else None}
 
 
+def _column_heading_representable(heading):
+    """Whether the single-line row input can round-trip a stored heading."""
+    return isinstance(heading, str) and not any(
+        ord(character) <= 0x1F or ord(character) == 0x7F or character == "\ufffd"
+        for character in heading)
+
+
 def _inventory_columns_view(raw):
     present = raw is not _SESSION_ABSENT
     item = raw if present else {name: name for name in CANONICAL_FIELDS}
@@ -2400,6 +2498,11 @@ def _inventory_columns_view(raw):
     if any(not isinstance(heading, str) for heading in item.values()):
         return {"kind": "columns", "mode": "text", "present": present,
                 "reason": "This mapping has non-text headings. Edit it as TOML text.",
+                "rows": [], "raw": deepcopy(item) if present else None,
+                "add_key": "", "add_heading": ""}
+    if any(not _column_heading_representable(heading) for heading in item.values()):
+        return {"kind": "columns", "mode": "text", "present": present,
+                "reason": "This mapping has headings with characters a single-line input cannot represent. Edit it as TOML text.",
                 "rows": [], "raw": deepcopy(item) if present else None,
                 "add_key": "", "add_heading": ""}
     return {"kind": "columns", "mode": "rows", "present": present,
@@ -2444,100 +2547,6 @@ def _cvss_providers_view(raw, choices):
             "reason": None, "selected": tuple(item),
             "raw": deepcopy(item) if present else None,
             "choices": tuple(choices)}
-
-
-def _string_rows_view(raw, *, kind, limit, absent_reason, type_reason, bound_reason):
-    present = raw is not _SESSION_ABSENT
-    item = raw if present else []
-    if not isinstance(item, list):
-        return _list_text_view(kind, raw, present, type_reason)
-    if len(item) > limit:
-        return _list_text_view(kind, raw, present, bound_reason)
-    if not all(isinstance(entry, str) for entry in item):
-        return _list_text_view(
-            kind, raw, present,
-            "This list contains a non-text value; edit it as text.",
-        )
-    if kind == "address_rows" and any("," in entry for entry in item):
-        return _list_text_view(
-            kind, raw, present,
-            "An address contains a comma that the row editor cannot split safely; edit it as text.",
-        )
-    if any("\n" in entry or "\r" in entry for entry in item):
-        return _list_text_view(
-            kind, raw, present,
-            "This value contains a line break the row editor cannot carry; edit it as text.",
-        )
-    return {"kind": kind, "mode": "rows", "present": present,
-            "reason": None, "rows": list(item), "raw": deepcopy(item) if present else None,
-            "add_value": "", "limit": limit}
-
-
-def _conversation_references_view(raw):
-    present = raw is not _SESSION_ABSENT
-    item = raw if present else []
-    kind = "conversation_references"
-    if not isinstance(item, list):
-        return _list_text_view(
-            kind, raw, present,
-            "This value is not a list of conversation tables; edit it as TOML text.",
-        )
-    if len(item) > CONVERSATION_REFERENCE_ROW_LIMIT:
-        return _list_text_view(
-            kind, raw, present,
-            "This value has more rows than the editor can carry; edit it as TOML text.",
-        )
-    rows = []
-    for reference in item:
-        if not isinstance(reference, dict):
-            return _list_text_view(
-                kind, raw, present,
-                "This value contains a non-table row; edit it as TOML text.",
-            )
-        if set(reference) - {"conversation_id", "service_url"}:
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row has fields the editor cannot carry; edit it as TOML text.",
-            )
-        if "conversation_id" not in reference:
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row is missing its conversation ID; edit it as TOML text.",
-            )
-        if (not isinstance(reference.get("conversation_id"), str)
-                or "service_url" in reference and not isinstance(reference["service_url"], str)):
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row contains a non-text value; edit it as TOML text.",
-            )
-        conversation_id = reference["conversation_id"]
-        service_url = reference.get("service_url", "")
-        if any("\n" in entry or "\r" in entry for entry in (conversation_id, service_url)):
-            return _list_text_view(
-                kind, raw, present,
-                "A conversation row contains a line break the editor cannot carry; edit it as TOML text.",
-            )
-        rows.append({"conversation_id": conversation_id,
-                     "service_url": service_url,
-                     "service_present": "service_url" in reference})
-    return {"kind": kind, "mode": "rows", "present": present,
-            "reason": None, "rows": rows, "raw": deepcopy(item) if present else None,
-            "add_conversation_id": "", "add_service_url": "",
-            "limit": CONVERSATION_REFERENCE_ROW_LIMIT}
-
-
-def _control_text(item, spec):
-    if item is None:
-        return ""
-    if spec.kind == "addresses":
-        if not isinstance(item, list) or not all(isinstance(address, str) for address in item):
-            return value(item)
-        joined = ", ".join(item)
-        if (any("," in address or "\n" in address or "\r" in address for address in item)
-                or joined.lstrip().startswith("[")):
-            return value(item)
-        return joined
-    return str(item) if spec.kind in {"string", "enum"} else value(item)
 
 
 def groups_for(section, document, *, new_type="smtp", row_types=None, count=None,
@@ -2589,7 +2598,10 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                     "watch.rules" if section == "rules" else
                     "product_mappings" if section == "product-mappings" else label)
             spec = FIELD_METADATA[f"{path}.{key}"]
-            text = "" if direct_url else _control_text(item, spec)
+            text = ("" if item is None or direct_url else
+                    (value(item) if any("," in address for address in item) or ", ".join(item).lstrip().startswith("[") else ", ".join(item))
+                    if spec.kind == "addresses" and isinstance(item, list) else
+                    str(item) if spec.kind in {"string", "enum"} else value(item))
             hint = _display(spec.default)
             if section == "channels" and path == "watch.channels.smtp" and key == "port":
                 security = data.get("security", "starttls")
@@ -2637,45 +2649,7 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                     data[key] if key in data else _SESSION_ABSENT,
                     spec.item_choices,
                 )
-            elif section == "notifications" and path == "notifications.email" and key == "recipients":
-                control["structured"] = _string_rows_view(
-                    data[key] if key in data else _SESSION_ABSENT,
-                    kind="address_rows", limit=LEGACY_RECIPIENT_ROW_LIMIT,
-                    absent_reason="This value is not a list of recipient names; edit it as text.",
-                    type_reason="This value is not a list of recipient names; edit it as text.",
-                    bound_reason="This list has more rows than the editor can carry; edit it as text.",
-                )
-            elif section == "channels":
-                channel_type = str(data.get("type", "")).strip().casefold()
-                raw = data[key] if key in data else _SESSION_ABSENT
-                if channel_type in {"smtp", "graph"} and key in {"to", "cc", "bcc"}:
-                    control["structured"] = _string_rows_view(
-                        raw, kind="address_rows", limit=LIST_ROW_LIMIT,
-                        absent_reason="This value is not a list of email addresses; edit it as text.",
-                        type_reason="This value is not a list of email addresses; edit it as text.",
-                        bound_reason="This list has more rows than the editor can carry; edit it as text.",
-                    )
-                elif channel_type == "teams_bot" and key == "recipients":
-                    control["structured"] = _string_rows_view(
-                        raw, kind="bot_recipient_rows", limit=LIST_ROW_LIMIT,
-                        absent_reason="This value is not a list of recipients; edit it as TOML text.",
-                        type_reason="This value is not a list of recipients; edit it as TOML text.",
-                        bound_reason="This list has more rows than the editor can carry; edit it as TOML text.",
-                    )
-                elif channel_type == "teams_bot" and key == "conversation_references":
-                    control["structured"] = _conversation_references_view(raw)
-            if control.get("structured", {}).get("kind") in {
-                    "providers", "address_rows", "bot_recipient_rows",
-                    "conversation_references"}:
-                suffix = {
-                    "cvss_providers": "p",
-                    "recipients": "r",
-                    "to": "t",
-                    "cc": "c",
-                    "bcc": "b",
-                    "conversation_references": "q",
-                }[key]
-                control["form_prefix"] = f"g{index}_{suffix}"
+                control["form_prefix"] = f"g{index}_p"
             controls.append(control)
         output.append({"label": label, "controls": controls, "data": data, "prefix": prefix,
                        "readonly_reason": (
@@ -2737,8 +2711,8 @@ def _apply_source_preset(document, form, copied, sources):
         abort(400)
 
 
-def _apply_column_preset(document, form, copied, patch):
-    groups = groups_for("inventory", document, count=1)
+def _apply_column_preset(document, form, copied, patch, *, count):
+    groups = groups_for("inventory", document, count=count)
     control = _structured_control(groups, "columns")
     view = control["structured"]
     mode = _posted_one(form, "g0_columns_mode")
@@ -2778,8 +2752,12 @@ def _apply_column_preset(document, form, copied, patch):
     for index, row in enumerate(rows):
         copied.setlist(f"g0_column_key_{index}", [row["key"]])
         copied.setlist(f"g0_column_heading_{index}", [row["heading"]])
-    copied.setlist("g0_column_add_key", [""])
-    copied.setlist("g0_column_add_heading", [""])
+    if len(rows) < INVENTORY_COLUMN_ROW_LIMIT:
+        copied.setlist("g0_column_add_key", [""])
+        copied.setlist("g0_column_add_heading", [""])
+    else:
+        copied.pop("g0_column_add_key", None)
+        copied.pop("g0_column_add_heading", None)
 
 
 def _apply_config_preset(section, document, form, definition):
@@ -2788,14 +2766,15 @@ def _apply_config_preset(section, document, form, definition):
     _, (target_section, kind, patch) = definition
     if target_section != section:
         abort(400)
-    if form_row_count(form) != 1:
+    count = form_row_count(form)
+    if count != len(SCHEMAS[section]):
         abort(400)
     copied = _copy_form(form)
     copied.pop("preset", None)
     if kind == "watch-sources":
         _apply_source_preset(document, form, copied, patch)
     elif kind == "columns":
-        _apply_column_preset(document, form, copied, patch)
+        _apply_column_preset(document, form, copied, patch, count=count)
     else:
         for key, item in patch.items():
             name = "g0_" + key
@@ -2823,15 +2802,11 @@ def _apply_text_fallback_preset(document, definition):
         document.setdefault("watch", {})["sources"] = deepcopy(patch)
     elif kind == "columns":
         inventory = document.setdefault("inventory", {})
-        if "columns" in inventory:
-            columns = inventory["columns"]
-            if not isinstance(columns, dict):
-                abort(400)
-        else:
-            columns = {}
-        merged = deepcopy(columns)
-        merged.update(deepcopy(patch))
-        inventory["columns"] = _ordered_patch(columns, merged)
+        columns = inventory.get("columns", {})
+        if not isinstance(columns, dict):
+            abort(400)
+        for key, heading in patch.items():
+            columns[key] = deepcopy(heading)
 
 
 def _structured_control(groups, key):
@@ -2840,184 +2815,61 @@ def _structured_control(groups, key):
 
 
 def _list_control_post(form, control):
-    """Validate the exact row/checkbox contract and return its draft values."""
+    """Validate the exact checkbox or text contract for one provider list."""
     view = control["structured"]
     control_id = control["id"]
     prefix = control.get("form_prefix", control_id)
     mode_name = prefix + "_mode"
     mode = _posted_one(form, mode_name)
-    if mode != view["mode"]:
-        abort(400)
     if mode == "text":
-        expected = {mode_name, control_id}
-        text = _posted_one(form, control_id)
-        if any(name.startswith(prefix + "_") and name not in expected for name in form):
+        # The ordinary TOML parser owns text mode: blank input is unset, a
+        # removed row skips its payload, and loader errors use its redisplay.
+        if control_id in form:
+            _posted_one(form, control_id)
+        if any(name.startswith(prefix + "_") and name != mode_name for name in form):
             abort(400)
-        unchanged = text == control["value"]
-        structured_value = (
-            deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
-        ) if unchanged else None
-        return {"draft": None, "value": structured_value, "action": None}
-
+        return {"draft": {**view, "mode": "text"}, "value": None}
+    if mode != "checkboxes" or view["mode"] != "checkboxes":
+        abort(400)
     if control_id in form:
         abort(400)
-    if mode == "checkboxes":
-        expected = {mode_name}
-        selected = []
-        for choice in view["choices"]:
-            name = f"{prefix}_{choice}"
-            expected.add(name)
-            values = form.getlist(name)
-            if len(values) > 1 or values and values[0] != choice:
-                abort(400)
-            if values:
-                selected.append(choice)
-        if any(name.startswith(prefix + "_") and name not in expected for name in form):
+    expected = {mode_name}
+    selected = []
+    for choice in view["choices"]:
+        name = f"{prefix}_{choice}"
+        expected.add(name)
+        values = form.getlist(name)
+        if len(values) > 1 or values and values[0] != choice:
             abort(400)
-        unchanged = set(selected) == set(view["selected"])
-        structured_value = (
-            deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
-        ) if unchanged else [choice for choice in view["choices"] if choice in selected]
-        return {"draft": {**view, "selected": tuple(selected)},
-                "value": structured_value, "action": None}
-
-    if mode != "rows":
-        abort(400)
-    count_text = _posted_one(form, prefix + "_count")
-    if re.fullmatch(r"(?:0|[1-9][0-9]{0,3})", count_text) is None:
-        abort(400)
-    count = int(count_text)
-    if count > view["limit"]:
-        abort(400)
-    is_reference = view["kind"] == "conversation_references"
-    add_names = (
-        (prefix + "_add_c", prefix + "_add_u")
-        if is_reference else (prefix + "_add_value",)
-    )
-    expected = {mode_name, prefix + "_count", *add_names}
-    # The optional add inputs are absent once the row bound is reached.
-    if count >= view["limit"]:
-        expected.difference_update(add_names)
-    rows = []
-    for index in range(count):
-        if is_reference:
-            conversation_name = f"{prefix}_r{index}c"
-            service_name = f"{prefix}_r{index}u"
-            present_name = f"{prefix}_r{index}p"
-            expected.update((conversation_name, service_name, present_name))
-            conversation_id = _posted_one(form, conversation_name)
-            service_url = _posted_one(form, service_name)
-            service_present = _posted_one(form, present_name)
-            if service_present not in {"yes", "no"}:
-                abort(400)
-            present = service_present == "yes" or bool(service_url)
-            rows.append({"conversation_id": conversation_id,
-                         "service_url": service_url,
-                         "service_present": present})
-        else:
-            name = f"{prefix}_r{index}"
-            expected.add(name)
-            rows.append(_posted_one(form, name))
-    can_add = count < view["limit"]
-    add_values = {}
-    if can_add:
-        for name in add_names:
-            add_values[name] = _posted_one(form, name)
-    else:
-        if any(name in form for name in add_names):
-            abort(400)
-    add_button, remove_button = prefix + "_add", prefix + "_remove"
-    add_posted, remove_posted = form.getlist(add_button), form.getlist(remove_button)
-    if (len(add_posted) > 1 or len(remove_posted) > 1
-            or add_posted and remove_posted):
-        abort(400)
-    action = None
-    if add_posted:
-        if add_posted[0] != "yes" or not can_add:
-            abort(400)
-        expected.add(add_button)
-        action = {"control_id": control_id, "operation": "add",
-                  "values": tuple(add_values[name] for name in add_names)}
-    elif remove_posted:
-        if re.fullmatch(r"(?:0|[1-9][0-9]{0,2})", remove_posted[0]) is None:
-            abort(400)
-        index = int(remove_posted[0])
-        if index >= count:
-            abort(400)
-        expected.add(remove_button)
-        action = {"control_id": control_id, "operation": "remove", "index": index}
+        if values:
+            selected.append(choice)
     if any(name.startswith(prefix + "_") and name not in expected for name in form):
         abort(400)
-    for name in expected:
-        values = form.getlist(name)
-        if name in {add_button, remove_button}:
-            continue
-        if len(values) != 1:
-            abort(400)
-    add_text = tuple(add_values[name] for name in add_names) if can_add else tuple("" for _ in add_names)
-    draft = {**view, "rows": rows}
-    if is_reference:
-        draft.update(add_conversation_id=add_text[0], add_service_url=add_text[1])
-    else:
-        draft["add_value"] = add_text[0]
-    unchanged = rows == view["rows"]
-    if unchanged:
-        structured_value = deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
-    elif is_reference:
-        structured_value = [
-            {"conversation_id": row["conversation_id"], **(
-                {"service_url": row["service_url"]} if row["service_present"] else {}
-            )}
-            for row in rows
-        ]
-    else:
-        structured_value = list(rows)
-    return {"draft": draft, "value": structured_value, "action": action}
+    unchanged = set(selected) == set(view["selected"])
+    structured_value = (
+        deepcopy(view["raw"]) if view["present"] else _STRUCTURED_ABSENT
+    ) if unchanged else [choice for choice in view["choices"] if choice in selected]
+    return {"draft": {**view, "mode": "checkboxes", "selected": tuple(selected)},
+            "value": structured_value}
 
 
 def _prepare_list_controls(groups, form):
     copied = _copy_form(form)
-    drafts, values, actions = {}, {}, []
+    drafts, values = {}, {}
     for group in groups:
         for control in group["controls"]:
-            if control.get("structured", {}).get("kind") not in {
-                    "providers", "address_rows", "bot_recipient_rows",
-                    "conversation_references"}:
+            if control.get("structured", {}).get("kind") != "providers":
                 continue
             result = _list_control_post(form, control)
             if result["draft"] is not None:
                 drafts[control["id"]] = result["draft"]
             if result["value"] is not None:
                 values[control["id"]] = result["value"]
-            if result["action"] is not None:
-                actions.append(result["action"])
             prefix = control.get("form_prefix", control["id"])
             for name in list(copied.keys()):
                 if name.startswith(prefix + "_"):
                     copied.pop(name, None)
-    if len(actions) > 1:
-        abort(400)
-    return copied, drafts, values, actions[0] if actions else None
-
-
-def _apply_list_action(drafts, action):
-    draft = drafts.get(action["control_id"])
-    if draft is None or draft.get("mode") != "rows":
-        abort(400)
-    rows = list(draft["rows"])
-    if action["operation"] == "remove":
-        rows.pop(action["index"])
-    elif draft["kind"] == "conversation_references":
-        conversation_id, service_url = action["values"]
-        rows.append({"conversation_id": conversation_id,
-                     "service_url": service_url,
-                     "service_present": bool(service_url)})
-        draft["add_conversation_id"] = ""
-        draft["add_service_url"] = ""
-    else:
-        rows.append(action["values"][0])
-        draft["add_value"] = ""
-    draft["rows"] = rows
+    return copied, drafts, values
 
 
 def _parse_column_rows(form, view):
@@ -3030,8 +2882,7 @@ def _parse_column_rows(form, view):
     count = int(count_text)
     if count > INVENTORY_COLUMN_ROW_LIMIT:
         abort(400)
-    expected = {"g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+    expected = {"g0_columns_mode", "g0_columns_count"}
     rows = []
     allowed = {*CANONICAL_FIELDS, *OPTIONAL_FIELDS}
     for index in range(count):
@@ -3043,10 +2894,19 @@ def _parse_column_rows(form, view):
         if key not in allowed:
             abort(400)
         rows.append({"key": key, "heading": heading})
-    add_key = _posted_one(form, "g0_column_add_key")
-    add_heading = _posted_one(form, "g0_column_add_heading")
-    if add_key and add_key not in allowed:
-        abort(400)
+    at_limit = count >= INVENTORY_COLUMN_ROW_LIMIT
+    add_names = ("g0_column_add_key", "g0_column_add_heading")
+    add_present = [name for name in add_names if name in form]
+    if at_limit:
+        if add_present or "g0_columns_add" in form:
+            abort(400)
+        add_key = add_heading = ""
+    else:
+        expected.update(add_names)
+        add_key = _posted_one(form, "g0_column_add_key")
+        add_heading = _posted_one(form, "g0_column_add_heading")
+        if add_key and add_key not in allowed:
+            abort(400)
     add_values = form.getlist("g0_columns_add")
     remove_values = form.getlist("g0_columns_remove")
     if len(add_values) > 1 or len(remove_values) > 1 or add_values and remove_values:
@@ -3082,7 +2942,23 @@ def _mapping_from_rows(rows, control):
         if key in mapping:
             raise FieldValidationError(control, "duplicate_mapping")
         mapping[key] = heading
+    if not mapping.get("asset_id"):
+        raise FieldValidationError(control, "missing_asset_id")
     return mapping
+
+
+def _column_draft(view, rows, add_key, add_heading):
+    """Keep submitted rows without redisplaying credential-shaped headings."""
+    previous = {row["key"]: row["heading"] for row in view["rows"]}
+    retained = []
+    for row in rows:
+        heading = row["heading"]
+        if _CREDENTIAL_TEXT.search(heading) is not None:
+            heading = previous.get(row["key"], "")
+        retained.append({"key": row["key"], "heading": heading})
+    if _CREDENTIAL_TEXT.search(add_heading) is not None:
+        add_heading = ""
+    return {**view, "rows": retained, "add_key": add_key, "add_heading": add_heading}
 
 
 def _prepare_structured_config_form(section, document, form, *, count,
@@ -3090,7 +2966,7 @@ def _prepare_structured_config_form(section, document, form, *, count,
     """Translate the two structured controls before the existing parser runs."""
     if section not in {"watch", "inventory"}:
         return form, None
-    if count != 1:
+    if count != len(SCHEMAS[section]):
         abort(400)
     groups = groups_for(section, document, count=count)
     copied = _copy_form(form)
@@ -3147,20 +3023,29 @@ def _prepare_structured_config_form(section, document, form, *, count,
     if action is not None:
         abort(400)
     if add_key or add_heading:
-        if not add_key:
-            raise FieldValidationError(control, "required")
+        if not add_key or not add_heading:
+            draft = _column_draft(view, rows, add_key, add_heading)
+            raise _StructuredDraftError(
+                control, "mapping_field" if not add_key else "mapping_heading",
+                draft={"g0_columns": draft}) from None
         if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
             abort(400)
         rows = [*rows, {"key": add_key, "heading": add_heading}]
         add_key, add_heading = "", ""
-    mapping = _mapping_from_rows(rows, control)
+    draft = _column_draft(view, rows, add_key, add_heading)
     original_rows = view["rows"]
     unchanged = rows == original_rows
     if unchanged and preset_kind != "columns":
+        # Pass an untouched mapping through even when it is incomplete. The
+        # loader decides whether the current file may keep it.
         replacement = value(view["raw"]) if view["present"] else ""
     else:
+        try:
+            mapping = _mapping_from_rows(rows, control)
+        except FieldValidationError as exc:
+            raise _StructuredDraftError(
+                control, exc.reason, draft={"g0_columns": draft}) from None
         replacement = value(mapping)
-    draft = {**view, "rows": rows, "add_key": add_key, "add_heading": add_heading}
     copied.pop("g0_columns_mode", None)
     for name in list(copied.keys()):
         if name.startswith(("g0_columns_", "g0_column_")):
@@ -3179,9 +3064,9 @@ def _inventory_columns_action(form):
 
 
 def _handle_inventory_columns_action(document, form, *, can_manage=False, can_admin=False):
-    if form_row_count(form) != 1 or form.get("action") != "preview":
+    if form_row_count(form) != len(SCHEMAS["inventory"]) or form.get("action") != "preview":
         abort(400)
-    groups = groups_for("inventory", document, count=1,
+    groups = groups_for("inventory", document, count=len(SCHEMAS["inventory"]),
                         can_manage=can_manage, can_admin=can_admin)
     control = _structured_control(groups, "columns")
     view = control["structured"]
@@ -3189,20 +3074,11 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
     if action is None:
         abort(400)
     posted_row_count = len(rows)
-    if isinstance(action, tuple):
-        _, remove_index = action
-        if remove_index >= len(rows):
-            abort(400)
-        rows = [row for index, row in enumerate(rows) if index != remove_index]
-    else:
-        if not add_key or len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
-            abort(400)
-        rows = [*rows, {"key": add_key, "heading": add_heading}]
-        add_key, add_heading = "", ""
-    _mapping_from_rows(rows, control)
+    at_limit = posted_row_count >= INVENTORY_COLUMN_ROW_LIMIT
     expected = {"csrf", "version", "action", "row_count",
-                "g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+                "g0_columns_mode", "g0_columns_count"}
+    if not at_limit:
+        expected.update(("g0_column_add_key", "g0_column_add_heading"))
     for group in groups:
         expected.update(item["id"] for item in group["controls"] if item is not control)
     for index in range(posted_row_count):
@@ -3214,16 +3090,39 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
     if set(form) - expected or any(len(form.getlist(name)) != 1 for name in form):
         abort(400)
     required = {"csrf", "version", "action", "row_count",
-                "g0_columns_mode", "g0_columns_count",
-                "g0_column_add_key", "g0_column_add_heading"}
+                "g0_columns_mode", "g0_columns_count"}
+    if not at_limit:
+        required.update(("g0_column_add_key", "g0_column_add_heading"))
     required.update(item["id"] for group in groups for item in group["controls"] if item is not control)
     required.update((f"g0_column_key_{index}" for index in range(posted_row_count)))
     required.update((f"g0_column_heading_{index}" for index in range(posted_row_count)))
     if not required <= set(form):
         abort(400)
-    control["structured"] = {**view, "rows": rows,
-                             "add_key": add_key, "add_heading": add_heading}
+    if isinstance(action, tuple):
+        _, remove_index = action
+        if remove_index >= len(rows):
+            abort(400)
+        rows = [row for index, row in enumerate(rows) if index != remove_index]
+    else:
+        if not add_key or not add_heading:
+            draft = _column_draft(view, rows, add_key, add_heading)
+            control["structured"] = draft
+            _retain_action_controls(groups, form, "inventory")
+            raise _StructuredDraftError(
+                control, "mapping_field" if not add_key else "mapping_heading",
+                draft={"g0_columns": draft}, groups=groups) from None
+        if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
+            abort(400)
+        rows = [*rows, {"key": add_key, "heading": add_heading}]
+        add_key, add_heading = "", ""
+    draft = _column_draft(view, rows, add_key, add_heading)
+    control["structured"] = draft
     _retain_action_controls(groups, form, "inventory")
+    try:
+        _mapping_from_rows(rows, control)
+    except FieldValidationError as exc:
+        raise _StructuredDraftError(
+            control, exc.reason, draft={"g0_columns": draft}, groups=groups) from None
     return groups
 
 
@@ -3240,24 +3139,6 @@ def _retain_action_controls(groups, form, section):
                     submitted == "true"
                     or submitted == "" and control["spec"].default is True
                 )
-
-
-def _table_exists(document, path):
-    current = document
-    for part in path.split("."):
-        if not isinstance(current, dict) or part not in current:
-            return False
-        current = current[part]
-    return isinstance(current, dict)
-
-
-def _ordered_patch(original, updated):
-    """Keep existing table key order while appending newly added keys."""
-    if not isinstance(original, dict) or not isinstance(updated, dict):
-        return updated
-    ordered = {key: updated[key] for key in original if key in updated}
-    ordered.update((key, item) for key, item in updated.items() if key not in ordered)
-    return ordered
 
 
 def parse_form(editor, section, document, current_config, permissions, *, can_admin=False, count=None,
@@ -3337,7 +3218,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                             if control["kind"] == "number" and (isinstance(row[key], bool) or not isinstance(row[key], (int, float))):
                                 raise ValueError
                         except (ValueError, RecursionError):
-                            raise FieldValidationError(control, "value") from None
+                            error = FieldValidationError(control, "value")
+                            if control.get("structured", {}).get("kind") == "providers":
+                                error.control_id = control["id"]
+                            raise error from None
                 if control["secret"]:
                     secret_name = name + "_new"
                     expected.add(secret_name)
@@ -3445,17 +3329,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         candidate = deepcopy(document)
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
-                if row is None:
-                    row = {}
-                if not _table_exists(document, path) and not row:
-                    continue
-                original = get_table(document, path)
-                set_table(candidate, path, _ordered_patch(original, row))
+                set_table(candidate, path, row if row is not None else {})
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
-                _ordered_patch(group["data"], row)
-                for group, row in zip(groups, rows)
-                if row is not None and row.get("name")
+                row for row in rows if row is not None and row.get("name")
             ]
         elif section == "product-mappings":
             candidate["product_mappings"] = [
@@ -3476,7 +3353,7 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                 channels[name] = row
             else:
                 channels = {}
-                for group, row in zip(groups, rows):
+                for row in rows:
                     if row is None:
                         continue
                     row = dict(row)
@@ -3484,15 +3361,18 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                     if name:
                         if name in channels:
                             raise ConfigurationError("watch.channels.name must be unique; duplicate channel name")
-                        original = {key: value for key, value in group["data"].items()
-                                    if key != "name"}
-                        channels[name] = _ordered_patch(original, row)
+                        channels[name] = row
                 candidate.setdefault("watch", {})["channels"] = channels
         referenced = {value for value in secret_references(candidate).values() if isinstance(value, str)}
         for path in list(staged):
             if path.name.startswith(SECRET_PREFIX) and str(path) not in referenced:
                 editor.discard_staged((path,))
                 staged.remove(path)
+        if has_request_context() and section == "rules":
+            g.config_rule_indices = [
+                index for index, row in enumerate(rows)
+                if row is not None and row.get("name")
+            ]
         return candidate, staged, replacements
     except BaseException:
         editor.discard_staged(staged)
@@ -3763,10 +3643,8 @@ def register_config(app, config, *, host):
                     groups = groups_for(section, document, count=count,
                                         can_manage="manage_secrets" in g.permissions,
                                         can_admin=g.user.is_admin)
-                    prepared, structured_draft, structured_values, list_action = _prepare_list_controls(
+                    prepared, structured_draft, structured_values = _prepare_list_controls(
                         groups, request.form)
-                    if list_action is not None:
-                        abort(400)
                     retained_form, error = retain_rule_action_form(
                         prepared, document, current_config, count)
                     if match_request(request.form):
@@ -3781,56 +3659,47 @@ def register_config(app, config, *, host):
                         prepared, structured_draft = _prepare_structured_config_form(
                             section, document, prepared, count=count,
                             preset_intent=preset_definition)
-                    prepared, list_draft, structured_values, list_action = _prepare_list_controls(
+                    prepared, list_draft, structured_values = _prepare_list_controls(
                         groups, prepared)
                     if structured_draft is None:
                         structured_draft = {}
                     structured_draft.update(list_draft)
-                    if list_action is not None:
-                        if section == "rules":
-                            from .dashboard_rule_builder import prepare_rules_form
-                            try:
-                                prepare_rules_form(prepared, document, current_config, count)
-                            except HTTPException:
-                                # The builder stores its safe draft before reporting
-                                # criterion errors; keep that draft through this row action.
-                                pass
-                        _apply_list_action(structured_draft, list_action)
-                        retained_form = request.form
-                        status = 200
-                    else:
-                        if section == "rules":
-                            # The visual builder rewrites its posted fields into the
-                            # same values the text form sends, before the checks run.
-                            from .dashboard_rule_builder import prepare_rules_form
-                            prepared = prepare_rules_form(prepared, document, current_config, count)
-                        candidate, staged, replacements = parse_form(
-                            editor, section, document, current_config, g.permissions,
-                            can_admin=g.user.is_admin, count=count, form=prepared,
-                            structured_values=structured_values,
-                        )
-                        if _preset_uses_text_fallback(preset_definition, request.form):
-                            try:
-                                editor.validate(candidate)
-                            except ConfigurationError as exc:
-                                if getattr(exc, "field_key", None) is None:
-                                    field_key = _config_loader_field_key(exc, candidate)
-                                    if field_key is not None:
-                                        exc.field_key = field_key
-                                raise
-                            _apply_text_fallback_preset(candidate, preset_definition)
-                        preview, lockout = editor.preview(
-                            section, candidate, version, staged, replacements,
-                            current_document=document, current_config=current_config,
-                            origin=("full", None),
-                        )
-                        staged = []
-                        if editor.pending_review(preview, section, ("full", None)) is None:
-                            abort(400)
-                        diff = "\n".join(difflib.unified_diff(
-                            dumps(redacted(project_document(document, section))).splitlines(),
-                            dumps(redacted(project_document(candidate, section))).splitlines(),
-                            fromfile="current", tofile="proposed", lineterm=""))
+                    if section == "rules":
+                        # The visual builder rewrites its posted fields into the
+                        # same values the text form sends, before the checks run.
+                        from .dashboard_rule_builder import prepare_rules_form
+                        prepared = prepare_rules_form(prepared, document, current_config, count)
+                    candidate, staged, replacements = parse_form(
+                        editor, section, document, current_config, g.permissions,
+                        can_admin=g.user.is_admin, count=count, form=prepared,
+                        structured_values=structured_values,
+                    )
+                    if _preset_uses_text_fallback(preset_definition, request.form):
+                        try:
+                            editor.validate(candidate)
+                        except ConfigurationError as exc:
+                            if getattr(exc, "field_key", None) is None:
+                                field_key = _config_loader_field_key(exc, candidate)
+                                if field_key is not None:
+                                    exc.field_key = field_key
+                            raise
+                        _apply_text_fallback_preset(candidate, preset_definition)
+                    preview, lockout = editor.preview(
+                        section, candidate, version, staged, replacements,
+                        current_document=document, current_config=current_config,
+                        origin=("full", None),
+                    )
+                    staged = []
+                    if editor.pending_review(preview, section, ("full", None)) is None:
+                        abort(400)
+                    diff = "\n".join(difflib.unified_diff(
+                        dumps(diff_projection(document, section)).splitlines(),
+                        dumps(diff_projection(candidate, section)).splitlines(),
+                        fromfile="current", tofile="proposed", lineterm=""))
+                    if (section == "inventory"
+                            and inventory_heading_change_hidden(document, candidate)):
+                        diff = (INVENTORY_HIDDEN_HEADING_NOTICE + "\n\n" + diff if diff
+                                else INVENTORY_HIDDEN_HEADING_NOTICE)
             if retained_form is None:
                 new_type = request.args.get("new_type", "smtp")
                 groups = groups_for(section, document, new_type=new_type,
@@ -3846,14 +3715,23 @@ def register_config(app, config, *, host):
                                        leaves=LEAF_KEYS, condition_schema=CONDITION_SCHEMA,
                                        channel_names=[channel.name for channel in current_config.watch.channels],
                                        toml_value=value, saved=request.args.get("saved") == "1",
+                                       source_states=source_effective_states(current_config),
                                        read_only=editor.read_only() or rules_over_limit)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = _field_error_control_id(section, exc.identity)
+            field_error_control = (getattr(exc, "control_id", None)
+                                   or _field_error_control_id(section, exc.identity))
+            if getattr(exc, "groups", None) is not None:
+                groups = exc.groups
+            if getattr(exc, "structured_draft", None) is not None:
+                structured_draft = exc.structured_draft
         except ConfigurationError as exc:
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
             field_key = getattr(exc, "field_key", None)
+            if (section != "rules" and isinstance(field_key, str)
+                    and field_key.startswith("watch.rules[")):
+                field_key = None
             error = _field_error_message(
                 field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
             field_error_control = _field_error_control_id(section, field_key)
@@ -3874,8 +3752,10 @@ def register_config(app, config, *, host):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
-                        control["structured"] = structured_draft[control["id"]]
-                        continue
+                        draft = structured_draft[control["id"]]
+                        control["structured"] = draft
+                        if draft.get("mode") != "text":
+                            continue
                     submitted = form.get(control["id"], control["value"])
                     if retained_form is not None and control["key"] == "name":
                         # Rule actions keep valid labels without redisplaying unvalidated ones.
@@ -3895,6 +3775,7 @@ def register_config(app, config, *, host):
                                        field_error_control=field_error_control,
                                    match=match, channel_types=sorted(TYPE_KEYS),
                                    channel_names=[channel.name for channel in current_config.watch.channels],
+                                   source_states=source_effective_states(current_config),
                                    read_only=editor.read_only() or rules_over_limit), status
         return render_template("config_error.html", error=error,
                                read_only=editor.read_only()), status
