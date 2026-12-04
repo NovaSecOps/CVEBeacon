@@ -150,12 +150,13 @@ def test_invalid_enabled_web_snapshot_is_presence_only_on_home(tmp_path):
     os.name == "nt" or os.geteuid() == 0,
     reason="POSIX directory permissions and a non-root test account are required",
 )
-def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path):
+@pytest.mark.parametrize("mode", [0o300, 0o400], ids=["unlistable", "unsearchable"])
+def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path, mode):
     config = config_file(tmp_path, enabled=True, path=False)
     directory = config.database_path.parent / "web-inventory"
     private_directory(directory, owner_only=True)
     (directory / "blocked.json").write_text("[]\n", encoding="utf-8", newline="\n")
-    directory.chmod(0o300)
+    directory.chmod(mode)
     try:
         page = dashboard.create_app(config).test_client().get("/")
     finally:

@@ -524,7 +524,7 @@ def _has_web_snapshot(directory: Path) -> bool:
         return False
     return any(
         not path.name.endswith((".manifest.json", ".review.json", ".reported.json"))
-        and path.is_file()
+        and _is_regular_file(path)
         for path in directory.glob("*.json")
     )
 
