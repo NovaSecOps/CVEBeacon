@@ -27,10 +27,11 @@ collapsed.
 
 The steps cover getting watch data, setting up and testing an alert channel,
 choosing an alert rule, adding an inventory, installing a schedule, and making
-a backup. The inventory step is Done when a configured file, a dashboard-managed
-inventory with or without a client, or a valid enabled web snapshot is available.
-Its detail reads “An inventory is available.” Scan status stays in the Scan
-activity card. A client is optional; a no-client-only inventory can complete
+a backup. The inventory step is Done when a configured file exists, a managed
+inventory file exists, or an enabled web snapshot directory contains a snapshot
+file. Its detail reads “An inventory is set up. Inventory problems are reported
+on the Inventory page and in Findings.” Scan status stays in the Scan activity
+card. A client is optional; a no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
