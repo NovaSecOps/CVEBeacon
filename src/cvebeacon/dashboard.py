@@ -77,13 +77,12 @@ def _text(values, name: str, *, required=False, limit=256) -> str:
     return value
 
 
-def _unlistable_directory(path: Path) -> bool:
-    """Whether a directory exists but cannot be listed; a missing one is empty."""
+def _unreadable_snapshot_directory(path: Path) -> bool:
+    """Whether the Web snapshot folder cannot be checked; a missing one is empty."""
+    from .dashboard_setup import _has_web_snapshot
+
     try:
-        with os.scandir(path):
-            pass
-    except FileNotFoundError:
-        return False
+        _has_web_snapshot(path)
     except OSError:
         return True
     return False
@@ -481,7 +480,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["inventory_warnings"] = []
         snapshot_unreadable = bool(
             home and inventory is not None and inventory.web_snapshots
-            and _unlistable_directory(config.database_path.parent / "web-inventory")
+            and _unreadable_snapshot_directory(config.database_path.parent / "web-inventory")
         )
         if inventory is not None and not snapshot_unreadable:
             try:

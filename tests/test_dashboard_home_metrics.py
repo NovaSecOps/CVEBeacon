@@ -506,6 +506,27 @@ def test_snapshot_directory_created_unlistable_bypasses_the_cache(tmp_path, mode
 
 
 @_POSIX_PERMISSIONS
+def test_unsearchable_web_snapshot_directory_shows_could_not_check_on_cards_and_checklist(tmp_path):
+    config, _, client = make_home(tmp_path, web_snapshots=True)
+    _record_one_affected(config)
+    directory = config.database_path.parent / "web-inventory"
+    _write_web_snapshot(directory)
+    page = client.get("/")
+    assert _COULD_NOT_CHECK not in home_kpis(page.text)
+    assert "Inventory information could not be read." not in page.text
+
+    directory.chmod(0o400)
+    try:
+        page = client.get("/")
+    finally:
+        directory.chmod(0o700)
+    assert page.status_code == 200
+    assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
+    assert "Inventory information could not be read." in page.text
+    assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+
+
+@_POSIX_PERMISSIONS
 def test_unreadable_managed_inventory_directory_shows_could_not_check(tmp_path):
     config, _, client = make_home(tmp_path)
     _record_one_affected(config)
