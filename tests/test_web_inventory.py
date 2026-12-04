@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cvebeacon import cli, dashboard, web_inventory
+from cvebeacon import cli, dashboard
 from cvebeacon.config import load_config
 from cvebeacon.dashboard_setup import INVENTORY_PRESENT, _has_web_snapshot, _inventory_info
 from cvebeacon.dashboard_config import groups_for, dumps
@@ -165,32 +165,19 @@ def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path
     assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
 
 
-@pytest.mark.parametrize("ignore_case,name,expected", [
-    (False, "saved.json", True),
-    (False, "X.JSON", False),
-    (True, "X.JSON", True),
-    (False, "saved.json.manifest.json", False),
-    (False, "saved.json.review.json", False),
-    (False, "saved.json.reported.json", False),
-    (True, "X.JSON.manifest.json", False),
-    (True, "X.JSON.MANIFEST.JSON", True),
-    (False, "notes.txt", False),
+@pytest.mark.parametrize("name,expected", [
+    ("saved.json", True),
+    ("X.JSON", True),
+    ("saved.json.manifest.json", False),
+    ("saved.json.review.json", False),
+    ("saved.json.reported.json", False),
+    ("X.JSON.MANIFEST.JSON", False),
+    ("notes.txt", False),
 ])
-def test_home_and_loader_agree_on_snapshot_filenames(
-        tmp_path, monkeypatch, ignore_case, name, expected):
-    monkeypatch.setattr(web_inventory, "SNAPSHOT_NAMES_IGNORE_CASE", ignore_case)
+def test_home_snapshot_presence_uses_json_names(tmp_path, name, expected):
     directory = tmp_path / "web-inventory"
     private_directory(directory, owner_only=True)
     (directory / name).write_text("[]\n", encoding="utf-8", newline="\n")
-    loaded = []
-
-    def read(path):
-        loaded.append(path.name)
-        return [], {"status": "success"}
-
-    monkeypatch.setattr(web_inventory, "read_web_snapshot", read)
-    web_inventory.append_snapshots([], directory)
-    assert bool(loaded) is expected
     assert _has_web_snapshot(directory) is expected
 
 

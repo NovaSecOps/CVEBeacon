@@ -25,7 +25,6 @@ from .dashboard_ops import schedule_scan_state
 from .errors import CVEBeaconError
 from .managed_inventory import has_managed_inventory
 from .watch.reported import format_timestamp
-from .web_inventory import is_snapshot_name
 
 STALE_SYNC_DAYS = 3
 STALE_BACKUP_DAYS = 7
@@ -522,7 +521,11 @@ def _has_web_snapshot(directory: Path) -> bool:
         return False
     with entries:
         return any(
-            is_snapshot_name(entry.name) and entry.is_file()
+            entry.name.lower().endswith(".json")
+            and not entry.name.lower().endswith(
+                (".manifest.json", ".review.json", ".reported.json")
+            )
+            and entry.is_file()
             for entry in entries
         )
 
