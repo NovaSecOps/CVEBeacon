@@ -320,6 +320,37 @@ events = ["match"]
         response, "watch.rules.condition must be a valid TOML array or table")
 
 
+def test_malformed_stored_sibling_rule_keeps_the_error_page_level():
+    document = {
+        "watch": {
+            "rules": [
+                {
+                    "name": "first",
+                    "condition": {"not": {"kev": "cisa"}},
+                    "channels": ["smtp"],
+                    "events": ["match"],
+                },
+                {
+                    "name": "second",
+                    "condition": {"kev": "cisa"},
+                    "channels": ["smtp"],
+                    "events": ["match"],
+                },
+            ],
+        },
+    }
+    groups = dc.groups_for("rules", document)
+    assert dc._field_error_control_id(
+        "rules", "watch.rules[0].condition", groups, document) == "g0_condition"
+
+    document["watch"]["rules"][1]["channels"] = [1]
+    groups = dc.groups_for("rules", document)
+    assert dc._field_error_control_id(
+        "rules", "watch.rules[0].condition", groups, document) is None
+    context = dc._rule_builder_render_context("rules", document, len(groups))
+    assert context["rule_builder_rows"] == {}
+
+
 def test_reserved_rule_name_keeps_the_loader_guidance(accounts):
     extra = '''[watch]
 enabled = true
