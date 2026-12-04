@@ -4,8 +4,8 @@
 
 {#- Page header: title, one plain sentence, and at most one primary action.
     Use {% call page_header(...) %}...{% endcall %} to supply the action markup yourself. -#}
-{% macro page_header(title, description=none, primary_url=none, primary_label=none, eyebrow=none) %}
-<div class="page-header"><div class="page-header-text">{% if eyebrow %}<p class="eyebrow">{{ eyebrow }}</p>{% endif %}<h1>{{ title }}</h1>{% if description %}<p class="lead">{{ description }}</p>{% endif %}</div>
+{% macro page_header(title, description=none, primary_url=none, primary_label=none, eyebrow=none, title_class=none) %}
+<div class="page-header"><div class="page-header-text">{% if eyebrow %}<p class="eyebrow">{{ eyebrow }}</p>{% endif %}<h1{% if title_class %} class="{{ title_class }}"{% endif %}>{{ title }}</h1>{% if description %}<p class="lead">{{ description }}</p>{% endif %}</div>
 {% if primary_url and primary_label or caller %}<div class="page-actions">{% if primary_url and primary_label %}<a class="btn" href="{{ primary_url }}">{{ primary_label }}</a>{% endif %}{% if caller %}{{ caller() }}{% endif %}</div>{% endif %}</div>
 {% endmacro %}
 

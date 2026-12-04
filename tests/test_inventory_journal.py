@@ -420,3 +420,98 @@ def test_reserved_publisher_add_revision_archive_and_restore(storage):
         journal.replace_bytes(archived, _data(f"history-{index}", ""))
     prune(current)
     assert len(versions(current)) == HISTORY_LIMIT
+
+
+def test_reserved_publisher_keeps_named_rows_for_default_calls(storage):
+    from cvebeacon.errors import ConfigurationError
+    from cvebeacon.managed_inventory import publish_unassigned_inventory, read_unassigned_inventory, versions
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    label = "Example Team"
+
+    def revision():
+        return hashlib.sha256(current.read_bytes()).hexdigest()
+
+    publish_unassigned_inventory(
+        config, [Asset("one", "Vendor", "Product", "1", client=label)],
+        expected_revision="empty", users=users, proof=actor, mode="replace",
+    )
+    first = revision()
+    publish_unassigned_inventory(
+        config, [Asset("two", "Vendor", "Product", "1", client=label)],
+        expected_revision=first, users=users, proof=actor, mode="add",
+    )
+    assert [asset.asset_id for asset in read_unassigned_inventory(current.read_bytes())] == ["one", "two"]
+    assert {asset.client for asset in read_unassigned_inventory(current.read_bytes())} == {label}
+
+    second = revision()
+    publish_unassigned_inventory(
+        config, [Asset("three", "Vendor", "Product", "1", client=label)],
+        expected_revision=second, users=users, proof=actor, mode="replace",
+    )
+    named_archive = versions(current)[0]
+    before_restore = revision()
+    before_audit = users.audit_entries()
+    with pytest.raises(ConfigurationError, match="saved version"):
+        publish_unassigned_inventory(
+            config, [], expected_revision=before_restore, users=users, proof=actor, mode="restore",
+            restore_stamp=named_archive.name.split(".")[1],
+        )
+    assert revision() == before_restore
+    assert users.audit_entries() == before_audit
+    publish_unassigned_inventory(
+        config, read_unassigned_inventory(named_archive.read_bytes()), expected_revision=before_restore,
+        users=users, proof=actor, mode="restore",
+    )
+    restored = read_unassigned_inventory(current.read_bytes())
+    assert [asset.asset_id for asset in restored] == ["one", "two"]
+    assert {asset.client for asset in restored} == {label}
+
+
+def test_reserved_publisher_default_call_refuses_remove(storage):
+    from cvebeacon.errors import ConfigurationError
+    from cvebeacon.managed_inventory import publish_unassigned_inventory, read_unassigned_inventory
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    label = "Example Team"
+    publish_unassigned_inventory(
+        config, [Asset("one", "Vendor", "Product", "1", client=label)],
+        expected_revision="empty", users=users, proof=actor, mode="replace",
+    )
+    before = current.read_bytes()
+    before_audit = users.audit_entries()
+
+    with pytest.raises(ConfigurationError, match="Choose Add, Replace or Restore"):
+        publish_unassigned_inventory(
+            config, [], expected_revision=hashlib.sha256(before).hexdigest(),
+            users=users, proof=actor, mode="remove",
+        )
+
+    assert current.read_bytes() == before
+    assert users.audit_entries() == before_audit
+    assert [asset.asset_id for asset in read_unassigned_inventory(current.read_bytes())] == ["one"]
+
+
+def test_reserved_publisher_default_stale_revision_stays_configuration_error(storage):
+    from cvebeacon.errors import ConfigurationError
+    from cvebeacon.managed_inventory import InventoryRevisionConflict, publish_unassigned_inventory
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    publish_unassigned_inventory(
+        config, [Asset("one", "Vendor", "Product", "1")],
+        expected_revision="empty", users=users, proof=actor, mode="replace",
+    )
+    before = current.read_bytes()
+
+    with pytest.raises(ConfigurationError, match="This inventory changed") as raised:
+        publish_unassigned_inventory(
+            config, [Asset("stale", "Vendor", "Product", "1")], expected_revision="0" * 64,
+            users=users, proof=actor, mode="replace",
+        )
+
+    assert type(raised.value) is ConfigurationError
+    assert not isinstance(raised.value, InventoryRevisionConflict)
+    assert current.read_bytes() == before

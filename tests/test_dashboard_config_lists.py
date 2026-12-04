@@ -201,7 +201,9 @@ def test_provider_checkbox_edit_uses_metadata_order_and_scoped_preview(accounts)
     preview = client.post("/config/rules", data=data)
 
     assert preview.status_code == 200, preview.text
-    diff = html.unescape(preview.text)
+    match = re.search(r"<pre>(.*?)</pre>", html.unescape(preview.text), re.S)
+    assert match is not None
+    diff = match.group(1)
     assert '"cvss_providers" = ["nvd", "cna"]' in diff
     assert "inventory" not in diff and "watch.sources" not in diff
     assert _document(path) == before

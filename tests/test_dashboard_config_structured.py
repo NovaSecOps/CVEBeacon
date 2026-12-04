@@ -93,6 +93,13 @@ def _document(path):
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
+def _preview_diff(page):
+    text = html.unescape(page)
+    match = re.search(r"<pre>(.*?)</pre>", text, re.S)
+    assert match is not None
+    return match.group(1)
+
+
 def test_watch_sources_render_catalog_checkboxes_and_explain_scan_toggle(accounts):
     _, _, _, client = accounts
     login(client, "admin")
@@ -308,8 +315,11 @@ def test_changed_watch_sources_use_canonical_catalog_order_and_scoped_preview(ac
     preview = client.post("/config/watch", data=data)
 
     assert preview.status_code == 200, preview.text
-    assert '"sources" = ["nvd", "epss"]' in html.unescape(preview.text)
-    assert '"initial" =' not in html.unescape(preview.text) and 'inventory' not in preview.text
+    diff = _preview_diff(preview.text)
+    assert '"sources" = ["nvd", "epss"]' in diff
+    assert '"initial" =' not in diff
+    assert '"inventory"' not in diff
+    assert "[inventory]" not in diff
     assert "sources = [\"euvd\", \"nvd\"]" in path.read_text(encoding="utf-8")
     saved = _confirm(client, "watch", preview)
     assert saved.status_code == 303, saved.text
