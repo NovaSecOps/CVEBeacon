@@ -665,9 +665,6 @@ def _config_loader_field_key(error, document):
     for identity in _LOADER_FIELD_IDENTITIES:
         if message.startswith(identity + " "):
             return identity
-    bare = message.split(" ", 1)[0]
-    if bare in _BARE_FIELD_KEYS:
-        return bare
     return None
 
 
@@ -2534,7 +2531,6 @@ def _field_metadata():
 FIELD_METADATA = _field_metadata()
 # Longest first so a dotted setting name cannot be shadowed by a shorter one.
 _LOADER_FIELD_IDENTITIES = tuple(sorted(FIELD_METADATA, key=len, reverse=True))
-_BARE_FIELD_KEYS = frozenset(identity.rsplit(".", 1)[-1] for identity in FIELD_METADATA)
 
 
 def _display(item):

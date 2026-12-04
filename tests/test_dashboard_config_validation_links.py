@@ -2,9 +2,14 @@
 
 import html
 import re
+import tomllib
 
 import pytest
 from werkzeug.datastructures import MultiDict
+
+from cvebeacon import dashboard_config as dc
+from cvebeacon.config import load_config
+from cvebeacon.errors import ConfigurationError
 
 from test_dashboard import setup
 from test_dashboard_accounts import accounts as account_fixture, login
@@ -555,6 +560,29 @@ def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts
     assert "configured paths must not use update status storage" in _error_text(response.text)
     assert 'href="#control-' not in response.text
     assert 'aria-invalid="true"' not in response.text
+
+
+def test_bare_boolean_loader_error_does_not_select_another_setting(accounts):
+    path = accounts[0].config_path
+    path.write_text(_BASE + '\n[update]\nenabled = "yes"\n',
+                    encoding="utf-8", newline="\n")
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(path)
+    assert str(caught.value) == "update.enabled must be true or false"
+    document = tomllib.loads(path.read_text(encoding="utf-8"))
+    identity = dc._config_loader_field_key(caught.value, document)
+    assert dc._field_error_control_id(
+        "watch", identity, dc.groups_for("watch", document)) is None
+
+    path.write_text(_BASE.replace('nvd_enabled = false', 'nvd_enabled = "no"'),
+                    encoding="utf-8", newline="\n")
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(path)
+    assert str(caught.value) == "sources.nvd_enabled must be true or false"
+    document = tomllib.loads(path.read_text(encoding="utf-8"))
+    identity = dc._config_loader_field_key(caught.value, document)
+    assert dc._field_error_control_id(
+        "sources", identity, dc.groups_for("sources", document)) == "g0_nvd_enabled"
 
 
 def test_invalid_submission_writes_nothing_and_creates_no_preview(accounts):
