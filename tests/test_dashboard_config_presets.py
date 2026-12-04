@@ -382,6 +382,53 @@ def test_preset_keeps_other_unsaved_edits_on_the_page(
     assert value == expected_value
 
 
+@pytest.mark.parametrize(
+    "add_key,add_heading,error_text",
+    [
+        ("", "source heading", "must select a canonical field for the new mapping"),
+        ("client", "", "must enter a source heading for the new mapping"),
+    ],
+)
+def test_incomplete_add_mapping_keeps_the_other_preset_edits(
+    accounts, add_key, add_heading, error_text
+):
+    seed = _SEED.replace(
+        "[state]",
+        '[web]\ninventory_sync = "review"\nremoval_grace_days = 45\n\n[state]',
+    )
+    path = _write_seed(accounts, seed)
+    before = path.read_bytes()
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+
+    response = _click_preset(
+        client, "inventory", page.text, "inventory-required-columns",
+        changes={
+            "g0_worksheet": "Changed",
+            "g0_column_heading_0": "asset locator",
+            "g1_removal_grace_days": "60",
+            "g0_column_add_key": add_key,
+            "g0_column_add_heading": add_heading,
+        },
+    )
+
+    assert response.status_code == 400, _response_detail(response)
+    assert error_text in response.text
+    assert 'href="#control-g0_columns"' in response.text
+    assert 'aria-invalid="true"' in response.text
+    assert "<pre>" not in response.text
+    assert _input_value(response.text, "g0_worksheet") == "Changed"
+    assert _input_value(response.text, "g0_column_heading_0") == "asset locator"
+    assert _input_value(response.text, "g1_removal_grace_days") == "60"
+    assert _input_value(response.text, "g0_column_add_heading") == add_heading
+    if add_key:
+        assert re.search(
+            rf'<option value="{add_key}" selected>{add_key}</option>', response.text,
+        )
+    assert path.read_bytes() == before
+
+
 def test_source_and_column_presets_apply_from_text_fallbacks(accounts):
     source_text = _SEED.replace(
         'sources = ["nvd", "eu_kev"]',

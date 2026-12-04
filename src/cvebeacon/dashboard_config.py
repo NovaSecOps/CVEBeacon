@@ -2711,8 +2711,10 @@ def _apply_source_preset(document, form, copied, sources):
         abort(400)
 
 
-def _apply_column_preset(document, form, copied, patch, *, count):
-    groups = groups_for("inventory", document, count=count)
+def _apply_column_preset(document, form, copied, patch, *, count,
+                         can_manage=False, can_admin=False):
+    groups = groups_for("inventory", document, count=count,
+                        can_manage=can_manage, can_admin=can_admin)
     control = _structured_control(groups, "columns")
     view = control["structured"]
     mode = _posted_one(form, "g0_columns_mode")
@@ -2729,11 +2731,9 @@ def _apply_column_preset(document, form, copied, patch, *, count):
         abort(400)
     old_count = int(_posted_one(form, "g0_columns_count"))
     if add_key or add_heading:
-        if not add_key:
-            raise FieldValidationError(control, "required")
-        if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
-            abort(400)
-        rows = [*rows, {"key": add_key, "heading": add_heading}]
+        rows = _column_add_rows(
+            control, view, rows, add_key, add_heading, groups=groups,
+        )
     rows_by_key = {row["key"]: row for row in rows}
     for key, heading in patch.items():
         if key in rows_by_key:
@@ -2760,7 +2760,8 @@ def _apply_column_preset(document, form, copied, patch, *, count):
         copied.pop("g0_column_add_heading", None)
 
 
-def _apply_config_preset(section, document, form, definition):
+def _apply_config_preset(section, document, form, definition, *,
+                         can_manage=False, can_admin=False):
     if definition is None:
         return form
     _, (target_section, kind, patch) = definition
@@ -2774,7 +2775,10 @@ def _apply_config_preset(section, document, form, definition):
     if kind == "watch-sources":
         _apply_source_preset(document, form, copied, patch)
     elif kind == "columns":
-        _apply_column_preset(document, form, copied, patch, count=count)
+        _apply_column_preset(
+            document, form, copied, patch, count=count,
+            can_manage=can_manage, can_admin=can_admin,
+        )
     else:
         for key, item in patch.items():
             name = "g0_" + key
@@ -2961,6 +2965,20 @@ def _column_draft(view, rows, add_key, add_heading):
     return {**view, "rows": retained, "add_key": add_key, "add_heading": add_heading}
 
 
+def _column_add_rows(control, view, rows, add_key, add_heading, *, groups=None):
+    """Validate a pending mapping row and append it when both halves are set."""
+    if not add_key or not add_heading:
+        draft = _column_draft(view, rows, add_key, add_heading)
+        if groups is not None:
+            control["structured"] = draft
+        raise _StructuredDraftError(
+            control, "mapping_field" if not add_key else "mapping_heading",
+            draft={"g0_columns": draft}, groups=groups) from None
+    if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
+        abort(400)
+    return [*rows, {"key": add_key, "heading": add_heading}]
+
+
 def _prepare_structured_config_form(section, document, form, *, count,
                                     preset_intent=None):
     """Translate the two structured controls before the existing parser runs."""
@@ -3023,14 +3041,7 @@ def _prepare_structured_config_form(section, document, form, *, count,
     if action is not None:
         abort(400)
     if add_key or add_heading:
-        if not add_key or not add_heading:
-            draft = _column_draft(view, rows, add_key, add_heading)
-            raise _StructuredDraftError(
-                control, "mapping_field" if not add_key else "mapping_heading",
-                draft={"g0_columns": draft}) from None
-        if len(rows) >= INVENTORY_COLUMN_ROW_LIMIT:
-            abort(400)
-        rows = [*rows, {"key": add_key, "heading": add_heading}]
+        rows = _column_add_rows(control, view, rows, add_key, add_heading)
         add_key, add_heading = "", ""
     draft = _column_draft(view, rows, add_key, add_heading)
     original_rows = view["rows"]
@@ -3619,6 +3630,8 @@ def register_config(app, config, *, host):
                 count = form_row_count()
                 preset_form = _apply_config_preset(
                     section, document, request.form, preset_definition,
+                    can_manage="manage_secrets" in g.permissions,
+                    can_admin=g.user.is_admin,
                 )
                 if section == "inventory" and _inventory_columns_action(request.form):
                     groups = _handle_inventory_columns_action(
