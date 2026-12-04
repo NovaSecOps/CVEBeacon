@@ -476,7 +476,9 @@ def check_document(document):
     columns = inventory.get("columns")
     if columns is not None:
         if not isinstance(columns, dict):
-            raise ConfigurationError("inventory.columns must be a table")
+            error = ConfigurationError("inventory.columns must be a table")
+            error.field_key = "inventory.columns"
+            raise error
         allowed_columns = set(CANONICAL_FIELDS) | set(OPTIONAL_FIELDS)
         if set(columns) - allowed_columns:
             raise ConfigurationError("Unrecognized inventory column keys; review the file before editing")
@@ -597,6 +599,8 @@ def _channel_loader_field_row(error, document):
         if not message.startswith(marker):
             continue
         detail = message[len(marker):]
+        if detail == "is a duplicate name":
+            return index, "name"
         kind = str(row.get("type", "")).casefold()
         keys = {"type", *COMMON_KEYS, *TYPE_KEYS.get(kind, ())}
         for key in sorted(keys, key=len, reverse=True):
@@ -637,6 +641,8 @@ def _config_loader_field_key(error, document):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
             name = row["name"].strip()
+            if message.startswith(f"watch rule {name!r} references channel "):
+                return f"watch.rules[{index}].channels"
             for key in RULE_FIELDS:
                 prefix = f"watch rule {name!r} {key}"
                 if message.startswith(prefix + " ") or message.startswith(prefix + "["):
@@ -2388,15 +2394,23 @@ def check_protected_paths(updated, config_path, backup_dir, configs, documents=(
         operations.append(("backup.directory", updated.backup.directory, backup_unchanged))
     for label, path, unchanged in operations:
         if aliases_protected_file(path, unchanged):
-            raise ConfigurationError(f"{label} must not alias the configuration, account, secret or operational store")
+            error = ConfigurationError(
+                f"{label} must not alias the configuration, account, secret or operational store")
+            error.field_key = label
+            raise error
         if label == "backup.directory" and any(_same_path(path.resolve(), item) for item in backup_unchanged):
             continue
         if aliases_protected_directory(path):
-            raise ConfigurationError(f"{label} must not alias a protected directory")
+            error = ConfigurationError(f"{label} must not alias a protected directory")
+            error.field_key = label
+            raise error
     for index, (label, path, _) in enumerate(operations):
         for other_label, other, _ in operations[index + 1:]:
             if _same_path(path.resolve(), other.resolve()):
-                raise ConfigurationError(f"{label} and {other_label} must not use the same path")
+                error = ConfigurationError(
+                    f"{label} and {other_label} must not use the same path")
+                error.field_key = label
+                raise error
 
     derived_files, derived_dirs = _candidate_derived_paths(updated, configs)
     for path in derived_files:
@@ -3356,8 +3370,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                     try:
                         parse_condition(row.get("condition"), path=f"watch.rules[{index}].condition")
                     except ConfigurationError as error:
-                        raise ConfigurationError(safe_error(
-                            error, {"condition": row.get("condition")}, editor.path)) from None
+                        sanitized = ConfigurationError(safe_error(
+                            error, {"condition": row.get("condition")}, editor.path))
+                        sanitized.field_key = f"watch.rules[{index}].condition"
+                        raise sanitized from None
         directory = None
         for index, data, row, key, secret, prefix in secret_requests:
             if row is None:
@@ -3444,20 +3460,26 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                 channels = candidate.setdefault("watch", {}).setdefault("channels", {})
                 if (not name or any(existing.casefold() == name.casefold()
                                     for existing in channels)):
-                    raise ConfigurationError(
-                        "watch.channels.name must be unique; duplicate channel name"
-                    )
+                    error = ConfigurationError(
+                        "watch.channels.name must be unique; duplicate channel name")
+                    error.field_key = "name"
+                    error.field_row = 0
+                    raise error
                 channels[name] = row
             else:
                 channels = {}
-                for row in rows:
+                for index, row in enumerate(rows):
                     if row is None:
                         continue
                     row = dict(row)
                     name = row.pop("name", "")
                     if name:
                         if name in channels:
-                            raise ConfigurationError("watch.channels.name must be unique; duplicate channel name")
+                            error = ConfigurationError(
+                                "watch.channels.name must be unique; duplicate channel name")
+                            error.field_key = "name"
+                            error.field_row = index
+                            raise error
                         channels[name] = row
                 candidate.setdefault("watch", {})["channels"] = channels
         referenced = {value for value in secret_references(candidate).values() if isinstance(value, str)}

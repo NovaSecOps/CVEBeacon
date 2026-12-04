@@ -211,6 +211,56 @@ events = ["match"]
     assert "<textarea" in _control_tags(response.text, "g0_condition")[0]
 
 
+def test_rule_condition_loader_error_links_to_the_text_control(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { not = { kev = "cisa" } }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    assert 'name="b0_mode" value="text"' in page.text
+
+    response = _post(client, "rules", page.text,
+                     {"g0_condition": "{ cvss_min = 12.0 }"})
+
+    _assert_linked_error(response, "g0_condition")
+    assert "cvss_min" in _error_text(response.text)
+
+
+def test_unknown_rule_channel_links_to_the_channels_control(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { not = { kev = "cisa" } }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+    assert 'name="b0_mode" value="text"' in page.text
+
+    response = _post(client, "rules", page.text,
+                     {"g0_channels": '["unknown-channel"]'})
+
+    _assert_linked_error(response, "g0_channels")
+    assert "unknown-channel" not in _error_text(response.text)
+
+
 def test_rule_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
     extra = '''[watch]
 enabled = true
@@ -368,6 +418,78 @@ def test_missing_webhook_reference_stays_page_level_without_an_editable_control(
     assert "requires url, url_env or url_file" in _error_text(response.text)
     assert 'href="#control-' not in response.text
     assert 'aria-invalid="true"' not in response.text
+
+
+@pytest.mark.parametrize("second_name", ["Inventory", "inventory"])
+def test_duplicate_channel_name_links_to_the_later_submitted_row(accounts, second_name):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/channels")
+    assert page.status_code == 200, page.text
+    data = _form_data(page.text)
+    for name in list(data):
+        if name.startswith("g0_"):
+            data.add("g1_" + name[3:], data.get(name))
+    data.setlist("row_count", ["2"])
+    data.setlist("g0_name", ["inventory"])
+    data.setlist("g1_name", [second_name])
+    for index in (0, 1):
+        data.setlist(f"g{index}_host", ["smtp.example.com"])
+        data.setlist(f"g{index}_from", ["alerts@example.com"])
+        data.setlist(f"g{index}_to", ["alerts@example.com"])
+
+    response = client.post("/config/channels", data=data)
+
+    _assert_linked_error(response, "g1_name")
+    assert "duplicate" in _error_text(response.text)
+
+
+def test_inventory_columns_shape_error_links_to_the_mapping_control(accounts):
+    path = accounts[0].config_path
+    path.write_text('''[inventory]
+path = "inventory.csv"
+
+[inventory.columns]
+asset_id = 7
+
+[state]
+database = "state.db"
+
+[output]
+directory = "reports"
+
+[sources]
+nvd_enabled = false
+cve_enabled = false
+euvd_enabled = false
+cisa_kev_enabled = false
+eu_kev_enabled = false
+epss_enabled = false
+''', encoding="utf-8", newline="\n")
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    assert page.status_code == 200, page.text
+    assert 'name="g0_columns"' in page.text
+
+    response = _post(client, "inventory", page.text, {"g0_columns": "[]"})
+
+    _assert_linked_error(response, "g0_columns")
+
+
+def test_protected_output_path_error_links_to_the_directory_control(accounts):
+    _write_config(accounts)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/system")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "system", page.text,
+                     {"g1_directory": "config.toml"})
+
+    _assert_linked_error(response, "g1_directory")
+    assert "must not alias" in _error_text(response.text)
 
 
 def test_mapping_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
