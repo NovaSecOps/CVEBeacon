@@ -18,10 +18,10 @@ choose **Add inventory**; the Client field defaults to **No client**, and a
 client profile is optional.
 The inventory step is Done when a configured file exists, an enabled managed
 inventory file exists, or an enabled web snapshot directory contains a snapshot
-file. Its detail reads “An inventory is set up. Inventory problems are reported on the
-Inventory page and in Findings.” Scan status stays in the Scan activity area. **Done**
-does not guarantee complete vulnerability coverage or that a person received a
-test alert. See the [dashboard guide](DASHBOARD.md).
+file. Its detail reads “An inventory is set up.” The check does not read the
+inventory. Skipped Web snapshots are logged. Scan status stays in the Scan
+activity area. **Done** does not guarantee complete vulnerability coverage or
+that a person received a test alert. See the [dashboard guide](DASHBOARD.md).
 
 For guided channel setup, open **Configuration → Alert channels → Guided
 setup**, choose the channel type, enter its details, review the change and save

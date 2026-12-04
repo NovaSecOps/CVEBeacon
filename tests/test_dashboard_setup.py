@@ -465,6 +465,20 @@ def test_inventory_step_reports_done_when_a_source_is_present():
     assert item.action_url is None
 
 
+def test_inventory_done_detail_is_presence_only():
+    item = step(steps_for(unit_config(), inventory_info=InventoryInfo(exists=True)), "inventory")
+    assert item.detail == "An inventory is set up."
+
+
+def test_setup_docs_quote_the_presence_only_inventory_text():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    for name in ("DASHBOARD.md", "SETUP.md"):
+        text = (docs / name).read_text(encoding="utf-8")
+        assert "“An inventory is set up.”" in text
+        assert "Skipped Web snapshots are logged." in text
+        assert "Inventory problems are reported" not in text
+
+
 def test_inventory_step_reports_unreadable_information():
     item = step(steps_for(unit_config(), inventory_info=None), "inventory")
     assert item.state == "unknown"
