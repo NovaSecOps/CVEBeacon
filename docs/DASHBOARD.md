@@ -97,13 +97,18 @@ it does not show bars or zero counts when the data cannot be checked.
 
 Below it, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
-needs review or coverage unknown. Weeks without a scan are left as gaps instead
-of being drawn as zero. A failed run is labelled **Incomplete** and is not
-plotted as a count. These are counts, not percentages of the inventory; a
-change to the inventory can change them. With no scan in the window the chart
-says **No scan recorded in the last 12 weeks.** If the state database cannot be
-read it says **Could not check** and shows no points or zeros. With no
-inventory it uses the same state as the other Home inventory cards.
+needs review or coverage unknown. A completed run plots its count, normally 0.
+A failed run with coverage warnings plots its count with a distinct point and
+its point label and table cell say the count is from an incomplete run, for
+example **4 (incomplete run)**. A failed run with no coverage warnings is not
+plotted: the week is a gap and its point label and table cells say
+**Incomplete**, never 0. Weeks without a scan are gaps instead of zero. The data
+table lists every week in the window and marks weeks with no scan **No scan**.
+These are counts, not percentages of the inventory; a change to the inventory
+can change them. With no scan in the window the chart says **No scan recorded
+in the last 12 weeks.** If the state database cannot be read it says **Could
+not check** and shows no points or zeros. With no inventory it uses the same
+state as the other Home inventory cards.
 
 When no inventory is configured, the first three cards explain that inventory
 is needed. When no scan is recorded, they say so instead of showing zero. When
@@ -113,8 +118,9 @@ the Web snapshot folder cannot be listed, all three inventory cards show
 than 24 hours remain visible with the scan time, age, and **Stale scan data**
 warning. A zero for affected findings means no affected finding was recorded
 for the current inventory; it does not establish complete coverage.
-Readable partial web snapshots are counted, while an unreadable inventory
-source leaves the chart and inventory card counts unknown.
+Readable partial web snapshots are counted, while an unreadable or incomplete
+inventory source leaves the charts and inventory card counts unknown as
+**Could not check**.
 
 The alerts card counts Watch delivery rows that are queued, sending, failed or
 unsure. It excludes accepted rows and includes “gave up” rows within the failed

@@ -432,7 +432,12 @@ class CoverageChartMarkup(HTMLParser):
         self.desc_ids = set()
         self.point_values = []
         self.point_x = []
+        self.point_classes = []
         self.week_labels = []
+        self.week_label_x = []
+        self.texts = []
+        self.text_attrs = None
+        self.text_parts = []
         self.point_count = 0
         self.line_paths = []
         self.tables = []
@@ -464,6 +469,9 @@ class CoverageChartMarkup(HTMLParser):
         if tag == "script" and "src" not in attrs:
             self.inline_scripts.append(attrs)
         classes = attrs.get("class", "").split()
+        if tag == "text":
+            self.text_attrs = attrs
+            self.text_parts = []
         if tag == "text" and {"home-chart-point-value", "home-chart-incomplete"} & set(classes):
             self.capture_class = "point"
             self.capture_text = []
@@ -471,8 +479,10 @@ class CoverageChartMarkup(HTMLParser):
         if tag == "text" and "home-chart-week" in classes:
             self.capture_class = "week"
             self.capture_text = []
+            self.week_label_x.append(attrs.get("x"))
         if tag == "circle" and "home-chart-point" in classes:
             self.point_count += 1
+            self.point_classes.append(attrs.get("class", ""))
         if tag == "path" and "home-chart-line" in classes:
             self.line_paths.append(attrs.get("d", ""))
         if tag == "table":
@@ -485,19 +495,29 @@ class CoverageChartMarkup(HTMLParser):
             self.current_cell = []
 
     def handle_data(self, data):
+        if self.text_attrs is not None:
+            self.text_parts.append(data)
         if self.capture_class:
             self.capture_text.append(data)
         if self.current_cell is not None:
             self.current_cell.append(data)
 
     def handle_endtag(self, tag):
-        if tag == "text" and self.capture_class == "point":
-            self.point_values.append("".join(self.capture_text).strip())
-            self.point_x.append(self.capture_x)
-            self.capture_class = None
-        elif tag == "text" and self.capture_class == "week":
-            self.week_labels.append("".join(self.capture_text).strip())
-            self.capture_class = None
+        if tag == "text":
+            if self.text_attrs is not None:
+                self.texts.append({
+                    "attrs": self.text_attrs,
+                    "text": "".join(self.text_parts).strip(),
+                })
+                self.text_attrs = None
+                self.text_parts = []
+            if self.capture_class == "point":
+                self.point_values.append("".join(self.capture_text).strip())
+                self.point_x.append(self.capture_x)
+                self.capture_class = None
+            elif self.capture_class == "week":
+                self.week_labels.append("".join(self.capture_text).strip())
+                self.capture_class = None
         elif tag in {"td", "th"} and self.current_cell is not None:
             self.current_row.append("".join(self.current_cell).strip())
             self.current_cell = None
@@ -509,6 +529,18 @@ class CoverageChartMarkup(HTMLParser):
         elif tag == "table" and self.table_rows is not None:
             self.tables.append(self.table_rows)
             self.table_rows = None
+
+
+def text_extent(node):
+    """Approximate an SVG text node's horizontal extent at 8 units per character."""
+    width = len(node["text"]) * 8
+    x = float(node["attrs"]["x"])
+    anchor = node["attrs"].get("text-anchor", "start")
+    if anchor == "middle":
+        return x - width / 2, x + width / 2
+    if anchor == "end":
+        return x - width, x
+    return x, x + width
 
 
 def test_coverage_weeks_choose_latest_run_in_each_week_and_leave_gaps(tmp_path):
@@ -631,7 +663,7 @@ def test_coverage_weeks_do_not_split_at_new_year(tmp_path):
     assert rows[1]["coverage_unknown_count"] == 3
 
 
-def test_coverage_chart_marks_a_failed_run_incomplete_and_not_as_a_count(tmp_path):
+def test_coverage_chart_plots_a_failed_run_with_warnings_as_incomplete(tmp_path):
     config, client = make_home(tmp_path)
     now = utc_now()
     insert_run(config.database_path, run_id="current", completed_at=now.isoformat(),
@@ -645,12 +677,96 @@ def test_coverage_chart_marks_a_failed_run_incomplete_and_not_as_a_count(tmp_pat
     parser = CoverageChartMarkup()
     parser.feed(chart)
 
-    assert parser.point_values == ["1", "Incomplete", "3"]
-    assert parser.point_count == 2
-    rows = parser.tables[0]
-    assert [row[-1] for row in rows] == ["1", "Incomplete", "3"]
-    assert any("Incomplete" in row for row in rows)
-    assert "7" not in parser.point_values
+    assert parser.point_values == ["1", "7 (incomplete run)", "3"]
+    assert parser.point_count == 3
+    assert any("home-chart-point-incomplete" in classes for classes in parser.point_classes)
+    rows = [row for row in parser.tables[0] if row[1] != "No scan"]
+    assert [row[-1] for row in rows] == ["1", "7 (incomplete run)", "3"]
+    failed_row = next(row for row in rows if row[-1] == "7 (incomplete run)")
+    assert failed_row[1:] == ["Incomplete", "7 (incomplete run)"]
+
+
+@pytest.mark.parametrize("coverage", [A.COVERAGE_UNKNOWN, A.NEEDS_REVIEW])
+def test_coverage_chart_plots_a_real_warning_scan_as_an_incomplete_run(tmp_path, coverage):
+    config, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            (),
+            (),
+            coverage=coverage,
+            coverage_reason="synthetic coverage warning",
+        )
+    ])
+
+    chart = coverage_chart_fragment(client.get("/").text)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert parser.point_values == ["1 (incomplete run)"]
+    assert parser.point_count == 1
+    assert any("home-chart-point-incomplete" in classes for classes in parser.point_classes)
+    rows = [row for row in parser.tables[0] if row[1] != "No scan"]
+    assert len(rows) == 1
+    assert rows[0][1:] == ["Incomplete", "1 (incomplete run)"]
+
+
+def test_coverage_chart_marks_a_real_failed_scan_without_warnings_incomplete(tmp_path):
+    config, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    StateStore(config.database_path).record_scan(
+        [QueryResult(asset, (), ())], inventory_incomplete=True
+    )
+
+    chart = coverage_chart_fragment(client.get("/").text)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert parser.point_values == ["Incomplete"]
+    assert parser.point_count == 0
+    rows = [row for row in parser.tables[0] if row[1] != "No scan"]
+    assert len(rows) == 1
+    assert rows[0][1:] == ["Incomplete", "Incomplete"]
+    assert "0" not in rows[0]
+
+
+def test_coverage_chart_uses_sparse_week_labels_and_keeps_text_inside_view_box(tmp_path):
+    config, client = make_home(tmp_path)
+    now = utc_now()
+    for weeks_ago in range(12):
+        insert_run(
+            config.database_path,
+            run_id=f"layout-{weeks_ago}",
+            completed_at=(now - timedelta(weeks=weeks_ago)).isoformat(),
+            coverage_unknown_count=12345 if weeks_ago == 11 else 1,
+        )
+
+    chart = coverage_chart_fragment(client.get("/").text)
+    parser = CoverageChartMarkup()
+    parser.feed(chart)
+
+    assert parser.point_values[0] == "12345"
+    assert len(parser.point_values) == 12
+    assert len(parser.tables[0]) == 12
+    assert len(parser.week_labels) < 12
+    label_x = [float(value) for value in parser.week_label_x]
+    assert all(later - earlier >= 90 for earlier, later in zip(label_x, label_x[1:]))
+    view_width = float(parser.images[0]["viewbox"].split()[2])
+    for node in parser.texts:
+        if "transform" in node["attrs"]:
+            continue
+        left, right = text_extent(node)
+        assert 0 <= left and right <= view_width, node
+    axis_title = next(
+        node for node in parser.texts if node["text"] == "Coverage warnings (count)"
+    )
+    top_value = next(
+        node for node in parser.texts
+        if node["text"] == "12345"
+        and "home-chart-point-value" in node["attrs"].get("class", "")
+    )
+    assert float(top_value["attrs"]["y"]) - float(axis_title["attrs"]["y"]) >= 20
 
 
 def test_coverage_chart_leaves_a_visible_gap_for_a_week_without_a_run(tmp_path):
@@ -667,7 +783,9 @@ def test_coverage_chart_leaves_a_visible_gap_for_a_week_without_a_run(tmp_path):
 
     assert parser.point_values == ["4", "2"]
     assert parser.point_count == 2
-    assert len(parser.week_labels) == 12
+    assert 0 < len(parser.week_labels) < 12
+    assert len(parser.tables[0]) == 12
+    assert sum(row[1] == "No scan" for row in parser.tables[0]) == 10
     assert parser.line_paths == []
     assert float(parser.point_x[1]) - float(parser.point_x[0]) > 50
     assert "0" not in parser.point_values
@@ -762,12 +880,18 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     assert "home-coverage-chart" in page_parser.ids
     assert "Week" in chart and "Coverage warnings (count)" in chart
     assert parser.point_values == ["1", "2", "3"]
-    assert [row[-1] for row in parser.tables[0]] == ["1", "2", "3"]
+    rows = [row for row in parser.tables[0] if row[1] != "No scan"]
+    assert [row[-1] for row in rows] == ["1", "2", "3"]
+    assert len(parser.tables[0]) == 12
     assert len(parser.line_paths) == 1
-    assert len(parser.week_labels) == 12
+    assert 0 < len(parser.week_labels) < 12
     assert "Each point is the latest scan recorded in that week; the count includes " \
-        "assets marked needs review or coverage unknown." in chart
-    assert "A change to the inventory can change these counts." in chart
+        "assets marked needs review or coverage unknown. A completed run plots its " \
+        "count, normally 0. A failed run with coverage warnings plots the count and " \
+        "is labelled incomplete; a failed run with no warnings is labelled " \
+        "Incomplete and is not plotted." in chart
+    assert "Weeks without a scan are left as gaps. A change to the inventory can " \
+        "change these counts." in chart
     assert "%" not in chart
     assert "<details" in chart and "<details open" not in chart
     assert "<caption>" in chart

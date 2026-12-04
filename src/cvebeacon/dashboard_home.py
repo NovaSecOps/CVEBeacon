@@ -331,11 +331,18 @@ def _severity_chart(data: dict, inventory_state: str, *, freshness: str) -> dict
 
 _COVERAGE_CHART_DESCRIPTION = (
     "Each point is the latest scan recorded in that week; the count includes assets marked "
-    "needs review or coverage unknown."
+    "needs review or coverage unknown. A completed run plots its count, normally 0. A failed "
+    "run with coverage warnings plots the count and is labelled incomplete; a failed run with "
+    "no warnings is labelled Incomplete and is not plotted."
 )
-_COVERAGE_CHART_NOTE = "A change to the inventory can change these counts."
+_COVERAGE_CHART_NOTE = (
+    "Weeks without a scan are left as gaps. A change to the inventory can change these counts."
+)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_COVERAGE_VIEW_BOX = "0 0 460 300"
+_COVERAGE_VIEW_WIDTH = 460
+_COVERAGE_MIN_WEEK_LABEL_GAP = 90
 
 
 def _coverage_path(points: list[dict]) -> str:
@@ -351,6 +358,36 @@ def _coverage_week_label(week: str) -> tuple[str, str]:
     return f"Week of {readable}", f"{day.day} {_MONTHS[day.month - 1]}"
 
 
+def _coverage_point_label_anchor(x: float, text: str) -> str:
+    """Keep the approximate text width inside the view box."""
+    half_width = len(text) * 4
+    if x + half_width > _COVERAGE_VIEW_WIDTH - 8:
+        return "end"
+    if x - half_width < 8:
+        return "start"
+    return "middle"
+
+
+def _coverage_week_label_indices(points: list[dict]) -> set[int]:
+    """Choose a few week labels so each is at least 90 SVG units from its neighbour."""
+    if not points:
+        return set()
+    chosen = [0]
+    for index in range(1, len(points)):
+        if points[index]["x"] - points[chosen[-1]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP:
+            chosen.append(index)
+    last = len(points) - 1
+    if chosen[-1] != last:
+        if points[last]["x"] - points[chosen[-1]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP:
+            chosen.append(last)
+        elif (
+            len(chosen) > 1
+            and points[last]["x"] - points[chosen[-2]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP
+        ):
+            chosen[-1] = last
+    return set(chosen)
+
+
 def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datetime) -> dict:
     chart = {
         "id": "home-coverage-chart",
@@ -358,7 +395,7 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
         "description": _COVERAGE_CHART_DESCRIPTION,
         "state": "could_not_check",
         "state_message": "Could not check.",
-        "view_box": "0 0 420 280",
+        "view_box": _COVERAGE_VIEW_BOX,
         "headers": ["Week", "Latest run", "Coverage warnings (count)"],
         "numeric_columns": [2],
         "table_label": "Coverage warnings by week values",
@@ -368,10 +405,10 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
         "ticks": [],
         "note": _COVERAGE_CHART_NOTE,
         "empty_message": None,
-        "plot_left": 36,
-        "plot_right": 404,
-        "plot_top": 52,
-        "plot_bottom": 216,
+        "plot_left": 60,
+        "plot_right": 428,
+        "plot_top": 64,
+        "plot_bottom": 228,
         "max_value": 1,
     }
     if inventory_state == "not_configured":
@@ -404,11 +441,16 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
 
     counts = [
         by_week[key]["coverage_unknown_count"]
-        if key in by_week and by_week[key]["status"] == "completed"
+        if key in by_week
+        and (
+            by_week[key]["status"] == "completed"
+            or by_week[key]["coverage_unknown_count"] > 0
+        )
         else None
         for key in keys
     ]
     max_value = max((count for count in counts if count is not None), default=0) or 1
+    chart["plot_left"] = max(60, 16 + 8 * len(str(max_value)))
     span = chart["plot_bottom"] - chart["plot_top"]
     step = (chart["plot_right"] - chart["plot_left"]) / max(len(keys) - 1, 1)
 
@@ -424,16 +466,35 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
             "status": row["status"] if row else "missing",
             "count": None,
             "incomplete": False,
+            "value_label": None,
+            "label_anchor": "middle",
+            "show_week_label": False,
             "y": None,
         }
         if row is not None and row["status"] == "completed":
             point["count"] = row["coverage_unknown_count"]
+            point["value_label"] = str(point["count"])
+            point["y"] = round(
+                chart["plot_bottom"] - (point["count"] / max_value) * span, 1
+            )
+        elif row is not None and row["coverage_unknown_count"] > 0:
+            point["count"] = row["coverage_unknown_count"]
+            point["incomplete"] = True
+            point["value_label"] = f"{point['count']} (incomplete run)"
             point["y"] = round(
                 chart["plot_bottom"] - (point["count"] / max_value) * span, 1
             )
         elif row is not None:
             point["incomplete"] = True
+        if point["value_label"] is not None:
+            point["label_anchor"] = _coverage_point_label_anchor(
+                point["x"], point["value_label"]
+            )
         points.append(point)
+
+    week_label_indices = _coverage_week_label_indices(points)
+    for index, point in enumerate(points):
+        point["show_week_label"] = index in week_label_indices
 
     segments = []
     segment = []
@@ -450,10 +511,12 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
     for point in points:
         if point["status"] == "completed":
             cells = [point["label"], "Finished", point["count"]]
+        elif point["status"] == "failed" and point["count"] is not None:
+            cells = [point["label"], "Incomplete", point["value_label"]]
         elif point["status"] == "failed":
             cells = [point["label"], "Incomplete", "Incomplete"]
         else:
-            continue
+            cells = [point["label"], "No scan", "No scan"]
         chart["rows"].append({"label": point["label"], "cells": cells})
 
     chart.update({
