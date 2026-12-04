@@ -985,6 +985,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .js .sidebar { display: none; }
   .js[data-nav="open"] .sidebar { display: block; }
   .card-grid { grid-template-columns: 1fr; }
+  .card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;

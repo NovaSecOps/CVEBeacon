@@ -627,7 +627,7 @@ def create_blueprint(config):
             review_url = url_for(".inventory_review")
         else:
             back_url = detail_url(key, profile)
-            back_label = "Back to " + profile["name"]
+            back_label = "Back to client inventory"
             review_url = url_for(".review", key=key, name=profile["name"])
         return render_template(
             "client_inventory_preview.html", key=key, profile=profile, preview=preview,

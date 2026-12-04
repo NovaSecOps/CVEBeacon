@@ -1392,10 +1392,21 @@ def test_inventory_pages_include_narrow_viewport_rules():
     assert "form.stack.inventory-add-form { flex-wrap: nowrap; }" in css
     assert ".inventory-summary dl { grid-template-columns: minmax(0, 1fr);" in css
     assert ".inventory-preview-title { overflow-wrap: anywhere; }" in css
+    responsive = css.split("@media (max-width: 900px)", 1)[1].split("@media (max-width: 640px)", 1)[0]
+    assert ".card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }" in responsive
     inventory = (root / "src/cvebeacon/templates/inventory.html").read_text(encoding="utf-8")
     assert 'class="stack inventory-add-form"' in inventory
     preview = (root / "src/cvebeacon/templates/client_inventory_preview.html").read_text(encoding="utf-8")
     assert "title_class='inventory-preview-title'" in preview
+
+
+def test_client_inventory_preview_back_link_names_the_destination(deployment):
+    _, _, _, browser = deployment
+    detail = add(browser)
+    preview = upload(browser, detail)
+    assert preview.status_code == 200
+    assert "Back to client inventory" in preview.text
+    assert "Back to Example client" not in preview.text
 
 
 def test_client_inventory_page_keeps_its_previous_sections(deployment):
