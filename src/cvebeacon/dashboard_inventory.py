@@ -312,6 +312,17 @@ def create_blueprint(config):
             )
         else:
             row_next = None
+        history = []
+        if path is not None and config.managed_inventory and not directory.is_symlink() and not read_only:
+            for item in versions(path):
+                if unassigned:
+                    try:
+                        read_unassigned_inventory(read_bytes(item), blank_only=True)
+                    except (OSError, ValueError, InventoryValidationError):
+                        continue
+                history.append(item.name.split(".")[1])
+                if len(history) == HISTORY_LIMIT:
+                    break
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
@@ -325,9 +336,7 @@ def create_blueprint(config):
             row_page=row_page, row_pages=row_pages,
             row_start=row_start + 1 if count else 0,
             row_end=min(row_start + len(display_assets), count or 0),
-            row_previous=row_previous, row_next=row_next,
-            history=[item.name.split(".")[1] for item in versions(path)[:HISTORY_LIMIT]]
-            if path is not None and config.managed_inventory and not directory.is_symlink() and not read_only else [],
+            row_previous=row_previous, row_next=row_next, history=history,
         ), status
 
     @bp.app_template_global()

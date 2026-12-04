@@ -1151,6 +1151,60 @@ def test_labelled_reserved_inventory_is_a_read_only_client_source(deployment):
     assert [entry.action for entry in users.audit_entries()] == audits_before
 
 
+def test_no_client_history_lists_only_blank_archives(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    blank_archive = path.with_name("unassigned.20261203T120000000000Z.json")
+    named_archive = path.with_name("unassigned.20261204T120000000000Z.json")
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(blank_archive, encode_records([Asset("blank-old", "Example", "Widget", "1.0")]))
+    replace_bytes(
+        named_archive,
+        encode_records([Asset("named-old", "Example", "Widget", "1.0", client="Example Team")]),
+    )
+
+    page = browser.get("/inventory/unassigned")
+    assert page.status_code == 200
+    assert "2026-12-03 12:00:00 UTC" in page.text
+    assert "2026-12-04 12:00:00 UTC" not in page.text
+    assert page.text.count("Restore this version") == 1
+
+    revision = re.search(r'name="revision" value="([^"]+)"', page.text)[1]
+    refused = browser.post("/inventory/unassigned/inventory", data={
+        "csrf": csrf(browser, "/inventory/unassigned"), "revision": revision,
+        "action": "restore", "version": named_archive.name.split(".")[1],
+    })
+    assert refused.status_code == 409
+    assert "contains rows for a client" in refused.text
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["asset_id"] == "current-blank"
+
+
+def test_no_client_dashboard_refuses_to_change_named_reserved_rows(deployment):
+    from cvebeacon.managed_inventory import publish_unassigned_inventory
+    from cvebeacon.models import Asset
+
+    config, users, _, browser = deployment
+    publish_unassigned_inventory(
+        config, [Asset("reserved-named", "Example", "Widget", "1.0", client="Example Team")],
+        expected_revision="empty", users=users, proof=users.authenticate("manager", PASSWORD), mode="replace",
+    )
+    path = config.inventory_directory / "unassigned.json"
+    before = path.read_bytes()
+
+    preview = general_upload(browser)
+    assert preview.status_code == 200
+    refused = general_submit(browser, preview, mode="add")
+    assert refused.status_code == 400
+    assert "contains rows for a client" in refused.text
+    assert path.read_bytes() == before
+
+
 def test_no_client_download_recovers_a_committed_change_first(deployment):
     from cvebeacon.managed_inventory import encode_records
     from cvebeacon.models import Asset
