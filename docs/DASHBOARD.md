@@ -67,9 +67,48 @@ shows whether it is waiting, sending, accepted, failed or cancelled, and links
 to the job log. An accepted message still needs to be checked at its
 destination.
 
+## Home
+
+After **Getting started**, Home shows five KPI cards: **Affected findings**,
+**Needs review**, **Assets with unknown coverage**, **Alerts waiting or
+uncertain**, and **Latest scan**. The inventory counts reuse the latest scan
+snapshot. **Affected findings** and **Needs review** count findings whose asset
+identity and version still match the current inventory. **Assets with unknown
+coverage** counts inventory assets whose latest scan does not establish
+coverage, including assets with no matching scan observation. Each card links
+to its detail page or the scan activity section below.
+
+A compact row below the cards also shows **Assets**, **Assets to check**,
+**CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
+source is on. Assets to check is the separate count of
+inventory assets marked for coverage review; it is not part of Assets with
+unknown coverage. Scan-dependent values show **No scan recorded** when there is
+no scan, and show the stored value with a stale-data warning after 24 hours.
+
+When no inventory is configured, the first three cards explain that inventory
+is needed. When no scan is recorded, they say so instead of showing zero. When
+the configured inventory file or a managed inventory entry cannot be read, or
+the Web snapshot folder cannot be listed, all three inventory cards show
+**Could not check** and link to the Inventory page. Counts from a scan older
+than 24 hours remain visible with the scan time, age, and **Stale scan data**
+warning. A zero for affected findings means no affected finding was recorded
+for the current inventory; it does not establish complete coverage.
+
+The alerts card counts Watch delivery rows that are queued, sending, failed or
+unsure. It excludes accepted rows and includes “gave up” rows within the failed
+count. This is global Watch activity and is not inventory-specific. Delivery
+state does not confirm that a person received an alert. If Watch is off or has
+no delivery history, the card states that instead of implying that alerts were
+sent.
+
+The **Latest scan** card shows the latest stored run time and result. It shows
+the most recent attempt separately when that attempt differs from the latest
+stored run. Scan activity, recent changes, notification delivery and source
+observations remain below the cards.
+
 ## Views and investigation
 
-- **Overview:** last successful full scan, most recent attempted scan, current inventory count, latest known affected/review findings, coverage gaps, KEV counts, recent material changes, notification acceptance/failure, and source observations.
+- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, notification delivery and source observations. Watch delivery counts are shown as global activity, separate from inventory findings.
 - **Findings:** a summary strip links to the affected, needs-review, coverage-unknown, KEV and not-affected views, and each tile counts only rows that pass all active filters. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. A coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
 - **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
