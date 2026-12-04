@@ -842,6 +842,58 @@ def test_inventory_lists_a_valid_named_file_without_a_profile(deployment):
     assert "Assets in the uploaded inventory" in direct.text
 
 
+def _write_profile_less_inventory(config, label="Legacy client", asset_id="legacy-asset"):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    key = client_key(label)
+    private_directory(config.inventory_directory, owner_only=True)
+    path = config.inventory_directory / f"{key}.json"
+    replace_bytes(path, encode_records([Asset(asset_id, "Example", "Widget", "1.0", client=label)]))
+    return key, path
+
+
+def test_inventory_add_uses_a_profile_less_inventory_label(deployment):
+    config, _, _, browser = deployment
+    key, _ = _write_profile_less_inventory(config)
+
+    preview = general_upload(
+        browser, CSV.replace(b"private-asset", b"new-asset"), new_client="LEGACY CLIENT",
+    )
+    assert preview.status_code == 200
+    assert "Preview inventory for Legacy client" in preview.text
+    saved = general_submit(browser, preview, mode="add")
+    assert saved.status_code == 303
+    rows = current(browser, f"/watch/clients/{key}")
+    assert [row["asset_id"] for row in rows] == ["legacy-asset", "new-asset"]
+    assert {row["client"] for row in rows} == {"Legacy client"}
+    profile = json.loads((config.inventory_directory / f"{key}.client").read_text(encoding="utf-8"))
+    assert profile["name"] == "Legacy client"
+
+
+def test_inventory_replace_archives_a_profile_less_inventory(deployment):
+    config, _, _, browser = deployment
+    key, path = _write_profile_less_inventory(config)
+
+    preview = general_upload(
+        browser, CSV.replace(b"private-asset", b"replacement"), new_client="LEGACY CLIENT",
+    )
+    assert preview.status_code == 200
+    saved = general_submit(browser, preview, mode="replace")
+    assert saved.status_code == 303
+    assert [row["asset_id"] for row in current(browser, f"/watch/clients/{key}")] == ["replacement"]
+    archived, = managed_inventory.versions(path)
+    old_rows = json.loads(archived.read_text(encoding="utf-8"))
+    assert [row["asset_id"] for row in old_rows] == ["legacy-asset"]
+    assert old_rows[0]["client"] == "Legacy client"
+
+    restored = change(browser, f"/watch/clients/{key}", "restore", version=archived.name.split(".")[1])
+    assert restored.status_code == 303
+    assert [row["asset_id"] for row in current(browser, f"/watch/clients/{key}")] == ["legacy-asset"]
+
+
 def test_inventory_lists_client_only_and_mixed_sources(deployment):
     _, _, _, browser = deployment
     client_detail = add(browser, "Example client")

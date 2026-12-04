@@ -648,7 +648,23 @@ def create_blueprint(config):
             data, suffix, keep_pasted_text, paste_format = read_upload_payload()
             if directory.exists() or directory.is_symlink():
                 private_directory(directory, owner_only=True)
-            previous = _revision(_current(path))
+            previous_data = _current(path)
+            if not unassigned and previous_data is not None:
+                profile_path = path.with_suffix(".client")
+                if not profile_path.exists() and not profile_path.is_symlink():
+                    # A keyed inventory saved before profiles existed fixes its
+                    # label in the file. Preview and profile use that label from
+                    # the same bytes that produce the preview revision.
+                    try:
+                        stored = normalized_client(read_inventory(previous_data)[0].client)
+                        if client_key(stored) != key:
+                            raise ValueError("file key does not match the client label")
+                    except (ValueError, InventoryValidationError):
+                        pass
+                    else:
+                        client = stored
+                        profile = {"name": stored, "notes": "", "contact": ""}
+            previous = _revision(previous_data)
             preview = _preview(data, suffix, client)
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
