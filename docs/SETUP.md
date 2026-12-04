@@ -13,8 +13,9 @@ cvebeacon setup --config cvebeacon.toml --force
 
 When setting up through the dashboard, follow the **Getting started** list on
 Home: start watch data, test an alert channel, choose a rule, add an inventory,
-install a schedule, and make a backup. Start in **Inventory → Add inventory**;
-the Client field defaults to **No client**, and a client profile is optional.
+install a schedule, and make a backup. Start in **Clients → Inventory** and
+choose **Add inventory**; the Client field defaults to **No client**, and a
+client profile is optional.
 The inventory step is Done when a configured file, a dashboard-managed
 inventory with or without a client, or a valid enabled web snapshot is
 available. Its detail reads “An inventory is available.” Scan status stays in

@@ -134,17 +134,17 @@ value directly. Aliases and merge keys are refused.
 
 ### Inventory and clients
 
-1. In the dashboard, open **Inventory → Add inventory**. **Client** defaults
-   to **No client**. Choose an existing client or enter a new client name only
-   when you want the whole list grouped with that client. You do not need a
-   client profile to add assets.
+1. In the dashboard, open **Clients → Inventory** and choose **Add inventory**.
+   **Client** defaults to **No client**. Choose an existing client or enter a
+   new client name only when you want the whole list grouped with that client.
+   You do not need a client profile to add assets.
 2. Select a CSV, XLSX, JSON or YAML file up to 32 MiB, or paste text up to
    100 KB and choose CSV, JSON or YAML in the format selector. **Download a CSV
    template** provides the field headings and an example row. For CSV, use
-   UTF-8 and comma-separated columns. Excel uses the first sheet, with column names in
-   the first row. For JSON and YAML, use a list of records or put one list
-   under a top-level field such as `assets`. Use text for versions, including
-   in Excel.
+   UTF-8 and comma-separated columns. Excel uses the first sheet, with column
+   names in the first row. For JSON and YAML, use a list of records or put one
+   list under a top-level field such as `assets`. Use text for versions,
+   including in Excel.
 3. Check the first rows and choose the matching column for each field. For
    example, match **Product** to a column called **Application**. Select
    **Check column mapping** to see which rows are ready and which need a fix.
@@ -165,13 +165,14 @@ value directly. Aliases and merge keys are refused.
    watch rules; client impact summaries list named clients only.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
-client-assigned inventories, the configured shared file and saved web results.
-The single no-client list can be added to or replaced like the other managed
-lists; open it from its **No client** row to review, download, restore or
-remove it. It lives in the same private `inventories/` directory as
-client-assigned files and follows the same backup rule: copy that directory
-manually with the matching state data. It is not included in the regular backup
-archive. Set `managed = false` under `[inventory]` to exclude dashboard uploads.
+client-assigned inventories, the configured shared file and the count of saved
+web asset results. The single no-client list can be added to or replaced like
+the other managed lists; open it from its **No client** row to review,
+download, restore or remove it. It lives in the same private `inventories/`
+directory as client-assigned files and follows the same backup rule: copy that
+directory manually with the matching state data. It is not included in the
+regular backup archive. Set `managed = false` under `[inventory]` to exclude
+dashboard uploads.
 Archived versions are used only when restored. The JSON download contains
 canonical inventory records and can be uploaded again. Run
 `cvebeacon inventory validate` or `cvebeacon doctor` to check the merged
@@ -257,7 +258,7 @@ Notifications are created for a new finding or a meaningful change to applicabil
 
 Any change in the selected CVSS score/vector/version is material. When sources provide different scores, the highest reported base score and its associated vector/version are displayed together; the conflict and original metrics remain in the evidence. Reordering equivalent evidence does not create an alert. Schema 3 preserves legacy fingerprints and alias-only changes do not produce an upgrade alert storm. Changed source claims still produce material events.
 
-Watch alerts, initial digests, `watch events` output, webhook documents and statements show which named clients are affected. A client is affected when the latest successful inventory scan recorded an `affected` or `needs_review` finding for the CVE on one of that client's assets. Needs-review clients carry a `(review)` marker. Assets with **No client** remain part of scans and alert-rule evaluation, while client impact summaries include only named clients. Client names are never sent to public sources.
+Watch alerts, initial digests, `watch events` output, webhook documents and statements show which named clients are affected. A client is affected when the latest successful inventory scan recorded an `affected` or `needs_review` finding for the CVE on one of that client's assets. Needs-review clients carry a `(review)` marker. Assets with **No client** remain part of scans and alert-rule evaluation, while client impact summaries include only named clients. Alerts add a separate count line for matching assets with no client, and the statement variable `${unassigned_assets}` carries those counts without asset IDs. Client names are never sent to public sources.
 
 ## 10. Degraded sources and diagnostics
 
