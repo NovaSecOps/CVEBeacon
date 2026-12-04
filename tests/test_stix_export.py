@@ -1095,6 +1095,7 @@ def test_client_filter_and_opt_in_identities(tmp_path):
     assert software_names == {"Gadget"}
     assert "Globex" not in json.dumps(filtered)
     assert "Widget" not in json.dumps(filtered)
+
     included = _export(
         tmp_path,
         "--client",
