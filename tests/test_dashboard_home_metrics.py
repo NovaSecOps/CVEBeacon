@@ -103,6 +103,32 @@ def _record_one_affected(config):
     )
 
 
+def test_kev_counts_include_a_missing_cve_id_like_main(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    asset = Asset("a", "Acme", "Widget", "1")
+    vulnerabilities = (
+        Vulnerability("CVE-2026-1001", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability("CVE-2026-1002", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability(None, advisory_id="ADV-2026-1003", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+    )
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset,
+        tuple(Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence")
+              for vulnerability in vulnerabilities),
+        (),
+    )])
+    secondary = home_secondary(client.get("/").text)
+    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">3</strong>'
+                f'<span class="home-secondary-label">{title}</span>') in secondary
+
+
 def _write_web_snapshot(directory, *, partial=False):
     private_directory(directory, owner_only=True)
     path = directory / "saved.json"

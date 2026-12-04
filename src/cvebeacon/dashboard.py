@@ -558,11 +558,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 elif finding["applicability"] == "needs_review":
                     needs_review += 1
                 vulnerability = finding["vulnerability"]
-                if vulnerability.get("cve_id"):
-                    if vulnerability.get("cisa_kev") is True:
-                        cisa_kev.add(vulnerability["cve_id"])
-                    if vulnerability.get("eu_kev") is True:
-                        eu_kev.add(vulnerability["cve_id"])
+                if vulnerability.get("cisa_kev") is True:
+                    cisa_kev.add(vulnerability["cve_id"])
+                if vulnerability.get("eu_kev") is True:
+                    eu_kev.add(vulnerability["cve_id"])
                 if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
                     vulncheck_kev.add(vulnerability["cve_id"])
         for row in data["health"]:
