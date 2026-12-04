@@ -157,12 +157,14 @@ value directly. Aliases and merge keys are refused.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now** if you have permission to start scans. Scheduled
+5. Choose **Run a scan now** if you have the `run` permission. Scheduled
    scans pick up saved changes automatically. If your schedule runs only
-   watch jobs, use **Operations → Schedule** to select a schedule that includes
-   scans. Every saved inventory is included in normal scans, including assets
-   with **No client**. Their findings can trigger alerts under the configured
-   watch rules; client impact summaries list named clients only.
+   watch jobs, use **Operations → Schedule** and choose a schedule that includes
+   scans when the **Install or update** form is shown; a monitoring timer's
+   editor changes timing only. Every saved inventory is included in normal
+   scans, including assets with **No client**. Their findings can trigger alerts
+   under the configured watch rules; client impact summaries list named clients
+   only.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved

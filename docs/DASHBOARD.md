@@ -606,10 +606,11 @@ workflow, grant those two permissions to a role. Add `run` if that person
 should also be able to choose **Run a scan now**. When an inventory is
 readable, its detail page shows whether the installed native schedule includes
 scans; the Inventory index does not. Changing the schedule requires
-`manage_schedule`. For a watch-only schedule, use **Schedule** to select
-**both**, or start a scan from Operations. The **Both** command is offered only
-when watch mode is enabled and managed inventory is on or an inventory source
-is configured. **Affected clients** on the CVE page reflects the latest
+`manage_schedule`. The **Both** command appears only on the **Install or
+update** form, and only when watch mode is enabled and managed inventory is on
+or an inventory source is configured. A monitoring timer's editor changes
+timing only. To start a scan from **Operations**, you need `run`.
+**Affected clients** on the CVE page reflects the latest
 successful scan. For format details, see the
 [user guide](USER_GUIDE.md#inventory-and-clients).
 

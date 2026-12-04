@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shlex
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -466,3 +467,24 @@ def test_footer_copy_is_plain_language(signed_in):
         "Data shows when it was last checked, not now. Scheduled and manual "
         "tasks run separately from this page."
     ) in text
+
+
+def test_schedule_docs_describe_form_and_timer_limits():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    dashboard = flat("DASHBOARD.md")
+    upgrading = flat("UPGRADING.md")
+    user_guide = flat("USER_GUIDE.md")
+    assert (
+        "The **Both** command appears only on the **Install or update** form"
+        in dashboard
+    )
+    assert "A monitoring timer's editor changes timing only." in dashboard
+    assert "To start a scan from **Operations**, you need `run`." in dashboard
+    assert "when the **Install or update** form is shown" in upgrading
+    assert "select **both** for a dashboard-managed schedule" not in upgrading
+    assert "when the **Install or update** form is shown" in user_guide
+    assert "the `run` permission" in user_guide
