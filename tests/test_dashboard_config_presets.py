@@ -419,6 +419,61 @@ def test_matching_preset_shows_the_normal_no_change_preview(accounts):
     assert _document(path) == tomllib.loads(seed)
 
 
+def test_matching_column_preset_shows_the_normal_no_change_preview(accounts):
+    seed = _SEED.replace(
+        '''[inventory.columns]
+asset_id = "asset key"
+vendor = "maker"
+product = "product name"
+version = "release"
+category = "kind"
+purl = "package ref"
+''',
+        '''[inventory.columns]
+asset_id = "asset_id"
+vendor = "vendor"
+product = "product"
+version = "version"
+''',
+    )
+    path = _write_seed(accounts, seed)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    preview = _click_preset(
+        client, "inventory", page.text, "inventory-required-columns",
+    )
+
+    assert preview.status_code == 200, _response_detail(preview)
+    assert "Nothing has changed" in preview.text
+    assert path.read_bytes() == seed.encode("utf-8")
+
+
+def test_column_preset_keeps_other_inventory_rows(accounts):
+    seed = _SEED.replace(
+        "[state]",
+        '[web]\ninventory_sync = "review"\nremoval_grace_days = 45\n\n[state]',
+    )
+    path = _write_seed(accounts, seed)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    preview = _click_preset(
+        client, "inventory", page.text, "inventory-required-columns",
+        changes={"g1_removal_grace_days": "60"},
+    )
+
+    assert preview.status_code == 200, _response_detail(preview)
+    saved = _confirm(client, "inventory", preview)
+    assert saved.status_code == 303, saved.text
+    actual = _document(path)
+    assert actual["web"]["inventory_sync"] == "review"
+    assert actual["web"]["removal_grace_days"] == 60
+    assert {
+        key: actual["inventory"]["columns"][key] for key in _REQUIRED_COLUMNS
+    } == _REQUIRED_COLUMNS
+
+
 def test_full_history_explains_the_larger_first_check_beside_its_preset(accounts):
     _write_seed(accounts)
     _, _, _, client = accounts
