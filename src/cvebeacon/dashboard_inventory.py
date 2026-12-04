@@ -748,7 +748,7 @@ def create_blueprint(config):
             if unassigned:
                 publisher(
                     config, preview.assets, expected_revision=pending.previous, users=_users(),
-                    proof=g.entry.proof, mode=mode,
+                    proof=g.entry.proof, mode=mode, blank_only=True,
                     precondition=lambda previous: pending_uploads.get(token, key) is not None,
                     after_publish=lambda: pending_uploads.remove(token),
                 )
@@ -848,7 +848,7 @@ def create_blueprint(config):
             if unassigned:
                 publish_unassigned_inventory(
                     config, [], expected_revision=expected, users=_users(), proof=g.entry.proof,
-                    mode=action, restore_stamp=restore_stamp, precondition=precondition,
+                    mode=action, restore_stamp=restore_stamp, precondition=precondition, blank_only=True,
                 )
             else:
                 publish_managed_inventory(

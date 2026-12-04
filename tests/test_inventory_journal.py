@@ -420,3 +420,40 @@ def test_reserved_publisher_add_revision_archive_and_restore(storage):
         journal.replace_bytes(archived, _data(f"history-{index}", ""))
     prune(current)
     assert len(versions(current)) == HISTORY_LIMIT
+
+
+def test_reserved_publisher_keeps_named_rows_for_default_calls(storage):
+    from cvebeacon.managed_inventory import publish_unassigned_inventory, read_unassigned_inventory, versions
+
+    config, directory, users, actor, _, _ = storage
+    current = directory / "unassigned.json"
+    label = "Example Team"
+
+    def revision():
+        return hashlib.sha256(current.read_bytes()).hexdigest()
+
+    publish_unassigned_inventory(
+        config, [Asset("one", "Vendor", "Product", "1", client=label)],
+        expected_revision="empty", users=users, proof=actor, mode="replace",
+    )
+    first = revision()
+    publish_unassigned_inventory(
+        config, [Asset("two", "Vendor", "Product", "1", client=label)],
+        expected_revision=first, users=users, proof=actor, mode="add",
+    )
+    assert [asset.asset_id for asset in read_unassigned_inventory(current.read_bytes())] == ["one", "two"]
+    assert {asset.client for asset in read_unassigned_inventory(current.read_bytes())} == {label}
+
+    second = revision()
+    publish_unassigned_inventory(
+        config, [Asset("three", "Vendor", "Product", "1", client=label)],
+        expected_revision=second, users=users, proof=actor, mode="replace",
+    )
+    named_archive = versions(current)[0]
+    publish_unassigned_inventory(
+        config, [], expected_revision=revision(), users=users, proof=actor, mode="restore",
+        restore_stamp=named_archive.name.split(".")[1],
+    )
+    restored = read_unassigned_inventory(current.read_bytes())
+    assert [asset.asset_id for asset in restored] == ["one", "two"]
+    assert {asset.client for asset in restored} == {label}

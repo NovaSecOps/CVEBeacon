@@ -323,12 +323,14 @@ def _publish_locked(
     system=False,
     extra_detail=None,
     audit_mode=None,
+    blank_only=False,
 ):
     """Publish through the journal; the caller holds the inventory operation lock.
 
     ``client`` selects client-name validation; omitting it selects the reserved
-    blank-or-one-label rule. Client profiles and web sync state are staged only
-    for client targets.
+    blank-or-one-label rule. ``blank_only`` narrows the reserved rule for the
+    no-client dashboard pages, which must not change rows that name a client.
+    Client profiles and web sync state are staged only for client targets.
     """
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
 
@@ -389,10 +391,24 @@ def _publish_locked(
                 raise InventoryRevisionConflict() from exc
             if existing_name != normalized_client(client):
                 raise InventoryRevisionConflict()
+        elif previous is not None:
+            # A profile-less keyed inventory fixes its label in the file. A
+            # preview prepared before that label was known must be reviewed again.
+            try:
+                existing_name = normalized_client(read_inventory(previous)[0].client)
+                if client_key(existing_name) != path.stem:
+                    raise ValueError("file key does not match the client label")
+            except (InventoryValidationError, ValueError, ConfigurationError):
+                pass
+            else:
+                if existing_name != normalized_client(client):
+                    raise InventoryRevisionConflict()
 
     # A caller may pass a reader so the version is read and validated only
-    # after the lock is held and the revision matches.
-    if is_unassigned and previous is not None:
+    # after the lock is held and the revision matches. Only the no-client
+    # dashboard pages reject named rows; the public publisher keeps the
+    # blank-or-uniform rule for its other callers.
+    if is_unassigned and blank_only and previous is not None:
         try:
             current_rows = read_contract(previous)
         except (InventoryValidationError, ValueError):
@@ -418,7 +434,7 @@ def _publish_locked(
             raise ConfigurationError(
                 "That saved version cannot be used. Choose another version or upload the file again."
             ) from exc
-        if is_unassigned and any(asset.client for asset in proposed):
+        if is_unassigned and blank_only and any(asset.client for asset in proposed):
             raise ConfigurationError(
                 "That saved version contains rows for a client and cannot be restored from the no-client page."
             )
@@ -454,6 +470,8 @@ def _publish_locked(
                     "Use unique IDs to add rows, or choose Replace if you intend to remove assets not in this file."
                 )
         proposed = [*previous_assets, *proposed]
+    if is_unassigned and blank_only and any(asset.client for asset in proposed):
+        raise ConfigurationError("The no-client inventory cannot contain rows for a client.")
     if not proposed and is_unassigned and mode != "remove":
         raise ConfigurationError("Save at least one inventory row.")
     if len(proposed) > MAX_CONTRACT_ROWS:
@@ -533,10 +551,13 @@ def publish_unassigned_inventory(
     restore_stamp=None,
     precondition=None,
     after_publish=None,
+    blank_only=False,
 ):
     """Publish the reserved inventory, taking the canonical inventory lock.
 
-    Callers that already hold the lock use :func:`_publish_unassigned_locked`.
+    ``blank_only`` is for the no-client dashboard pages and refuses rows that
+    name a client. Callers that already hold the lock use
+    :func:`_publish_unassigned_locked`.
     """
     from .locking import OperationLock
 
@@ -547,6 +568,7 @@ def publish_unassigned_inventory(
         return _publish_unassigned_locked(
             config, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
             restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
+            blank_only=blank_only,
         )
     finally:
         lock.release()
@@ -563,6 +585,7 @@ def _publish_unassigned_locked(
     restore_stamp=None,
     precondition=None,
     after_publish=None,
+    blank_only=False,
 ):
     """Publish the reserved inventory; the caller holds the inventory operation lock.
 
@@ -572,4 +595,5 @@ def _publish_unassigned_locked(
     return _publish_locked(
         config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
         restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
+        blank_only=blank_only,
     )
