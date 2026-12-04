@@ -29,6 +29,10 @@
 {% macro weekly_coverage_line(chart) %}
 {% call chart_frame(chart) %}
 <text class="home-chart-axis-title" x="12" y="29">Coverage warnings (count)</text>
+{% if chart.show_incomplete_key %}
+<circle class="home-chart-key-marker home-chart-point-incomplete" cx="216" cy="25" r="4" aria-hidden="true" />
+<text class="home-chart-key" x="228" y="29" text-anchor="start">Count from an incomplete run</text>
+{% endif %}
 {% for tick in chart.ticks %}
 <line class="home-chart-grid" x1="{{ chart.plot_left }}" y1="{{ tick.y }}" x2="{{ chart.plot_right }}" y2="{{ tick.y }}" />
 <text class="home-chart-tick" x="{{ chart.plot_left - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end">{{ tick.value }}</text>
@@ -38,8 +42,13 @@
 {% endfor %}
 {% for point in chart.points %}
 {% if point.count is not none %}
+<g class="home-chart-point-group">
+<title>{{ point.label }}: {{ point.value_label }}</title>
 <circle class="home-chart-point{% if point.status == 'failed' %} home-chart-point-incomplete{% endif %}" cx="{{ point.x }}" cy="{{ point.y }}" r="4" />
+{% if point.show_value_label %}
 <text class="home-chart-point-value{% if point.status == 'failed' %} home-chart-point-value-incomplete{% endif %}" x="{{ point.x }}" y="{{ point.y - 9 }}" text-anchor="{{ point.label_anchor }}">{{ point.value_label }}</text>
+{% endif %}
+</g>
 {% elif point.incomplete %}
 <text class="home-chart-incomplete" x="{{ point.x }}" y="{{ chart.plot_bottom - 8 }}" text-anchor="start" transform="rotate(-90 {{ point.x }} {{ chart.plot_bottom - 8 }})">Incomplete</text>
 {% endif %}

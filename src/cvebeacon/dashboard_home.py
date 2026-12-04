@@ -332,8 +332,10 @@ def _severity_chart(data: dict, inventory_state: str, *, freshness: str) -> dict
 _COVERAGE_CHART_DESCRIPTION = (
     "Each point is the latest scan recorded in that week; the count includes assets marked "
     "needs review or coverage unknown. A completed run plots its count, normally 0. A failed "
-    "run with coverage warnings plots the count and is labelled incomplete; a failed run with "
-    "no warnings is labelled Incomplete and is not plotted."
+    "run with coverage warnings plots the count with a hollow marker, and a key says Count "
+    "from an incomplete run; a failed run with no warnings is labelled Incomplete and is not "
+    "plotted. Only the latest plotted week shows its count on the chart. Every point names "
+    "its week and value on hover and in the data table."
 )
 _COVERAGE_CHART_NOTE = (
     "Weeks without a scan are left as gaps, and failed runs without coverage warnings are not "
@@ -404,6 +406,7 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
         "points": [],
         "segments": [],
         "ticks": [],
+        "show_incomplete_key": False,
         "note": _COVERAGE_CHART_NOTE,
         "empty_message": None,
         "plot_left": 60,
@@ -469,6 +472,7 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
             "incomplete": False,
             "value_label": None,
             "label_anchor": "middle",
+            "show_value_label": False,
             "show_week_label": False,
             "y": None,
         }
@@ -492,6 +496,15 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
                 point["x"], point["value_label"]
             )
         points.append(point)
+
+    for point in reversed(points):
+        if point["count"] is not None:
+            point["show_value_label"] = True
+            break
+    show_incomplete_key = any(
+        point["count"] is not None and point["status"] == "failed"
+        for point in points
+    )
 
     week_label_indices = _coverage_week_label_indices(points)
     for index, point in enumerate(points):
@@ -529,6 +542,7 @@ def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datet
             {"value": max_value, "y": chart["plot_top"]},
         ],
         "max_value": max_value,
+        "show_incomplete_key": show_incomplete_key,
     })
     return chart
 

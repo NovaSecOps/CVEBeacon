@@ -459,6 +459,7 @@ a.stat:hover { border-color: var(--accent); }
 .home-chart-point-incomplete { fill: var(--surface); stroke: var(--warning-text); stroke-width: 2.5; }
 .home-chart-point-value { fill: var(--text); font-size: 13px; font-weight: 650; }
 .home-chart-point-value-incomplete { fill: var(--warning-text); }
+.home-chart-key { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
 .home-chart-incomplete { fill: var(--warning-text); font-size: 12px; font-weight: 650; }
 .home-chart-state, .home-chart-empty { margin: 8px 0; color: var(--text-muted); }
 .home-chart-note { margin: 8px 0 0; color: var(--text-muted); font-size: .88rem; }

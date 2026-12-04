@@ -98,17 +98,19 @@ it does not show bars or zero counts when the data cannot be checked.
 Below it, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
 needs review or coverage unknown. A completed run plots its count, normally 0.
-A failed run with coverage warnings plots its count with a distinct point and
-its point label and table cell say the count is from an incomplete run, for
-example **4 (incomplete run)**. A failed run with no coverage warnings is not
-plotted: the week is a gap and its point label and table cells say
-**Incomplete**, never 0. Weeks without a scan are gaps instead of zero. The data
-table lists every week in the window and marks weeks with no scan **No scan**.
-These are counts, not percentages of the inventory; a change to the inventory
-can change them. With no scan in the window the chart says **No scan recorded
-in the last 12 weeks.** If the state database cannot be read it says **Could
-not check** and shows no points or zeros. With no inventory it uses the same
-state as the other Home inventory cards.
+A failed run with coverage warnings plots its count with a hollow point; when
+any plotted point comes from such a run, a key inside the chart says **Count
+from an incomplete run**. Only the latest plotted week shows its count on the
+chart, for example **4 (incomplete run)**. Every point names its week and
+value on hover, and the data table gives the full value for every week. A failed
+run with no coverage warnings is not plotted: the week is a gap and its table
+cells say **Incomplete**, never 0. Weeks without a scan are gaps instead of
+zero. The data table lists every week in the window and marks weeks with no scan
+**No scan**. These are counts, not percentages of the inventory; a change to the
+inventory can change them. With no scan in the window the chart says **No scan
+recorded in the last 12 weeks.** If the state database cannot be read it says
+**Could not check** and shows no points or zeros. With no inventory it uses the
+same state as the other Home inventory cards.
 
 When no inventory is configured, the first three cards explain that inventory
 is needed. When no scan is recorded, they say so instead of showing zero. When
