@@ -485,6 +485,27 @@ def test_unreadable_web_snapshot_directory_shows_could_not_check(tmp_path):
 
 
 @_POSIX_PERMISSIONS
+@pytest.mark.parametrize("mode", [0o000, 0o300])
+def test_snapshot_directory_created_unlistable_bypasses_the_cache(tmp_path, mode):
+    config, _, client = make_home(tmp_path, web_snapshots=True)
+    _record_one_affected(config)
+    kpis = home_kpis(client.get("/").text)
+    assert _COULD_NOT_CHECK not in kpis
+
+    directory = config.database_path.parent / "web-inventory"
+    directory.mkdir()
+    directory.chmod(mode)
+    try:
+        page = client.get("/")
+    finally:
+        directory.chmod(0o700)
+    assert page.status_code == 200
+    kpis = home_kpis(page.text)
+    assert kpis.count(_COULD_NOT_CHECK) == 3
+    assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' not in kpis
+
+
+@_POSIX_PERMISSIONS
 def test_unreadable_managed_inventory_directory_shows_could_not_check(tmp_path):
     config, _, client = make_home(tmp_path)
     _record_one_affected(config)

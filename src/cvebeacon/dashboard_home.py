@@ -103,7 +103,8 @@ def _path_fingerprint(path) -> tuple:
         except OSError:
             stamps.append(None)
         else:
-            stamps.append((details.st_mtime_ns, details.st_size, details.st_mode, details.st_uid))
+            stamps.append((details.st_mtime_ns, details.st_size, details.st_mode,
+                           details.st_uid, details.st_gid, details.st_ctime_ns))
     return tuple(stamps)
 
 
@@ -114,25 +115,30 @@ def _directory_fingerprint(path) -> tuple:
     path = Path(path)
     try:
         directory = path.lstat()
+    except FileNotFoundError:
+        return (("missing",), ())
     except OSError:
-        return ((None, None, None), ())
+        return (("stat_error",), ())
     if not stat.S_ISDIR(directory.st_mode):
-        return (("", directory.st_size, directory.st_mtime_ns), ())
+        return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode,
+                 directory.st_uid, directory.st_gid, directory.st_ctime_ns), ())
     try:
         candidates = sorted(path.iterdir(), key=lambda item: (item.name.casefold(), item.name))
     except OSError:
-        return ((None, None, None), ())
+        return (("unreadable", directory.st_mode, directory.st_uid, directory.st_gid,
+                 directory.st_mtime_ns, directory.st_ctime_ns), ())
     entries = []
     for candidate in candidates:
         try:
             details = candidate.lstat()
         except OSError:
-            entries.append((candidate.name, None, None, None, None))
+            entries.append((candidate.name, None, None, None, None, None, None))
         else:
             entries.append((candidate.name, details.st_size, details.st_mtime_ns,
-                            details.st_mode, details.st_uid))
-    return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode, directory.st_uid),
-            tuple(entries))
+                            details.st_mode, details.st_uid, details.st_gid,
+                            details.st_ctime_ns))
+    return (("", directory.st_size, directory.st_mtime_ns, directory.st_mode,
+             directory.st_uid, directory.st_gid, directory.st_ctime_ns), tuple(entries))
 
 
 def home_cache_key(config) -> tuple:
