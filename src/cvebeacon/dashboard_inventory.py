@@ -16,7 +16,7 @@ import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
-from . import dashboard_web, web_assets
+from . import web_assets
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -27,12 +27,13 @@ from .inventory_journal import recover, stage_change, sync_directory
 from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
-    UNASSIGNED_KEY, client_key, encode_profile, inventory_files, normalized_client,
-    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory,
-    read_profile, read_unassigned_inventory, versions,
+    UNASSIGNED_KEY, _publish_locked, client_key, encode_profile, inventory_files, normalized_client,
+    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
+    read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, read_bytes, read_web_snapshot
+from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
 MAX_PASTE_BYTES = 100_000
@@ -129,15 +130,49 @@ def _notes():
     return value
 
 
-def _commit_change(config, event, key, detail, changes):
-    users = _users()
+def _commit_change(config, event, key, detail, changes, *, system=False, sync_client=None):
+    users = UserStore(config.watch.users_database) if system else _users()
+    if system and not users.path.is_file():
+        raise StateError("The account database is required to audit inventory sync.")
     sync_directory(config.inventory_directory.parent)
     try:
         with users.transaction() as db:
-            actor = _require_writer(db)
-            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes)
+            actor = "system (inventory sync)" if system else _require_writer(db)
+            sync_target = {"sync_client": sync_client} if sync_client is not None else {}
+            stage_change(config.inventory_directory, db, users, actor, event, key, detail, changes,
+                         **sync_target)
     finally:
         recover(config.inventory_directory, users.path)
+
+
+def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
+             detail=None, system=False):
+    """Publish a client change while the caller holds the inventory operation lock."""
+    users = UserStore(config.watch.users_database) if system else _users()
+    try:
+        return _publish_locked(
+            config, path, assets, expected_revision=_revision(previous), users=users,
+            proof=None if system else g.entry.proof,
+            mode="replace", client=profile["name"], profile=profile, sync=sync, sync_client=sync_client,
+            system=system, extra_detail=detail, audit_mode=mode,
+        )
+    except InventoryPermissionDenied:
+        if system:
+            raise
+        abort(403)
+
+
+def inventory_lock(config):
+    """Take the inventory lock and finish any interrupted change; the caller releases it."""
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        recover(config.inventory_directory, config.watch.users_database)
+    except BaseException:
+        lock.release()
+        raise
+    return lock
 
 
 def _require_writer(db):
@@ -183,15 +218,7 @@ def create_blueprint(config):
         abort(404)
 
     def locked():
-        lock = OperationLock(config, "client-inventory")
-        if not lock.acquire():
-            raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
-        try:
-            recover(directory, config.watch.users_database)
-        except BaseException:
-            lock.release()
-            raise
-        return lock
+        return inventory_lock(config)
 
     def detail_url(key, profile, **kwargs):
         return url_for(".detail", key=key, name=profile["name"], **kwargs)
@@ -382,9 +409,14 @@ def create_blueprint(config):
             can_manage=can_manage, storage_warning=storage_warning,
         )
 
+    def inventory_client_names():
+        from . import dashboard_web
+
+        return dashboard_web._inventory_clients(config)
+
     def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv"):
         return render_template(
-            "inventory.html", add_page=True, error=error, clients=dashboard_web._inventory_clients(config),
+            "inventory.html", add_page=True, error=error, clients=inventory_client_names(),
             selected_client=client, new_client_name=new_client, pasted_text=pasted_text,
             paste_format=paste_format,
         ), status
@@ -398,7 +430,7 @@ def create_blueprint(config):
     def resolve_inventory_target(selected, typed_name):
         if selected and typed_name:
             raise ConfigurationError("Choose an existing client or enter a new client name, not both.")
-        candidates = dashboard_web._inventory_clients(config)
+        candidates = inventory_client_names()
         if selected:
             wanted_key = client_key(normalized_client(selected))
             name = next((candidate for candidate in candidates

@@ -1,6 +1,6 @@
 """Dashboard-managed inventory participates in the normal inventory loader."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from cvebeacon.config import load_config
+from cvebeacon.errors import ConfigurationError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.models import Asset
 from cvebeacon.private_storage import private_directory
@@ -36,6 +37,86 @@ def write_managed(directory, client, asset_id):
     asset = Asset(asset_id, vendor="vendor", product="product", version="1", client=client)
     replace_bytes(path, json.dumps([asdict(asset)]).encode("utf-8"))
     return path
+
+
+@pytest.fixture
+def writable(tmp_path):
+    from cvebeacon.watch.users import BOOTSTRAP, UserStore
+    from test_dashboard_watch import PASSWORD
+
+    path = tmp_path / "config.toml"
+    path.write_text("[state]\ndatabase='state.db'\n[watch]\nenabled=true\n", encoding="utf-8")
+    config = load_config(path)
+    private_directory(config.inventory_directory, owner_only=True)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    return config, users, users.authenticate("admin", PASSWORD)
+
+
+def test_publish_acquires_and_releases_the_inventory_lock(writable):
+    from cvebeacon.errors import ConfigurationError
+    from cvebeacon.locking import OperationLock
+    from cvebeacon.managed_inventory import client_key as managed_key, publish_managed_inventory
+
+    config, users, proof = writable
+    directory = config.inventory_directory
+    label = "Example client"
+    path = directory / f"{managed_key(label)}.json"
+    profile = {"name": label, "notes": "", "contact": ""}
+    candidate = [Asset("example", "Vendor", "Product", "1", client=label)]
+
+    def publish():
+        return publish_managed_inventory(
+            config, path, candidate, expected_revision="empty", users=users, proof=proof,
+            mode="replace", client=label, profile=profile,
+        )
+
+    scan = OperationLock(config, "scan")
+    assert scan.acquire()
+    try:
+        before = users.audit_entries()
+        with pytest.raises(ConfigurationError, match="in progress"):
+            publish()
+        assert not path.exists() and not (directory / f"{path.stem}.client").exists()
+        assert users.audit_entries() == before
+    finally:
+        scan.release()
+
+    rows = publish()
+    assert [asset.asset_id for asset in rows] == ["example"]
+    assert path.exists()
+    # The public publisher released its acquisition after publishing.
+    again = OperationLock(config, "client-inventory")
+    assert again.acquire()
+    again.release()
+
+
+def test_locked_publisher_does_not_acquire_the_lock_again(writable):
+    from cvebeacon.locking import OperationLock
+    from cvebeacon.managed_inventory import _publish_locked, client_key as managed_key
+
+    config, users, proof = writable
+    directory = config.inventory_directory
+    label = "Example client"
+    path = directory / f"{managed_key(label)}.json"
+    profile = {"name": label, "notes": "", "contact": ""}
+    candidate = [Asset("example", "Vendor", "Product", "1", client=label)]
+
+    lock = OperationLock(config, "client-inventory")
+    assert lock.acquire()
+    competitor = OperationLock(config, "client-inventory")
+    assert not competitor.acquire()
+    try:
+        rows = _publish_locked(
+            config, path, candidate, expected_revision="empty", users=users, proof=proof,
+            mode="replace", client=label, profile=profile,
+        )
+    finally:
+        lock.release()
+    assert [asset.asset_id for asset in rows] == ["example"]
+    assert path.exists()
+    assert competitor.acquire()
+    competitor.release()
 
 
 def test_merge_collisions_report_client_names_without_asset_ids(tmp_path):
@@ -122,8 +203,8 @@ def test_legacy_inventory_directory_and_configured_input_are_not_merged(tmp_path
 
     named = write_managed(directory, "Example", "legacy")
     path.write_text(f"[state]\ndatabase='state.db'\n[inventory]\npath='inventories/{named.name}'\n", encoding="utf-8")
-    config = load_config(path)
-    assert [asset.asset_id for asset in load_inventory(config.effective_inventory)] == ["legacy"]
+    with pytest.raises(ConfigurationError, match="managed inventory folder"):
+        load_config(path)
 
 
 def test_discovery_requires_inventory_names_and_names_the_client_in_warnings(tmp_path, caplog):
@@ -206,6 +287,21 @@ def test_reserved_inventory_alone_activates_effective_inventory(tmp_path):
 
     assert config.effective_inventory.managed_directory == config.inventory_directory
     assert load_inventory(config.effective_inventory) == [reserved]
+
+
+def test_reserved_inventory_accepts_versionless_rows_beside_client_files(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text("[state]\ndatabase='state.db'\n[watch]\nenabled=true\n", encoding="utf-8", newline="\n")
+    config = load_config(path)
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    no_client = Asset("personal", vendor="vendor", product="product")
+    replace_bytes(directory / "unassigned.json", json.dumps([asdict(no_client)]).encode("utf-8"))
+    write_managed(directory, "Example", "client-row")
+
+    loaded = {asset.asset_id: asset for asset in load_inventory(config.effective_inventory)}
+    assert loaded["personal"] == no_client
+    assert loaded["client-row"].client == "Example"
 
 
 @pytest.mark.parametrize("labels", [("", ""), ("Example", "Example")])

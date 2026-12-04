@@ -27,6 +27,12 @@ from .inventory import load_inventory
 from .identity import normalize_asset
 from .managed_inventory import ManagedInventoryCollision, inventory_files
 from .models import Applicability, Asset
+from .optional_sources import (
+    filter_health,
+    filter_payload,
+    is_cvedb_only,
+    off_health_rows,
+)
 from .reporting import write_json, write_xlsx
 from .state import StateStore
 from .watch.users import BOOTSTRAP, UserStore
@@ -77,6 +83,103 @@ def _inventory_match(item: dict, assets: dict[str, Asset]) -> bool:
     return current is not None and current.target_key == asset.target_key
 
 
+def _page_number(values) -> int:
+    """Parse a bounded one-based page number the way the watch pages do."""
+    raw = _text(values, "page") or "1"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= _FINDINGS_MAX_PAGE:
+        abort(400)
+    return int(raw)
+
+
+def _commit_only_identity(asset) -> bool:
+    """An exact repository commit is identified without a release version."""
+    fields = asdict(asset) if isinstance(asset, Asset) else asset
+    return bool(fields.get("commit")) and not any(
+        fields.get(name) for name in ("purl", "cpe", "ecosystem"))
+
+
+_FINDING_BADGES = (
+    ("affected", "Affected", "danger"),
+    ("needs_review", "Needs review", "warning"),
+    ("coverage_unknown", "Coverage unknown", "warning"),
+    ("not_affected", "Not affected", "success"),
+)
+_FINDINGS_PAGE_SIZE = 100
+_FINDINGS_MAX_PAGE = 100_000
+
+
+def _finding_sort_key(row: dict) -> tuple:
+    """Stable client and asset order; the state order stays inside each asset."""
+    asset = row["finding"]["asset"]
+    client = str(asset.get("client") or "").strip()
+    asset_id = str(asset.get("asset_id") or "")
+    return (client == "", client.casefold(), client, asset_id.casefold(), asset_id)
+
+
+def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str, str]]:
+    """Applicability counts as text badges, in the page's reading order."""
+    badges = [
+        {"label": f"{counts[key]} {label.lower()}", "tone": tone}
+        for key, label, tone in _FINDING_BADGES
+        if counts[key]
+    ]
+    return badges[:limit] if limit is not None else badges
+
+
+def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None) -> list[dict]:
+    """Group filtered rows by client and asset without changing their order."""
+    inventory = inventory or {}
+    clients: dict[str | None, dict] = {}
+    for row in rows:
+        asset = row["finding"]["asset"]
+        client = str(asset.get("client") or "").strip()
+        client_key = client or None
+        client_group = clients.setdefault(
+            client_key, {"label": client or "Unassigned", "assets": {}})
+        asset_id = str(asset.get("asset_id") or "")
+        asset_group = client_group["assets"].setdefault(
+            asset_id, {"rows": []})
+        asset_group["rows"].append(row)
+    groups = []
+    for client_key in sorted(
+            clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
+        source = clients[client_key]
+        assets = []
+        counts: Counter = Counter()
+        for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
+            asset_group = source["assets"][asset_id]
+            asset_counts = Counter(
+                row["finding"]["applicability"] for row in asset_group["rows"])
+            counts.update(asset_counts)
+            asset_group["count"] = len(asset_group["rows"])
+            current_asset = inventory.get(asset_id)
+            observed = {
+                Asset(**row["finding"]["asset"]).target_key
+                for row in asset_group["rows"]
+            }
+            current_states = {bool(row.get("current_inventory")) for row in asset_group["rows"]}
+            header_key = (current_asset.target_key if current_asset else
+                          Asset(**asset_group["rows"][0]["finding"]["asset"]).target_key)
+            asset_group["asset"] = (
+                asdict(current_asset) if current_asset else asset_group["rows"][0]["finding"]["asset"])
+            asset_group["asset_id"] = asset_id
+            asset_group["current"] = current_asset is not None
+            asset_group["show_row_identity"] = (
+                len(observed) > 1 or len(current_states) > 1 or
+                any(key != header_key for key in observed))
+            asset_group["show_section_history"] = (
+                not asset_group["current"] and not asset_group["show_row_identity"])
+            asset_group["badges"] = _finding_badges(asset_counts)
+            assets.append(asset_group)
+        groups.append({
+            "label": source["label"],
+            "assets": assets,
+            "asset_count": len(assets),
+            "finding_count": sum(asset["count"] for asset in assets),
+            "badges": _finding_badges(counts, limit=2),
+        })
+    return groups
+
 
 def _report_inventory_stamp(inventory, snapshot_directory):
     """Identify inventory inputs without reading their contents."""
@@ -121,6 +224,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app = Flask(__name__)
     # Lets templates link to features that are not always registered.
     app.jinja_env.globals["has_endpoint"] = lambda name: name in app.view_functions
+    # Exact repository commits are assessed without a release version.
+    app.jinja_env.globals["is_commit_only"] = _commit_only_identity
     # True only in account mode and with the named permission.
     app.jinja_env.globals["can"] = lambda permission: bool(
         getattr(g, "accounts", False)) and permission in (
@@ -227,7 +332,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.context_processor
     def inventory_state():
-        return {"inventory_configured": config.effective_inventory is not None}
+        if getattr(g, "read_only_storage", False):
+            configured = config.inventory is not None or config.has_managed_dashboard
+        else:
+            configured = config.effective_inventory is not None
+        return {"inventory_configured": configured}
 
     @app.get("/healthz")
     @requires("public")
@@ -315,7 +424,21 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return render_template("error.html", code=code), code
 
     def snapshot():
-        data = store.dashboard_snapshot()
+        vulncheck_on = config.vulncheck_active()
+        cvedb_on = config.cvedb_active()
+        data = store.dashboard_snapshot(include_cvedb_only=cvedb_on)
+        findings = []
+        for row in data["findings"]:
+            row["finding"] = filter_payload(
+                row["finding"], vulncheck=vulncheck_on, cvedb=cvedb_on
+            )
+            if not cvedb_on and is_cvedb_only(row["finding"]):
+                continue
+            findings.append(row)
+        data["findings"] = findings
+        data["health"] = filter_health(
+            data["health"], vulncheck=vulncheck_on, cvedb=cvedb_on
+        )
         now = datetime.now(timezone.utc)
         inventory = config.effective_inventory
         data["inventory_warnings"] = []
@@ -350,11 +473,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             row["freshness"] = "stale" if _old(row["checked_at"], now) else "cached observation"
         current = [row["finding"] for row in data["findings"] if row["current_inventory"]]
         counts = Counter(row["applicability"] for row in current)
+        data["vulncheck_on"] = vulncheck_on
+        data["cvedb_on"] = cvedb_on
         data["counts"] = {"Assets": len(assets), "Affected findings": counts["affected"], "Needs review": counts["needs_review"],
             "Coverage unknown assets": sum(row["coverage"] == "coverage_unknown" for row in data["coverage"]),
             "Assets needing coverage review": sum(row["coverage"] == "needs_review" for row in data["coverage"]),
             "CISA KEV CVEs": len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"]["cisa_kev"] is True}),
             "EU KEV CVEs": len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"]["eu_kev"] is True})}
+        if data["vulncheck_on"]:
+            data["counts"]["VulnCheck KEV CVEs"] = len({row["vulnerability"]["cve_id"] for row in current if row["vulnerability"].get("vulncheck_kev") is True})
         return data
 
     def inventory_required(title: str, *, status: int = 200):
@@ -373,12 +500,23 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if config.effective_inventory is None:
             return inventory_required("Findings")
         data = snapshot()
-        filters = {key: _text(request.args, key) for key in ("q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu")}
+        vulncheck_on = data["vulncheck_on"]
+        filter_keys = ["q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        if vulncheck_on:
+            filter_keys.append("vulncheck")
+        filters = {key: _text(request.args, key) for key in filter_keys}
+        view = _text(request.args, "view")
+        if view not in {"", "coverage"}:
+            abort(400)
+        page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
             abort(400)
-        if any(filters[key] not in {"", "yes", "no", "unknown"} for key in ("cisa", "eu")):
+        kev_filters = (("cisa", "cisa_kev"), ("eu", "eu_kev")) + (
+            (("vulncheck", "vulncheck_kev"),) if vulncheck_on else ()
+        )
+        if any(filters[key] not in {"", "yes", "no", "unknown"} for key, _ in kev_filters):
             abort(400)
         try:
             minimum = float(filters["cvss"]) if filters["cvss"] else None
@@ -386,38 +524,143 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 raise ValueError
         except ValueError:
             abort(400)
-        rows = []
-        for row in data["findings"]:
+
+        def kev_label(value):
+            return "unknown" if value is None else "yes" if value else "no"
+
+        def matches(row, values):
             finding = row["finding"]
             asset, vuln = finding["asset"], finding["vulnerability"]
             identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
             fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
-            if any(filters[key].casefold() not in str(value).casefold() for key, value in fields.items()):
-                continue
-            if filters["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
-                continue
-            if filters["applicability"] and finding["applicability"] != filters["applicability"]:
-                continue
+            if any(values[key].casefold() not in str(value).casefold() for key, value in fields.items()):
+                return False
+            if values["q"].casefold() not in " ".join(str(value) for value in fields.values()).casefold():
+                return False
+            if values["applicability"] and finding["applicability"] != values["applicability"]:
+                return False
             score = vuln["cvss_score"]
             severity = "unknown" if score is None else "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
             if minimum is not None and (score is None or score < minimum):
-                continue
-            if filters["severity"] and severity != filters["severity"]:
-                continue
-            def kev_label(value):
-                return "unknown" if value is None else "yes" if value else "no"
-            if any(filters[key] and kev_label(vuln[field]) != filters[key] for key, field in (("cisa", "cisa_kev"), ("eu", "eu_kev"))):
-                continue
-            rows.append(row)
+                return False
+            if values["severity"] and severity != values["severity"]:
+                return False
+            if any(values[key] and kev_label(vuln.get(field)) != values[key] for key, field in kev_filters):
+                return False
+            return True
+
+        rows = [row for row in data["findings"] if matches(row, filters)]
+        rows.sort(key=_finding_sort_key)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
-            all(filters[key] in {"", "unknown"} for key in ("cisa", "eu")) and
+            all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
             all(filters[key].casefold() in row["asset"].get(field, "").casefold() for key, field in
                 (("asset", "asset_id"), *((key, key) for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")))) and
             filters["q"].casefold() in " ".join(row["asset"].values()).casefold()]
-        return render_template("findings.html", data=data, rows=rows, filters=filters)
+
+        def findings_url(**changes):
+            values = {key: value for key, value in filters.items() if value}
+            for key, value in changes.items():
+                if value:
+                    values[key] = value
+                else:
+                    values.pop(key, None)
+            return url_for("findings", **values)
+
+        def summary_count(**changes):
+            values = {**filters, **changes}
+            return sum(1 for row in rows if matches(row, values))
+
+        summary = [
+            {"label": "Affected", "value": summary_count(applicability="affected"),
+             "help": "Known to apply", "tone": "critical",
+             "url": findings_url(applicability="affected")},
+            {"label": "Needs review", "value": summary_count(applicability="needs_review"),
+             "help": "A person must decide", "tone": "warning",
+             "url": findings_url(applicability="needs_review")},
+            {"label": "Coverage unknown", "value": summary_count(applicability="coverage_unknown"),
+             "help": "The scan could not check these", "tone": "warning",
+             "url": findings_url(applicability="coverage_unknown")},
+            {"label": "KEV", "value": summary_count(cisa="yes"),
+             "help": "CISA known exploited", "tone": None,
+             "url": findings_url(cisa="yes")},
+            {"label": "Not affected", "value": summary_count(applicability="not_affected"),
+             "help": "No match found", "tone": "success",
+             "url": findings_url(applicability="not_affected")},
+        ]
+
+        filter_labels = {
+            "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "version": "Version", "category": "Category", "system_id": "System",
+            "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
+            "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
+            "severity": "Severity", "cisa": "CISA KEV", "eu": "EU KEV",
+            "vulncheck": "VulnCheck KEV",
+        }
+        filter_values = {
+            "applicability": {"affected": "Affected", "not_affected": "Not affected",
+                              "needs_review": "Needs review", "coverage_unknown": "Coverage unknown"},
+            "severity": {"critical": "Critical", "high": "High", "medium": "Medium",
+                         "low": "Low", "none": "None", "unknown": "Unknown"},
+        }
+        filter_chips = []
+        for key in filter_keys:
+            value = filters[key]
+            if not value:
+                continue
+            shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
+            filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
+                                 "url": findings_url(**changes)})
+        clear_filters_url = url_for("findings")
+        if view == "coverage":
+            coverage_rows = sorted(
+                data["coverage"],
+                key=lambda row: (str(row["asset"].get("asset_id") or "").casefold(),
+                                 str(row["asset"].get("asset_id") or "")),
+            )
+            coverage_pages = max(
+                1, (len(coverage_rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+            page = min(page, coverage_pages)
+            coverage_start = (page - 1) * _FINDINGS_PAGE_SIZE
+            coverage_page = coverage_rows[coverage_start:coverage_start + _FINDINGS_PAGE_SIZE]
+            return render_template(
+                "findings_coverage.html", data=data, rows=coverage_page,
+                total_coverage=len(coverage_rows),
+                page=page, page_start=coverage_start + 1 if coverage_page else 0,
+                page_end=coverage_start + len(coverage_page),
+                previous_url=findings_url(view="coverage", page=str(page - 1)) if page > 1 else None,
+                next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
+                filter_chips=filter_chips, active_filter_count=len(filter_chips),
+                clear_filters_url=findings_url(view="coverage"),
+                back_url=findings_url(),
+            )
+        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+        page = min(page, total_pages)
+        start = (page - 1) * _FINDINGS_PAGE_SIZE
+        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
+        groups = _finding_groups(page_rows, data["inventory"])
+        previous_url = findings_url(page=str(page - 1)) if page > 1 else None
+        next_url = findings_url(page=str(page + 1)) if page < total_pages else None
+        coverage_counts = Counter(row["coverage"] for row in data["coverage"])
+        coverage_total = sum(coverage_counts.values())
+        coverage_unknown = coverage_counts.get("coverage_unknown", 0)
+        coverage_review = coverage_counts.get("needs_review", 0)
+        return render_template(
+            "findings.html", data=data, rows=page_rows, total_findings=len(rows),
+            filters=filters, summary=summary,
+            filter_chips=filter_chips, active_filter_count=len(filter_chips),
+            clear_filters_url=clear_filters_url, groups=groups,
+            asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
+            page=page, page_start=start + 1 if page_rows else 0,
+            page_end=start + len(page_rows), previous_url=previous_url, next_url=next_url,
+            coverage_total=coverage_total, coverage_unknown=coverage_unknown,
+            coverage_review=coverage_review,
+            coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),
+            coverage_url_review=findings_url(applicability="needs_review", view="coverage"),
+        )
 
     @app.get("/history")
     @requires("view")
@@ -440,7 +683,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         value = store.history_event(event_id)
         if value is None:
             abort(404)
-        return render_template("event.html", event=value)
+        value["finding"] = filter_payload(
+            value["finding"],
+            vulncheck=config.vulncheck_active(),
+            cvedb=config.cvedb_active(),
+        )
+        return render_template("event.html", event=value,
+                               vulncheck_on=config.vulncheck_active())
 
     @app.get("/assets")
     @requires("view")
@@ -486,7 +735,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             result = _run_query(config, [target])[0].to_dict()
             for health in result["source_health"]:
                 health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode)
+        return render_template("query.html", result=result, values=values, mode=mode,
+                               vulncheck_on=config.vulncheck_active())
 
     report_cache = None
     report_cache_lock = Lock()
@@ -538,7 +788,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         results = _run_query(config, assets)
         with tempfile.TemporaryDirectory(prefix="cvebeacon-report-") as directory:
             path = Path(directory) / f"report.{kind}"
-            (write_xlsx if kind == "xlsx" else write_json)(results, path)
+            (write_xlsx if kind == "xlsx" else write_json)(
+                results, path, vulncheck=config.vulncheck_active(),
+                cvedb=config.cvedb_active(),
+            )
             payload = BytesIO(path.read_bytes())
         return send_file(payload, as_attachment=True, download_name=f"cvebeacon-report.{kind}",
                          mimetype="application/json" if kind == "json" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -546,7 +799,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.get("/sources")
     @requires("view")
     def sources():
-        return render_template("sources.html", data=snapshot())
+        data = snapshot()
+        data["health"] = list(data["health"]) + off_health_rows(config)
+        return render_template("sources.html", data=data)
 
     @app.route("/bootstrap", methods=["GET", "POST"])
     @requires("public")
@@ -694,6 +949,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     register_config(app, config, host=host)
     from .dashboard_web import create_web_blueprint
     app.register_blueprint(create_web_blueprint(config))
+    from .dashboard_tech_report import create_blueprint as create_tech_report_blueprint
+    app.register_blueprint(create_tech_report_blueprint(config))
     from .dashboard_inventory import create_blueprint as create_inventory_blueprint
     app.register_blueprint(create_inventory_blueprint(config))
     from .dashboard_update import create_blueprint as create_update_blueprint
