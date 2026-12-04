@@ -336,7 +336,8 @@ _COVERAGE_CHART_DESCRIPTION = (
     "no warnings is labelled Incomplete and is not plotted."
 )
 _COVERAGE_CHART_NOTE = (
-    "Weeks without a scan are left as gaps. A change to the inventory can change these counts."
+    "Weeks without a scan are left as gaps, and failed runs without coverage warnings are not "
+    "plotted. A change to the inventory can change these counts."
 )
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

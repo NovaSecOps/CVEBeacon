@@ -890,8 +890,8 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
         "count, normally 0. A failed run with coverage warnings plots the count and " \
         "is labelled incomplete; a failed run with no warnings is labelled " \
         "Incomplete and is not plotted." in chart
-    assert "Weeks without a scan are left as gaps. A change to the inventory can " \
-        "change these counts." in chart
+    assert "Weeks without a scan are left as gaps, and failed runs without coverage " \
+        "warnings are not plotted. A change to the inventory can change these counts." in chart
     assert "%" not in chart
     assert "<details" in chart and "<details open" not in chart
     assert "<caption>" in chart
