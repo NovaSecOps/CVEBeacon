@@ -476,9 +476,7 @@ def check_document(document):
     columns = inventory.get("columns")
     if columns is not None:
         if not isinstance(columns, dict):
-            error = ConfigurationError("inventory.columns must be a table")
-            error.field_key = "inventory.columns"
-            raise error
+            raise ConfigurationError("inventory.columns must be a table")
         allowed_columns = set(CANONICAL_FIELDS) | set(OPTIONAL_FIELDS)
         if set(columns) - allowed_columns:
             raise ConfigurationError("Unrecognized inventory column keys; review the file before editing")
@@ -549,13 +547,6 @@ def safe_error(error, document, path):
     known.update(key for keys in TYPE_KEYS.values() for key in keys)
     def collect(item):
         if isinstance(item, dict):
-            watch = item.get("watch")
-            if isinstance(watch, dict) and isinstance(watch.get("channels"), dict):
-                # Channel names are TOML keys. Collect every one explicitly so
-                # a name that happens to match schema vocabulary is still
-                # removed from loader messages.
-                strings.extend(name for name in watch["channels"]
-                               if isinstance(name, str) and name)
             for key, child in item.items():
                 if key not in known:
                     strings.append(key)
@@ -588,42 +579,32 @@ def safe_error(error, document, path):
     return message
 
 
-def _channel_loader_field_row(error, document):
-    """Return the candidate row and key for a per-channel loader error."""
+def _channel_loader_field_key(error, document):
+    """Return a fixed field key for loader errors used by the channel wizard."""
     channels = get_table(document, "watch.channels")
     message = str(error)
-    for index, (name, row) in enumerate(channels.items()):
+    for name, row in channels.items():
         if not isinstance(name, str) or not isinstance(row, dict):
             continue
         marker = f"watch channel {name!r} "
         if not message.startswith(marker):
             continue
         detail = message[len(marker):]
-        if detail == "is a duplicate name":
-            return index, "name"
         kind = str(row.get("type", "")).casefold()
-        keys = {"type", *COMMON_KEYS, *TYPE_KEYS.get(kind, ())}
-        for key in sorted(keys, key=len, reverse=True):
+        keys = {
+            "smtp": {"port"},
+            "telegram": {"chat_id"},
+            "matrix": {"homeserver"},
+            "webhook": {"url"},
+        }.get(kind, set())
+        for key in keys:
             if detail.startswith(key + " "):
-                return index, key
+                return key
     return None
 
 
-def _channel_loader_field_key(error, document):
-    """Return a fixed field key for loader errors used by the channel wizard."""
-    match = _channel_loader_field_row(error, document)
-    if match is None:
-        return None
-    key = match[1]
-    if key == "url" and " requires url, url_env or url_file" in str(error):
-        # The direct URL input only displays a retained legacy endpoint and is
-        # never editable, so point at the reference control instead.
-        return "url_env"
-    return key
-
-
 def _config_loader_field_key(error, document):
-    """Map loader-owned errors to structured or ordinary controls."""
+    """Map loader-owned errors to structured controls without exposing values."""
     message = str(error)
     if message.startswith(("watch.sources ", "unknown watch source:")):
         return "watch.sources"
@@ -640,14 +621,10 @@ def _config_loader_field_key(error, document):
         for index, row in enumerate(rules):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
-            name = row["name"].strip()
-            if message.startswith(f"watch rule {name!r} references channel "):
-                return f"watch.rules[{index}].channels"
-            for key in RULE_FIELDS:
-                prefix = f"watch rule {name!r} {key}"
-                if message.startswith(prefix + " ") or message.startswith(prefix + "["):
-                    return f"watch.rules[{index}].{key}"
-            sole_euvd = (f"watch rule {name!r} selects only "
+            prefix = f"watch rule {row['name'].strip()!r} cvss_providers"
+            if message.startswith(prefix):
+                return f"watch.rules[{index}].cvss_providers"
+            sole_euvd = (f"watch rule {row['name'].strip()!r} selects only "
                          "the euvd CVSS provider")
             if message.startswith(sole_euvd):
                 return f"watch.rules[{index}].cvss_providers.euvd"
@@ -689,7 +666,7 @@ def _remap_loader_field_key(identity):
     return identity
 
 
-def _field_error_control_id(section, identity, groups=None, *, row=None):
+def _field_error_control_id(section, identity, groups=None):
     if section == "watch" and identity == "watch.sources":
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
@@ -707,20 +684,21 @@ def _field_error_control_id(section, identity, groups=None, *, row=None):
                 for control in groups[index]["controls"]:
                     if control["key"] == indexed.group(2) and not control["readonly"]:
                         return control["id"]
-        if section == "channels" and row is not None and 0 <= row < len(groups):
-            for control in groups[row]["controls"]:
-                if control["key"] == identity and not control["readonly"]:
-                    return control["id"]
         exact = [control for group in groups for control in group["controls"]
                  if control["identity"] == identity and not control["readonly"]]
         if len(exact) == 1:
             return exact[0]["id"]
-        if section in SCHEMAS and "." not in identity:
-            suffix = [control for group in groups for control in group["controls"]
-                      if control["identity"].rsplit(".", 1)[-1] == identity
-                      and not control["readonly"]]
-            if len(suffix) == 1:
-                return suffix[0]["id"]
+    return None
+
+
+def _editable_rendered_control(groups, control_id):
+    """Return the rendered control when that control accepts edits."""
+    if groups is None or not control_id:
+        return None
+    for group in groups:
+        for control in group["controls"]:
+            if control["id"] == control_id:
+                return None if control["readonly"] else control
     return None
 
 
@@ -734,14 +712,6 @@ def _field_error_message(identity, fallback):
                 "or choose an additional provider.")
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
-    if (re.fullmatch(r"watch\.rules\[\d+\]\.name", identity or "")
-            and "duplicate watch rule name" in fallback):
-        return "This rule name is already used. Choose a different name."
-    if identity == "port":
-        return "The mail server port must be a number from 1 to 65535."
-    if re.fullmatch(r"product_mappings\[\d+\]\.vendor", identity or ""):
-        return ("This product mapping is incomplete. Enter vendor, product and "
-                "a CPE 2.3 name.")
     return fallback
 
 
@@ -1259,9 +1229,6 @@ class Editor:
             field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
-            channel_field = _channel_loader_field_row(error, document)
-            if channel_field is not None:
-                sanitized.field_row = _remap_form_row(channel_field[0], "config_channel_indices")
             raise sanitized from None
         except (TypeError, ValueError, AttributeError):
             raise ConfigurationError("Invalid configuration value type") from None
@@ -2392,23 +2359,15 @@ def check_protected_paths(updated, config_path, backup_dir, configs, documents=(
         operations.append(("backup.directory", updated.backup.directory, backup_unchanged))
     for label, path, unchanged in operations:
         if aliases_protected_file(path, unchanged):
-            error = ConfigurationError(
-                f"{label} must not alias the configuration, account, secret or operational store")
-            error.field_key = label
-            raise error
+            raise ConfigurationError(f"{label} must not alias the configuration, account, secret or operational store")
         if label == "backup.directory" and any(_same_path(path.resolve(), item) for item in backup_unchanged):
             continue
         if aliases_protected_directory(path):
-            error = ConfigurationError(f"{label} must not alias a protected directory")
-            error.field_key = label
-            raise error
+            raise ConfigurationError(f"{label} must not alias a protected directory")
     for index, (label, path, _) in enumerate(operations):
         for other_label, other, _ in operations[index + 1:]:
             if _same_path(path.resolve(), other.resolve()):
-                error = ConfigurationError(
-                    f"{label} and {other_label} must not use the same path")
-                error.field_key = label
-                raise error
+                raise ConfigurationError(f"{label} and {other_label} must not use the same path")
 
     derived_files, derived_dirs = _candidate_derived_paths(updated, configs)
     for path in derived_files:
@@ -3457,26 +3416,20 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                 channels = candidate.setdefault("watch", {}).setdefault("channels", {})
                 if (not name or any(existing.casefold() == name.casefold()
                                     for existing in channels)):
-                    error = ConfigurationError(
-                        "watch.channels.name must be unique; duplicate channel name")
-                    error.field_key = "name"
-                    error.field_row = 0
-                    raise error
+                    raise ConfigurationError(
+                        "watch.channels.name must be unique; duplicate channel name"
+                    )
                 channels[name] = row
             else:
                 channels = {}
-                for index, row in enumerate(rows):
+                for row in rows:
                     if row is None:
                         continue
                     row = dict(row)
                     name = row.pop("name", "")
                     if name:
                         if name in channels:
-                            error = ConfigurationError(
-                                "watch.channels.name must be unique; duplicate channel name")
-                            error.field_key = "name"
-                            error.field_row = index
-                            raise error
+                            raise ConfigurationError("watch.channels.name must be unique; duplicate channel name")
                         channels[name] = row
                 candidate.setdefault("watch", {})["channels"] = channels
         referenced = {value for value in secret_references(candidate).values() if isinstance(value, str)}
@@ -3493,11 +3446,6 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
             g.config_mapping_indices = [
                 index for index, row in enumerate(rows)
                 if row is not None and row.get("vendor")
-            ]
-        if has_request_context() and section == "channels":
-            g.config_channel_indices = [
-                index for index, row in enumerate(rows)
-                if row is not None and row.get("name")
             ]
         return candidate, staged, replacements
     except BaseException:
@@ -3849,8 +3797,11 @@ def register_config(app, config, *, host):
             error = str(exc)
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
-            field_error_control = (getattr(exc, "control_id", None)
-                                   or _field_error_control_id(section, exc.identity, groups))
+            control = _editable_rendered_control(groups, getattr(exc, "control_id", None))
+            if control is not None:
+                field_error_control = control["id"]
+            elif getattr(exc, "control_id", None) is None:
+                field_error_control = _field_error_control_id(section, exc.identity, groups)
             if getattr(exc, "structured_draft", None) is not None:
                 structured_draft = exc.structured_draft
         except ConfigurationError as exc:
@@ -3860,11 +3811,9 @@ def register_config(app, config, *, host):
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
-            field_error_control = _field_error_control_id(
-                section, field_key, groups, row=getattr(exc, "field_row", None))
-            message = safe_error(exc, [document or {}, credential_inputs], editor.path)
-            error = (_field_error_message(field_key, message)
-                     if field_error_control is not None else message)
+            field_error_control = _field_error_control_id(section, field_key, groups)
+            error = _field_error_message(
+                field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
         except HTTPException as exc:
             if exc.code not in {400, 409}:
                 raise

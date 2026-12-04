@@ -132,16 +132,51 @@ def _error_text(page):
     return " ".join([summary.group(0) if summary else "", *inline])
 
 
-@pytest.mark.parametrize("section,control,value", [
-    ("watch", "g0_backfill_days", "0"),
-    ("sources", "g0_minimum_request_interval", "0"),
-    ("inventory", "g0_header_row", "0"),
-    ("inventory", "g1_removal_grace_days", "400"),
-    ("dashboard", "g0_session_lifetime_seconds", "10"),
-    ("http", "g0_retries", "-1"),
-    ("backup", "g0_retention_days", "0"),
+def _summary_text(page):
+    match = re.search(
+        r'<div class="error-summary" id="error-summary"><p>(.*?)</p>',
+        page,
+        re.S,
+    )
+    return html.unescape(match.group(1)) if match else None
+
+
+def _inline_error_texts(page):
+    return [html.unescape(value) for value in
+            re.findall(r'<p class="field-error"[^>]*>(.*?)</p>', page, re.S)]
+
+
+def _assert_exact_error_text(response, expected):
+    assert _summary_text(response.text) == expected
+    assert _inline_error_texts(response.text) == [expected]
+
+
+def _assert_page_level_error(response, expected):
+    assert response.status_code == 400, response.text
+    assert _summary_text(response.text) == expected
+    assert _inline_error_texts(response.text) == []
+    assert 'href="#control-' not in response.text
+    assert 'aria-invalid="true"' not in response.text
+
+
+@pytest.mark.parametrize("section,control,value,message", [
+    ("watch", "g0_backfill_days", "0",
+     "watch.backfill_days must be an integer from 1 to 120"),
+    ("sources", "g0_minimum_request_interval", "0",
+     "sources.minimum_request_interval must be greater than 0"),
+    ("inventory", "g0_header_row", "0",
+     "inventory.header_row must be an integer of at least 1"),
+    ("inventory", "g1_removal_grace_days", "400",
+     "web.removal_grace_days must be an integer from 0 to 365"),
+    ("dashboard", "g0_session_lifetime_seconds", "10",
+     "dashboard.session_lifetime_seconds must be an integer from 60 to 86400"),
+    ("http", "g0_retries", "-1",
+     "http.retries must be an integer from 0 to 10"),
+    ("backup", "g0_retention_days", "0",
+     "backup.retention_days must be an integer from 1 to 3650"),
 ])
-def test_scalar_loader_errors_link_to_their_ordinary_controls(accounts, section, control, value):
+def test_scalar_loader_errors_link_to_their_ordinary_controls(
+        accounts, section, control, value, message):
     _write_config(accounts)
     _, _, _, client = accounts
     login(client, "admin")
@@ -151,6 +186,7 @@ def test_scalar_loader_errors_link_to_their_ordinary_controls(accounts, section,
     response = _post(client, section, page.text, {control: value})
 
     _assert_linked_error(response, control)
+    _assert_exact_error_text(response, message)
     assert "Configuration could not be loaded or saved" in response.text
 
 
@@ -163,7 +199,8 @@ def test_enum_field_error_links_to_the_select(accounts):
     response = _post(client, "reporting", page.text, {"g0_identity": "invalid"})
 
     _assert_linked_error(response, "g0_identity")
-    assert "watch.reporting.identity" in _error_text(response.text)
+    _assert_exact_error_text(
+        response, "watch.reporting.identity must be one of open, registered, authenticated")
 
 
 def test_environment_field_error_links_to_the_text_input(accounts):
@@ -176,6 +213,10 @@ def test_environment_field_error_links_to_the_text_input(accounts):
                      {"g0_webhook_env": "SYNTHETIC CREDENTIAL REFERENCE"})
 
     _assert_linked_error(response, "g0_webhook_env")
+    _assert_exact_error_text(
+        response,
+        "notifications.teams.webhook_env must be an environment variable name, "
+        "for example EXAMPLE_SECRET")
     assert "SYNTHETIC CREDENTIAL REFERENCE" not in _error_text(response.text)
     assert "SYNTHETIC CREDENTIAL REFERENCE" not in response.text
 
@@ -189,6 +230,7 @@ def test_boolean_field_error_links_to_the_checkbox(accounts):
     response = _post(client, "sources", page.text, {"g0_osv_enabled": "maybe"})
 
     _assert_linked_error(response, "g0_osv_enabled")
+    _assert_exact_error_text(response, "sources.osv_enabled must be true or false")
     assert 'type="checkbox"' in _control_tags(response.text, "g0_osv_enabled")[0]
 
 
@@ -213,6 +255,8 @@ events = ["match"]
     response = _post(client, "rules", page.text, {"g0_condition": "["})
 
     _assert_linked_error(response, "g0_condition")
+    _assert_exact_error_text(
+        response, "watch.rules.condition must be a valid TOML array or table")
     assert "<textarea" in _control_tags(response.text, "g0_condition")[0]
 
 
@@ -238,32 +282,9 @@ events = ["match"]
                      {"g0_condition": "{ cvss_min = 12.0 }"})
 
     _assert_linked_error(response, "g0_condition")
+    _assert_exact_error_text(
+        response, "watch.rules[0].condition.cvss_min must be a number from 0 to 10")
     assert "cvss_min" in _error_text(response.text)
-
-
-def test_unknown_rule_channel_links_to_the_channels_control(accounts):
-    extra = '''[watch]
-enabled = true
-sources = ["nvd"]
-
-[[watch.rules]]
-name = "first"
-condition = { not = { kev = "cisa" } }
-channels = ["smtp"]
-events = ["match"]
-''' + _RULE_CHANNEL
-    _write_config(accounts, extra)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/rules")
-    assert page.status_code == 200, page.text
-    assert 'name="b0_mode" value="text"' in page.text
-
-    response = _post(client, "rules", page.text,
-                     {"g0_channels": '["unknown-channel"]'})
-
-    _assert_linked_error(response, "g0_channels")
-    assert "unknown-channel" not in _error_text(response.text)
 
 
 def test_reserved_rule_name_keeps_the_loader_guidance(accounts):
@@ -286,7 +307,9 @@ events = ["match"]
     response = _post(client, "rules", page.text, {"g0_name": "@reserved"})
 
     _assert_linked_error(response, "g0_name")
-    assert "reserved" in _error_text(response.text)
+    _assert_exact_error_text(
+        response,
+        "watch.rules[0].name must not start with @; @-prefixed names are reserved")
     assert "already used" not in _error_text(response.text)
 
 
@@ -323,7 +346,9 @@ events = ["match"]
                      {"remove1": "yes", "g2_name": "first"})
 
     _assert_linked_error(response, "g2_name")
-    assert "already used" in _error_text(response.text)
+    _assert_exact_error_text(
+        response, "watch.rules[1] duplicate watch rule name [value]")
+    assert "already used" not in _error_text(response.text)
 
 
 def test_indexed_provider_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
@@ -360,10 +385,12 @@ events = ["match"]
                      {"remove0": "yes", "g1_cvss_providers": '["future-provider"]'})
 
     _assert_linked_error(response, "g1_cvss_providers")
+    _assert_exact_error_text(
+        response, "CVSS provider settings are invalid. Choose supported providers.")
     assert "future-provider" not in _error_text(response.text)
 
 
-def test_channel_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
+def test_channel_port_error_stays_page_level_with_main_text(accounts):
     extra = '''[watch.channels.alerts]
 type = "smtp"
 host = "smtp.example.com"
@@ -387,11 +414,12 @@ port = 587
     response = _post(client, "channels", page.text,
                      {"remove0": "yes", "g1_port": "70000"})
 
-    _assert_linked_error(response, "g1_port")
-    assert "mail server port" in _error_text(response.text)
+    _assert_page_level_error(
+        response,
+        "watch channel 'backup' port must be an integer from 1 to 65535")
 
 
-def test_teams_conversation_reference_error_links_to_its_textarea(accounts):
+def test_teams_conversation_reference_error_stays_page_level(accounts):
     secret = accounts[0].config_path.parent / "bot-secret.txt"
     secret.write_text("Synthetic bot secret\n", encoding="utf-8", newline="\n")
     secret.chmod(0o600)
@@ -418,63 +446,63 @@ recipients = ["alerts@example.com"]
     response = _post(client, "channels", page.text,
                      {"g0_conversation_references": reference})
 
-    _assert_linked_error(response, "g0_conversation_references")
-    assert "at most 2000 characters" in _error_text(response.text)
+    _assert_page_level_error(
+        response,
+        "watch channel [value] service_url must be at most 2000 characters")
 
 
-def test_missing_webhook_reference_links_to_the_editable_url_env_control(accounts):
+@pytest.mark.parametrize("role", [None, {"view", "edit_channels"}])
+def test_missing_webhook_reference_stays_page_level(accounts, role):
     _write_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
+    _, users, _, client = accounts
+    if role is not None:
+        set_role(users, "channel-editor", role)
+        login(client)
+    else:
+        login(client, "admin")
     page = client.get("/config/channels", query_string={"new_type": "webhook"})
 
     response = _post(client, "channels", page.text, {"g0_name": "hook"})
 
-    _assert_linked_error(response, "g0_url_env")
-    assert "requires url, url_env or url_file" in _error_text(response.text)
+    _assert_page_level_error(
+        response,
+        "watch channel [value] url requires url, url_env or url_file")
 
 
-def test_missing_webhook_reference_stays_page_level_without_an_editable_control(accounts):
+def test_read_only_environment_reference_error_stays_page_level(accounts):
     _write_config(accounts)
     _, users, _, client = accounts
     set_role(users, "channel-editor", {"view", "edit_channels"})
     login(client)
     page = client.get("/config/channels", query_string={"new_type": "webhook"})
-
-    response = _post(client, "channels", page.text, {"g0_name": "hook"})
-
-    assert response.status_code == 400
-    assert "requires url, url_env or url_file" in _error_text(response.text)
-    assert 'href="#control-' not in response.text
-    assert 'aria-invalid="true"' not in response.text
-
-
-@pytest.mark.parametrize("second_name", ["Inventory", "inventory"])
-def test_duplicate_channel_name_links_to_the_later_submitted_row(accounts, second_name):
-    _write_config(accounts)
-    _, _, _, client = accounts
-    login(client, "admin")
-    page = client.get("/config/channels")
     assert page.status_code == 200, page.text
-    data = _form_data(page.text)
-    for name in list(data):
-        if name.startswith("g0_"):
-            data.add("g1_" + name[3:], data.get(name))
-    data.setlist("row_count", ["2"])
-    data.setlist("g0_name", ["inventory"])
-    data.setlist("g1_name", [second_name])
-    for index in (0, 1):
-        data.setlist(f"g{index}_host", ["smtp.example.com"])
-        data.setlist(f"g{index}_from", ["alerts@example.com"])
-        data.setlist(f"g{index}_to", ["alerts@example.com"])
+    assert 'name="g0_url_env"' in page.text
 
-    response = client.post("/config/channels", data=data)
+    response = _post(client, "channels", page.text,
+                     {"g0_name": "hook", "g0_url_env": "not an env name"})
 
-    _assert_linked_error(response, "g1_name")
-    assert "duplicate" in _error_text(response.text)
+    _assert_page_level_error(
+        response,
+        "watch.channels.webhook.url_env (row 1) must be an environment variable "
+        "name, for example EXAMPLE_SECRET")
 
 
-def test_inventory_columns_shape_error_links_to_the_mapping_control(accounts):
+def test_disabled_boolean_error_stays_page_level(accounts):
+    _write_config(accounts)
+    _, users, _, client = accounts
+    set_role(users, "channel-editor", {"view", "edit_channels"})
+    login(client)
+    page = client.get("/config/notifications")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "notifications", page.text,
+                     {"g0_enabled": "not-a-bool"})
+
+    _assert_page_level_error(
+        response, "notifications.teams.enabled must be true or false")
+
+
+def test_inventory_columns_shape_error_stays_page_level_with_main_text(accounts):
     path = accounts[0].config_path
     path.write_text('''[inventory]
 path = "inventory.csv"
@@ -504,10 +532,10 @@ epss_enabled = false
 
     response = _post(client, "inventory", page.text, {"g0_columns": "[]"})
 
-    _assert_linked_error(response, "g0_columns")
+    _assert_page_level_error(response, "inventory.columns must be a table")
 
 
-def test_protected_output_path_error_links_to_the_directory_control(accounts):
+def test_protected_output_path_error_stays_page_level_with_main_text(accounts):
     _write_config(accounts)
     _, _, _, client = accounts
     login(client, "admin")
@@ -517,8 +545,10 @@ def test_protected_output_path_error_links_to_the_directory_control(accounts):
     response = _post(client, "system", page.text,
                      {"g1_directory": "config.toml"})
 
-    _assert_linked_error(response, "g1_directory")
-    assert "must not alias" in _error_text(response.text)
+    _assert_page_level_error(
+        response,
+        "output.directory must not alias the configuration, account, secret "
+        "or operational store")
 
 
 def test_mapping_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
@@ -543,7 +573,9 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
                      {"remove0": "yes", "g1_cpe": "not-a-cpe"})
 
     _assert_linked_error(response, "g1_cpe")
-    assert "CPE 2.3" in _error_text(response.text)
+    _assert_exact_error_text(
+        response, "product_mappings entry 1 must use a CPE 2.3 name")
+    assert "not-a-cpe" not in _error_text(response.text)
 
 
 def test_pending_cpe_edit_survives_an_unrelated_mapping_error(accounts):
@@ -583,11 +615,8 @@ def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts
     response = _post(client, "system", page.text,
                      {"g1_directory": "update-status/reports"})
 
-    assert response.status_code == 400
-    assert 'id="error-summary"' in response.text
-    assert "configured paths must not use update status storage" in _error_text(response.text)
-    assert 'href="#control-' not in response.text
-    assert 'aria-invalid="true"' not in response.text
+    _assert_page_level_error(
+        response, "configured paths must not use update status storage")
 
 
 def test_bare_boolean_loader_error_does_not_select_another_setting(accounts):
@@ -601,6 +630,12 @@ def test_bare_boolean_loader_error_does_not_select_another_setting(accounts):
     identity = dc._config_loader_field_key(caught.value, document)
     assert dc._field_error_control_id(
         "watch", identity, dc.groups_for("watch", document)) is None
+    assert dc._config_loader_field_key(
+        ConfigurationError("enabled must be true or false"), document) is None
+    assert dc._field_error_control_id(
+        "watch", "enabled", dc.groups_for("watch", document)) is None
+    assert dc._field_error_control_id(
+        "notifications", "sender", dc.groups_for("notifications", document)) is None
 
     path.write_text(_BASE.replace('nvd_enabled = false', 'nvd_enabled = "no"'),
                     encoding="utf-8", newline="\n")
@@ -625,18 +660,20 @@ def test_invalid_submission_writes_nothing_and_creates_no_preview(accounts):
     response = _post(client, "http", page.text, {"g0_retries": "99"})
 
     _assert_linked_error(response, "g0_retries")
+    _assert_exact_error_text(response, "http.retries must be an integer from 0 to 10")
     assert path.read_bytes() == before
     assert not editor.backups()
     assert set(editor.pending) == pending
     assert 'name="preview"' not in response.text
 
 
-def test_stored_channel_name_matching_schema_vocabulary_is_redacted(accounts):
-    extra = '''[watch]
+@pytest.mark.parametrize("name", ["url", "host", "not"])
+def test_stored_channel_name_matching_schema_vocabulary_keeps_main_text(accounts, name):
+    extra = f'''[watch]
 enabled = true
 sources = ["nvd"]
 
-[watch.channels.inventory]
+[watch.channels.{name}]
 type = "smtp"
 host = "smtp.example.com"
 from = "alerts@example.com"
@@ -651,24 +688,20 @@ to = ["alerts@example.com"]
     response = _post(client, "channels", page.text,
                      {"g0_host": "a" * 254})
 
-    _assert_linked_error(response, "g0_host")
-    assert "at most 253 characters" in _error_text(response.text)
-    assert "inventory" not in _error_text(response.text)
+    _assert_page_level_error(
+        response, f"watch channel '{name}' host must be at most 253 characters")
 
 
-def test_submitted_channel_name_matching_schema_vocabulary_is_redacted(accounts):
-    _write_config(accounts, _RULE_CHANNEL)
+def test_submitted_webhook_channel_named_url_keeps_main_text(accounts):
+    _write_config(accounts)
     _, _, _, client = accounts
     login(client, "admin")
-    page = client.get("/config/channels")
-    assert page.status_code == 200, page.text
+    page = client.get("/config/channels", query_string={"new_type": "webhook"})
 
-    response = _post(client, "channels", page.text,
-                     {"g0_name": "inventory", "g0_host": "a" * 254})
+    response = _post(client, "channels", page.text, {"g0_name": "url"})
 
-    _assert_linked_error(response, "g0_host")
-    assert "at most 253 characters" in _error_text(response.text)
-    assert "inventory" not in _error_text(response.text)
+    _assert_page_level_error(
+        response, "watch channel 'url' url requires url, url_env or url_file")
 
 
 def test_error_text_never_echoes_submitted_secrets_labels_or_addresses(accounts):
@@ -712,8 +745,8 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     data.setlist("g0_port", ["70000"])
     data.setlist("g0_name", ["SYNTHETIC_CHANNEL_LABEL_MARKER"])
     response = client.post("/config/channels", data=data)
-    assert response.status_code == 400
-    _assert_linked_error(response, "g0_port")
+    _assert_page_level_error(
+        response, "watch channel [value] port must be an integer from 1 to 65535")
     assert "SYNTHETIC_CHANNEL_LABEL_MARKER" not in _error_text(response.text)
 
     secret_marker = "SYNTHETIC SECRET VALUE MARKER"
@@ -722,8 +755,8 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     data.setlist("g0_port", ["70000"])
     data.setlist("g0_password_file_new", [secret_marker])
     response = client.post("/config/channels", data=data)
-    assert response.status_code == 400
-    _assert_linked_error(response, "g0_port")
+    _assert_page_level_error(
+        response, "watch channel [value] port must be an integer from 1 to 65535")
     assert secret_marker not in response.text
 
     page = client.get("/config/channels")
@@ -733,6 +766,10 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     response = client.post("/config/channels", data=data)
     assert response.status_code == 400
     _assert_linked_error(response, "g0_to")
+    _assert_exact_error_text(
+        response,
+        "watch.channels.smtp.to (row 1) must be comma-separated email addresses "
+        "or a TOML array of email addresses")
     assert address_marker not in _error_text(response.text)
 
     page = client.get("/config/notifications")
@@ -741,6 +778,10 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     response = client.post("/config/notifications", data=data)
     assert response.status_code == 400
     _assert_linked_error(response, "g1_client_secret_env")
+    _assert_exact_error_text(
+        response,
+        "notifications.email.client_secret_env must be an environment variable "
+        "name, for example EXAMPLE_SECRET")
     assert "SYNTHETIC CREDENTIAL REFERENCE" not in _error_text(response.text)
     assert "SYNTHETIC CREDENTIAL REFERENCE" not in response.text
 
@@ -752,4 +793,6 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     response = client.post("/config/inventory", data=data)
     assert response.status_code == 400
     _assert_linked_error(response, "g0_header_row")
+    _assert_exact_error_text(
+        response, "inventory.header_row must be an integer of at least 1")
     assert heading_marker not in _error_text(response.text)

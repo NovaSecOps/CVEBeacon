@@ -696,18 +696,6 @@ password_file = "dashboard-secrets/mail-password"
     assert original.read_text(encoding="utf-8") == "Synthetic original password"
 
 
-def test_loader_error_outside_the_wizard_fields_stays_page_level(wizard):
-    _, _, _, client = wizard
-    login(client)
-    values = required_values("smtp", name="mail")
-    values["g0_host"] = "a" * 254
-    response = post_preview(client, "smtp", **values)
-    assert response.status_code == 400
-    assert "must be at most 253 characters" in response.text
-    assert "Mail server address is not valid" not in response.text
-    assert 'href="#f-g0_host"' not in response.text
-
-
 @pytest.mark.parametrize("bad_field,bad_value,kind", [
     ("port", "70000", "smtp"),
     ("chat_id", "not-a-chat!", "telegram"),
