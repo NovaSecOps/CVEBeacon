@@ -617,6 +617,8 @@ def test_edit_as_text_keeps_a_text_mode_provider_edit(accounts):
     assert 'name="g1_p_mode" value="text"' in response.text
     assert 'name="g1_p_nvd"' not in response.text
     assert _provider_textarea(response.text, 1) == '["CNA"]'
+    assert ">None</p>" not in response.text
+    assert "control-g1_cvss_providers-reason" not in response.text
     assert path.read_bytes() == before
 
     preview = _post_rendered(client, "rules", response.text)
