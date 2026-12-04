@@ -648,9 +648,11 @@ to = ["alerts@example.com"]
     page = client.get("/config/channels")
     assert page.status_code == 200, page.text
 
-    response = _post(client, "channels", page.text, {"g0_port": "70000"})
+    response = _post(client, "channels", page.text,
+                     {"g0_host": "a" * 254})
 
-    _assert_linked_error(response, "g0_port")
+    _assert_linked_error(response, "g0_host")
+    assert "at most 253 characters" in _error_text(response.text)
     assert "inventory" not in _error_text(response.text)
 
 
