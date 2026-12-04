@@ -691,6 +691,46 @@ cvss_providers = ["NVD", "NVD"]
     assert path.read_bytes() == before
 
 
+def test_document_provider_error_links_to_the_submitted_row(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["NVD", "NVD"]
+''' + _RULE_CHANNEL
+    path = _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    before = path.read_bytes()
+    page = client.get("/config/rules")
+    data = _browser_form(page.text)
+    _set(data, "remove0", "yes")
+    _set(data, "g1_cvss_providers", '{sample_env = "not a variable"}')
+
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert "Credential references must be environment variable names" in response.text
+    assert 'href="#control-g1_cvss_providers"' in response.text
+    assert re.search(
+        r'<fieldset id="control-g1_cvss_providers"[^>]*aria-invalid="true"',
+        response.text,
+    )
+    assert _provider_textarea(response.text, 1) == '["NVD", "NVD"]'
+    assert path.read_bytes() == before
+
+
 _EUVD_ONLY_RULE = '''[watch]
 enabled = true
 sources = ["nvd", "euvd"]

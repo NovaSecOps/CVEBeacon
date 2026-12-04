@@ -482,16 +482,24 @@ def check_document(document):
     # permits names, never pasted URLs or credential assignments. A channel
     # may itself be named something like data_env, so only string values of
     # credential fields are references.
-    def references(item):
+    def references(item, path=()):
         if isinstance(item, dict):
             for key, child in item.items():
                 if (key.endswith("_env") and isinstance(child, str)
                         and child.strip() and ENV_NAME_PATTERN.fullmatch(child.strip()) is None):
-                    raise ConfigurationError("Credential references must be environment variable names")
-                references(child)
+                    error = ConfigurationError(
+                        "Credential references must be environment variable names")
+                    if (len(path) >= 4 and path[0] == "watch" and path[1] == "rules"
+                            and path[3] == "cvss_providers"):
+                        # The provider text control owns this value; the
+                        # ".references" suffix keeps the document-check message
+                        # while naming the rule field for the form link.
+                        error.field_key = f"watch.rules[{path[2]}].cvss_providers.references"
+                    raise error
+                references(child, (*path, key))
         elif isinstance(item, list):
-            for child in item:
-                references(child)
+            for index, child in enumerate(item):
+                references(child, (*path, index))
     references(document)
 
 
@@ -621,7 +629,7 @@ def _field_error_control_id(section, identity):
     if section == "inventory" and identity == "inventory.columns":
         return "g0_columns"
     if section == "rules":
-        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.euvd)?", identity or "")
+        match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.(?:euvd|references))?", identity or "")
         if match:
             return f"g{match.group(1)}_cvss_providers"
     return None
@@ -1129,7 +1137,13 @@ class Editor:
         return document, content, info, version, config
 
     def validate(self, document):
-        check_document(document)
+        try:
+            check_document(document)
+        except ConfigurationError as error:
+            field_key = _remap_loader_field_key(getattr(error, "field_key", None))
+            if field_key is not None:
+                error.field_key = field_key
+            raise
         try:
             content = dumps(document).encode("utf-8")
         except (TypeError, ValueError, RecursionError):
