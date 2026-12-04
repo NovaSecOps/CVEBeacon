@@ -1,15 +1,18 @@
 """Home severity chart counts, states and accessible markup."""
 
+from dataclasses import asdict
 from datetime import timedelta
 from html.parser import HTMLParser
 import hashlib
 import json
+import os
 import re
 
 import pytest
 
 from cvebeacon import dashboard, dashboard_setup
 from cvebeacon.config import load_config
+from cvebeacon.errors import StateError
 from cvebeacon.models import Applicability as A, Asset, Finding, QueryResult, Vulnerability, utc_now
 from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
@@ -213,25 +216,19 @@ def test_valid_empty_severity_chart_keeps_six_zero_bands_and_explains_empty(tmp_
     [
         ("no_inventory", "Add inventory to see these numbers."),
         ("unreadable", "Could not check."),
-        ("partial", "Could not check."),
         ("no_scan", "No scan recorded."),
     ],
 )
 def test_uncheckable_severity_chart_reuses_inventory_states_without_bars_or_zero(
     tmp_path, state, expected
 ):
-    config, client = make_home(
+    _config, client = make_home(
         tmp_path,
         inventory=state != "no_inventory",
-        web_snapshots=state == "partial",
         watch_enabled=state == "no_inventory",
     )
     if state == "unreadable":
         (tmp_path / "inventory.csv").write_text("not a valid inventory\n", encoding="utf-8", newline="\n")
-    elif state == "partial":
-        snapshots = config.database_path.parent / "web-inventory"
-        private_directory(snapshots, owner_only=True)
-        save_allowlist(snapshots / "broken.json", {"bad": "snapshot"})
 
     chart = chart_fragment(client.get("/").text)
     assert chart
@@ -322,3 +319,68 @@ def test_severity_chart_svg_ids_accessibility_table_and_no_inline_markup(tmp_pat
     assert "default-src 'none'; style-src 'self'; script-src 'self'" in client.get("/").headers[
         "Content-Security-Policy"
     ]
+
+
+_POSIX_PERMISSIONS = pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permission checks as a non-root user",
+)
+
+
+def _assert_chart_is_could_not_check(page):
+    chart = chart_fragment(page)
+    assert chart
+    assert "Could not check." in chart
+    assert "<rect" not in chart
+    assert not re.search(r">\s*0\s*</(?:text|td|span)>|\bCount:? 0\b", chart)
+    assert (
+        '<span class="stat-value">Could not check</span>'
+        '<span class="stat-label">Affected findings</span>'
+    ) in page
+
+
+@_POSIX_PERMISSIONS
+def test_unsearchable_web_snapshot_folder_shows_could_not_check_in_chart(tmp_path):
+    config, client = make_home(tmp_path, web_snapshots=True)
+    asset = Asset("a", "Acme", "Widget", "1")
+    record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0500", 9.0)])])
+    snapshots = config.database_path.parent / "web-inventory"
+    snapshots.mkdir()
+    snapshots.chmod(0)
+    try:
+        page = client.get("/").text
+    finally:
+        snapshots.chmod(0o700)
+    _assert_chart_is_could_not_check(page)
+
+
+@_POSIX_PERMISSIONS
+def test_unreadable_managed_inventory_shows_could_not_check_in_chart(tmp_path):
+    config, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0600", 9.0)])])
+    private_directory(config.inventory_directory, owner_only=True)
+    managed = config.inventory_directory / "unassigned.json"
+    managed.write_text(
+        json.dumps([asdict(Asset("managed", "Acme", "Widget", "1"))]),
+        encoding="utf-8",
+        newline="\n",
+    )
+    managed.chmod(0)
+    try:
+        page = client.get("/").text
+    finally:
+        managed.chmod(0o600)
+    _assert_chart_is_could_not_check(page)
+
+
+def test_unreadable_scan_data_shows_could_not_check_in_chart(tmp_path, monkeypatch):
+    _config, client = make_home(tmp_path)
+
+    def unreadable(_store, **_kwargs):
+        raise StateError("private scan database detail")
+
+    monkeypatch.setattr(StateStore, "dashboard_snapshot", unreadable)
+    page = client.get("/").text
+    _assert_chart_is_could_not_check(page)
+    assert "private scan database detail" not in page
