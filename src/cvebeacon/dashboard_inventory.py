@@ -314,15 +314,13 @@ def create_blueprint(config):
             row_next = None
         history = []
         if path is not None and config.managed_inventory and not directory.is_symlink() and not read_only:
-            for item in versions(path):
+            for item in versions(path)[:HISTORY_LIMIT]:
                 if unassigned:
                     try:
                         read_unassigned_inventory(read_bytes(item), blank_only=True)
-                    except (OSError, ValueError, InventoryValidationError):
+                    except (OSError, ValueError, InventoryValidationError, StateError):
                         continue
                 history.append(item.name.split(".")[1])
-                if len(history) == HISTORY_LIMIT:
-                    break
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,

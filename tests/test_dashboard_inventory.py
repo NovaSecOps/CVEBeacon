@@ -1185,6 +1185,59 @@ def test_no_client_history_lists_only_blank_archives(deployment):
     assert json.loads(path.read_text(encoding="utf-8"))[0]["asset_id"] == "current-blank"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="permission bits need POSIX")
+def test_no_client_history_skips_an_unreadable_archive(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    older_archive = path.with_name("unassigned.20261203T120000000000Z.json")
+    newer_archive = path.with_name("unassigned.20261204T120000000000Z.json")
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(newer_archive, encode_records([Asset("newer-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(older_archive, encode_records([Asset("older-blank", "Example", "Widget", "1.0")]))
+    newer_archive.chmod(0o644)
+
+    page = browser.get("/inventory/unassigned")
+
+    assert page.status_code == 200
+    assert "current-blank" in page.text
+    assert "2026-12-04 12:00:00 UTC" not in page.text
+    assert "2026-12-03 12:00:00 UTC" in page.text
+    assert page.text.count("Restore this version") == 1
+    assert 'name="version" value="20261203T120000000000Z"' in page.text
+
+
+def test_no_client_history_stays_within_retention(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    oldest_blank = path.with_name("unassigned.20261101T120000000000Z.json")
+    replace_bytes(oldest_blank, encode_records([Asset("oldest-blank", "Example", "Widget", "1.0")]))
+    for day in range(2, 7):
+        replace_bytes(
+            path.with_name(f"unassigned.202611{day:02d}T120000000000Z.json"),
+            encode_records([Asset(f"named-{day}", "Example", "Widget", "1.0", client="Example Team")]),
+        )
+
+    page = browser.get("/inventory/unassigned")
+
+    assert page.status_code == 200
+    assert "current-blank" in page.text
+    assert "2026-11-01 12:00:00 UTC" not in page.text
+    assert page.text.count("Restore this version") == 0
+
+
 def test_no_client_dashboard_refuses_to_change_named_reserved_rows(deployment):
     from cvebeacon.managed_inventory import publish_unassigned_inventory
     from cvebeacon.models import Asset
