@@ -635,6 +635,23 @@ def _manual_backup(editor, text):
     return name
 
 
+def test_malformed_backup_boolean_preview_keeps_the_dotted_setting_name(accounts):
+    config, _, app, client = accounts
+    editor = app.extensions["dashboard_config"]
+    backup = _manual_backup(editor, BASE + '\n[watch]\nenabled = "yes"\n')
+    login(client, "admin")
+    before = config.config_path.read_bytes()
+    page = client.get("/config/backups")
+    data = form(page.text)
+    data["backup"] = backup
+
+    response = client.post("/config/backups", data=data)
+
+    assert response.status_code == 400
+    assert "<p>watch.enabled must be true or false</p>" in response.text
+    assert config.config_path.read_bytes() == before
+
+
 def test_loader_normalised_paths_cannot_bypass_administrator_boundary(accounts):
     config, users, _, client = accounts
     config.config_path.write_text(
