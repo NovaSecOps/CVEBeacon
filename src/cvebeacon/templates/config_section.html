@@ -134,7 +134,7 @@
 {% call card(group_title) %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}
 {% if section in ['rules','channels','product-mappings'] %}<div class="field field-check"><input id="remove-{{ index }}" type="checkbox" name="remove{{ index }}" value="yes" {% if group.removed %}checked{% endif %} {% if read_only %}disabled{% endif %}><label for="remove-{{ index }}">Remove this row</label></div>{% endif %}
-{% for field in group.controls %}{% if section == 'rules' and field.key in ['condition', 'channels', 'events'] %}{% include '_rule_builder.html' %}{% elif field.structured is defined %}{{ structured_control(field, index) }}{% else %}{{ config_control(field, index) }}{% endif %}{% endfor %}
+{% for field in group.controls %}{% if section == 'rules' and field.key in ['condition', 'channels', 'events', 'cvss_providers'] %}{% include '_rule_builder.html' %}{% elif field.structured is defined %}{{ structured_control(field, index) }}{% else %}{{ config_control(field, index) }}{% endif %}{% endfor %}
 {% endcall %}
 {% endfor %}{% if not read_only %}<div class="form-actions">{{ button("Validate and preview") }}</div>{% endif %}</form>
 {% endif %}
