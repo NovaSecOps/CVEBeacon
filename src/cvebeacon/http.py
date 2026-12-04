@@ -23,6 +23,13 @@ THROTTLE_STATUS = {403, 429}
 DEADLINE_MESSAGE = "source deadline exceeded"
 
 
+class DeadlineExceeded(SourceError):
+    """A bounded operation stopped at its absolute deadline."""
+
+    def __init__(self, source: str):
+        super().__init__(source, DEADLINE_MESSAGE)
+
+
 @dataclass(slots=True)
 class Throttle:
     """Bounded backoff shared by requests to one upstream host per run.
@@ -76,44 +83,137 @@ class _StreamReply:
     """One completed deadline attempt, buffered so its thread can finish."""
 
     status_code: int
-    headers: dict[str, str]
+    headers: httpx.Headers
     body: bytes = b""
     redirect: str | None = None
 
 
+class _Attempt:
+    """One bounded operation's deadline, guard and abandonment state.
+
+    The caller abandons the attempt when it stops waiting. A worker calls
+    ``checkpoint`` before every dispatch boundary, so it never starts DNS
+    resolution, an HTTP request or another response read after the switch,
+    consent, attestation or deadline has refused it.
+    """
+
+    def __init__(
+        self,
+        deadline: float,
+        *,
+        monotonic: Callable[[], float],
+        source: str,
+        guard: Callable[[], None] | None = None,
+        events: queue.Queue | None = None,
+    ) -> None:
+        self.deadline = deadline
+        self.monotonic = monotonic
+        self.source = source
+        self.guard = guard
+        self.events = events
+        self.abandoned = threading.Event()
+        self._lock = threading.Lock()
+
+    def _closed(self) -> bool:
+        return self.abandoned.is_set() or self.monotonic() >= self.deadline
+
+    def checkpoint(self, *, dispatch: bool = False) -> None:
+        """Refuse unless the live guard and the absolute deadline still allow it."""
+        if self.guard is not None:
+            self.guard()
+        with self._lock:
+            if self._closed():
+                raise DeadlineExceeded(self.source)
+            if dispatch and self.events is not None:
+                self.events.put(("dispatch",))
+
+    def abandon(self) -> None:
+        """Stop the worker before its next dispatch boundary."""
+        with self._lock:
+            self.abandoned.set()
+
+
+def _drain_dispatches(
+    events: queue.Queue, on_dispatch: Callable[[], None] | None,
+) -> None:
+    """Count every dispatch a worker reported before it was abandoned."""
+    while True:
+        try:
+            event = events.get_nowait()
+        except queue.Empty:
+            return
+        if event[0] == "dispatch" and on_dispatch is not None:
+            on_dispatch()
+
+
 def run_before_deadline(
-    func: Callable[[], Any],
+    func: Callable[[_Attempt], Any],
     deadline: float,
     *,
     monotonic: Callable[[], float],
     source: str,
+    guard: Callable[[], None] | None = None,
+    on_dispatch: Callable[[], None] | None = None,
 ) -> Any:
     """Run one blocking operation and give up when the absolute deadline passes.
 
     The operation runs on a daemon thread so a blocked socket read, connection
-    attempt or name resolution cannot hold the caller past its budget. A late
-    result is discarded and its thread is left to finish on its own.
+    attempt or name resolution cannot hold the caller past its budget. The
+    worker calls ``func`` with an attempt context and checks it before every
+    dispatch; the caller abandons that context when it stops waiting, so an
+    operation still under way never dispatches after the caller has returned.
+    A late result is discarded and its thread is left to finish on its own.
+    Counters are charged only for dispatches the worker reported through the
+    queue, which the caller drains even when it abandons the attempt.
     """
     remaining = deadline - monotonic()
     if remaining <= 0:
-        raise SourceError(source, DEADLINE_MESSAGE)
-    results: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
+        raise DeadlineExceeded(source)
+    events: queue.Queue = queue.Queue()
+    attempt = _Attempt(
+        deadline, monotonic=monotonic, source=source, guard=guard, events=events,
+    )
 
     def worker() -> None:
         try:
-            results.put((True, func()))
+            attempt.checkpoint()
+            events.put(("result", True, func(attempt)))
         except BaseException as exc:  # re-raised in the calling thread
-            results.put((False, exc))
+            events.put(("result", False, exc))
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()
-    try:
-        succeeded, value = results.get(timeout=remaining)
-    except queue.Empty:
-        raise SourceError(source, DEADLINE_MESSAGE) from None
-    if succeeded:
-        return value
-    raise value
+    # Thread start-up can consume the whole budget; measure it again before
+    # waiting so the caller never adds a second stale interval to the bound.
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        attempt.abandon()
+        _drain_dispatches(events, on_dispatch)
+        raise DeadlineExceeded(source)
+    while True:
+        try:
+            event = events.get(timeout=remaining)
+        except queue.Empty:
+            attempt.abandon()
+            _drain_dispatches(events, on_dispatch)
+            raise DeadlineExceeded(source) from None
+        if event[0] == "dispatch":
+            if on_dispatch is not None:
+                on_dispatch()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                attempt.abandon()
+                _drain_dispatches(events, on_dispatch)
+                raise DeadlineExceeded(source)
+            continue
+        _, succeeded, value = event
+        if succeeded:
+            # A result that crossed the deadline is not an observation.
+            if monotonic() >= deadline:
+                attempt.abandon()
+                raise DeadlineExceeded(source)
+            return value
+        raise value
 
 
 class HttpClient:
@@ -125,6 +225,7 @@ class HttpClient:
         client_factory: Callable[[], httpx.Client] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        lazy_client: bool = False,
     ) -> None:
         # httpx INFO records include full URLs; some configured URLs are credentials.
         logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -135,12 +236,21 @@ class HttpClient:
         self._last_request: dict[str, float] = {}
         self.requests = 0
         self._owned = client is None
+        self._lazy = lazy_client and client is None
         self._client_factory = client_factory
-        self._client = client or self._build_client()
+        self._client = client if client is not None else (
+            None if self._lazy else self._build_client()
+        )
 
     def close(self) -> None:
-        if self._owned:
+        if self._owned and self._client is not None:
             self._client.close()
+
+    def _shared_client(self) -> httpx.Client:
+        """Return the shared client, allocating an owned one on first use."""
+        if self._client is None:
+            self._client = self._build_client()
+        return self._client
 
     def __enter__(self) -> "HttpClient":
         return self
@@ -179,6 +289,7 @@ class HttpClient:
     def _deadline_attempt(
         self,
         *,
+        attempt: _Attempt,
         url: str,
         params: Mapping[str, Any] | None,
         headers: Mapping[str, str] | None,
@@ -189,21 +300,18 @@ class HttpClient:
         redirect_hosts: tuple[str, ...],
         redirect_limit: int,
         clear_cookies: bool,
-        counter: list[int] | None,
     ) -> _StreamReply:
         """Run one request in its own client and buffer its capped body.
 
         The caller stops waiting at the deadline; this thread keeps ownership of
         the client and closes it here, so a blocked read cannot corrupt the
-        shared client.
+        shared client. Every dispatch boundary checks the shared attempt first.
         """
         client = self._new_deadline_client()
         try:
             if clear_cookies:
                 client.cookies.clear()
-            if counter is not None:
-                counter[0] += 1
-            self.requests += 1
+            attempt.checkpoint(dispatch=True)
             with client.stream(
                 "GET",
                 url,
@@ -212,7 +320,7 @@ class HttpClient:
                 follow_redirects=False,
                 timeout=timeout,
             ) as response:
-                received = dict(response.headers)
+                received = httpx.Headers(response.headers)
                 status_code = response.status_code
                 if (
                     status_code in (301, 302, 303, 307, 308)
@@ -254,7 +362,13 @@ class HttpClient:
                 else:
                     chunks = response.iter_bytes(chunk_size=None)
                 body = bytearray()
-                for chunk in chunks:
+                iterator = iter(chunks)
+                while True:
+                    attempt.checkpoint()
+                    try:
+                        chunk = next(iterator)
+                    except StopIteration:
+                        break
                     if len(chunk) > byte_cap - len(body):
                         raise SourceError(
                             source, "source response exceeded the size limit"
@@ -264,15 +378,24 @@ class HttpClient:
         finally:
             client.close()
 
-    def _pace(self, key: str, interval: float) -> None:
+    def _pace(
+        self,
+        key: str,
+        interval: float,
+        *,
+        deadline: float | None = None,
+        source: str = "",
+    ) -> None:
         if interval <= 0:
             return
         now = self._monotonic()
         previous = self._last_request.get(key)
         if previous is not None:
-            remaining = interval - (now - previous)
-            if remaining > 0:
-                self._sleep(remaining)
+            wait = interval - (now - previous)
+            if wait > 0:
+                if deadline is not None and now + wait > deadline:
+                    raise DeadlineExceeded(source)
+                self._sleep(wait)
         self._last_request[key] = self._monotonic()
 
     @staticmethod
@@ -327,11 +450,12 @@ class HttpClient:
         retry_count = self.config.retries if max_retries is None else max_retries
         requests_before = self.requests
         attempt = 0
+        client = self._shared_client()
         while True:
             self.requests += 1
             self._pace(source, minimum_interval)
             try:
-                response = self._client.request(
+                response = client.request(
                     method, url, params=params, headers=headers, data=data, json=json,
                     follow_redirects=False,
                 )
@@ -445,6 +569,7 @@ class HttpClient:
             identity_headers = httpx.Headers(headers or {})
             identity_headers["Accept-Encoding"] = "identity"
             request_headers = identity_headers
+        client = self._shared_client()
         for attempt in range(retry_count + 1):
             if before_attempt is not None:
                 before_attempt()
@@ -453,10 +578,10 @@ class HttpClient:
             if counter is not None:
                 counter[0] += 1
             if clear_cookies:
-                self._client.cookies.clear()
+                client.cookies.clear()
             yielded = False
             try:
-                with self._client.stream(
+                with client.stream(
                     "GET",
                     url,
                     params=params,
@@ -583,34 +708,46 @@ class HttpClient:
                 before_attempt()
             remaining = deadline - self._monotonic()
             if remaining <= 0:
-                raise SourceError(source, DEADLINE_MESSAGE)
-            self._pace(source, minimum_interval)
+                raise DeadlineExceeded(source)
+            self._pace(source, minimum_interval, deadline=deadline, source=source)
             remaining = deadline - self._monotonic()
             if remaining <= 0:
-                raise SourceError(source, DEADLINE_MESSAGE)
+                raise DeadlineExceeded(source)
             timeout = self._bounded_timeout(remaining)
+
+            def dispatched(counter=counter) -> None:
+                if counter is not None:
+                    counter[0] += 1
+                self.requests += 1
+
             try:
                 reply = run_before_deadline(
-                    lambda: self._deadline_attempt(
-                        url=url, params=params, headers=request_headers,
-                        timeout=timeout, byte_cap=byte_cap, source=source,
+                    lambda attempt: self._deadline_attempt(
+                        attempt=attempt, url=url, params=params,
+                        headers=request_headers, timeout=timeout,
+                        byte_cap=byte_cap, source=source,
                         identity_only=identity_only, redirect_hosts=redirect_hosts,
                         redirect_limit=redirect_limit, clear_cookies=clear_cookies,
-                        counter=counter,
                     ),
                     deadline,
                     monotonic=self._monotonic,
                     source=source,
+                    guard=before_attempt,
+                    on_dispatch=dispatched,
                 )
+            except DeadlineExceeded:
+                raise
             except SourceError:
                 raise
             except (httpx.TimeoutException, httpx.TransportError) as exc:
+                # An exception already delivered by the worker keeps its own
+                # classification, even when the clock has passed the deadline.
                 last_error = exc
                 if attempt >= retry_count:
                     break
                 remaining = deadline - self._monotonic()
                 if remaining <= 0:
-                    raise SourceError(source, DEADLINE_MESSAGE) from exc
+                    raise DeadlineExceeded(source) from exc
                 delay = min(self.config.backoff_seconds * (2**attempt), 120, remaining)
                 self._sleep(delay)
                 continue
@@ -650,7 +787,7 @@ class HttpClient:
             )
             remaining = deadline - self._monotonic()
             if remaining <= 0:
-                raise SourceError(source, DEADLINE_MESSAGE)
+                raise DeadlineExceeded(source)
             self._sleep(min(delay, remaining))
         failure_type = type(last_error).__name__ if last_error else "transport failure"
         raise SourceError(
@@ -692,7 +829,8 @@ class HttpClient:
         request_headers = dict(headers or {})
         # Count wire bytes rather than an expanded compressed body.
         request_headers["Accept-Encoding"] = "identity"
-        request = self._client.build_request(
+        client = self._shared_client()
+        request = client.build_request(
             method,
             url,
             headers=request_headers,
@@ -702,7 +840,7 @@ class HttpClient:
             content=content,
             timeout=timeout,
         )
-        response = self._client.send(request, follow_redirects=False, stream=True)
+        response = client.send(request, follow_redirects=False, stream=True)
         try:
             status_code = response.status_code
             body = bytearray()

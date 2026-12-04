@@ -320,3 +320,169 @@ def test_clipped_retry_after_backoff_keeps_the_shared_client_usable():
         assert len(shared_requests) == 1
     finally:
         http.close()
+
+
+def test_deadline_thread_start_delay_gets_a_fresh_budget(monkeypatch):
+    from cvebeacon import http as http_module
+
+    release = threading.Event()
+    real_thread = threading.Thread
+
+    class DelayedStart(real_thread):
+        def start(self):
+            time.sleep(0.3)
+            super().start()
+
+    def blocked(*_args):
+        release.wait(5.0)
+        return b""
+
+    monkeypatch.setattr(http_module.threading, "Thread", DelayedStart)
+    try:
+        started = time.monotonic()
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            http_module.run_before_deadline(
+                blocked,
+                started + 0.2,
+                monotonic=time.monotonic,
+                source="test",
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+    assert elapsed < 0.45
+
+
+def test_success_after_the_deadline_is_rejected_on_the_injected_clock():
+    now = [1000.0]
+
+    def handler(request):
+        now[0] = 1005.0
+        return httpx.Response(200, content=b"{}")
+
+    http = HttpClient(
+        HttpConfig(retries=0),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        monotonic=lambda: now[0],
+    )
+    try:
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            b"".join(http.stream_bytes(
+                "https://example.test/late",
+                source="test",
+                byte_cap=1024,
+                deadline=1001.0,
+            ))
+    finally:
+        http.close()
+
+
+def test_deadline_pacing_fails_before_a_dispatch_after_the_deadline():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b"{}")
+
+    http = HttpClient(
+        HttpConfig(retries=0),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    try:
+        first = time.monotonic()
+        assert b"".join(http.stream_bytes(
+            "https://example.test/paced",
+            source="paced",
+            byte_cap=1024,
+            minimum_interval=0.28,
+            deadline=first + 1.0,
+        )) == b"{}"
+        second = time.monotonic()
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            list(http.stream_bytes(
+                "https://example.test/paced",
+                source="paced",
+                byte_cap=1024,
+                minimum_interval=0.28,
+                deadline=second + 0.05,
+            ))
+        elapsed = time.monotonic() - second
+    finally:
+        http.close()
+    assert elapsed < 0.15
+    assert len(requests) == 1
+
+
+def test_deadline_retry_after_is_read_case_insensitively():
+    sleeps, calls = [], []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, headers={"Retry-After": "30"})
+        return httpx.Response(200, content=b"{}")
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        time.sleep(seconds + 0.02)
+
+    http = HttpClient(
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=1,
+                   backoff_seconds=0.0),
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=sleep,
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            list(http.stream_bytes(
+                "https://example.test/limited",
+                source="test",
+                byte_cap=1024,
+                deadline=started + 0.1,
+            ))
+    finally:
+        http.close()
+    assert len(calls) == 1
+    assert sleeps and sleeps[0] > 0.05
+
+
+def test_abandoned_trickle_body_stops_and_closes_its_client():
+    closed = threading.Event()
+    chunks_read = []
+
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(40):
+                time.sleep(0.02)
+                chunks_read.append(1)
+                yield b"a"
+
+    class TrackedClient(httpx.Client):
+        def close(self):
+            closed.set()
+            super().close()
+
+    http = HttpClient(
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=0),
+        client_factory=lambda: TrackedClient(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, stream=Trickle()))),
+    )
+    started = time.monotonic()
+    try:
+        with pytest.raises(SourceError, match="source deadline exceeded"):
+            list(http.stream_bytes(
+                "https://example.test/trickle",
+                source="test",
+                byte_cap=1024,
+                deadline=started + 0.05,
+                identity_only=True,
+            ))
+        elapsed = time.monotonic() - started
+    finally:
+        http.close()
+    assert elapsed < 0.4
+    assert closed.wait(1.0)
+    assert len(chunks_read) < 10
