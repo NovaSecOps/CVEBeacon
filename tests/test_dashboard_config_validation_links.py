@@ -80,8 +80,12 @@ def _post(client, section, page, changes):
 
 
 def _control_tags(page, control_id):
-    return re.findall(
+    tags = re.findall(
         rf'<(?:input|select|textarea)\b[^>]*\bid="control-{re.escape(control_id)}"[^>]*>',
+        page,
+    )
+    return tags or re.findall(
+        rf'<fieldset\b[^>]*\bid="control-{re.escape(control_id)}"[^>]*>',
         page,
     )
 
@@ -232,6 +236,43 @@ events = ["match"]
 
     _assert_linked_error(response, "g2_name")
     assert "already used" in _error_text(response.text)
+
+
+def test_indexed_provider_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { cvss_min = 9.0 }
+channels = ["smtp"]
+events = ["match"]
+
+[[watch.rules]]
+name = "second"
+condition = { cvss_min = 8.0 }
+channels = ["smtp"]
+events = ["match"]
+cvss_providers = ["nvd", "nvd"]
+
+[[watch.rules]]
+name = "third"
+condition = { cvss_min = 7.0 }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "rules", page.text,
+                     {"remove0": "yes", "g1_cvss_providers": '["future-provider"]'})
+
+    _assert_linked_error(response, "g1_cvss_providers")
+    assert "future-provider" not in _error_text(response.text)
 
 
 def test_channel_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):

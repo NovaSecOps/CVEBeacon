@@ -624,7 +624,8 @@ def _config_loader_field_key(error, document):
                 continue
             name = row["name"].strip()
             for key in RULE_FIELDS:
-                if message.startswith(f"watch rule {name!r} {key} "):
+                prefix = f"watch rule {name!r} {key}"
+                if message.startswith(prefix + " ") or message.startswith(prefix + "["):
                     return f"watch.rules[{index}].{key}"
             sole_euvd = (f"watch rule {name!r} selects only "
                          "the euvd CVSS provider")
