@@ -261,6 +261,30 @@ events = ["match"]
     assert "unknown-channel" not in _error_text(response.text)
 
 
+def test_reserved_rule_name_keeps_the_loader_guidance(accounts):
+    extra = '''[watch]
+enabled = true
+sources = ["nvd"]
+
+[[watch.rules]]
+name = "first"
+condition = { not = { kev = "cisa" } }
+channels = ["smtp"]
+events = ["match"]
+''' + _RULE_CHANNEL
+    _write_config(accounts, extra)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/rules")
+    assert page.status_code == 200, page.text
+
+    response = _post(client, "rules", page.text, {"g0_name": "@reserved"})
+
+    _assert_linked_error(response, "g0_name")
+    assert "reserved" in _error_text(response.text)
+    assert "already used" not in _error_text(response.text)
+
+
 def test_rule_loader_error_links_to_the_submitted_row_after_a_removed_row(accounts):
     extra = '''[watch]
 enabled = true

@@ -737,7 +737,8 @@ def _field_error_message(identity, fallback):
                 "or choose an additional provider.")
     if identity == "watch.rules" or re.fullmatch(r"watch\.rules\[\d+\]\.cvss_providers", identity or ""):
         return "CVSS provider settings are invalid. Choose supported providers."
-    if re.fullmatch(r"watch\.rules\[\d+\]\.name", identity or ""):
+    if (re.fullmatch(r"watch\.rules\[\d+\]\.name", identity or "")
+            and "duplicate watch rule name" in fallback):
         return "This rule name is already used. Choose a different name."
     if identity == "port":
         return "The mail server port must be a number from 1 to 65535."
