@@ -612,6 +612,12 @@ def _config_loader_field_key(error, document):
         return "inventory.columns"
     rules = get_table(document, "watch").get("rules", [])
     if isinstance(rules, list):
+        indexed = re.match(r"watch\.rules\[(\d+)\]\.([a-z_]+) ", message)
+        if indexed:
+            return f"watch.rules[{indexed.group(1)}].{indexed.group(2)}"
+        duplicate = re.match(r"watch\.rules\[(\d+)\] duplicate watch rule name ", message)
+        if duplicate:
+            return f"watch.rules[{duplicate.group(1)}].name"
         for index, row in enumerate(rules):
             if not isinstance(row, dict) or not isinstance(row.get("name"), str):
                 continue
@@ -622,26 +628,45 @@ def _config_loader_field_key(error, document):
                          "the euvd CVSS provider")
             if message.startswith(sole_euvd):
                 return f"watch.rules[{index}].cvss_providers.euvd"
-    return _channel_loader_field_key(error, document)
+    channel_key = _channel_loader_field_key(error, document)
+    if channel_key is not None:
+        return channel_key
+    mappings = document.get("product_mappings")
+    if isinstance(mappings, list):
+        entry = re.match(r"product_mappings entry (\d+) must use a CPE 2\.3 name", message)
+        if entry:
+            return f"product_mappings[{int(entry.group(1)) - 1}].cpe"
+        entry = re.match(r"product_mappings entry (\d+) requires ", message)
+        if entry:
+            return f"product_mappings[{int(entry.group(1)) - 1}].vendor"
+    for identity in _LOADER_FIELD_IDENTITIES:
+        if message.startswith(identity + " "):
+            return identity
+    return None
+
+
+def _remap_form_row(index, attribute):
+    if not has_request_context():
+        return index
+    indices = getattr(g, attribute, None)
+    if not indices or index >= len(indices):
+        return index
+    return indices[index]
 
 
 def _remap_loader_field_key(identity):
-    """Translate a candidate rule index back to the submitted form row."""
+    """Translate a candidate row index back to the submitted form row."""
     if not identity or not has_request_context():
         return identity
-    indices = getattr(g, "config_rule_indices", None)
-    if not indices:
-        return identity
-    match = re.fullmatch(r"watch\.rules\[(\d+)\]\.(.+)", identity)
-    if match is None:
-        return identity
-    index = int(match.group(1))
-    if index >= len(indices):
-        return identity
-    return f"watch.rules[{indices[index]}].{match.group(2)}"
+    for prefix, attribute in (("watch.rules", "config_rule_indices"),
+                              ("product_mappings", "config_mapping_indices")):
+        match = re.fullmatch(re.escape(prefix) + r"\[(\d+)\]\.(.+)", identity)
+        if match is not None:
+            return f"{prefix}[{_remap_form_row(int(match.group(1)), attribute)}].{match.group(2)}"
+    return identity
 
 
-def _field_error_control_id(section, identity):
+def _field_error_control_id(section, identity, groups=None, document=None):
     if section == "watch" and identity == "watch.sources":
         return "g0_sources"
     if section == "inventory" and identity == "inventory.columns":
@@ -650,6 +675,65 @@ def _field_error_control_id(section, identity):
         match = re.fullmatch(r"watch\.rules\[(\d+)\]\.cvss_providers(?:\.(?:euvd|references))?", identity or "")
         if match:
             return f"g{match.group(1)}_cvss_providers"
+    if identity and groups:
+        indexed = re.fullmatch(r"(?:watch\.rules|product_mappings)\[(\d+)\]\.([A-Za-z_]+)(?:\.(?:euvd|references))?",
+                               identity)
+        if indexed:
+            index = int(indexed.group(1))
+            if index < len(groups):
+                for control in groups[index]["controls"]:
+                    if control["key"] == indexed.group(2) and not control["readonly"]:
+                        editable = _editable_rendered_control(
+                            section, groups, control["id"], document)
+                        if editable is not None:
+                            return editable["id"]
+        exact = [control for group in groups for control in group["controls"]
+                 if control["identity"] == identity and not control["readonly"]]
+        if len(exact) == 1:
+            editable = _editable_rendered_control(
+                section, groups, exact[0]["id"], document)
+            if editable is not None:
+                return editable["id"]
+    return None
+
+
+def _control_rendered(section, index, control, groups, document):
+    """Whether the page renders this control with its ordinary control ID."""
+    if section != "rules" or control["key"] not in {"condition", "channels", "events"}:
+        return True
+    if has_request_context():
+        state = getattr(g, "rule_builder", None)
+        rows = state.get("rows") if isinstance(state, dict) else None
+        if isinstance(rows, dict) and isinstance(rows.get(index), dict):
+            return rows[index].get("mode") == "text"
+    if document is None:
+        return False
+    try:
+        from .dashboard_rule_builder import render_rule_builder_rows
+    except ModuleNotFoundError as error:
+        if error.name != f"{__package__}.dashboard_rule_builder":
+            raise
+        return False
+    try:
+        stored = render_rule_builder_rows(document, len(groups))
+    except Exception:
+        # A stored row that cannot be presented gets no link; the message
+        # stays at page level.
+        return False
+    return stored.get(index, {}).get("mode") == "text"
+
+
+def _editable_rendered_control(section, groups, control_id, document=None):
+    """Return the rendered control when that control accepts edits."""
+    if groups is None or not control_id:
+        return None
+    for index, group in enumerate(groups):
+        for control in group["controls"]:
+            if control["id"] == control_id:
+                if control["readonly"] or not _control_rendered(
+                        section, index, control, groups, document):
+                    return None
+                return control
     return None
 
 
@@ -2353,6 +2437,7 @@ class FieldValidationError(ConfigurationError):
         # attach the message to the control that failed.  The text stays fixed.
         self.key = control.get("key") if isinstance(control, dict) else None
         self.identity = control.get("identity") if isinstance(control, dict) else None
+        self.control_id = control.get("id") if isinstance(control, dict) else None
         self.reason = reason
         if not isinstance(control, dict) or control.get("identity") not in FIELD_METADATA:
             super().__init__("Invalid configuration field; use the expected format")
@@ -2438,6 +2523,8 @@ def _field_metadata():
 
 
 FIELD_METADATA = _field_metadata()
+# Longest first so a dotted setting name cannot be shadowed by a shorter one.
+_LOADER_FIELD_IDENTITIES = tuple(sorted(FIELD_METADATA, key=len, reverse=True))
 
 
 def _display(item):
@@ -3274,8 +3361,10 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                     try:
                         parse_condition(row.get("condition"), path=f"watch.rules[{index}].condition")
                     except ConfigurationError as error:
-                        raise ConfigurationError(safe_error(
-                            error, {"condition": row.get("condition")}, editor.path)) from None
+                        sanitized = ConfigurationError(safe_error(
+                            error, {"condition": row.get("condition")}, editor.path))
+                        sanitized.field_key = f"watch.rules[{index}].condition"
+                        raise sanitized from None
         directory = None
         for index, data, row, key, secret, prefix in secret_requests:
             if row is None:
@@ -3387,6 +3476,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
             g.config_rule_indices = [
                 index for index, row in enumerate(rows)
                 if row is not None and row.get("name")
+            ]
+        if has_request_context() and section == "product-mappings":
+            g.config_mapping_indices = [
+                index for index, row in enumerate(rows)
+                if row is not None and row.get("vendor")
             ]
         return candidate, staged, replacements
     except BaseException:
@@ -3602,6 +3696,7 @@ def register_config(app, config, *, host):
         field_error_control = None
         preset_definition = None
         preset_form = None
+        rules_over_limit = False
         status = 400
         try:
             document, _, _, version, current_config = editor.read()
@@ -3722,6 +3817,7 @@ def register_config(app, config, *, host):
                 groups = groups_for(section, document, new_type=new_type,
                                     can_manage="manage_secrets" in g.permissions,
                                     can_admin=g.user.is_admin)
+                read_only = editor.read_only() or rules_over_limit
                 return render_template("config_section.html", section=section,
                                        groups=groups,
                                        **_field_labels_render_context(),
@@ -3733,13 +3829,18 @@ def register_config(app, config, *, host):
                                        channel_names=[channel.name for channel in current_config.watch.channels],
                                        toml_value=value, saved=request.args.get("saved") == "1",
                                        source_states=source_effective_states(current_config),
-                                       read_only=editor.read_only() or rules_over_limit)
+                                       read_only=read_only)
         except FieldValidationError as exc:
             error = str(exc)
-            field_error_control = (getattr(exc, "control_id", None)
-                                   or _field_error_control_id(section, exc.identity))
             if getattr(exc, "groups", None) is not None:
                 groups = exc.groups
+            control = _editable_rendered_control(
+                section, groups, getattr(exc, "control_id", None), document)
+            if control is not None:
+                field_error_control = control["id"]
+            elif getattr(exc, "control_id", None) is None:
+                field_error_control = _field_error_control_id(
+                    section, exc.identity, groups, document)
             if getattr(exc, "structured_draft", None) is not None:
                 structured_draft = exc.structured_draft
         except ConfigurationError as exc:
@@ -3749,9 +3850,10 @@ def register_config(app, config, *, host):
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
+            field_error_control = _field_error_control_id(
+                section, field_key, groups, document)
             error = _field_error_message(
                 field_key, safe_error(exc, [document or {}, credential_inputs], editor.path))
-            field_error_control = _field_error_control_id(section, field_key)
         except HTTPException as exc:
             if exc.code not in {400, 409}:
                 raise
@@ -3760,6 +3862,10 @@ def register_config(app, config, *, host):
             editor.discard_staged(staged)
         if error is not None and preset_definition is not None and preset_form is not None:
             retained_form = preset_form
+        directory_read_only = editor.read_only()
+        read_only = directory_read_only or rules_over_limit
+        if read_only:
+            field_error_control = None
         if groups is not None and (
                 retained_form is not None or status == 400 and request.form.get("action") == "preview"):
             if retained_form is not None:
@@ -3793,9 +3899,9 @@ def register_config(app, config, *, host):
                                    match=match, channel_types=sorted(TYPE_KEYS),
                                    channel_names=[channel.name for channel in current_config.watch.channels],
                                    source_states=source_effective_states(current_config),
-                                   read_only=editor.read_only() or rules_over_limit), status
+                                   read_only=read_only), status
         return render_template("config_error.html", error=error,
-                               read_only=editor.read_only()), status
+                               read_only=directory_read_only), status
 
     for section, permission in SECTIONS.items():
         def route(section=section, permission=permission):

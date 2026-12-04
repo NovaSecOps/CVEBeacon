@@ -1176,6 +1176,11 @@ def test_rule_page_over_limit_renders_read_only_and_refuses_truncation(tmp_path)
         bounded.add(name, value)
     response = client.post("/config/rules", data=bounded)
     assert response.status_code == 400
+    assert (
+        "This page can edit up to 101 rules. This configuration has more; "
+        "edit the file directly."
+    ) in response.text
+    assert "cannot write to the configuration directory" not in response.text
     assert config.config_path.read_bytes() == before
 
 
