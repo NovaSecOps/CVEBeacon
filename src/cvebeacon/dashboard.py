@@ -89,11 +89,6 @@ def _unlistable_directory(path: Path) -> bool:
     return False
 
 
-def _inventory_match(item: dict, assets: dict[str, Asset]) -> bool:
-    current = assets.get(item["asset_id"])
-    return current is not None and current.target_key == _inventory_target_key(item)
-
-
 def _inventory_target_key(item: dict) -> tuple[str, ...]:
     """Match stored asset data without rebuilding an Asset for every finding."""
     identity_path = (
