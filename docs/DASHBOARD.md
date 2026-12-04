@@ -557,10 +557,11 @@ record a client report because there is no CVEBeacon account identity.
 Open **Clients → Inventory** to see dashboard-managed inventories, the
 configured shared file and the count of saved web asset results. A managed
 inventory without a client appears as **No client**; client-assigned
-inventories appear under their client name. The **No client** row opens its own inventory page with the
-download, restore and remove actions. The configured file remains read-only
-here and is managed through its configuration settings. Web asset results are
-listed as a source and are included in scans when `web_snapshots` is enabled.
+inventories appear under their client name. The **No client** row opens its own
+inventory page with the download, restore and remove actions. The configured
+file remains read-only here and is managed through its configuration settings.
+Web asset results are listed as a source and are included in scans when
+`web_snapshots` is enabled.
 
 Choose **Add inventory** to upload a CSV, Excel (.xlsx), JSON or YAML file up
 to 32 MiB, or paste CSV, JSON or YAML rows up to 100 KB. For Excel, the 32 MiB
