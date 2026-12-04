@@ -2802,7 +2802,7 @@ def _apply_text_fallback_preset(document, definition):
         document.setdefault("watch", {})["sources"] = deepcopy(patch)
     elif kind == "columns":
         inventory = document.setdefault("inventory", {})
-        columns = inventory.get("columns", {})
+        columns = inventory.setdefault("columns", {})
         if not isinstance(columns, dict):
             abort(400)
         for key, heading in patch.items():

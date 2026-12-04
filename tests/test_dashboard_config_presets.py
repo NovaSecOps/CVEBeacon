@@ -496,6 +496,35 @@ def test_column_preset_keeps_other_inventory_rows(accounts):
     } == _REQUIRED_COLUMNS
 
 
+@pytest.mark.parametrize(
+    "preset,patch",
+    [
+        ("inventory-required-columns", _REQUIRED_COLUMNS),
+        ("inventory-general-inventory", _GENERAL_COLUMNS),
+    ],
+)
+def test_blank_column_fallback_keeps_the_preset(accounts, preset, patch):
+    seed = _SEED.replace('purl = "package ref"', "purl = 7")
+    path = _write_seed(accounts, seed)
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    assert "Inventory column mapping table (TOML)" in page.text
+
+    preview = _click_preset(
+        client, "inventory", page.text, preset, changes={"g0_columns": ""},
+    )
+
+    assert preview.status_code == 200, _response_detail(preview)
+    diff = html.unescape(re.search(r"<pre>(.*?)</pre>", preview.text, re.S)[1])
+    for key, heading in patch.items():
+        assert f'"{key}" = "{heading}"' in diff
+    assert path.read_bytes() == seed.encode("utf-8")
+    saved = _confirm(client, "inventory", preview)
+    assert saved.status_code == 303, saved.text
+    assert _document(path)["inventory"]["columns"] == patch
+
+
 def test_full_history_explains_the_larger_first_check_beside_its_preset(accounts):
     _write_seed(accounts)
     _, _, _, client = accounts
