@@ -881,7 +881,10 @@ When a validation error names a setting that is rendered and editable on the
 current page, such as the dotted `http.retries` key, a field in a rule row or a
 product-mapping row, the form shows an error summary at the top with a link to
 that control and an inline error beside it. Rule links follow the submitted row
-after earlier rows are removed. The control is marked `aria-invalid="true"` and
+after earlier rows are removed, and a rule condition, channel or event link is
+shown only when that row is displayed in text mode; the visual builder reports
+its own errors. A read-only page keeps the page-level message and does not link
+to or mark a control. The control is marked `aria-invalid="true"` and
 its `aria-describedby` references the existing help and error elements for number
 inputs, text inputs, selects, checkboxes and textareas. If the error does not
 name a rendered, editable control on this page, only the page-level message is
