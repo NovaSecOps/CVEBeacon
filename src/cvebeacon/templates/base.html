@@ -19,7 +19,7 @@
 {% set nav_groups = [
   ('', [('overview', 'Home', 'view', 'home')]),
   ('Monitoring', [('watch.events', 'Alerts', 'view', 'bell'), ('watch.explorer', 'CVE explorer', 'view', 'search'), ('watch.overview', 'Watch overview', 'view', 'eye'), ('watch.reported', 'Reported to clients', 'view', 'flag')]),
-  ('Clients', [('watch.clients', 'Clients', 'view', 'users')]),
+  ('Clients', [('client_inventory.index', 'Inventory', 'view', 'box'), ('watch.clients', 'Clients', 'view', 'users')]),
   ('Web assets', [('web.index', 'Overview', 'view', 'globe'), ('web.sites', 'Sites', 'view', 'list'), ('web.detection', 'Detection', 'view', 'activity'), ('web.products', 'Products', 'view', 'box')]),
   ('Scans', [('findings', 'Findings', 'view', 'shield'), ('assets', 'Assets', 'view', 'box'), ('history', 'History', 'view', 'clock'), ('reports', 'Reports', 'run', 'file'), ('query', 'Manual query', 'run', 'terminal')]),
   ('Activity', [('operations.index', 'Operations', 'view', 'activity')]),

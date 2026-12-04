@@ -114,7 +114,7 @@ def read_inventory(data, *, client=None, preserve_client=False):
     return assets
 
 
-def read_unassigned_inventory(data):
+def read_unassigned_inventory(data, *, blank_only=False):
     """Validate the reserved inventory's blank-or-uniform client assignment."""
     assets = read_contract(data)
     labels = {asset.client for asset in assets}
@@ -123,6 +123,8 @@ def read_unassigned_inventory(data):
         raise ValueError("inventory rows must be blank or belong to the same client")
     if named:
         normalized_client(next(iter(named)))
+        if blank_only:
+            raise ValueError("inventory rows must not have a client label")
     return assets
 
 
@@ -321,12 +323,14 @@ def _publish_locked(
     system=False,
     extra_detail=None,
     audit_mode=None,
+    blank_only=False,
 ):
     """Publish through the journal; the caller holds the inventory operation lock.
 
     ``client`` selects client-name validation; omitting it selects the reserved
-    blank-or-one-label rule. Client profiles and web sync state are staged only
-    for client targets.
+    blank-or-one-label rule. ``blank_only`` narrows the reserved rule for the
+    no-client dashboard pages, which must not change rows that name a client.
+    Client profiles and web sync state are staged only for client targets.
     """
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
 
@@ -339,9 +343,10 @@ def _publish_locked(
     is_unassigned = path == directory / f"{UNASSIGNED_KEY}.json"
     if sync is not None and (is_unassigned or sync_client is None):
         raise StateError("Invalid inventory change target.")
-    allowed_modes = {"add", "replace", "restore"} if is_unassigned else {
-        "add", "replace", "restore", "remove",
-    }
+    allowed_modes = (
+        {"add", "replace", "restore"} if is_unassigned and not blank_only else
+        {"add", "replace", "restore", "remove"}
+    )
     if mode not in allowed_modes:
         if is_unassigned:
             raise ConfigurationError("Choose Add, Replace or Restore for this inventory.")
@@ -364,7 +369,7 @@ def _publish_locked(
             raise StateError("The inventory path could not be resolved. Check the inventory directory.")
         if configured_target is not None and target == configured_target:
             raise ConfigurationError("The no-client inventory cannot use the configured inventory file.")
-    if restore_stamp is not None and (is_unassigned or mode != "restore"):
+    if restore_stamp is not None and (mode != "restore" or (is_unassigned and not blank_only)):
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
@@ -381,8 +386,43 @@ def _publish_locked(
     if precondition is not None and not precondition(previous):
         raise InventoryRevisionConflict()
 
+    # A client can be created after an upload is previewed. Its profile fixes the
+    # canonical label for this key, so refuse to write rows labeled differently.
+    if not is_unassigned:
+        profile_path = path.with_suffix(".client")
+        if profile_path.exists() or profile_path.is_symlink():
+            try:
+                existing_name = read_profile(directory, path.stem)["name"]
+            except (OSError, ValueError, ConfigurationError, StateError) as exc:
+                raise InventoryRevisionConflict() from exc
+            if existing_name != normalized_client(client):
+                raise InventoryRevisionConflict()
+        elif previous is not None:
+            # A profile-less keyed inventory fixes its label in the file. A
+            # preview prepared before that label was known must be reviewed again.
+            try:
+                existing_name = normalized_client(read_inventory(previous)[0].client)
+                if client_key(existing_name) != path.stem:
+                    raise ValueError("file key does not match the client label")
+            except (InventoryValidationError, ValueError, ConfigurationError):
+                pass
+            else:
+                if existing_name != normalized_client(client):
+                    raise InventoryRevisionConflict()
+
     # A caller may pass a reader so the version is read and validated only
-    # after the lock is held and the revision matches.
+    # after the lock is held and the revision matches. Only the no-client
+    # dashboard pages reject named rows; the public publisher keeps the
+    # blank-or-uniform rule for its other callers.
+    if is_unassigned and blank_only and previous is not None:
+        try:
+            current_rows = read_contract(previous)
+        except (InventoryValidationError, ValueError):
+            current_rows = None
+        if current_rows is not None and any(asset.client for asset in current_rows):
+            raise ConfigurationError(
+                "The no-client inventory contains rows for a client and cannot be changed from the no-client page."
+            )
     if callable(restore_stamp):
         restore_stamp = restore_stamp()
     if restore_stamp is not None:
@@ -392,11 +432,18 @@ def _publish_locked(
         if version not in versions(path)[:HISTORY_LIMIT]:
             raise ConfigurationError("That version is no longer available.")
         try:
-            proposed = read_inventory(read_bytes(version), client=client)
+            proposed = (
+                read_unassigned_inventory(read_bytes(version)) if is_unassigned
+                else read_inventory(read_bytes(version), client=client)
+            )
         except (InventoryValidationError, ValueError) as exc:
             raise ConfigurationError(
                 "That saved version cannot be used. Choose another version or upload the file again."
             ) from exc
+        if is_unassigned and blank_only and any(asset.client for asset in proposed):
+            raise ConfigurationError(
+                "That saved version contains rows for a client and cannot be restored from the no-client page."
+            )
     else:
         proposed = list(assets or ())
 
@@ -429,7 +476,9 @@ def _publish_locked(
                     "Use unique IDs to add rows, or choose Replace if you intend to remove assets not in this file."
                 )
         proposed = [*previous_assets, *proposed]
-    if not proposed and is_unassigned:
+    if is_unassigned and blank_only and any(asset.client for asset in proposed):
+        raise ConfigurationError("The no-client inventory cannot contain rows for a client.")
+    if not proposed and is_unassigned and mode != "remove":
         raise ConfigurationError("Save at least one inventory row.")
     if len(proposed) > MAX_CONTRACT_ROWS:
         raise ConfigurationError("This inventory would exceed 100,000 rows. Import fewer rows.")
@@ -473,7 +522,7 @@ def _publish_locked(
         else:
             changes["archive"] = (archive_path(path), previous)
 
-    label = rows[0].client if is_unassigned else client
+    label = (rows[0].client if rows else "") if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
               **(extra_detail or {})}
     sync_directory(directory.parent)
@@ -487,7 +536,7 @@ def _publish_locked(
                     users.require_permission_in(db, proof, "view")
                 except ConfigurationError as exc:
                     raise InventoryPermissionDenied() from exc
-            event = "inventory_saved" if is_unassigned or data is not None else "inventory_removed"
+            event = "inventory_saved" if data is not None else "inventory_removed"
             sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
             stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
     finally:
@@ -497,8 +546,25 @@ def _publish_locked(
     return rows
 
 
-def publish_unassigned_inventory(config, assets, *, expected_revision, users, proof, mode="replace"):
-    """Publish the reserved inventory while holding the operation lock."""
+def publish_unassigned_inventory(
+    config,
+    assets,
+    *,
+    expected_revision,
+    users,
+    proof,
+    mode="replace",
+    restore_stamp=None,
+    precondition=None,
+    after_publish=None,
+    blank_only=False,
+):
+    """Publish the reserved inventory, taking the canonical inventory lock.
+
+    ``blank_only`` is for the no-client dashboard pages and refuses rows that
+    name a client. Callers that already hold the lock use
+    :func:`_publish_unassigned_locked`.
+    """
     from .locking import OperationLock
 
     lock = OperationLock(config, "client-inventory")
@@ -507,19 +573,41 @@ def publish_unassigned_inventory(config, assets, *, expected_revision, users, pr
     try:
         return _publish_unassigned_locked(
             config, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
+            restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
+            blank_only=blank_only,
         )
     finally:
         lock.release()
 
 
-def _publish_unassigned_locked(config, assets, *, expected_revision, users, proof, mode="replace"):
-    """Publish the reserved inventory; the caller holds the inventory operation lock."""
+def _publish_unassigned_locked(
+    config,
+    assets,
+    *,
+    expected_revision,
+    users,
+    proof,
+    mode="replace",
+    restore_stamp=None,
+    precondition=None,
+    after_publish=None,
+    blank_only=False,
+):
+    """Publish the reserved inventory; the caller holds the inventory operation lock.
+
+    Default calls report a stale revision as the original configuration error.
+    The no-client dashboard pages keep the typed conflict for their 409 response.
+    """
     path = config.inventory_directory / f"{UNASSIGNED_KEY}.json"
     try:
         return _publish_locked(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
+            restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
+            blank_only=blank_only,
         )
     except InventoryRevisionConflict as exc:
+        if blank_only:
+            raise
         raise ConfigurationError(
             "This inventory changed. Review the current inventory before continuing."
         ) from exc

@@ -360,6 +360,7 @@ button:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed;
    form.stack is the standard vertical layout for new pages. */
 form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin: var(--space-4) 0; }
 form.stack { flex-direction: column; align-items: stretch; gap: var(--space-4); max-width: 560px; }
+form.stack.inventory-add-form { flex-wrap: nowrap; }
 form.stack.inventory-review { max-width: none; }
 /* The Add to inventory form wraps the full-width products table. */
 form.stack.web-add-form { max-width: none; }
@@ -567,8 +568,9 @@ a.web-chip:hover { border-color: var(--link); }
 dl { display: grid; grid-template-columns: minmax(160px, 240px) 1fr; gap: var(--space-3) var(--space-5); margin: 0 0 var(--space-4); }
 dt { font-weight: 650; color: var(--text); }
 dd { margin: 0; overflow-wrap: anywhere; }
-.inventory-summary dl { grid-template-columns: 1fr; row-gap: var(--space-2); }
+.inventory-summary dl { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2); }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
+.inventory-preview-title { overflow-wrap: anywhere; }
 dt .help, dd .help { display: block; margin-top: 2px; }
 
 /* Steps: progress through a multi-step flow */
@@ -985,6 +987,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .js .sidebar { display: none; }
   .js[data-nav="open"] .sidebar { display: block; }
   .card-grid { grid-template-columns: 1fr; }
+  .card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
