@@ -79,13 +79,51 @@ def test_clients_page_without_a_scan_explains_the_missing_state(tmp_path):
     assert "No successful inventory scan is available" in response.text
 
 
-def test_clients_empty_state_points_to_inventory_and_keeps_client_optional(tmp_path):
+def test_clients_empty_state_gives_viewers_a_permission_hint(tmp_path):
     config, _, _, _, _ = seeded(tmp_path)
     client = dashboard.create_app(replace(config, inventory=None)).test_client()
     login(client, "reader")
     response = client.get("/watch/clients")
     assert response.status_code == 200
+    assert "Ask someone who may manage inventories to add assets. Client is optional." in response.text
+    assert "To add assets, open Inventory → Add inventory" not in response.text
+
+
+def test_clients_empty_state_offers_add_inventory_to_a_manager(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(replace(config, inventory=None)).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
     assert "To add assets, open Inventory → Add inventory. Client is optional." in response.text
+
+
+def test_clients_empty_state_points_to_settings_when_managed_inventory_is_off(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "No inventory is set up yet." in response.text
+    assert "Open Inventory settings" in response.text
+    assert 'href="/config/inventory"' in response.text
+
+
+def test_clients_empty_state_gives_viewers_a_settings_hint_when_managed_inventory_is_off(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "reader")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert (
+        "Ask someone who can turn on managed inventories or configure a shared file."
+        in response.text
+    )
+    assert 'href="/config/inventory"' not in response.text
 
 
 def test_cve_detail_shows_affected_clients(tmp_path):
