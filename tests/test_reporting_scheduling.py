@@ -28,9 +28,18 @@ def test_xlsx_has_practical_sheets(tmp_path):
 def test_findings_report_shows_no_client_without_changing_json(tmp_path, optional_sources):
     unassigned = Asset("asset-1", "Acme", "Widget", "1")
     assigned = Asset("asset-2", "Acme", "Widget", "1", client="Example client")
+    whitespace = Asset("asset-3", "Acme", "Widget", "1", client="   ")
+    formula = Asset("asset-4", "Acme", "Widget", "1", client='=HYPERLINK("bad")')
     finding = Finding(unassigned, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
     assigned_finding = Finding(assigned, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
-    results = [QueryResult(unassigned, (finding,), ()), QueryResult(assigned, (assigned_finding,), ())]
+    whitespace_finding = Finding(whitespace, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
+    formula_finding = Finding(formula, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "range")
+    results = [
+        QueryResult(unassigned, (finding,), ()),
+        QueryResult(assigned, (assigned_finding,), ()),
+        QueryResult(whitespace, (whitespace_finding,), ()),
+        QueryResult(formula, (formula_finding,), ()),
+    ]
 
     workbook = load_workbook(write_xlsx(results, tmp_path / "report.xlsx", **optional_sources))
     findings = workbook["Findings"]
@@ -39,10 +48,15 @@ def test_findings_report_shows_no_client_without_changing_json(tmp_path, optiona
     client_column = headers.index("Client") + 1
     assert findings.cell(2, client_column).value == "No client"
     assert findings.cell(3, client_column).value == "Example client"
+    assert findings.cell(4, client_column).value == "No client"
+    assert findings.cell(5, client_column).value == '\'=HYPERLINK("bad")'
+    assert findings.cell(5, client_column).data_type != "f"
 
     write_json(results, tmp_path / "report.json")
     payload = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     assert payload[0]["asset"]["client"] == ""
+    assert payload[2]["asset"]["client"] == "   "
+    assert payload[3]["asset"]["client"] == '=HYPERLINK("bad")'
 
 
 def test_xlsx_neutralizes_formula_like_inventory_values(tmp_path):

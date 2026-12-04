@@ -171,7 +171,7 @@ def write_xlsx(results: Iterable[QueryResult], path: str | Path, *,
                     if source_visible(x.source, vulncheck=vulncheck, cvedb=cvedb)
                 })),
                 "; ".join(item.conflicts),
-                item.asset.client or "No client",
+                item.asset.client.strip() or "No client",
             ]
             findings.append([_safe(_one_line(value)) for value in row])
     uncertainty = workbook.create_sheet("Uncertainty")
