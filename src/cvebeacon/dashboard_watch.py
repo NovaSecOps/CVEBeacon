@@ -95,6 +95,7 @@ WEB_INVENTORY_REQUEST_BYTES = 512 * 1024
 
 def register_watch(app, config: AppConfig) -> None:
     """Attach the watch blueprint and its per-application state."""
+    from .dashboard_config import CONFIG_PRESET_REQUEST_BYTES
     from .dashboard_inventory import UPLOAD_REQUEST_BYTES
     from .web_assets_import import IMPORT_REQUEST_BYTES, ImportFormDataParser
 
@@ -138,6 +139,12 @@ def register_watch(app, config: AppConfig) -> None:
                 abort(400, "Use the configuration form to submit rules.")
             request.max_content_length = RULES_REQUEST_BYTES
             request.max_form_memory_size = RULES_REQUEST_BYTES
+        elif (request.endpoint in {"config_editor.watch", "config_editor.backup",
+                                   "config_editor.inventory"}
+              and request.method == "POST"):
+            # A preset submitter adds one encoded field to the ordinary form.
+            request.max_content_length = CONFIG_PRESET_REQUEST_BYTES
+            request.max_form_memory_size = CONFIG_PRESET_REQUEST_BYTES
         else:
             request.max_content_length = 8192
             request.max_form_memory_size = 8192
