@@ -3857,7 +3857,8 @@ def register_config(app, config, *, host):
             editor.discard_staged(staged)
         if error is not None and preset_definition is not None and preset_form is not None:
             retained_form = preset_form
-        read_only = editor.read_only() or rules_over_limit
+        directory_read_only = editor.read_only()
+        read_only = directory_read_only or rules_over_limit
         if read_only:
             field_error_control = None
         if groups is not None and (
@@ -3895,7 +3896,7 @@ def register_config(app, config, *, host):
                                    source_states=source_effective_states(current_config),
                                    read_only=read_only), status
         return render_template("config_error.html", error=error,
-                               read_only=read_only), status
+                               read_only=directory_read_only), status
 
     for section, permission in SECTIONS.items():
         def route(section=section, permission=permission):
