@@ -111,6 +111,25 @@ def test_clients_empty_state_points_to_settings_when_managed_inventory_is_off(tm
     assert 'href="/config/inventory"' in response.text
 
 
+def test_clients_empty_state_after_a_scan_without_client_labels(tmp_path):
+    config, _, _, _, _ = seeded(tmp_path)
+    asset = Asset("a1", "Acme", "Widget", "1")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    config.config_path.chmod(0o600)
+    client = dashboard.create_app(
+        replace(config, inventory=None, managed_inventory=False)
+    ).test_client()
+    login(client, "admin")
+    response = client.get("/watch/clients")
+    assert response.status_code == 200
+    assert "No clients in the latest scan" in response.text
+    assert "Client labels are optional. None was found in the latest scan." in response.text
+    assert "No inventory is set up yet." not in response.text
+    assert "Open Inventory settings" in response.text
+    assert 'href="/config/inventory"' in response.text
+    assert client.get("/config/inventory").status_code == 200
+
+
 def test_clients_empty_state_gives_viewers_a_settings_hint_when_managed_inventory_is_off(tmp_path):
     config, _, _, _, _ = seeded(tmp_path)
     client = dashboard.create_app(

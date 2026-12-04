@@ -25,6 +25,7 @@
 {% set add_url = none %}
 {% set add_label = none %}
 {% endif %}
+{% set scanned_text = 'Client labels are optional. None was found in the latest scan.' %}
 {{ page_header('Clients', 'Manage client inventories and see what the latest successful scan found.',
                url_for('client_inventory.add') if can_add else none, 'Add client' if can_add else none) }}
 
@@ -70,7 +71,7 @@
 {% elif total %}
 {{ empty_state('No clients on this page', 'Go to the previous page to see more clients.') }}
 {% else %}
-{{ empty_state('No clients in the latest scan', add_text, add_url, add_label) }}
+{{ empty_state('No clients in the latest scan', scanned_text, add_url, add_label) }}
 {% endif %}
 {% if has_previous or has_next %}
 {{ pagination(page, url_for('watch.clients', page=page - 1) if has_previous else none,
