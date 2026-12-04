@@ -24,7 +24,8 @@ def _no_host_scheduler(monkeypatch):
     monkeypatch.setattr(dashboard_setup, "schedule_scan_state", lambda config: "none")
 
 
-def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=False):
+def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=False,
+              vulncheck_key_file=None):
     path = tmp_path / "config.toml"
     text = "[state]\ndatabase = 'state.db'\n[output]\ndirectory = 'reports'\n"
     if inventory:
@@ -37,6 +38,13 @@ def make_home(tmp_path, *, inventory=True, watch_enabled=False, web_snapshots=Fa
         f"{name}_enabled = false"
         for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")
     ) + "\n"
+    if vulncheck_key_file:
+        text += "vulncheck_enabled = true\n"
+        text += f"vulncheck_api_key_file = '{vulncheck_key_file}'\n"
+        text += "vulncheck_api_key_env = 'CVEBeacon_TEST_UNSET_VULNCHECK_TOKEN'\n"
+        key_file = tmp_path / vulncheck_key_file
+        key_file.write_text("", encoding="utf-8", newline="\n")
+        key_file.chmod(0o600)
     path.write_text(text, encoding="utf-8", newline="\n")
     if inventory:
         (tmp_path / "inventory.csv").write_text(
@@ -80,11 +88,45 @@ def home_secondary(page):
     return page[wrapper_start:end]
 
 
+def inventory_categories(page):
+    start = page.find("Inventory categories")
+    if start < 0:
+        return ""
+    end = page.find("Scan activity", start)
+    return page[start:end] if end >= 0 else page[start:]
+
+
 def _record_one_affected(config):
     asset = Asset("a", "Acme", "Widget", "1")
     StateStore(config.database_path).record_scan(
         [QueryResult(asset, (finding(asset, "CVE-2026-9876", A.AFFECTED),), ())]
     )
+
+
+def test_kev_counts_include_a_missing_cve_id_like_main(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    asset = Asset("a", "Acme", "Widget", "1")
+    vulnerabilities = (
+        Vulnerability("CVE-2026-1001", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability("CVE-2026-1002", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability(None, advisory_id="ADV-2026-1003", summary="Synthetic finding",
+                      cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+    )
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset,
+        tuple(Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence")
+              for vulnerability in vulnerabilities),
+        (),
+    )])
+    secondary = home_secondary(client.get("/").text)
+    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">3</strong>'
+                f'<span class="home-secondary-label">{title}</span>') in secondary
 
 
 def _write_web_snapshot(directory, *, partial=False):
@@ -139,23 +181,16 @@ def test_home_shows_five_linked_kpis_and_restores_four_secondary_numbers(tmp_pat
     assert secondary.count('class="home-secondary-value">No scan recorded') == 3
 
 
-@pytest.mark.parametrize("source", ["managed_client", "no_client", "web_snapshot"])
+@pytest.mark.parametrize("source", ["managed_client", "no_client"])
 def test_partial_inventory_sources_hide_all_three_inventory_card_counts(tmp_path, source):
-    config, _, client = make_home(
-        tmp_path, web_snapshots=source == "web_snapshot"
-    )
+    config, _, client = make_home(tmp_path)
     _record_one_affected(config)
+    private_directory(config.inventory_directory, owner_only=True)
     if source == "managed_client":
-        private_directory(config.inventory_directory, owner_only=True)
-        bad_path = config.inventory_directory / f"{client_key('Broken client')}.json"
-        replace_bytes(bad_path, b"not-json")
-    elif source == "no_client":
-        private_directory(config.inventory_directory, owner_only=True)
-        replace_bytes(config.inventory_directory / "unassigned.json", b"not-json")
+        path = config.inventory_directory / f"{client_key('Broken client')}.json"
     else:
-        snapshot_directory = config.database_path.parent / "web-inventory"
-        private_directory(snapshot_directory, owner_only=True)
-        save_allowlist(snapshot_directory / "broken.json", {"bad": "snapshot"})
+        path = config.inventory_directory / "unassigned.json"
+    replace_bytes(path, b"not-json")
 
     page = client.get("/")
     kpis = home_kpis(page.text)
@@ -370,10 +405,10 @@ def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, mon
     original = StateStore.dashboard_snapshot
     calls = 0
 
-    def counted(store):
+    def counted(store, **kwargs):
         nonlocal calls
         calls += 1
-        return original(store)
+        return original(store, **kwargs)
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
@@ -389,10 +424,10 @@ def test_home_cache_invalidates_when_inventory_source_is_added_replaced_or_remov
     original = StateStore.dashboard_snapshot
     calls = 0
 
-    def counted(store):
+    def counted(store, **kwargs):
         nonlocal calls
         calls += 1
-        return original(store)
+        return original(store, **kwargs)
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
@@ -454,6 +489,30 @@ def test_home_cache_key_includes_inventory_reader_settings(tmp_path):
     assert home_cache_key(changed_config) != original_key
 
 
+def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    asset = Asset("a", "Acme", "Widget", "1")
+    vulnerability = Vulnerability(
+        "CVE-2026-5555", summary="Synthetic finding", cvss_score=8.0,
+        cisa_kev=False, eu_kev=False, vulncheck_kev=True,
+    )
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset, (Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence"),), ()
+    )])
+    page = client.get("/")
+    assert "VulnCheck KEV CVEs" not in home_secondary(page.text)
+    assert config.vulncheck_active() is False
+
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    assert config.vulncheck_active() is True
+    secondary = home_secondary(client.get("/").text)
+    assert "VulnCheck KEV CVEs" in secondary
+    assert ('<strong class="home-secondary-value">1</strong>'
+            '<span class="home-secondary-label">VulnCheck KEV CVEs</span>') in secondary
+
+
 def test_home_cache_expires_and_failed_refresh_does_not_reuse_old_value():
     now = [0.0]
     cache = HomeContextCache(ttl_seconds=30, clock=lambda: now[0])
@@ -489,6 +548,72 @@ def test_unreadable_web_snapshot_directory_shows_could_not_check(tmp_path):
     finally:
         directory.chmod(0o700)
     assert kpis.count(_COULD_NOT_CHECK) == 3
+
+
+@_POSIX_PERMISSIONS
+@pytest.mark.parametrize("mode", [0o000, 0o300])
+def test_snapshot_directory_created_unlistable_bypasses_the_cache(tmp_path, mode):
+    config, _, client = make_home(tmp_path, web_snapshots=True)
+    _record_one_affected(config)
+    kpis = home_kpis(client.get("/").text)
+    assert _COULD_NOT_CHECK not in kpis
+
+    directory = config.database_path.parent / "web-inventory"
+    directory.mkdir()
+    directory.chmod(mode)
+    try:
+        page = client.get("/")
+    finally:
+        directory.chmod(0o700)
+    assert page.status_code == 200
+    kpis = home_kpis(page.text)
+    assert kpis.count(_COULD_NOT_CHECK) == 3
+    assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' not in kpis
+
+
+@_POSIX_PERMISSIONS
+def test_unsearchable_web_snapshot_directory_shows_could_not_check_on_cards_and_checklist(tmp_path):
+    config, _, client = make_home(tmp_path, web_snapshots=True)
+    _record_one_affected(config)
+    directory = config.database_path.parent / "web-inventory"
+    _write_web_snapshot(directory)
+    page = client.get("/")
+    assert _COULD_NOT_CHECK not in home_kpis(page.text)
+    assert "Inventory information could not be read." not in page.text
+
+    directory.chmod(0o400)
+    try:
+        page = client.get("/")
+    finally:
+        directory.chmod(0o700)
+    assert page.status_code == 200
+    assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
+    assert "Inventory information could not be read." in page.text
+    assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+
+
+@_POSIX_PERMISSIONS
+def test_inventory_categories_hides_partial_counts_for_unreadable_managed_file(tmp_path):
+    config, _, client = make_home(tmp_path)
+    _record_one_affected(config)
+    private_directory(config.inventory_directory, owner_only=True)
+    path = config.inventory_directory / "unassigned.json"
+    replace_bytes(path, json.dumps(
+        [asdict(Asset("web", "Acme", "Widget", "1", category="Web"))]
+    ).encode("utf-8"))
+    page = client.get("/")
+    assert "Web: 1 component(s)" in inventory_categories(page.text)
+
+    path.chmod(0)
+    try:
+        page = client.get("/")
+    finally:
+        path.chmod(0o600)
+    assert page.status_code == 200
+    assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
+    categories = inventory_categories(page.text)
+    assert "Could not check." in categories
+    assert "component(s)" not in categories
 
 
 @_POSIX_PERMISSIONS

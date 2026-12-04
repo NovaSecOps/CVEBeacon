@@ -13,14 +13,16 @@ cvebeacon setup --config cvebeacon.toml --force
 
 When setting up through the dashboard, follow the **Getting started** list on
 Home: start watch data, test an alert channel, choose a rule, add an inventory,
-install a schedule, and make a backup. Start in **Inventory → Add inventory**;
-the Client field defaults to **No client**, and a client profile is optional.
-The inventory step is Done when a configured file, a dashboard-managed
-inventory with or without a client, or a valid enabled web snapshot is
-available. Its detail reads “An inventory is available.” Scan status stays in
-the Scan activity area. **Done**
-does not guarantee complete vulnerability coverage or that a person received a
-test alert. See the [dashboard guide](DASHBOARD.md).
+install a schedule, and make a backup. Start in **Clients → Inventory** and
+choose **Add inventory**; the Client field defaults to **No client**, and a
+client profile is optional.
+The inventory step is Done when a configured file exists, an enabled managed
+inventory file exists, or an enabled web snapshot directory contains a snapshot
+file. Its detail reads “An inventory is set up.” The check does not read the
+inventory. If a snapshot folder cannot be listed, Home shows Unknown; individual
+snapshots that fail validation are skipped and logged. Scan status stays in the
+Scan activity area. **Done** does not guarantee complete vulnerability coverage or
+that a person received a test alert. See the [dashboard guide](DASHBOARD.md).
 
 For guided channel setup, open **Configuration → Alert channels → Guided
 setup**, choose the channel type, enter its details, review the change and save
@@ -52,6 +54,9 @@ prints `Configuration saved: <path>`, shows the next steps, and exits 0.
    bandwidth. The first `watch sync` still asks before downloading full history.
 5. **NVD API key.** Optional. Use an environment variable or a protected secret
    file; a key raises the request limit and speeds up syncs.
+   VulnCheck KEV is also optional: it stays off until a VulnCheck token is set
+   in `VULNCHECK_API_TOKEN` or an owner-only file. Shodan CVEDB is keyless but
+   disabled by default; enable it only after reviewing what it sends.
 6. **Rules.** Choose one or more presets, edit their thresholds, name them, add
    an optional vendor filter, and choose how old CVEs are handled (`digest` by
    default). The presets are critical CVSS, likely-exploited EPSS, any KEV,

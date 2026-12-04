@@ -1,6 +1,7 @@
 """The account dashboard guides and protects client inventory management."""
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -71,7 +72,7 @@ def paste_upload(browser, detail, text, format="csv", *, file=None):
     return browser.post(path_for(detail, "upload"), data=data, content_type="multipart/form-data")
 
 
-def submit(browser, detail, preview, *, action="save", mode="replace", product="2", **options):
+def _review_form(preview, action, mode, product, options):
     fields = {
         "csrf": re.search(r'name="csrf" value="([^"]+)"', preview.text)[1],
         "token": re.search(r'name="token" value="([^"]+)"', preview.text)[1],
@@ -79,7 +80,20 @@ def submit(browser, detail, preview, *, action="save", mode="replace", product="
         "action": action, "mode": mode, "page": "1",
     }
     fields.update(options)
-    return browser.post(path_for(detail, "review"), data=fields)
+    return fields
+
+
+def submit(browser, detail, preview, *, action="save", mode="replace", product="2", review=True, **options):
+    if action == "save" and review and "csrf" not in options:
+        preview = browser.post(
+            path_for(detail, "review"),
+            data=_review_form(preview, "preview", mode, product, options),
+        )
+        assert preview.status_code == 200
+    return browser.post(
+        path_for(detail, "review"),
+        data=_review_form(preview, action, mode, product, options),
+    )
 
 
 def current(browser, detail):
@@ -486,6 +500,44 @@ def test_restore_after_removing_the_only_inventory_and_restarting(tmp_path):
     assert current(restarted, detail)[0]["asset_id"] == "private-asset"
 
 
+def test_corrupt_current_inventory_can_be_replaced_restored_and_removed(deployment):
+    config, users, _, browser = deployment
+    detail = add(browser)
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    path = config.inventory_directory / f"{client_key('Example client')}.json"
+    marker = b"CORRUPT-CURRENT-INVENTORY"
+    assert len(managed_inventory.versions(path)) == 1
+
+    def corrupt():
+        path.write_bytes(marker)
+
+    def audits():
+        return [entry for entry in users.audit_entries() if entry.action.startswith("inventory_")]
+
+    before = len(audits())
+    corrupt()
+    assert submit(browser, detail, upload(browser, detail, CSV.replace(b"private-asset", b"replacement"))).status_code == 303
+    assert len(audits()) == before + 1
+    assert [row["asset_id"] for row in current(browser, detail)] == ["replacement"]
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+    before = len(audits())
+    corrupt()
+    version = re.search(r'name="version" value="([0-9TZ]+)"', browser.get(detail).text)[1]
+    assert change(browser, detail, "restore", version=version).status_code == 303
+    assert len(audits()) == before + 1
+    assert [row["asset_id"] for row in current(browser, detail)] == ["private-asset"]
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+    before = len(audits())
+    corrupt()
+    assert change(browser, detail, "remove", confirm="remove").status_code == 303
+    assert len(audits()) == before + 1
+    assert not path.exists()
+    assert all(marker not in item.read_bytes() for item in managed_inventory.versions(path))
+
+
 def test_corrupt_version_gives_recovery_guidance(deployment):
     config, _, _, browser = deployment
     detail = add(browser)
@@ -516,6 +568,9 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
         output = "\n".join(lines).encode()
 
     def fake_scheduler(argv, **kwargs):
+        if argv[:2] == ["systemctl", "show"]:
+            assert argv[-1] == "cvebeacon.timer"
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
         assert argv == ["crontab", "-l"]
         return SimpleNamespace(returncode=0, stdout=output, stderr=b"")
 
@@ -584,7 +639,8 @@ def test_corrupt_inventory_blocks_cli_export_and_dashboard_download(deployment, 
     assert cli.main([*command, "asset", "healthy"]) == 4
     error = capsys.readouterr().err
     assert "an inventory is unreadable" in error
-    assert "Review or restore it from the Inventory page" in error
+    assert "Restore the no-client list from /inventory/unassigned" in error
+    assert "a client list from its client page" in error
 
 
 def test_combined_schedule_can_be_installed_before_the_first_upload(deployment, monkeypatch):
@@ -712,15 +768,17 @@ def general_paste(browser, text, format="csv", *, client="", new_client=""):
     }, content_type="multipart/form-data")
 
 
-def general_submit(browser, preview, *, action="save", mode="add", product="2", **options):
-    fields = {
-        "csrf": re.search(r'name="csrf" value="([^"]+)"', preview.text)[1],
-        "token": re.search(r'name="token" value="([^"]+)"', preview.text)[1],
-        "asset_id": "0", "vendor": "1", "product": product, "version": "3",
-        "action": action, "mode": mode, "page": "1",
-    }
-    fields.update(options)
-    return browser.post("/inventory/review", data=fields)
+def general_submit(browser, preview, *, action="save", mode="add", product="2", review=True, **options):
+    if action == "save" and review and "csrf" not in options:
+        preview = browser.post(
+            "/inventory/review",
+            data=_review_form(preview, "preview", mode, product, options),
+        )
+        assert preview.status_code == 200
+    return browser.post(
+        "/inventory/review",
+        data=_review_form(preview, action, mode, product, options),
+    )
 
 
 def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
@@ -754,6 +812,89 @@ def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
     assert row["client"] == ""
     page = browser.get("/inventory").text
     assert "/inventory/unassigned" in page and ">1</td>" in page and "Last saved" in page
+
+
+def test_inventory_lists_a_valid_named_file_without_a_profile(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    label = "Legacy client"
+    key = client_key(label)
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(
+        config.inventory_directory / f"{key}.json",
+        encode_records([Asset("legacy-asset", "Example", "Widget", "1.0", client=label)]),
+    )
+
+    page = browser.get("/inventory")
+    assert page.status_code == 200
+    assert label in page.text
+    assert "Inventory storage could not be read" not in page.text
+    assert f"/watch/clients/{key}" in page.text
+    assert ">1</td>" in page.text
+
+    detail = browser.get(f"/watch/clients/{key}?name=Legacy%20client")
+    assert detail.status_code == 200
+    assert "Assets in the uploaded inventory" in detail.text
+    assert ">1<" in detail.text
+    direct = browser.get(f"/watch/clients/{key}")
+    assert direct.status_code == 200
+    assert "Assets in the uploaded inventory" in direct.text
+
+
+def _write_profile_less_inventory(config, label="Legacy client", asset_id="legacy-asset"):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    key = client_key(label)
+    private_directory(config.inventory_directory, owner_only=True)
+    path = config.inventory_directory / f"{key}.json"
+    replace_bytes(path, encode_records([Asset(asset_id, "Example", "Widget", "1.0", client=label)]))
+    return key, path
+
+
+def test_inventory_add_uses_a_profile_less_inventory_label(deployment):
+    config, _, _, browser = deployment
+    key, _ = _write_profile_less_inventory(config)
+
+    preview = general_upload(
+        browser, CSV.replace(b"private-asset", b"new-asset"), new_client="LEGACY CLIENT",
+    )
+    assert preview.status_code == 200
+    assert "Preview inventory for Legacy client" in preview.text
+    saved = general_submit(browser, preview, mode="add")
+    assert saved.status_code == 303
+    rows = current(browser, f"/watch/clients/{key}")
+    assert [row["asset_id"] for row in rows] == ["legacy-asset", "new-asset"]
+    assert {row["client"] for row in rows} == {"Legacy client"}
+    profile = json.loads((config.inventory_directory / f"{key}.client").read_text(encoding="utf-8"))
+    assert profile["name"] == "Legacy client"
+
+
+def test_inventory_replace_archives_a_profile_less_inventory(deployment):
+    config, _, _, browser = deployment
+    key, path = _write_profile_less_inventory(config)
+
+    preview = general_upload(
+        browser, CSV.replace(b"private-asset", b"replacement"), new_client="LEGACY CLIENT",
+    )
+    assert preview.status_code == 200
+    saved = general_submit(browser, preview, mode="replace")
+    assert saved.status_code == 303
+    assert [row["asset_id"] for row in current(browser, f"/watch/clients/{key}")] == ["replacement"]
+    archived, = managed_inventory.versions(path)
+    old_rows = json.loads(archived.read_text(encoding="utf-8"))
+    assert [row["asset_id"] for row in old_rows] == ["legacy-asset"]
+    assert old_rows[0]["client"] == "Legacy client"
+
+    restored = change(browser, f"/watch/clients/{key}", "restore", version=archived.name.split(".")[1])
+    assert restored.status_code == 303
+    assert [row["asset_id"] for row in current(browser, f"/watch/clients/{key}")] == ["legacy-asset"]
 
 
 def test_inventory_lists_client_only_and_mixed_sources(deployment):
@@ -821,6 +962,62 @@ def test_inventory_add_uses_the_same_client_options_as_web_assets(deployment, mo
     for name in names:
         assert f'<option value="{name}">{name}</option>' in add_page
         assert f'<option value="{name}">' in web_page
+
+
+def test_inventory_save_refuses_a_client_profile_created_after_preview(deployment):
+    config, users, _, browser = deployment
+    preview = general_upload(browser, new_client="Example Team")
+    assert preview.status_code == 200 and "Preview inventory for Example Team" in preview.text
+
+    add(browser, "EXAMPLE TEAM")
+    key = client_key("Example Team")
+    profile_path = config.inventory_directory / f"{key}.client"
+    profile_before = profile_path.read_bytes()
+    audits_before = [entry.action for entry in users.audit_entries()]
+
+    result = general_submit(browser, preview)
+    assert result.status_code == 409
+    assert "This inventory changed" in result.text
+    assert profile_path.read_bytes() == profile_before
+    assert json.loads(profile_path.read_text(encoding="utf-8"))["name"] == "EXAMPLE TEAM"
+    assert not (config.inventory_directory / f"{key}.json").exists()
+    assert [entry.action for entry in users.audit_entries()] == audits_before
+
+
+def test_inventory_save_requires_review_of_a_changed_mapping(deployment):
+    config, users, _, browser = deployment
+    valid = b"asset_id,vendor,product,version\nmapped-asset,Example,Widget,1.0\n"
+    detail = add(browser)
+
+    def saved_audits():
+        return [entry.action for entry in users.audit_entries()
+                if entry.action.startswith("inventory_saved:")]
+
+    preview = upload(browser, detail, valid)
+    assert preview.status_code == 200 and "0 warnings" in preview.text
+    audits_before = saved_audits()
+    changed = submit(browser, detail, preview, review=False, version="")
+    assert changed.status_code == 200
+    assert "Review the updated column mapping, then save again." in changed.text
+    assert not (config.inventory_directory / f"{client_key('Example client')}.json").exists()
+    assert saved_audits() == audits_before
+
+    saved = submit(browser, detail, changed, review=False, version="")
+    assert saved.status_code == 303
+    assert current(browser, detail)[0]["version"] == ""
+
+    general_preview = general_upload(
+        browser, b"asset_id,vendor,product,version\nunassigned-asset,Example,Widget,1.0\n",
+    )
+    assert general_preview.status_code == 200 and "0 warnings" in general_preview.text
+    changed_general = general_submit(browser, general_preview, review=False, version="")
+    assert changed_general.status_code == 200
+    assert "Review the updated column mapping, then save again." in changed_general.text
+    assert not (config.inventory_directory / "unassigned.json").exists()
+
+    saved_general = general_submit(browser, changed_general, review=False, version="")
+    assert saved_general.status_code == 303, saved_general.text
+    assert current(browser, "/inventory/unassigned")[0]["version"] == ""
 
 
 def test_inventory_new_client_publish_failure_leaves_no_half_created_profile(deployment, monkeypatch):
@@ -895,6 +1092,238 @@ def test_no_client_detail_download_restore_remove_and_stale_revision(deployment)
     assert change(browser, detail, "remove").status_code == 409
     assert change(browser, detail, "remove", confirm="remove").status_code == 303
     assert browser.get(detail + "/download").status_code == 404
+
+
+def test_labelled_reserved_inventory_is_a_read_only_client_source(deployment):
+    from cvebeacon.managed_inventory import encode_records, publish_unassigned_inventory, versions
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, users, _, browser = deployment
+    named_rows = [Asset("reserved-named", "Example", "Widget", "1.0", client="Example Team")]
+    publish_unassigned_inventory(
+        config, named_rows, expected_revision="empty", users=users,
+        proof=users.authenticate("manager", PASSWORD), mode="replace",
+    )
+    path = config.inventory_directory / "unassigned.json"
+    named_bytes = path.read_bytes()
+    revision = hashlib.sha256(named_bytes).hexdigest()
+    audits_before = [entry.action for entry in users.audit_entries()]
+
+    page = browser.get("/inventory")
+    assert page.status_code == 200
+    assert "Example Team" in page.text
+    assert "No client" not in page.text
+    assert "Read-only reserved inventory" in page.text
+    assert "reserved-named" not in page.text
+    assert ">1</td>" in page.text
+
+    detail = browser.get("/inventory/unassigned")
+    assert detail.status_code == 200
+    assert "reserved-named" not in detail.text
+    assert "No inventory has been saved without a client." in detail.text
+    assert "Remove inventory" not in detail.text
+    assert "Restore this version" not in detail.text
+    assert 'href="/inventory/add"' not in detail.text
+    assert browser.get("/inventory/unassigned/download").status_code == 409
+
+    remove = browser.post("/inventory/unassigned/inventory", data={
+        "csrf": csrf(browser, "/inventory/unassigned"), "revision": revision,
+        "action": "remove", "confirm": "remove",
+    })
+    assert remove.status_code == 409
+    assert "contains rows for a client" in remove.text
+    assert path.read_bytes() == named_bytes
+    assert [entry.action for entry in users.audit_entries()] == audits_before
+
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("blank-asset", "Example", "Widget", "1.0")]))
+    replace_bytes(path.with_name("unassigned.20261204T000000000000Z.json"), named_bytes)
+    blank_revision = hashlib.sha256(path.read_bytes()).hexdigest()
+    history, = versions(path)
+    assert browser.get("/inventory/unassigned/download").status_code == 200
+    audits_before = [entry.action for entry in users.audit_entries()]
+    restore = browser.post("/inventory/unassigned/inventory", data={
+        "csrf": csrf(browser, "/inventory/unassigned"), "revision": blank_revision,
+        "action": "restore", "version": history.name.split(".")[1],
+    })
+    assert restore.status_code == 409
+    assert "contains rows for a client" in restore.text
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["asset_id"] == "blank-asset"
+    assert [entry.action for entry in users.audit_entries()] == audits_before
+
+
+def test_no_client_history_lists_only_blank_archives(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    blank_archive = path.with_name("unassigned.20261203T120000000000Z.json")
+    named_archive = path.with_name("unassigned.20261204T120000000000Z.json")
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(blank_archive, encode_records([Asset("blank-old", "Example", "Widget", "1.0")]))
+    replace_bytes(
+        named_archive,
+        encode_records([Asset("named-old", "Example", "Widget", "1.0", client="Example Team")]),
+    )
+
+    page = browser.get("/inventory/unassigned")
+    assert page.status_code == 200
+    assert "2026-12-03 12:00:00 UTC" in page.text
+    assert "2026-12-04 12:00:00 UTC" not in page.text
+    assert page.text.count("Restore this version") == 1
+
+    revision = re.search(r'name="revision" value="([^"]+)"', page.text)[1]
+    refused = browser.post("/inventory/unassigned/inventory", data={
+        "csrf": csrf(browser, "/inventory/unassigned"), "revision": revision,
+        "action": "restore", "version": named_archive.name.split(".")[1],
+    })
+    assert refused.status_code == 409
+    assert "contains rows for a client" in refused.text
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["asset_id"] == "current-blank"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="permission bits need POSIX")
+def test_no_client_history_skips_an_unreadable_archive(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    older_archive = path.with_name("unassigned.20261203T120000000000Z.json")
+    newer_archive = path.with_name("unassigned.20261204T120000000000Z.json")
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(newer_archive, encode_records([Asset("newer-blank", "Example", "Widget", "1.0")]))
+    replace_bytes(older_archive, encode_records([Asset("older-blank", "Example", "Widget", "1.0")]))
+    newer_archive.chmod(0o644)
+
+    page = browser.get("/inventory/unassigned")
+
+    assert page.status_code == 200
+    assert "current-blank" in page.text
+    assert "2026-12-04 12:00:00 UTC" not in page.text
+    assert "2026-12-03 12:00:00 UTC" in page.text
+    assert page.text.count("Restore this version") == 1
+    assert 'name="version" value="20261203T120000000000Z"' in page.text
+
+
+def test_no_client_history_stays_within_retention(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("current-blank", "Example", "Widget", "1.0")]))
+    oldest_blank = path.with_name("unassigned.20261101T120000000000Z.json")
+    replace_bytes(oldest_blank, encode_records([Asset("oldest-blank", "Example", "Widget", "1.0")]))
+    for day in range(2, 7):
+        replace_bytes(
+            path.with_name(f"unassigned.202611{day:02d}T120000000000Z.json"),
+            encode_records([Asset(f"named-{day}", "Example", "Widget", "1.0", client="Example Team")]),
+        )
+
+    page = browser.get("/inventory/unassigned")
+
+    assert page.status_code == 200
+    assert "current-blank" in page.text
+    assert "2026-11-01 12:00:00 UTC" not in page.text
+    assert page.text.count("Restore this version") == 0
+
+
+def test_no_client_dashboard_refuses_to_change_named_reserved_rows(deployment):
+    from cvebeacon.managed_inventory import publish_unassigned_inventory
+    from cvebeacon.models import Asset
+
+    config, users, _, browser = deployment
+    publish_unassigned_inventory(
+        config, [Asset("reserved-named", "Example", "Widget", "1.0", client="Example Team")],
+        expected_revision="empty", users=users, proof=users.authenticate("manager", PASSWORD), mode="replace",
+    )
+    path = config.inventory_directory / "unassigned.json"
+    before = path.read_bytes()
+
+    preview = general_upload(browser)
+    assert preview.status_code == 200
+    refused = general_submit(browser, preview, mode="add")
+    assert refused.status_code == 400
+    assert "contains rows for a client" in refused.text
+    assert path.read_bytes() == before
+
+
+def test_no_client_download_recovers_a_committed_change_first(deployment):
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, users, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    old = encode_records([Asset("old-asset", "Example", "Widget", "1.0")])
+    new = encode_records([Asset("new-asset", "Example", "Widget", "1.0")])
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, old)
+    archive = path.with_name("unassigned.20261204T000000000000Z.json")
+    with users.transaction() as db:
+        inventory_journal.stage_change(
+            config.inventory_directory, db, users, "manager", "inventory_saved", "unassigned",
+            {"client": "", "row_count": 1, "mode": "replace"},
+            {"current": (path, new), "archive": (archive, old)},
+        )
+    assert inventory_journal.pending_exists(config.inventory_directory)
+
+    response = browser.get("/inventory/unassigned/download")
+    assert response.status_code == 200
+    assert json.loads(response.data)[0]["asset_id"] == "new-asset"
+    assert not inventory_journal.pending_exists(config.inventory_directory)
+
+
+def test_no_client_download_returns_an_error_when_recovery_fails(deployment, monkeypatch):
+    from cvebeacon.errors import StateError
+    from cvebeacon.managed_inventory import encode_records
+    from cvebeacon.models import Asset
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.web_assets import replace_bytes
+
+    config, _, _, browser = deployment
+    path = config.inventory_directory / "unassigned.json"
+    private_directory(config.inventory_directory, owner_only=True)
+    replace_bytes(path, encode_records([Asset("old-asset", "Example", "Widget", "1.0")]))
+
+    def fail(*args, **kwargs):
+        raise StateError("A pending client inventory change could not be read.")
+
+    monkeypatch.setattr(dashboard_inventory, "recover", fail)
+    response = browser.get("/inventory/unassigned/download")
+    assert response.status_code == 409
+    assert b"old-asset" not in response.data
+
+
+def test_no_client_save_takes_the_inventory_lock_and_writes_nothing_while_busy(deployment):
+    from cvebeacon.locking import OperationLock
+
+    config, _, _, browser = deployment
+    preview = general_upload(browser)
+    lock = OperationLock(config, "client-inventory")
+    assert lock.acquire()
+    try:
+        refused = general_submit(browser, preview)
+    finally:
+        lock.release()
+    assert refused.status_code == 400 and "in progress" in refused.text
+    assert not (config.inventory_directory / "unassigned.json").exists()
+    assert general_submit(browser, preview).status_code == 303
+    assert (config.inventory_directory / "unassigned.json").exists()
 
 
 def test_inventory_read_only_permissions_csrf_and_upload_request_limit(deployment, monkeypatch):
@@ -1009,6 +1438,31 @@ def test_no_client_page_adds_through_the_inventory_page_not_a_client_route(deplo
     assert 'href="/inventory/add"' in page.text
     assert "/watch/clients/unassigned/upload" not in page.text
     assert "Inventory rows" in page.text
+
+
+def test_inventory_pages_include_narrow_viewport_rules():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "src/cvebeacon/static/dashboard.css").read_text(encoding="utf-8")
+    assert "form.stack.inventory-add-form { flex-wrap: nowrap; }" in css
+    assert ".inventory-summary dl { grid-template-columns: minmax(0, 1fr);" in css
+    assert ".inventory-preview-title { overflow-wrap: anywhere; }" in css
+    responsive = css.split("@media (max-width: 900px)", 1)[1].split("@media (max-width: 640px)", 1)[0]
+    assert ".card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }" in responsive
+    inventory = (root / "src/cvebeacon/templates/inventory.html").read_text(encoding="utf-8")
+    assert 'class="stack inventory-add-form"' in inventory
+    preview = (root / "src/cvebeacon/templates/client_inventory_preview.html").read_text(encoding="utf-8")
+    assert "title_class='inventory-preview-title'" in preview
+
+
+def test_client_inventory_preview_back_link_names_the_destination(deployment):
+    _, _, _, browser = deployment
+    detail = add(browser)
+    preview = upload(browser, detail)
+    assert preview.status_code == 200
+    assert "Back to client inventory" in preview.text
+    assert "Back to Example client" not in preview.text
 
 
 def test_client_inventory_page_keeps_its_previous_sections(deployment):

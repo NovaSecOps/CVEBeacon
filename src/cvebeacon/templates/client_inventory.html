@@ -4,7 +4,7 @@
 {% from 'ui.html' import applicability_badge, button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap, term %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
-{% set can_manage = enabled and accounts and 'manage_inventory' in permissions %}
+{% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
 {% set can_scan = count is not none and enabled and accounts and 'run' in permissions %}
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else 'Review this client’s software inventory and the findings from their latest successful scan.') %}
 {% if can_scan %}
@@ -22,6 +22,7 @@
 {% if not is_unassigned %}{{ link_button('Back to Clients', url_for('watch.clients'), kind='secondary') }}{% endif %}
 {% if not is_unassigned %}
 <a class="btn btn-secondary btn-small" href="{{ url_for('web.index', client=profile.name) }}">Web assets{% if web_asset_count is not none %} · {{ web_asset_count }} authorised site{{ '' if web_asset_count == 1 else 's' }}{% endif %}</a>
+<a class="btn btn-secondary btn-small" href="{{ url_for('tech_report.index', client=profile.name) }}">Technology report</a>
 {% endif %}
 {% endcall %}
 

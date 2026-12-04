@@ -582,8 +582,11 @@ def test_admin_file_secret_help_mentions_content_replacement(accounts):
     login(client, "admin")
     page = client.get("/config/sources")
     assert page.status_code == 200
-    assert "Replace the contents of the existing owner-only file" in page.text
-    assert "A new owner-only file is staged" not in page.text
+    nvd_field = page.text.split('id="control-g0_nvd_api_key_file"', 1)[1].split("</div>", 1)[0]
+    assert "Replace the contents of the existing owner-only file" in nvd_field
+    assert "A new owner-only file is staged" not in nvd_field
+    vulncheck_field = page.text.split('id="control-g0_vulncheck_api_key_file"', 1)[1].split("</div>", 1)[0]
+    assert "A new owner-only file is staged" in vulncheck_field
 
 
 def test_external_deleted_channel_secret_is_administrator_responsibility(accounts):
@@ -630,6 +633,23 @@ def _manual_backup(editor, text):
     path.write_text(text, encoding="utf-8")
     os.chmod(path, 0o600)
     return name
+
+
+def test_malformed_backup_boolean_preview_keeps_the_dotted_setting_name(accounts):
+    config, _, app, client = accounts
+    editor = app.extensions["dashboard_config"]
+    backup = _manual_backup(editor, BASE + '\n[watch]\nenabled = "yes"\n')
+    login(client, "admin")
+    before = config.config_path.read_bytes()
+    page = client.get("/config/backups")
+    data = form(page.text)
+    data["backup"] = backup
+
+    response = client.post("/config/backups", data=data)
+
+    assert response.status_code == 400
+    assert "<p>watch.enabled must be true or false</p>" in response.text
+    assert config.config_path.read_bytes() == before
 
 
 def test_loader_normalised_paths_cannot_bypass_administrator_boundary(accounts):
