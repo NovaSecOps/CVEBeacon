@@ -714,7 +714,12 @@ def _control_rendered(section, index, control, groups, document):
         if error.name != f"{__package__}.dashboard_rule_builder":
             raise
         return False
-    stored = render_rule_builder_rows(document, len(groups))
+    try:
+        stored = render_rule_builder_rows(document, len(groups))
+    except Exception:
+        # A stored row that cannot be presented gets no link; the message
+        # stays at page level.
+        return False
     return stored.get(index, {}).get("mode") == "text"
 
 

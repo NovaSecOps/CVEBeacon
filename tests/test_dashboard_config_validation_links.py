@@ -347,8 +347,6 @@ def test_malformed_stored_sibling_rule_keeps_the_error_page_level():
     groups = dc.groups_for("rules", document)
     assert dc._field_error_control_id(
         "rules", "watch.rules[0].condition", groups, document) is None
-    context = dc._rule_builder_render_context("rules", document, len(groups))
-    assert context["rule_builder_rows"] == {}
 
 
 def test_reserved_rule_name_keeps_the_loader_guidance(accounts):

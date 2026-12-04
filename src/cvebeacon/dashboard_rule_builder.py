@@ -118,21 +118,14 @@ def _render_row(rule, read=None):
 
 
 def render_rule_builder_rows(document: Any, count: int | None = None):
-    """Build the server-owned display state for each rendered rule row.
-
-    A malformed stored row cannot be presented.  Return no stored state so the
-    caller keeps validation messages at page level instead of failing the page.
-    """
+    """Build the server-owned display state for each rendered rule row."""
     rules = _document_rules(document)
     row_count = len(rules) + 1 if count is None else count
-    try:
-        return {
-            index: _render_row(rules[index], read_condition(rules[index].get("condition")))
-            if index < len(rules) else _render_row({})
-            for index in range(row_count)
-        }
-    except Exception:
-        return {}
+    return {
+        index: _render_row(rules[index], read_condition(rules[index].get("condition")))
+        if index < len(rules) else _render_row({})
+        for index in range(row_count)
+    }
 
 
 def _validate_fields(form, count, channel_count):
