@@ -4,7 +4,7 @@
 {% from 'ui.html' import applicability_badge, button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap, term %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
-{% set can_manage = enabled and accounts and 'manage_inventory' in permissions %}
+{% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
 {% set can_scan = count is not none and enabled and accounts and 'run' in permissions %}
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else 'Review this client’s software inventory and the findings from their latest successful scan.') %}
 {% if can_scan %}

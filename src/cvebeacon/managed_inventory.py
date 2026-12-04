@@ -114,7 +114,7 @@ def read_inventory(data, *, client=None, preserve_client=False):
     return assets
 
 
-def read_unassigned_inventory(data):
+def read_unassigned_inventory(data, *, blank_only=False):
     """Validate the reserved inventory's blank-or-uniform client assignment."""
     assets = read_contract(data)
     labels = {asset.client for asset in assets}
@@ -123,6 +123,8 @@ def read_unassigned_inventory(data):
         raise ValueError("inventory rows must be blank or belong to the same client")
     if named:
         normalized_client(next(iter(named)))
+        if blank_only:
+            raise ValueError("inventory rows must not have a client label")
     return assets
 
 
@@ -390,6 +392,15 @@ def _publish_locked(
 
     # A caller may pass a reader so the version is read and validated only
     # after the lock is held and the revision matches.
+    if is_unassigned and previous is not None:
+        try:
+            current_rows = read_contract(previous)
+        except (InventoryValidationError, ValueError):
+            current_rows = None
+        if current_rows is not None and any(asset.client for asset in current_rows):
+            raise ConfigurationError(
+                "The no-client inventory contains rows for a client and cannot be changed from the no-client page."
+            )
     if callable(restore_stamp):
         restore_stamp = restore_stamp()
     if restore_stamp is not None:
@@ -407,6 +418,10 @@ def _publish_locked(
             raise ConfigurationError(
                 "That saved version cannot be used. Choose another version or upload the file again."
             ) from exc
+        if is_unassigned and any(asset.client for asset in proposed):
+            raise ConfigurationError(
+                "That saved version contains rows for a client and cannot be restored from the no-client page."
+            )
     else:
         proposed = list(assets or ())
 

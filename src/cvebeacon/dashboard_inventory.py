@@ -230,6 +230,7 @@ def create_blueprint(config):
     ):
         path = active_path(key)
         warning = None
+        read_only = False
         data = None
         count = None
         assets = []
@@ -248,11 +249,18 @@ def create_blueprint(config):
                 private_directory(directory, owner_only=True)
                 data = _current(path)
                 if data is not None:
-                    assets = (
-                        read_unassigned_inventory(data) if unassigned
-                        else read_inventory(data, client=profile["name"])
-                    )
-                    count = len(assets)
+                    if unassigned:
+                        rows = read_unassigned_inventory(data)
+                        if any(asset.client for asset in rows):
+                            # A uniformly labelled reserved inventory belongs to
+                            # its client and is not changeable from the no-client page.
+                            read_only = True
+                        else:
+                            assets = rows
+                            count = len(rows)
+                    else:
+                        assets = read_inventory(data, client=profile["name"])
+                        count = len(assets)
         except (OSError, ValueError, InventoryValidationError, StateError):
             warning = "The current inventory could not be read. Upload a replacement or ask an administrator to check storage."
         if unassigned:
@@ -299,7 +307,7 @@ def create_blueprint(config):
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,
-            revision=_revision(data), present=data is not None,
+            revision=_revision(data), present=data is not None and not read_only, read_only=read_only,
             is_unassigned=unassigned, detail_href=detail_href, download_href=download_href,
             change_href=change_href, upload_href=upload_href, all_inventory_url=url_for(".index"),
             row_page=row_page, row_pages=row_pages,
@@ -307,7 +315,7 @@ def create_blueprint(config):
             row_end=min(row_start + len(display_assets), count or 0),
             row_previous=row_previous, row_next=row_next,
             history=[item.name.split(".")[1] for item in versions(path)[:HISTORY_LIMIT]]
-            if path is not None and config.managed_inventory and not directory.is_symlink() else [],
+            if path is not None and config.managed_inventory and not directory.is_symlink() and not read_only else [],
         ), status
 
     @bp.app_template_global()
@@ -370,12 +378,18 @@ def create_blueprint(config):
                             continue
                         if path.name == f"{UNASSIGNED_KEY}.json":
                             rows = read_unassigned_inventory(data)
-                            upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
-                            no_client = {
-                                "count": len(rows),
-                                "last_saved": upload[1] if upload else datetime.fromtimestamp(
-                                    path.stat().st_mtime, timezone.utc).isoformat(),
-                            }
+                            label = rows[0].client if rows else ""
+                            if label:
+                                clients.append({
+                                    "name": normalized_client(label), "key": "", "count": len(rows), "url": None,
+                                })
+                            else:
+                                upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
+                                no_client = {
+                                    "count": len(rows),
+                                    "last_saved": upload[1] if upload else datetime.fromtimestamp(
+                                        path.stat().st_mtime, timezone.utc).isoformat(),
+                                }
                             continue
                         profile = by_key.get(path.stem)
                         if profile is None:
@@ -766,13 +780,18 @@ def create_blueprint(config):
         path = active_path(key)
         if path is None or not config.managed_inventory or directory.is_symlink():
             abort(404)
+        if unassigned:
+            try:
+                recover(directory, config.watch.users_database)
+            except (OSError, StateError):
+                abort(409)
         try:
             private_directory(directory, owner_only=True)
             data = _current(path)
             if data is None:
                 abort(404)
             if unassigned:
-                read_unassigned_inventory(data)
+                read_unassigned_inventory(data, blank_only=True)
             else:
                 read_inventory(data, client=profile["name"])
         except (OSError, ValueError, StateError, InventoryValidationError):
