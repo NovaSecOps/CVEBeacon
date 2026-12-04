@@ -1584,7 +1584,13 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if not warnings:
                 raise
         if warnings:
-            print("Inventory is incomplete. Review or restore it from the Inventory page and retry.", file=sys.stderr)
+            print(
+                "Inventory is incomplete. Restore the no-client list from "
+                "/inventory/unassigned or a client list from its client page, then "
+                "retry. Restoring needs a usable saved version and readable storage; "
+                "if the storage cannot be read, ask an administrator.",
+                file=sys.stderr,
+            )
             return 4
         asset = next((item for item in assets if item.asset_id.casefold() == args.asset_id.casefold()), None)
         if not asset: raise CVEBeaconError(f"asset not found: {args.asset_id}")
@@ -1614,7 +1620,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             print(
                 "Report unavailable because an inventory is unreadable. Restore the "
                 "no-client list from /inventory/unassigned or a client list from its "
-                "client page.",
+                "client page. Restoring needs a usable saved version and readable "
+                "storage; if the storage cannot be read, ask an administrator.",
                 file=sys.stderr,
             )
             return 4

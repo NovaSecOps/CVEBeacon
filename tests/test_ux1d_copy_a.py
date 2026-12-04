@@ -488,3 +488,20 @@ def test_schedule_docs_describe_form_and_timer_limits():
     assert "select **both** for a dashboard-managed schedule" not in upgrading
     assert "when the **Install or update** form is shown" in user_guide
     assert "the `run` permission" in user_guide
+
+
+def test_inventory_recovery_docs_state_restore_requirements():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    for name in ("USER_GUIDE.md", "DASHBOARD.md"):
+        assert (
+            "Restoring needs a usable saved version and readable storage; if the "
+            "storage cannot be read, ask an administrator."
+        ) in flat(name)
+    assert (
+        "Restore an unreadable no-client list from `/inventory/unassigned`, or a "
+        "client list from that client's page."
+    ) in flat("USER_GUIDE.md")

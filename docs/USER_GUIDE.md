@@ -182,7 +182,8 @@ inventory. A malformed configured file stops the inventory from loading and
 prevents the scan; a duplicate asset ID across inventories also prevents the
 scan. An invalid managed list is skipped with a warning. Restore an unreadable
 no-client list from `/inventory/unassigned`, or a client list from that
-client's page.
+client's page. Restoring needs a usable saved version and readable storage; if
+the storage cannot be read, ask an administrator.
 
 ## 5. First scan
 

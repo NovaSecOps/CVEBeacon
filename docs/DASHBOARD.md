@@ -585,8 +585,9 @@ preview before **Save inventory**. The **No client** detail page lists its saved
 rows and version history; a client's detail page shows its asset count, latest
 findings and version history, but not the row table. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
-inventory. The no-client inventory lives alongside client-assigned files in
-the private `inventories/` directory.
+inventory. Restoring needs a usable saved version and readable storage; if the
+storage cannot be read, ask an administrator. The no-client inventory lives
+alongside client-assigned files in the private `inventories/` directory.
 
 Clients remains the place to manage client profiles and view their combined
 findings. Each client page shows the asset count, the last inventory change and
