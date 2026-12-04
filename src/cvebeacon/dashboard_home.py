@@ -10,6 +10,7 @@ from threading import RLock
 import time
 
 from .errors import CVEBeaconError
+from .state import coverage_week_keys
 HOME_CACHE_EXTENSION = "dashboard_home_metrics_cache"
 HOME_CACHE_SECONDS = 30
 ALERT_DESCRIPTION = (
@@ -328,6 +329,224 @@ def _severity_chart(data: dict, inventory_state: str, *, freshness: str) -> dict
     return chart
 
 
+_COVERAGE_CHART_DESCRIPTION = (
+    "Each point is the latest scan recorded in that week; the count includes assets marked "
+    "needs review or coverage unknown. A completed run plots its count, normally 0. A failed "
+    "run with coverage warnings plots the count with a hollow marker, and a key says Count "
+    "from an incomplete run; a failed run with no warnings is labelled Incomplete and is not "
+    "plotted. Only the latest plotted week shows its count on the chart. Every point names "
+    "its week and value on hover and in the data table."
+)
+_COVERAGE_CHART_NOTE = (
+    "Weeks without a scan are left as gaps, and failed runs without coverage warnings are not "
+    "plotted. A change to the inventory can change these counts."
+)
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_COVERAGE_VIEW_BOX = "0 0 460 300"
+_COVERAGE_VIEW_WIDTH = 460
+_COVERAGE_MIN_WEEK_LABEL_GAP = 90
+
+
+def _coverage_path(points: list[dict]) -> str:
+    return " ".join(
+        f"{'M' if index == 0 else 'L'} {point['x']} {point['y']}"
+        for index, point in enumerate(points)
+    )
+
+
+def _coverage_week_label(week: str) -> tuple[str, str]:
+    day = datetime.fromisoformat(week)
+    readable = f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+    return f"Week of {readable}", f"{day.day} {_MONTHS[day.month - 1]}"
+
+
+def _coverage_point_label_anchor(x: float, text: str) -> str:
+    """Keep the approximate text width inside the view box."""
+    half_width = len(text) * 4
+    if x + half_width > _COVERAGE_VIEW_WIDTH - 8:
+        return "end"
+    if x - half_width < 8:
+        return "start"
+    return "middle"
+
+
+def _coverage_week_label_indices(points: list[dict]) -> set[int]:
+    """Choose a few week labels so each is at least 90 SVG units from its neighbour."""
+    if not points:
+        return set()
+    chosen = [0]
+    for index in range(1, len(points)):
+        if points[index]["x"] - points[chosen[-1]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP:
+            chosen.append(index)
+    last = len(points) - 1
+    if chosen[-1] != last:
+        if points[last]["x"] - points[chosen[-1]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP:
+            chosen.append(last)
+        elif (
+            len(chosen) > 1
+            and points[last]["x"] - points[chosen[-2]]["x"] >= _COVERAGE_MIN_WEEK_LABEL_GAP
+        ):
+            chosen[-1] = last
+    return set(chosen)
+
+
+def _coverage_chart(inventory_state: str, runs: list[dict] | None, *, now: datetime) -> dict:
+    chart = {
+        "id": "home-coverage-chart",
+        "title": "Coverage warnings by week",
+        "description": _COVERAGE_CHART_DESCRIPTION,
+        "state": "could_not_check",
+        "state_message": "Could not check.",
+        "view_box": _COVERAGE_VIEW_BOX,
+        "headers": ["Week", "Latest run", "Coverage warnings (count)"],
+        "numeric_columns": [2],
+        "table_label": "Coverage warnings by week values",
+        "rows": [],
+        "points": [],
+        "segments": [],
+        "ticks": [],
+        "show_incomplete_key": False,
+        "note": _COVERAGE_CHART_NOTE,
+        "empty_message": None,
+        "plot_left": 60,
+        "plot_right": 428,
+        "plot_top": 64,
+        "plot_bottom": 228,
+        "max_value": 1,
+    }
+    if inventory_state == "not_configured":
+        chart["state"] = "not_configured"
+        chart["state_message"] = "Add inventory to see these numbers."
+        return chart
+    if inventory_state == "could_not_check" or runs is None:
+        return chart
+    if not runs:
+        chart["state"] = "no_scan_recorded"
+        chart["state_message"] = "No scan recorded in the last 12 weeks."
+        return chart
+
+    keys = coverage_week_keys(now)
+    by_week = {}
+    for row in runs:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("week"), str)
+            or row.get("week") not in keys
+            or row.get("status") not in {"completed", "failed"}
+            or type(row.get("coverage_unknown_count")) is not int
+            or row["coverage_unknown_count"] < 0
+            or row["week"] in by_week
+        ):
+            chart["state"] = "could_not_check"
+            chart["state_message"] = "Could not check."
+            return chart
+        by_week[row["week"]] = row
+
+    counts = [
+        by_week[key]["coverage_unknown_count"]
+        if key in by_week
+        and (
+            by_week[key]["status"] == "completed"
+            or by_week[key]["coverage_unknown_count"] > 0
+        )
+        else None
+        for key in keys
+    ]
+    max_value = max((count for count in counts if count is not None), default=0) or 1
+    chart["plot_left"] = max(60, 16 + 8 * len(str(max_value)))
+    span = chart["plot_bottom"] - chart["plot_top"]
+    step = (chart["plot_right"] - chart["plot_left"]) / max(len(keys) - 1, 1)
+
+    points = []
+    for index, key in enumerate(keys):
+        row = by_week.get(key)
+        label, short_label = _coverage_week_label(key)
+        point = {
+            "week": key,
+            "label": label,
+            "short_label": short_label,
+            "x": round(chart["plot_left"] + step * index, 1),
+            "status": row["status"] if row else "missing",
+            "count": None,
+            "incomplete": False,
+            "value_label": None,
+            "label_anchor": "middle",
+            "show_value_label": False,
+            "show_week_label": False,
+            "y": None,
+        }
+        if row is not None and row["status"] == "completed":
+            point["count"] = row["coverage_unknown_count"]
+            point["value_label"] = str(point["count"])
+            point["y"] = round(
+                chart["plot_bottom"] - (point["count"] / max_value) * span, 1
+            )
+        elif row is not None and row["coverage_unknown_count"] > 0:
+            point["count"] = row["coverage_unknown_count"]
+            point["incomplete"] = True
+            point["value_label"] = f"{point['count']} (incomplete run)"
+            point["y"] = round(
+                chart["plot_bottom"] - (point["count"] / max_value) * span, 1
+            )
+        elif row is not None:
+            point["incomplete"] = True
+        if point["value_label"] is not None:
+            point["label_anchor"] = _coverage_point_label_anchor(
+                point["x"], point["value_label"]
+            )
+        points.append(point)
+
+    for point in reversed(points):
+        if point["count"] is not None:
+            point["show_value_label"] = True
+            break
+    show_incomplete_key = any(
+        point["count"] is not None and point["status"] == "failed"
+        for point in points
+    )
+
+    week_label_indices = _coverage_week_label_indices(points)
+    for index, point in enumerate(points):
+        point["show_week_label"] = index in week_label_indices
+
+    segments = []
+    segment = []
+    for point in points:
+        if point["count"] is None:
+            if len(segment) >= 2:
+                segments.append(_coverage_path(segment))
+            segment = []
+        else:
+            segment.append(point)
+    if len(segment) >= 2:
+        segments.append(_coverage_path(segment))
+
+    for point in points:
+        if point["status"] == "completed":
+            cells = [point["label"], "Finished", point["count"]]
+        elif point["status"] == "failed" and point["count"] is not None:
+            cells = [point["label"], "Incomplete", point["value_label"]]
+        elif point["status"] == "failed":
+            cells = [point["label"], "Incomplete", "Incomplete"]
+        else:
+            cells = [point["label"], "No scan", "No scan"]
+        chart["rows"].append({"label": point["label"], "cells": cells})
+
+    chart.update({
+        "state": "available",
+        "points": points,
+        "segments": segments,
+        "ticks": [
+            {"value": 0, "y": chart["plot_bottom"]},
+            {"value": max_value, "y": chart["plot_top"]},
+        ],
+        "max_value": max_value,
+        "show_incomplete_key": show_incomplete_key,
+    })
+    return chart
+
+
 def build_home_context(
     config,
     data: dict,
@@ -490,6 +709,9 @@ def build_home_context(
         "cards": cards,
         "secondary": _secondary_metrics(data, inventory_state, freshness=freshness),
         "severity_chart": _severity_chart(data, inventory_state, freshness=freshness),
+        "coverage_chart": _coverage_chart(
+            inventory_state, data.get("coverage_weeks"), now=now
+        ),
         "inventory_state": inventory_state,
         "scan_error": scan_error,
         "inventory_incomplete": inventory_source_incomplete,
@@ -529,6 +751,11 @@ def unavailable_home_context(*, inventory_configured: bool, watch_enabled: bool,
         ],
         "severity_chart": _severity_chart(
             {}, "not_configured" if not inventory_configured else "could_not_check", freshness=""
+        ),
+        "coverage_chart": _coverage_chart(
+            "not_configured" if not inventory_configured else "could_not_check",
+            None,
+            now=datetime.now(timezone.utc),
         ),
         "inventory_state": "not_configured" if not inventory_configured else "could_not_check",
         "scan_error": True,
