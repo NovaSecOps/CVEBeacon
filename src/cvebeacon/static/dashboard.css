@@ -379,13 +379,15 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; width: 1.1rem; heig
 input::placeholder { color: var(--text-muted); opacity: 1; }
 textarea { min-height: 96px; }
 input:focus, select:focus, textarea:focus { outline: 3px solid var(--focus); outline-offset: 1px; }
-input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--danger); }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
 .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .field > label { display: block; }
 .field-check { flex-direction: row; align-items: center; gap: var(--space-2); }
 .field-check label { font-weight: 500; display: inline; }
 .help { margin: 0; font-size: .86rem; color: var(--text-muted); font-weight: 400; }
 .field-error { margin: 0; font-size: .88rem; color: var(--danger-text); font-weight: 600; }
+.error-summary ul { margin: var(--space-1) 0 0; padding-left: 1.25rem; }
+.error-summary a { font-weight: 700; }
 .form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); margin: 0; }
 legend { font-weight: 650; padding: 0 var(--space-2); }
