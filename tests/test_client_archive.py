@@ -5,11 +5,12 @@ import errno
 import hashlib
 import json
 import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from cvebeacon import cli, client_archive, web_inventory_sync
+from cvebeacon import backup, cli, client_archive, update_state, web_inventory_sync
 from cvebeacon.client_archive import (
     ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
     delete_client, list_archives, restore_client, unfinished_archives,
@@ -542,15 +543,15 @@ def test_restore_refuses_when_hard_links_are_not_supported(tmp_path, monkeypatch
                    for path in list(folder.iterdir()) + list(config.inventory_directory.iterdir()))
 
 
-def test_stale_probe_files_are_ignored_by_listings_and_cleaned(tmp_path):
+def test_stale_probe_files_in_an_archive_are_ignored_and_cleaned(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     key, payloads = write_client(config, CLIENT)
-    stale = config.inventory_directory / f"{PROBE_PREFIX}stale"
-    stale.write_bytes(b"")
+    user_file = config.inventory_directory / f"{PROBE_PREFIX}x.json"
+    user_file.write_bytes(b'{"keep":true}')
 
-    assert stale.name not in {path.name for path in inventory_files(config.inventory_directory)}
+    assert user_file.name not in {path.name for path in inventory_files(config.inventory_directory)}
     assert client_file_names(config.inventory_directory, key) == tuple(sorted(payloads))
     assert [profile["name"] for profile in profiles(
         config.inventory_directory, config.watch.users_database)] == [CLIENT]
@@ -559,7 +560,7 @@ def test_stale_probe_files_are_ignored_by_listings_and_cleaned(tmp_path):
 
     archive = delete_client(config, key, CLIENT, users=users, actor="admin")
     folder = _archive_folder(config, archive)
-    assert not stale.exists()
+    assert user_file.read_bytes() == b'{"keep":true}'
     assert not any(path.name.startswith(PROBE_PREFIX) for path in folder.iterdir())
 
     stale = folder / f"{PROBE_PREFIX}stale"
@@ -569,12 +570,199 @@ def test_stale_probe_files_are_ignored_by_listings_and_cleaned(tmp_path):
     ]
     assert unfinished_archives(config.inventory_directory) == ()
     assert client_file_names(config.inventory_directory, key) == ()
+    assert [profile["name"] for profile in profiles(
+        config.inventory_directory, config.watch.users_database)] == []
 
     assert restore_client(config, archive, users=users, actor="admin") == archive
     assert not stale.exists()
     assert not folder.exists()
+    assert user_file.read_bytes() == b'{"keep":true}'
     for filename, data in payloads.items():
         assert (config.inventory_directory / filename).read_bytes() == data
+
+
+def test_cleanup_probes_removes_only_empty_regular_probe_files(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key = managed_client_key(CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    empty_probe = folder / f"{PROBE_PREFIX}empty"
+    empty_probe.write_bytes(b"")
+    nonempty_probe = folder / f"{PROBE_PREFIX}nonempty"
+    nonempty_probe.write_bytes(b"DATA")
+    probe_directory = folder / f"{PROBE_PREFIX}directory"
+    probe_directory.mkdir()
+    other_file = folder / "other.txt"
+    other_file.write_bytes(b"KEEP")
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"OUTSIDE")
+    linked_probe = folder / f"{PROBE_PREFIX}linked"
+    os.link(outside, linked_probe)
+    os.link(outside, tmp_path / "outside-again")
+
+    client_archive._cleanup_probes(config.inventory_directory)
+
+    assert not empty_probe.exists()
+    assert nonempty_probe.read_bytes() == b"DATA"
+    assert probe_directory.is_dir()
+    assert other_file.read_bytes() == b"KEEP"
+    assert linked_probe.exists()
+    assert outside.read_bytes() == b"OUTSIDE"
+
+
+def test_crash_between_probe_link_and_unlink_keeps_archive_usable(tmp_path, monkeypatch, capsys):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    real_link = os.link
+
+    def crash_after_link(source, target, *args, **kwargs):
+        result = real_link(source, target, *args, **kwargs)
+        if Path(source).name.startswith(PROBE_PREFIX):
+            raise Crash("probe")
+        return result
+
+    monkeypatch.setattr(client_archive.os, "link", crash_after_link)
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin")
+    monkeypatch.setattr(client_archive.os, "link", real_link)
+
+    probes = [path for path in folder.iterdir() if path.name.startswith(PROBE_PREFIX)]
+    assert len(probes) == 2
+    assert all(path.stat().st_size == 0 and path.stat().st_nlink == 2 for path in probes)
+    assert [(entry.name, entry.state) for entry in _archives(config)] == [
+        (archive, "complete"),
+    ]
+    assert unfinished_archives(config.inventory_directory) == ()
+    assert client_file_names(config.inventory_directory, key) == ()
+
+    found = update_state.databases(config, tmp_path)
+    assert all(not path.is_relative_to(folder) for path in found)
+    assert backup.create(config).valid
+    assert cli.main(["--config", str(config.config_path), "inventory", "archives"]) == 0
+    output = capsys.readouterr().out
+    assert archive in output
+    assert "complete" in output
+
+    other_key, _ = write_client(config, OTHER)
+    other_archive = delete_client(config, other_key, OTHER, users=users, actor="admin")
+    assert _archive_folder(config, other_archive).is_dir()
+    assert not any(path.name.startswith(PROBE_PREFIX) for path in folder.iterdir())
+
+    probe = folder / f"{PROBE_PREFIX}again"
+    probe.write_bytes(b"")
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    assert not folder.exists()
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+
+
+def test_delete_refuses_an_archive_folder_on_another_volume(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    before = [entry.action for entry in users.audit_entries()]
+    original_stat = Path.stat
+
+    def other_volume(self, *args, **kwargs):
+        details = original_stat(self, *args, **kwargs)
+        if self.parent.name == ARCHIVE_DIRECTORY:
+            values = list(details)[:10]
+            values[2] += 1
+            return os.stat_result(values)
+        return details
+
+    monkeypatch.setattr(Path, "stat", other_volume)
+    with pytest.raises(ConfigurationError) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+
+    assert str(caught.value) == (
+        "Client delete is not available on this storage: it cannot restore "
+        "files here (hard links are not supported). Nothing was changed."
+    )
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    assert not root.exists() or tuple(root.iterdir()) == ()
+    assert [entry.action for entry in users.audit_entries()] == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_cleanup_probes_skips_a_symlinked_archive_folder(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    outside = tmp_path / "outside"
+    private_directory(outside, owner_only=True)
+    outside_probe = outside / f"{PROBE_PREFIX}stale"
+    outside_probe.write_bytes(b"")
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    private_directory(root, owner_only=True)
+    key = managed_client_key(CLIENT)
+    (root / f"{key}-20260101T120000000000Z").symlink_to(outside, target_is_directory=True)
+    other = root / "notes"
+    private_directory(other, owner_only=True)
+    other_probe = other / f"{PROBE_PREFIX}stale"
+    other_probe.write_bytes(b"")
+
+    client_archive._cleanup_probes(config.inventory_directory)
+
+    assert outside_probe.read_bytes() == b""
+    assert other_probe.read_bytes() == b""
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junction creation needs Windows")
+def test_cleanup_probes_skips_a_junction_archive_folder(tmp_path):
+    import subprocess
+
+    config = write_config(tmp_path, inventory=False)
+    outside = tmp_path / "outside"
+    private_directory(outside, owner_only=True)
+    outside_probe = outside / f"{PROBE_PREFIX}stale"
+    outside_probe.write_bytes(b"")
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    private_directory(root, owner_only=True)
+    key = managed_client_key(CLIENT)
+    folder = root / f"{key}-20260101T120000000000Z"
+    result = subprocess.run(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/c", "mklink", "/J", str(folder), str(outside)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    client_archive._cleanup_probes(config.inventory_directory)
+
+    assert outside_probe.read_bytes() == b""
+
+
+def test_discard_new_archive_leaves_a_folder_holding_an_unexpected_file(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key = managed_client_key(CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    (folder / "manifest.json").write_bytes(b"{}")
+    unexpected = folder / "keep.txt"
+    unexpected.write_bytes(b"KEEP")
+
+    client_archive._discard_new_archive(
+        config.inventory_directory, folder, remove_root=True,
+    )
+
+    assert folder.is_dir()
+    assert (folder / "manifest.json").read_bytes() == b"{}"
+    assert unexpected.read_bytes() == b"KEEP"
+
+    unexpected.unlink()
+    probe = folder / f"{PROBE_PREFIX}left"
+    probe.write_bytes(b"")
+    client_archive._discard_new_archive(
+        config.inventory_directory, folder, remove_root=True,
+    )
+
+    assert not folder.exists()
+    assert not (config.inventory_directory / ARCHIVE_DIRECTORY).exists()
 
 
 def test_restore_interruption_continues_and_audits_once(tmp_path):
@@ -811,17 +999,17 @@ def test_restore_retry_syncs_the_live_directory_before_removing_archive_name(
     syncs = []
 
     def fail_destination(path):
-        syncs.append(path)
-        if (path == config.inventory_directory
-                and (folder / linked[0]).exists()
-                and (config.inventory_directory / linked[0]).exists()):
-            raise OSError(errno.EIO, "synthetic destination sync failure")
+        if path == config.inventory_directory:
+            syncs.append(path)
+            if ((folder / linked[0]).exists()
+                    and (config.inventory_directory / linked[0]).exists()):
+                raise OSError(errno.EIO, "synthetic destination sync failure")
         return real_sync(path)
 
     monkeypatch.setattr(client_archive, "sync_directory", fail_destination)
     with pytest.raises(OSError, match="destination sync"):
         restore_client(config, archive, users=users, actor="admin")
-    assert syncs and syncs[0] == config.inventory_directory
+    assert syncs == [config.inventory_directory]
     assert (folder / linked[0]).exists()
     assert (config.inventory_directory / linked[0]).exists()
 

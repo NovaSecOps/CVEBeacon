@@ -488,14 +488,37 @@ def _audit(users, actor, action, archive, client, key, files, *, fault=None,
     users.record_action(action, username=actor, actor=actor, detail=detail)
 
 
-def _remove_probe_files(path: Path) -> bool:
+def _probe_entry(path: Path) -> bool:
+    """Whether path is an empty regular probe file inside an archive folder."""
+    if not path.name.startswith(PROBE_PREFIX):
+        return False
     try:
-        entries = tuple(path.iterdir())
+        details = path.lstat()
+    except OSError:
+        return False
+    return (stat.S_ISREG(details.st_mode) and not _reparse(details)
+            and details.st_size == 0 and details.st_nlink <= 2)
+
+
+def _manifest_entry(path: Path) -> bool:
+    """Whether path is a regular archive manifest file."""
+    if path.name != MANIFEST_NAME:
+        return False
+    try:
+        details = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(details.st_mode) and not _reparse(details)
+
+
+def _remove_probe_files(folder: Path) -> bool:
+    try:
+        entries = tuple(folder.iterdir())
     except (FileNotFoundError, NotADirectoryError):
         return False
     removed = False
     for entry in entries:
-        if not entry.name.startswith(PROBE_PREFIX):
+        if not _probe_entry(entry):
             continue
         try:
             entry.unlink()
@@ -507,10 +530,8 @@ def _remove_probe_files(path: Path) -> bool:
     return removed
 
 
-def _cleanup_probes(directory: Path, *, key=None):
-    """Remove probe files left by an interrupted delete or restore probe."""
-    if _remove_probe_files(directory):
-        sync_directory(directory)
+def _cleanup_probes(directory: Path):
+    """Remove probe files left in archive folders by an interrupted probe."""
     root = directory / ARCHIVE_DIRECTORY
     try:
         details = root.lstat()
@@ -523,52 +544,62 @@ def _cleanup_probes(directory: Path, *, key=None):
     except (FileNotFoundError, NotADirectoryError):
         return
     for folder in folders:
-        if folder.is_symlink() or not folder.is_dir():
+        try:
+            folder_details = folder.lstat()
+        except OSError:
             continue
-        if key is not None and not folder.name.startswith(f"{key}-"):
+        if (not stat.S_ISDIR(folder_details.st_mode) or _reparse(folder_details)
+                or ARCHIVE_NAME.fullmatch(folder.name) is None):
             continue
         if _remove_probe_files(folder):
             sync_directory(folder)
 
 
-def _discard_probe(directory: Path, folder: Path, probe: Path, linked: Path):
+def _discard_probe(folder: Path, probe: Path, linked: Path):
     for path in (linked, probe):
         try:
             path.unlink()
         except OSError:
             pass
-    for path in (directory, folder):
-        try:
-            sync_directory(path)
-        except OSError:
-            pass
+    try:
+        sync_directory(folder)
+    except OSError:
+        pass
+
+
+def _probe_unavailable(operation: str) -> str:
+    return (
+        f"Client {operation} is not available on this storage: it cannot "
+        "restore files here (hard links are not supported). Nothing was "
+        f"{'changed' if operation == 'delete' else 'moved'}."
+    )
 
 
 def _probe_restore_path(directory: Path, folder: Path, *, operation: str):
-    """Prove this storage can link an archived name into place before moving files."""
-    name = f"{PROBE_PREFIX}{secrets.token_hex(8)}"
-    probe = folder / name
-    linked = directory / name
+    """Prove this archive can link two names before moving any client file."""
+    try:
+        same_storage = folder.stat().st_dev == directory.stat().st_dev
+    except OSError:
+        same_storage = False
+    if not same_storage:
+        raise ConfigurationError(_probe_unavailable(operation))
+    probe = folder / f"{PROBE_PREFIX}{secrets.token_hex(8)}"
+    linked = folder / f"{PROBE_PREFIX}{secrets.token_hex(8)}"
     descriptor = private_file(probe, create=True, exclusive=True)
     os.close(descriptor)
     try:
         os.link(probe, linked)
     except OSError as exc:
-        _discard_probe(directory, folder, probe, linked)
-        raise ConfigurationError(
-            f"Client {operation} is not available on this storage: it cannot "
-            "restore files here (hard links are not supported). Nothing was "
-            f"{'changed' if operation == 'delete' else 'moved'}."
-        ) from exc
+        _discard_probe(folder, probe, linked)
+        raise ConfigurationError(_probe_unavailable(operation)) from exc
     try:
-        sync_directory(directory)
         sync_directory(folder)
         linked.unlink()
-        sync_directory(directory)
+        sync_directory(folder)
         probe.unlink()
         sync_directory(folder)
     except OSError:
-        _discard_probe(directory, folder, probe, linked)
+        _discard_probe(folder, probe, linked)
         raise
 
 
@@ -577,6 +608,8 @@ def _discard_new_archive(directory: Path, folder: Path, *, remove_root: bool):
     try:
         entries = tuple(folder.iterdir())
     except OSError:
+        return
+    if any(not (_manifest_entry(entry) or _probe_entry(entry)) for entry in entries):
         return
     for entry in entries:
         try:
@@ -621,7 +654,7 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
         raise ConfigurationError("This client has no managed inventory files to delete.")
     _validate_sources(directory, current, key=key)
     private_directory(directory, owner_only=True)
-    _cleanup_probes(directory, key=key)
+    _cleanup_probes(directory)
     unfinished = _unfinished_archive(directory, key)
     if unfinished is not None:
         raise ConfigurationError(
@@ -733,8 +766,7 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
     private_directory(directory, owner_only=True)
     private_directory(directory / ARCHIVE_DIRECTORY, owner_only=True)
     private_directory(folder, owner_only=True)
-    match = ARCHIVE_NAME.fullmatch(folder.name)
-    _cleanup_probes(directory, key=match.group("key") if match else None)
+    _cleanup_probes(directory)
     if not _present(folder / MANIFEST_NAME):
         # A crash after the manifest was removed but before the empty folder
         # was removed leaves nothing to restore. Finish that cleanup.
