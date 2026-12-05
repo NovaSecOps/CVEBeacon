@@ -51,9 +51,9 @@ their owner-only permissions:
   Wappalyzer-format fingerprints;
 - any Web allowlist CA bundle file that is stored outside the copied folders.
 
-Restore writes to the original paths recorded in the backup, so copying a
-backup and its configuration to a different root still restores to those
-recorded paths.
+Restore writes to the database paths recorded in the backup and refuses
+targets outside the configured state. Restore with the configuration that
+names those same paths, for example on the same machine and folder layout.
 
 The no-client inventory and client-assigned inventories share the private
 `inventories/` directory. A command-line restore of the account database should

@@ -550,7 +550,8 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "the `web-fingerprints/` directory beside the state database, if you use "
         "local Wappalyzer-format fingerprints;",
         "any Web allowlist CA bundle file that is stored outside the copied folders",
-        "Restore writes to the original paths recorded in the backup",
+        "Restore writes to the database paths recorded in the backup",
+        "Restore with the configuration that names those same paths",
     ):
         assert sentence in backup
 
