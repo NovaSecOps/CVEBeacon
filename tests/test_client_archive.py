@@ -12,7 +12,7 @@ from cvebeacon.client_archive import (
     delete_client, list_archives, restore_client,
 )
 from cvebeacon.dashboard import create_app
-from cvebeacon.errors import ConfigurationError
+from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.managed_inventory import (
     client_key as managed_client_key, inventory_files, is_managed_storage_name, profiles,
@@ -517,6 +517,29 @@ def test_write_manifest_refuses_an_encoded_manifest_over_the_size_limit(
     monkeypatch.setattr(client_archive, "MAX_MANIFEST_BYTES", len(encoded))
     client_archive._write_manifest(folder, manifest)
     assert (folder / "manifest.json").read_bytes() == encoded.encode("utf-8")
+
+
+def test_deeply_nested_manifest_is_invalid_and_refused(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    _write(folder, "manifest.json", b"[" * 30_000 + b"]" * 30_000)
+
+    entries = _archives(config)
+    assert len(entries) == 1
+    assert entries[0].name == archive
+    assert entries[0].state == "invalid"
+
+    with pytest.raises(ConfigurationError, match="no managed inventory files"):
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    with pytest.raises(StateError, match="manifest is invalid"):
+        restore_client(config, archive, users=users, actor="admin")
+    assert folder.exists()
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
 
 
 def test_archive_directory_is_ignored_by_managed_storage(tmp_path):

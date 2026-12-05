@@ -24,6 +24,7 @@ from .locking import OperationLock
 from .managed_inventory import KEY, client_key, normalized_client
 from .private_storage import private_directory, private_file
 from .snapshot import sync_directory
+from .web_inventory import decode_json
 
 ARCHIVE_DIRECTORY = ".archive"
 MANIFEST_NAME = "manifest.json"
@@ -164,8 +165,8 @@ def _read_manifest(folder: Path, key: str):
     if len(raw) > MAX_MANIFEST_BYTES:
         raise StateError("the client archive manifest is too large")
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeError, ValueError) as exc:
+        data = decode_json(raw)
+    except ValueError as exc:
         raise StateError("the client archive manifest is invalid") from exc
     if (not isinstance(data, dict) or data.get("version") != MANIFEST_VERSION
             or data.get("client_key") != key):
