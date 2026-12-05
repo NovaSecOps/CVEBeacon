@@ -670,6 +670,18 @@ rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
 account, action and row count.
 
+**Delete client** on a client page moves that client's managed inventory files
+into a private archive under `inventories/.archive/`. The prompt explains that
+web assets data and scan history are kept. The deletion requires the typed client
+name and both `view` and `manage_inventory`, so viewers cannot use it. The page
+then shows the archive name. An administrator can list archives with
+`cvebeacon inventory archives` and move one back with
+`cvebeacon inventory restore-client ARCHIVE`; restore refuses to replace any
+existing file. The archive directory is not read as inventory. To free space,
+remove an archive folder by hand only after checking that the client does not
+need restoring. Backups do not include the `inventories/` directory, so copy it
+separately with the state data if needed.
+
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the

@@ -185,6 +185,16 @@ no-client list from `/inventory/unassigned`, or a client list from that
 client's page. Restoring needs a usable saved version and readable storage; if
 the storage cannot be read or the page is not available, ask an administrator.
 
+To delete a client, open the client page and use **Delete client**. Type the
+client name to confirm. The client's managed inventory files move to a private
+archive under `inventories/.archive/`; web assets data and scan history are
+kept. Deletion needs `view` and `manage_inventory`. An administrator can list
+archives with `cvebeacon inventory archives` and restore one with
+`cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
+existing file or a client with the same key. To free space, remove an archive
+folder by hand only after checking that it is not needed. Backups do not include
+the `inventories/` directory, so copy it separately with the state data.
+
 ## 5. First scan
 
 Run a complete monitoring scan and create an XLSX report:
