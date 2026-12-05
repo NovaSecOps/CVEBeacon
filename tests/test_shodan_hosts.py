@@ -468,6 +468,14 @@ def test_lookup_jobs_identify_their_client_by_key(on_app, label):
     assert dashboard_exposure.active_lookup(Manager(), "Other") is None
 
 
+def test_exposure_lookup_lock_reports_its_operation(on_app):
+    from cvebeacon.locking import OperationLock
+
+    config, _, _, _ = on_app
+    lock = OperationLock(config, "web-exposure-lookup")
+    assert [item.command for item in lock.locks] == ["web exposure-lookup"]
+
+
 def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
     from cvebeacon import cli
 

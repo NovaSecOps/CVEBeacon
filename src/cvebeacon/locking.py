@@ -112,6 +112,8 @@ class OperationLock:
             label = "watch notify"
         elif operation == "web-plan":
             label = "web-detect --plan"
+        elif operation == "web-exposure-lookup":
+            label = "web exposure-lookup"
         elif operation in {"backup-create", "backup-verify", "backup-restore",
                             "backup-prune", "backup-download"}:
             label = operation.replace("-", " ")
@@ -246,7 +248,8 @@ class RunLock:
         self._temporary_identity: tuple[int, int] | None = None
         self._temporary_descriptor: int | None = None
         # Only fixed labels may enter the record, never user arguments.
-        labels = {"scan", "run", "web-detect", "web-detect --plan", "web-assets", "client-inventory"}
+        labels = {"scan", "run", "web-detect", "web-detect --plan", "web-assets",
+                  "web exposure-lookup", "client-inventory"}
         labels.update(f"watch {name}" for name in ("sync", "run", "evaluate", "notify", "report", "unreport"))
         labels.update({"backup create", "backup verify", "backup restore",
                        "backup prune", "backup download"})
