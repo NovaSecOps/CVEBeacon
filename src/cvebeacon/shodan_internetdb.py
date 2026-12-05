@@ -568,11 +568,13 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
         current = users.exposure_consent(key)
         if not enabled and (current is None or not current["enabled"]):
             return current
-        generation = restore_generation(config)
-        if enabled and generation is None:
-            # Consent needs a generation to belong to. Write the private file
-            # before the consent row, so a failure leaves no active consent.
-            generation = reset_restore_generation(config)
+        generation = ""
+        if enabled:
+            generation = restore_generation(config)
+            if generation is None:
+                # Consent needs a generation to belong to. Write the private file
+                # before the consent row, so a failure leaves no active consent.
+                generation = reset_restore_generation(config)
         if (
             enabled
             and current

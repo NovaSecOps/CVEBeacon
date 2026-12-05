@@ -477,6 +477,30 @@ def test_enabling_fails_closed_when_the_exposure_directory_is_not_owner_only(on_
     assert consent(config) is None
 
 
+def test_disabling_succeeds_with_a_corrupt_restore_generation(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    shodan_internetdb.restore_generation_path(config).write_bytes(b"corrupt!\n")
+    row = shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+    assert row["enabled"] is False
+    assert row["generation"] == ""
+    assert consent(config)["enabled"] is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+def test_disabling_succeeds_when_the_exposure_directory_is_symlinked(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    directory = shodan_internetdb.exposure_directory(config)
+    moved = directory.with_name("moved-exposure")
+    directory.rename(moved)
+    directory.symlink_to(moved, target_is_directory=True)
+    row = shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+    assert row["enabled"] is False
+    assert row["generation"] == ""
+    assert consent(config)["enabled"] is False
+
+
 def test_missing_restore_generation_is_no_consent_and_sends_nothing(on_app, monkeypatch):
     config, _, _, _ = on_app
     enable(config)
