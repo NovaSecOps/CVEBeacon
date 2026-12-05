@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from cvebeacon.config import load_config
+from cvebeacon.config import InventoryConfig, load_config
 from cvebeacon.errors import ConfigurationError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.models import Asset
@@ -37,6 +37,55 @@ def write_managed(directory, client, asset_id):
     asset = Asset(asset_id, vendor="vendor", product="product", version="1", client=client)
     replace_bytes(path, json.dumps([asdict(asset)]).encode("utf-8"))
     return path
+
+
+def load_legacy_row(tmp_path, storage, row):
+    """Load one row through configured or managed inventory storage."""
+    if storage == "configured":
+        path = tmp_path / "inventory.json"
+        path.write_text(json.dumps([row]), encoding="utf-8")
+        return load_inventory(InventoryConfig(path=path))
+    directory = tmp_path / "inventories"
+    private_directory(directory, owner_only=True)
+    path = directory / f"{client_key('Example')}.json"
+    replace_bytes(path, json.dumps([{**row, "client": "Example"}]).encode("utf-8"))
+    return load_inventory(InventoryConfig(path=None, managed_directory=directory))
+
+
+@pytest.mark.parametrize("storage", ["configured", "managed"])
+def test_legacy_version_with_a_delete_control_character_loads_with_its_text(tmp_path, storage):
+    assets = load_legacy_row(tmp_path, storage, {
+        "asset_id": "legacy", "vendor": "Acme", "product": "widget", "version": "1\x7f.0",
+    })
+    assert len(assets) == 1
+    asset = assets[0]
+    assert (asset.asset_id, asset.vendor, asset.product, asset.version, asset.purl, asset.cpe) == (
+        "legacy", "Acme", "widget", "1\x7f.0", "", "",
+    )
+
+
+@pytest.mark.parametrize("storage", ["configured", "managed"])
+def test_legacy_whitespace_version_takes_the_exact_purl_version(tmp_path, storage):
+    assets = load_legacy_row(tmp_path, storage, {
+        "asset_id": "legacy", "vendor": "Acme", "product": "widget", "version": "\t",
+        "purl": "pkg:pypi/widget@1.2",
+    })
+    assert len(assets) == 1
+    asset = assets[0]
+    assert (asset.asset_id, asset.vendor, asset.product, asset.version, asset.purl, asset.cpe) == (
+        "legacy", "Acme", "widget", "1.2", "pkg:pypi/widget@1.2", "",
+    )
+
+
+@pytest.mark.parametrize("storage", ["configured", "managed"])
+def test_legacy_whitespace_version_takes_the_exact_cpe_version(tmp_path, storage):
+    cpe = "cpe:2.3:a:acme:widget:2.0:*:*:*:*:*:*:*"
+    assets = load_legacy_row(tmp_path, storage, {
+        "asset_id": "legacy", "vendor": "Acme", "product": "widget", "version": "  ",
+        "cpe": cpe,
+    })
+    assert len(assets) == 1
+    assert assets[0].version == "2.0" and assets[0].cpe == cpe
 
 
 @pytest.fixture
