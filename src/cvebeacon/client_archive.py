@@ -368,6 +368,15 @@ def path_inside_archive(path: Path, directory: Path) -> bool:
     return os.path.normcase(str(candidate)).startswith(archive_text)
 
 
+def _same_path(first, second):
+    try:
+        one = Path(first).resolve()
+        two = Path(second).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return one == two or os.path.normcase(str(one)) == os.path.normcase(str(two))
+
+
 def _linked_archive(directory: Path, key: str, name: str):
     target = directory / name
     for folder in _folders(_archive_root_for_directory(directory)):
@@ -581,6 +590,14 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
             return folder.name
         raise StateError("the client archive manifest is missing")
     manifest = _read_archive(folder)
+    configured = config.inventory.path if config.inventory is not None else None
+    if configured is not None and any(
+        _same_path(configured, folder / filename) for filename in manifest.files
+    ):
+        raise ConfigurationError(
+            "The configured inventory file is inside this client archive. Choose a "
+            "different inventory path before restoring."
+        )
     plan = []
     names = set(manifest.files)
     for filename in _move_order(manifest.files):

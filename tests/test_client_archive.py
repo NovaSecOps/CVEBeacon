@@ -1,6 +1,6 @@
 """Deleting a client moves its managed files into a restorable archive."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import errno
 import hashlib
 import json
@@ -913,6 +913,24 @@ def test_restore_refuses_a_symlinked_archive_directory_and_keeps_external_files(
         restore_client(config, name, users=users, actor="admin")
     assert external.is_dir()
     assert tuple(external.iterdir()) == ()
+
+
+def test_restore_refuses_when_the_configured_inventory_is_an_archived_file(tmp_path):
+    config = write_config(tmp_path, inventory=True)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    configured = replace(
+        config, inventory=replace(config.inventory, path=folder / f"{key}.json"),
+    )
+
+    with pytest.raises(ConfigurationError, match="configured inventory file is inside this client archive"):
+        restore_client(configured, archive, users=users, actor="admin")
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
 
 
 def test_restore_refuses_existing_destination_without_changing_anything(tmp_path):
