@@ -7,6 +7,7 @@ import copy
 import html
 import json
 import os
+from pathlib import Path
 import re
 import socket
 import threading
@@ -466,6 +467,26 @@ def test_lookup_jobs_identify_their_client_by_key(on_app, label):
     for variant in (label, label.upper(), f"  {label}  "):
         assert dashboard_exposure.active_lookup(Manager(), variant) is job
     assert dashboard_exposure.active_lookup(Manager(), "Other") is None
+
+
+def test_exposure_docs_describe_caching_pacing_and_consent():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    dashboard = flat("DASHBOARD.md")
+    user_guide = flat("USER_GUIDE.md")
+    assert (
+        "Successful and no-data results are cached for 24 hours per address "
+        "(failed addresses are retried on the next run)"
+    ) in dashboard
+    assert (
+        "Request starts are paced to at most one per second across addresses "
+        "and retries."
+    ) in dashboard
+    assert "Deleting a client must revoke its consent" not in dashboard
+    assert "Deleting a client must revoke its consent" not in user_guide
 
 
 def test_exposure_lookup_lock_reports_its_operation(on_app):

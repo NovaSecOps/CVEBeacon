@@ -243,8 +243,7 @@ Enabling, disabling and each run are recorded in the chained audit log with the
 client, actor, time, disclosure version and counts, never with IP addresses or
 hostnames. A run-start row is written before any DNS or HTTP request; if it
 cannot be written, nothing is sent. Malformed stored results are shown as
-unreadable. Deleting a client must revoke its consent and remove its stored
-results.
+unreadable.
 
 ## 5. First scan
 

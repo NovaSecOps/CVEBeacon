@@ -486,13 +486,14 @@ Shodan data can be weeks old and is not verified. Only public addresses of
 allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
-Each address is requested at most once per 24 hours through the existing bounded
-HTTP client, using `GET https://internetdb.shodan.io/<ip>` with a fixed generic
-`CVEBeacon` User-Agent, no cookies and no extra headers. Startup and request
-starts are paced to at most one per second across addresses and retries. Each
-request uses the shared HTTP client's normal connect and read timeouts and is
-retried at most once; a run has no separate deadline. With up to 64 addresses at
-one request per second, a full run usually takes about a minute or more.
+Successful and no-data results are cached for 24 hours per address (failed
+addresses are retried on the next run) through the existing bounded HTTP client,
+using `GET https://internetdb.shodan.io/<ip>` with a fixed generic `CVEBeacon`
+User-Agent, no cookies and no extra headers. Request starts are paced to at most
+one per second across addresses and retries. Each request uses the shared HTTP
+client's normal connect and read timeouts and is retried at most once; a run has
+no separate deadline. With up to 64 addresses at one request per second, a full
+run usually takes about a minute or more.
 Responses must be uncompressed, are size-limited and are strictly validated.
 Shodan documents `200` and `422` responses; a `404` is treated locally as
 "no data".
@@ -522,8 +523,7 @@ Consent is stored in the dashboard account database together with its audit
 row, in one transaction; the cached results file cannot grant or change it. A
 consent for an older disclosure version is inactive and can be enabled again
 after reviewing the current disclosure. The feature is unavailable when the
-account store is missing. Deleting a client must revoke its consent and remove
-its stored results.
+account store is missing.
 
 Results are informational only and are labelled "Reported by Shodan InternetDB;
 unverified". They never create inventory rows, findings or alerts. CVE IDs link
