@@ -18,8 +18,9 @@ from cvebeacon.inventory import load_inventory
 from cvebeacon.managed_inventory import (
     client_key as managed_client_key, inventory_files, is_managed_storage_name, profiles,
 )
-from cvebeacon.models import Asset
+from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory
+from cvebeacon.state import StateStore
 from cvebeacon.web_assets import client_key, replace_bytes
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard_watch import PASSWORD, csrf, login
@@ -246,6 +247,37 @@ def test_delete_requires_permission_csrf_and_the_exact_name(deployment):
     assert wrong.status_code == 400
     assert all((config.inventory_directory / name).exists() for name in payloads)
     assert _archives(config) == ()
+
+
+def test_delete_confirmation_with_invalid_unicode_returns_400(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT)
+    detail = f"/watch/clients/{key}"
+
+    for typed in ("\u200b" + CLIENT, "\ufb01" * 100):
+        response = browser.post(f"{detail}/delete", data={
+            "csrf": csrf(browser, detail), "confirm_name": typed,
+        })
+        assert response.status_code == 400
+        assert "Type the client name exactly to delete it." in response.text
+        assert all((config.inventory_directory / name).exists() for name in payloads)
+    assert _archives(config) == ()
+
+
+def test_delete_card_is_hidden_without_managed_client_files(deployment):
+    config, users, app, browser = deployment
+    name = "History only"
+    StateStore(config.database_path).record_scan([QueryResult(
+        Asset("history-asset", vendor="Example", product="Widget", version="1", client=name),
+        (), (),
+    )])
+    key = client_key(name)
+
+    page = browser.get(f"/watch/clients/{key}?name=History%20only")
+    assert page.status_code == 200
+    assert name in page.text
+    assert "Delete this client" not in page.text
+    assert f"/watch/clients/{key}/delete" not in page.text
 
 
 @pytest.mark.parametrize("crash", [

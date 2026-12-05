@@ -18,7 +18,9 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 from werkzeug.exceptions import NotFound
 
 from . import web_assets
-from .client_archive import ARCHIVE_NAME, ArchiveConflict, archive_for_key, delete_client
+from .client_archive import (
+    ARCHIVE_NAME, ArchiveConflict, archive_for_key, client_file_names, delete_client,
+)
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -243,6 +245,12 @@ def create_blueprint(config):
         unassigned=False,
     ):
         path = active_path(key)
+        can_delete = False
+        if not unassigned:
+            try:
+                can_delete = bool(client_file_names(directory, key))
+            except (ConfigurationError, OSError, StateError):
+                can_delete = False
         warning = None
         read_only = False
         data = None
@@ -337,6 +345,7 @@ def create_blueprint(config):
             row_start=row_start + 1 if count else 0,
             row_end=min(row_start + len(display_assets), count or 0),
             row_previous=row_previous, row_next=row_next, history=history,
+            can_delete=can_delete,
         ), status
 
     @bp.app_template_global()
@@ -614,7 +623,11 @@ def create_blueprint(config):
             # unfinished archive under its own name.
             profile = {"name": archive.client, "notes": "", "contact": ""}
         typed = _text(request.form, "confirm_name", required=True, limit=120)
-        if normalized_client(typed) != profile["name"]:
+        try:
+            typed = normalized_client(typed)
+        except ConfigurationError:
+            typed = None
+        if typed != profile["name"]:
             return render_detail(
                 key, profile, error="Type the client name exactly to delete it.", status=400,
             )

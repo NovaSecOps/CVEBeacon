@@ -192,7 +192,7 @@
 {% endcall %}
 {% endif %}
 
-{% if can_manage and not is_unassigned %}
+{% if can_manage and can_delete %}
 {% call card('Delete client', tone='danger') %}
 <p>The client's inventory files move to an archive. Web assets data and scan history are kept. An administrator can restore the client with <code>cvebeacon inventory restore-client</code>.</p>
 <details class="disclosure">
