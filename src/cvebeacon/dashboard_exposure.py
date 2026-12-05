@@ -146,6 +146,7 @@ def create_blueprint(config):
                     generation = None
                 consent_reset = bool(
                     consent
+                    and consent["enabled"]
                     and generation is not None
                     and consent["generation"] != generation
                 )

@@ -16,7 +16,7 @@ import time
 import httpx
 import pytest
 
-from cvebeacon import dashboard, dashboard_exposure, shodan_internetdb, web_assets
+from cvebeacon import backup, dashboard, dashboard_exposure, shodan_internetdb, web_assets
 from cvebeacon.config import HttpConfig, load_config
 from cvebeacon.dashboard_jobs import Job, build_command
 from cvebeacon.errors import ConfigurationError, SourceError, StateError
@@ -362,6 +362,21 @@ def test_restore_generation_resets_consent_and_enabling_again_activates(on_app):
     assert response.status_code == 303
     assert consent(config)["generation"] == generation
     assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_disabled_consent_does_not_show_the_restore_reset_banner(on_app):
+    config, _, _, client = on_app
+    web_key = web_assets.client_key("Acme")
+    enable(config)
+    shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+    created = backup.create(config)
+    backup.restore(config, created.id)
+    row = consent(config)
+    assert row["enabled"] is False
+    assert row["generation"] != shodan_internetdb.restore_generation(config)
+    page = client.get(f"/web-assets/{web_key}/exposure")
+    assert page.status_code == 200
+    assert "Consent was reset by a restore" not in page.text
 
 
 def test_unreadable_restore_generation_is_no_consent_and_sends_nothing(on_app, monkeypatch):
