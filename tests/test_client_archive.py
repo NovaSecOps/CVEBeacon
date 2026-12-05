@@ -141,6 +141,11 @@ def _crash_before_audit(label):
         raise Crash(label)
 
 
+def _crash_after_link(label):
+    if label.startswith("linked:"):
+        raise Crash(label)
+
+
 def test_delete_moves_only_the_clients_managed_files(deployment):
     config, users, app, browser = deployment
     key, payloads = write_client(config, CLIENT)
@@ -336,6 +341,64 @@ def test_restore_interruption_continues_and_audits_once(tmp_path):
     detail = json.loads(audits[0].action.split(":", 1)[1])
     assert detail["archive"] == archive
     assert detail["files"] == len(payloads)
+
+
+def test_restore_resumes_after_a_crash_between_link_and_unlink(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=_crash_after_link)
+    restored = [name for name in payloads if (config.inventory_directory / name).exists()]
+    assert len(restored) == 1
+    filename = restored[0]
+    assert (config.inventory_directory / filename).stat().st_nlink == 2
+    assert (folder / filename).exists()
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    for name, data in payloads.items():
+        path = config.inventory_directory / name
+        assert path.read_bytes() == data
+        assert path.stat().st_nlink == 1
+    assert not folder.exists()
+    assert sum(entry.action.startswith("client_restored:")
+               for entry in users.audit_entries()) == 1
+
+
+def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=_crash_after_link)
+    linked = [name for name in payloads if (config.inventory_directory / name).exists()]
+    assert len(linked) == 1
+    assert (config.inventory_directory / linked[0]).stat().st_nlink == 2
+
+    with pytest.raises(ConfigurationError, match="restore of this client is unfinished") as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert archive in str(caught.value)
+    assert [entry.name for entry in _archives(config)] == [archive]
+    assert sorted(
+        path.name for path in config.inventory_directory.iterdir()
+        if path.name != ARCHIVE_DIRECTORY
+    ) == linked
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    for name, data in payloads.items():
+        path = config.inventory_directory / name
+        assert path.read_bytes() == data
+        assert path.stat().st_nlink == 1
 
 
 def test_restore_finishes_after_the_manifest_was_already_removed(tmp_path):

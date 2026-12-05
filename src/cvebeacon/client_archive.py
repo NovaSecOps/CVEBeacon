@@ -105,13 +105,15 @@ def client_file_names(directory: Path, key: str):
     ))
 
 
-def _require_regular(path: Path, *, what="client inventory file"):
+def _require_regular(path: Path, *, what="client inventory file", allow_links=False):
     try:
         details = path.lstat()
     except FileNotFoundError:
         return False
     if not stat.S_ISREG(details.st_mode):
         raise ConfigurationError(f"{what} must be a regular file: {path.name}")
+    if not allow_links and details.st_nlink != 1:
+        raise ConfigurationError(f"{what} must be a regular file without links: {path.name}")
     return True
 
 
@@ -306,9 +308,34 @@ def _find_archive(directory: Path, key: str, *, unfinished=None):
     return None
 
 
-def _validate_sources(directory: Path, names):
+def _linked_archive(directory: Path, key: str, name: str):
+    target = directory / name
+    for folder in _folders(_archive_root_for_directory(directory)):
+        match = ARCHIVE_NAME.fullmatch(folder.name)
+        if match is None or match.group("key") != key:
+            continue
+        if _same_identity(target, folder / name):
+            return folder.name
+    return None
+
+
+def _validate_sources(directory: Path, names, *, key: str):
     for name in names:
-        _require_regular(directory / name)
+        path = directory / name
+        if not _require_regular(path, allow_links=True):
+            continue
+        if path.lstat().st_nlink == 1:
+            continue
+        archive = _linked_archive(directory, key, name)
+        if archive is None:
+            raise ConfigurationError(
+                "A restore of this client is unfinished. Run "
+                "`cvebeacon inventory restore-client` again first."
+            )
+        raise ConfigurationError(
+            "A restore of this client is unfinished. Run "
+            f"`cvebeacon inventory restore-client {archive}` again first."
+        )
 
 
 def _move_into_archive(directory: Path, folder: Path, name: str):
@@ -378,7 +405,7 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
     directory = config.inventory_directory
     current = client_file_names(directory, key)
     if current:
-        _validate_sources(directory, current)
+        _validate_sources(directory, current, key=key)
         manifest = _find_archive(directory, key, unfinished=True)
         if manifest is None:
             folder, payload = _new_archive(directory, key, client, actor, current)
@@ -440,7 +467,7 @@ def _archive_folder(directory: Path, value):
     return folder
 
 
-def _move_no_replace(source: Path, target: Path):
+def _move_no_replace(source: Path, target: Path, *, fault=None):
     try:
         os.link(source, target)
     except FileExistsError:
@@ -452,6 +479,7 @@ def _move_no_replace(source: Path, target: Path):
     # Make the new name durable before removing the archive copy, so a crash
     # cannot leave the file in neither place.
     sync_directory(target.parent)
+    _fault(fault, f"linked:{target.name}")
     try:
         os.unlink(source)
     except OSError:
@@ -502,17 +530,25 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
         source_present = _present(source)
         target_present = _present(target)
         if source_present:
-            _require_regular(source, what="archived client file")
+            _require_regular(source, what="archived client file", allow_links=True)
         if target_present:
-            _require_regular(target, what="client inventory destination")
+            _require_regular(target, what="client inventory destination", allow_links=True)
             if source_present and _same_identity(source, target):
+                if source.lstat().st_nlink != 2:
+                    raise ArchiveConflict(
+                        f"Restore refused because {filename} has extra links."
+                    )
                 plan.append(("unlink", filename))
                 continue
+            if target.lstat().st_nlink != 1:
+                raise ArchiveConflict(f"Restore refused because {filename} has extra links.")
             if source_present:
                 raise ArchiveConflict(f"Restore refused because {filename} already exists.")
             continue
         if not source_present:
             raise StateError(f"the client archive is missing {filename}")
+        if source.lstat().st_nlink != 1:
+            raise ArchiveConflict(f"Restore refused because {filename} has extra links.")
         plan.append(("move", filename))
     for name in (f"{manifest.key}.client", f"{manifest.key}.json"):
         if name not in names and _present(directory / name):
@@ -524,7 +560,7 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
             os.unlink(source)
             sync_directory(folder)
         else:
-            _move_no_replace(source, directory / filename)
+            _move_no_replace(source, directory / filename, fault=fault)
         _fault(fault, f"moved:{filename}")
     missing = [filename for filename in manifest.files if not _present(directory / filename)]
     if missing:
