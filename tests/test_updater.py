@@ -533,8 +533,12 @@ def test_adopt_preserves_absolute_venv_path(transaction):
         updater.adopt()
 
 
-def test_update_snapshot_and_restore_leave_a_verified_backup_unchanged(tmp_path):
-    config = write_config(tmp_path, inventory=False)
+@pytest.mark.parametrize("extra", [
+    pytest.param("", id="default-directory"),
+    pytest.param('[backup]\ndirectory = "archives"\n', id="custom-directory"),
+])
+def test_update_snapshot_and_restore_leave_a_verified_backup_unchanged(tmp_path, extra):
+    config = write_config(tmp_path, inventory=False, extra=extra)
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
     created = backup.create(config, created_by="tester")
@@ -547,6 +551,52 @@ def test_update_snapshot_and_restore_leave_a_verified_backup_unchanged(tmp_path)
     update_state.verify_restore(config, tmp_path, snapshot)
 
     assert backup.verify(config, created.id).id == created.id
+
+
+@pytest.mark.parametrize("case, relative", [
+    ("backup-node", "backup-node/dashboard-jobs/dashboard-jobs.db"),
+    ("backup", "backup/live.db"),
+    ("manifest", "archive/live.db"),
+    ("config-and-db", "tenant/1.db"),
+])
+def test_update_snapshot_and_restore_cover_databases_in_backup_looking_folders(
+        tmp_path, case, relative):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    live = tmp_path / relative
+    live.parent.mkdir(parents=True)
+    if case == "manifest":
+        (live.parent / "manifest.json").write_text(
+            json.dumps({"unrelated": True}), encoding="utf-8")
+    if case == "config-and-db":
+        (live.parent / "config.toml").write_text("# unrelated\n", encoding="utf-8")
+    with sqlite3.connect(live) as db:
+        db.execute("CREATE TABLE sentinel(value)")
+        db.execute("INSERT INTO sentinel VALUES ('live')")
+
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+    assert relative in {row["path"] for row in manifest["databases"]}
+
+    with sqlite3.connect(live) as db:
+        db.execute("UPDATE sentinel SET value='AFTER-MUTATION'")
+    update_state.restore(config, tmp_path, snapshot)
+    assert value(live) == "live"
+    update_state.verify_restore(config, tmp_path, snapshot)
+
+
+def test_configured_databases_inside_a_backup_named_folder_are_still_validated(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    folder = tmp_path / "backup-node"
+    folder.mkdir()
+    config = replace(config, database_path=folder / "state.db",
+                     watch=replace(config.watch, database=folder / "watch.db"))
+    config.database_path.write_bytes(b"not a sqlite database")
+    with pytest.raises(update_state.SnapshotError, match="not SQLite"):
+        update_state.databases(config, tmp_path)
 
 
 def test_sqlite_online_backup_includes_committed_wal_and_private_accounts(tmp_path):

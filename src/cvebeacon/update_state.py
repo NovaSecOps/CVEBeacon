@@ -120,13 +120,32 @@ def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_S
 
 
 def databases(config, data, *, validate_known=True):
-    from .backup import _backup_store
+    from .backup import (
+        BACKUP_ID, BACKUP_MANIFEST, _load_manifest, backup_root, jobs_database,
+    )
 
     data = Path(data).resolve(strict=True)
     paths = {config.database_path, config.watch.database, config.watch.users_database}
+    live = {path.resolve() for path in paths | {jobs_database(config)}}
     for path in paths:
         if not path.resolve().is_relative_to(data):
             raise SnapshotError("all state databases must be inside the configured data directory")
+    backup_directory = backup_root(config).resolve()
+
+    def backup_store(path):
+        """Identify only a directory that really is a backup store."""
+        if any(database.is_relative_to(path) for database in live):
+            return False
+        if path.parent == backup_directory and BACKUP_ID.fullmatch(path.name):
+            return True
+        if not (path / BACKUP_MANIFEST).is_file():
+            return False
+        try:
+            _load_manifest(path)
+        except Exception:  # An unreadable or invalid manifest is ordinary data.
+            return False
+        return True
+
     count = 0
     for parent, directories, files in os.walk(data, followlinks=False):
         if Path(parent) == data and UPDATE_STATUS_DIR in directories:
@@ -139,15 +158,16 @@ def databases(config, data, *, validate_known=True):
                 if initialized:
                     directories.remove(UPDATE_STATUS_DIR)
         # A recognized backup store holds copies, not live state. Leave it
-        # untouched during both snapshot and restore.
-        live = []
+        # untouched during both snapshot and restore. Any live database or
+        # its parent directory is never treated as a store.
+        kept = []
         for name in directories:
             path = Path(parent) / name
             if path.is_symlink():
                 raise SnapshotError("data directory must not contain symbolic links")
-            if not _backup_store(path):
-                live.append(name)
-        directories[:] = live
+            if not backup_store(path):
+                kept.append(name)
+        directories[:] = kept
         for name in directories + files:
             count += 1
             if count > 20000:
