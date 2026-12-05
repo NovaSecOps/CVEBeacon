@@ -337,6 +337,30 @@ def test_restore_interruption_continues_and_audits_once(tmp_path):
     assert detail["files"] == len(payloads)
 
 
+def test_restore_finishes_after_the_manifest_was_already_removed(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    def interrupt(label):
+        if label == "after-manifest-removal":
+            raise Crash(label)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=interrupt)
+    assert all((config.inventory_directory / name).read_bytes() == data
+               for name, data in payloads.items())
+    assert folder.exists()
+    assert tuple(folder.iterdir()) == ()
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    assert not folder.exists()
+    assert sum(entry.action.startswith("client_restored:") for entry in users.audit_entries()) == 1
+
+
 def test_restore_refuses_existing_destination_without_changing_anything(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)

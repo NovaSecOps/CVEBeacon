@@ -601,7 +601,10 @@ def create_blueprint(config):
         _changes_allowed(config)
         if not KEY.fullmatch(key):
             abort(404)
-        archive = archive_for_key(config, key)
+        try:
+            archive = archive_for_key(config, key)
+        except (OSError, StateError):
+            archive = None
         try:
             profile = profile_for(key)
         except NotFound:

@@ -261,7 +261,7 @@ def list_archives(config):
     found = []
     for folder in _folders(root):
         try:
-            manifest = _read_manifest(folder, ARCHIVE_NAME.fullmatch(folder.name).group("key"))
+            manifest = _read_archive(folder)
         except (ConfigurationError, OSError, StateError):
             match = ARCHIVE_NAME.fullmatch(folder.name)
             found.append(ArchiveEntry(
@@ -434,13 +434,15 @@ def _move_no_replace(source: Path, target: Path):
         if exc.errno in {errno.EEXIST, errno.ENOTEMPTY}:
             raise ArchiveConflict(f"Restore refused because {target.name} already exists.") from None
         raise
+    # Make the new name durable before removing the archive copy, so a crash
+    # cannot leave the file in neither place.
+    sync_directory(target.parent)
     try:
         os.unlink(source)
     except OSError:
         # The link is published; a rerun sees both names and removes the
         # archive copy after confirming they still refer to the same file.
         raise
-    sync_directory(target.parent)
     sync_directory(source.parent)
 
 
@@ -465,7 +467,18 @@ def restore_client(config, archive, *, users=None, actor=None, fault=None):
 def _restore_locked(config, archive, *, users, actor, fault=None):
     directory = config.inventory_directory
     folder = _archive_folder(directory, archive)
-    manifest = _read_archive(folder)
+    try:
+        manifest = _read_archive(folder)
+    except StateError:
+        # A crash after the manifest was removed but before the empty folder
+        # was removed leaves nothing to restore. Finish that cleanup.
+        if (not (folder / MANIFEST_NAME).exists()
+                and not (folder / MANIFEST_NAME).is_symlink()
+                and not any(folder.iterdir())):
+            folder.rmdir()
+            sync_directory(directory / ARCHIVE_DIRECTORY)
+            return folder.name
+        raise
     plan = []
     names = set(manifest.files)
     for filename in _move_order(manifest.files):
@@ -512,6 +525,7 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
         raise StateError("the client archive still contains files and was not removed")
     (folder / MANIFEST_NAME).unlink()
     sync_directory(folder)
+    _fault(fault, "after-manifest-removal")
     folder.rmdir()
     sync_directory(directory / ARCHIVE_DIRECTORY)
     return folder.name
