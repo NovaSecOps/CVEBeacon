@@ -290,6 +290,8 @@ def invalidate_exposure_consents(path: Path, *, actor: str, at: str) -> int:
     zero rows and is left for the normal migration after installation.
     """
     try:
+        if not Path(path).exists():
+            return 0
         with closing(sqlite3.connect(path, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             table = db.execute(

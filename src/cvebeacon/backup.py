@@ -1003,8 +1003,17 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 Path(config.watch.users_database).resolve(),
                 Path(restored.watch.users_database).resolve(),
             }
+            stamp = datetime.now(timezone.utc).isoformat()
+
+            def invalidate_live_consents() -> None:
+                for target in sorted(users_targets, key=str):
+                    invalidate_exposure_consents(
+                        target, actor="backup-restore", at=stamp,
+                    )
+
             try:
-                stamp = datetime.now(timezone.utc).isoformat()
+                # Invalidate a replacement before it is published, and every
+                # live store before any restored file can make it effective.
                 for item in items:
                     if item.kind == "database" and (
                         item.reference == "users" or item.target in users_targets
@@ -1012,6 +1021,7 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                         invalidate_exposure_consents(
                             item.temporary, actor="backup-restore", at=stamp,
                         )
+                invalidate_live_consents()
                 for item in items:
                     _replace_staged(item)
                 from .update_state import migrate
@@ -1019,10 +1029,12 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 migrate(load_config(config.config_path))
             except KeyboardInterrupt:
                 _rollback(config, safety, skip_roles=skip_roles, created=created)
+                invalidate_live_consents()
                 raise
             except BaseException as exc:
                 try:
                     _rollback(config, safety, skip_roles=skip_roles, created=created)
+                    invalidate_live_consents()
                 except BaseException as rollback_exc:
                     raise BackupError(
                         f"restore failed ({type(exc).__name__}) and automatic rollback "
