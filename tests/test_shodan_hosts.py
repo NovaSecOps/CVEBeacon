@@ -427,14 +427,18 @@ def test_lookup_job_uses_the_cli_command(on_app):
     from cvebeacon.cli import _parser
 
     config, _, _, _ = on_app
-    command = build_command(
-        config, "web-exposure-lookup", client="Acme", actor="admin")
-    assert command[-4:] == ["web", "exposure-lookup", "--actor=admin", "Acme"]
-    parsed = _parser().parse_args(command[command.index("--config"):])
-    assert parsed.command == "web"
-    assert parsed.web_command == "exposure-lookup"
-    assert parsed.client == "Acme"
-    assert parsed.actor == "admin"
+    for label in ("Acme", "--help"):
+        command = build_command(
+            config, "web-exposure-lookup", client=label, actor="admin")
+        assert command[-1] == label
+        if label.startswith("-"):
+            assert command[-2] == "--"
+        assert command[command.index("--config") + 1] == str(config.config_path)
+        parsed = _parser().parse_args(command[command.index("--config"):])
+        assert parsed.command == "web"
+        assert parsed.web_command == "exposure-lookup"
+        assert parsed.client == label
+        assert parsed.actor == "admin"
 
 
 def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
@@ -934,7 +938,7 @@ def test_revoke_before_run_stops_before_any_work(on_app, monkeypatch):
 
 
 def test_switch_off_between_dns_and_http_cancels_the_run(on_app):
-    config, users, _, _ = on_app
+    config, users, _, client = on_app
     enable(config)
     fake = FakeHttp()
     seen = []
@@ -951,6 +955,9 @@ def test_switch_off_between_dns_and_http_cancels_the_run(on_app):
     state = shodan_internetdb.read_state(config, "Acme")
     assert state["last_status"] == "cancelled"
     assert state["last_error"] == "switched-off"
+    page = client.get(f"/web-assets/{web_assets.client_key('Acme')}/exposure")
+    assert page.status_code == 200
+    assert "stopped: switched off" in page.text
     run = next(item for item in users.audit_entries()
                if item.action.startswith("shodan_exposure_run:"))
     assert '"status": "cancelled"' in run.action
