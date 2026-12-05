@@ -215,8 +215,11 @@ def restore_generation(config: AppConfig) -> str | None:
     cannot prove any consent, so it never grants one.
     """
     try:
+        path = restore_generation_path(config)
+        if path.parent.exists() or path.parent.is_symlink():
+            private_directory(path.parent, owner_only=True)
         data = read_bytes(
-            restore_generation_path(config), RESTORE_GENERATION_BYTES
+            path, RESTORE_GENERATION_BYTES
         )
     except FileNotFoundError:
         return None

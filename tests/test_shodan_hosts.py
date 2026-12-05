@@ -386,6 +386,30 @@ def test_unreadable_restore_generation_is_no_consent_and_sends_nothing(on_app, m
     assert calls == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permissions")
+def test_symlinked_exposure_directory_is_no_consent_and_sends_nothing(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    directory = shodan_internetdb.exposure_directory(config)
+    moved = directory.with_name("moved-exposure")
+    directory.rename(moved)
+    directory.symlink_to(moved, target_is_directory=True)
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or (PUBLIC,),
+    )
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http") or FakeHttp(),
+    )
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme")
+    assert caught.value.code == "consent-required"
+    assert calls == []
+
+
 def test_consent_creates_a_restore_generation_file(on_app):
     config, _, _, _ = on_app
     path = shodan_internetdb.restore_generation_path(config)
@@ -1870,8 +1894,8 @@ def test_results_write_failure_still_records_completion(on_app):
     config, users, _, _ = on_app
     enable(config)
     directory = shodan_internetdb.exposure_directory(config)
-    directory.mkdir(mode=0o755, exist_ok=True)
-    os.chmod(directory, 0o755)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o500)
     fake = FakeHttp()
     summary = shodan_internetdb.run_lookup(
         config, "Acme", http=fake, resolver=lambda host: (PUBLIC,))
