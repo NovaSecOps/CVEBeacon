@@ -17,9 +17,9 @@ def test_web_companion_requires_core_with_shared_helpers():
     project = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
     core = next(requirement for dependency in project["project"]["dependencies"]
                 if (requirement := Requirement(dependency)).name == "cvebeacon")
-    assert "0.2.7" not in core.specifier
     assert "0.2.8" not in core.specifier
-    assert "0.2.9" in core.specifier
+    assert "0.2.9" not in core.specifier
+    assert "0.3.0" in core.specifier
 
 
 def test_web_companion_reads_run_id_from_child_environment(monkeypatch):

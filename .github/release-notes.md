@@ -2,6 +2,19 @@
 
 Released {{DATE}}.
 
+## What's new in 0.3.0
+
+- **Inventory first; a client is optional.** Add an inventory without creating a client. Assets without a client are shown as **No client** on Assets, CVE and Findings pages, in alerts and in reports (the XLSX findings sheet has a Client column), and can be filtered. The Home checklist step is now **Add inventory**.
+- **Web assets section.** Separate **Overview**, **Sites**, **Detection**, **Products**, **Changes** and **Report** pages. Products can be added and scanned without a version.
+- **Optional sources.** VulnCheck KEV (needs your API token; off until one is set) and Shodan CVEDB (keyless; sends only CPE names and CVE IDs; off by default).
+- **Findings page redesign.**
+- **Configuration editor.** Structured controls instead of raw text for watch catalogs, inventory columns and rule score providers; configuration presets; validation errors link to the setting they concern.
+- **Home.** Five key numbers (affected findings, needs review, assets with unknown coverage, alerts waiting or uncertain, latest scan), an **Affected findings by severity** chart and a **Coverage warnings by week** chart. When data cannot be read, Home says **Could not check** instead of showing 0.
+- **Reliability.** A password-check outage is reported as an outage, not as a wrong password.
+- **Version pairing.** Extensions and Automation now require core `>=0.3.0,<0.4`. Update all installed packages together, as the updater does.
+
+No database migration. Configuration files stay valid, with two exceptions: a configured `[inventory].path` that names a reserved file directly inside the managed `inventories` folder, and any of the optional `[sources]` keys `vulncheck_enabled`, `vulncheck_api_key_env`, `vulncheck_api_key_file` and `shodan_cvedb_enabled` that a 0.2.9 file already contains with an invalid value; correct or remove them before upgrading (see the upgrade guide). A backup holds the databases and the configuration file; copy the inventory, Web assets, `web-fingerprints/` and any Web allowlist CA bundle stored outside those folders as listed in the backup guide, and keep a verified backup copy outside the data directory. Extensions and Automation require core `>=0.3.0,<0.4`, and Automation also requires the matching Extensions package; update all installed packages together. See the [0.3.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-02x-to-030) and [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md).
+
 ## Artifacts
 
 | File | Contents |
@@ -69,6 +82,11 @@ version tag. The version tag above is immutable; publish a new patch version
 instead of replacing it.
 
 ## Upgrade notes
+
+- **Upgrading from 0.2.x to 0.3.0.** Follow the
+  [0.3.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-02x-to-030)
+  and [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md),
+  and keep a verified backup copy outside the data directory.
 
 - **Upgrading from 0.2.0.** Start the upgrade as an administrator with
   `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply`. Replace

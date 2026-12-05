@@ -515,3 +515,69 @@ def test_inventory_recovery_docs_state_restore_requirements():
         "Restore an unreadable no-client list from `/inventory/unassigned`, or a "
         "client list from that client's page."
     ) in flat("USER_GUIDE.md")
+
+
+def test_upgrade_and_backup_docs_state_the_files_to_copy():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    upgrading = flat("UPGRADING.md")
+    backup = flat("BACKUP.md")
+    assert "Upgrading from 0.2.x to 0.3.0" in upgrading
+    assert "the state and watch schemas are unchanged from 0.2.x" in upgrading
+    assert "cvebeacon>=0.3.0,<0.4" in upgrading
+    assert "it does not contain inventory or Web assets data" in upgrading
+    for sentence in (
+        "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
+        "0.2.9 never creates that file; 0.3.0 reads it as the No client inventory",
+        "Keep a verified copy of the pre-upgrade backup outside the data directory",
+        "the installed 0.2.9 updater can rewrite backups stored inside it during a "
+        "rollback",
+        "Move the live inventory, Web assets and data folders aside",
+        "Do not overlay them",
+        "Restore the matching state, watch and account databases",
+        "Automation also requires the matching Extensions package",
+    ):
+        assert sentence in upgrading
+    for sentence in (
+        "the configured inventory file named by `[inventory].path`",
+        "the `inventories/` directory beside the state database;",
+        "the `web-inventory/` directory, which holds saved Web detection snapshots",
+        "the `web-assets/` directory, which holds client allowlists and Web assets "
+        "settings",
+        "the `web-fingerprints/` directory beside the state database, if you use "
+        "local Wappalyzer-format fingerprints;",
+        "any Web allowlist CA bundle file that is stored outside the copied folders",
+        "Restore writes to the database paths recorded in the backup",
+        "Restore with the configuration that names those same paths",
+    ):
+        assert sentence in backup
+
+
+def test_release_notes_include_the_030_operator_notes():
+    notes = (Path(__file__).resolve().parents[1] / ".github/release-notes.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## What's new in 0.3.0" in notes
+    for lead in (
+        "Inventory first; a client is optional.",
+        "Web assets section.",
+        "Optional sources.",
+        "Findings page redesign.",
+        "Configuration editor.",
+        "Home.",
+        "Reliability.",
+        "Version pairing.",
+    ):
+        assert f"- **{lead}**" in notes
+    assert "No database migration." in notes
+    assert "Automation also requires the matching Extensions package" in notes
+    assert "docs/UPGRADING.md#upgrading-from-02x-to-030" in notes
+    assert "docs/BACKUP.md" in notes
+    assert "**Upgrading from 0.2.x to 0.3.0.**" in notes
+    rendered = (notes.replace("{{VERSION}}", "9.9.9")
+                .replace("{{DATE}}", "2026-01-01")
+                .replace("{{IMAGE_DIGEST}}", "sha256:0"))
+    assert "{{" not in rendered

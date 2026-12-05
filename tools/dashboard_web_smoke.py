@@ -121,7 +121,8 @@ def smoke(directory):
             return token(client.get("/account").text)
 
         for scheme, server in (("http", plain), ("https", secure)):
-            page = client.get("/web-assets", params={"client": CLIENT})
+            page = client.get("/web-assets/sites", params={"client": CLIENT})
+            assert page.status_code == 200
             version = re.search(r'name="version" value="([^"]+)"', page.text)[1]
             response = client.post("/web-assets/save", data={
                 "csrf": account_token(), "version": version, "client": CLIENT, "action": "add",
@@ -136,8 +137,9 @@ def smoke(directory):
             while True:
                 page = client.get(location)
                 assert page.status_code == 200
-                if '<dt>Status</dt><dd>queued</dd>' not in page.text and '<dt>Status</dt><dd>running</dd>' not in page.text:
-                    assert f'<dt>Exit code</dt><dd>{code}' in page.text, page.text
+                if ('<span class="badge badge-neutral">Queued</span>' not in page.text
+                        and '<span class="badge badge-info">Running</span>' not in page.text):
+                    assert f'<code class="num">{code}</code>' in page.text, page.text
                     return page
                 assert time.monotonic() < deadline, "job did not finish"
                 time.sleep(0.1)
@@ -148,22 +150,25 @@ def smoke(directory):
             return wait_job(response.headers["location"], code=0)
 
         page = web_job("web-plan")
-        assert "planned requests:" in page.text
+        assert "planned page requests:" in page.text
         assert plain.requests == secure.requests == 0
         print("PASS dashboard allowlist and plan: zero requests")
         web_job("web-detect")
-        assert plain.requests == secure.requests == 1
+        assert plain.requests == secure.requests == 3
         page = client.get("/web-assets", params={"client": CLIENT})
         assert page.status_code == 200
+        assert '<span class="stat-value">6</span><span class="stat-label">Requests</span>' in page.text
+        assert "NEVER-PERSIST-COOKIE" not in page.text
+        page = client.get("/web-assets/products", params={"client": CLIENT})
+        assert page.status_code == 200
         assert "1.26.2" in page.text and "header" in page.text and "meta" in page.text
-        assert "requests: 2" in page.text and "NEVER-PERSIST-COOKIE" not in page.text
-        print("PASS real HTTP/HTTPS detection: two loopback requests, verified client CA, results metadata")
+        print("PASS real HTTP/HTTPS detection: six loopback requests, verified client CA, results metadata")
         config = load_config(config_path)
         _, output = paths(config, CLIENT)
         rows, manifest = read_web_snapshot(output)
         detail = decode_json(read_bytes(Path(str(output) + ".review.json")))
         assert all(asset.client == CLIENT for asset in rows)
-        assert len(rows) == 6 and detail["run"]["request_count"] == 2
+        assert len(rows) == 6 and detail["run"]["request_count"] == 6
         assert "Synthetic local fixture" not in str(detail)
         print(f"Snapshot: {len(rows)} rows; status={manifest['status']}; products=" +
               ", ".join(sorted({row.product + ' ' + row.version for row in rows})))
@@ -182,7 +187,7 @@ def smoke(directory):
         wait_job(response.headers["location"], code=4)
         page = client.get("/assets")
         assert page.status_code == 200 and CLIENT in page.text and "nginx" in page.text
-        assert plain.requests == secure.requests == 1
+        assert plain.requests == secure.requests == 3
         print("PASS configuration save to web-only inventory, offline scan (exit 4), client on Assets")
         assert client.get("/audit").status_code == 200
         print("PASS no source sync, notification, installed schedule or external target")
