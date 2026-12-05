@@ -924,6 +924,14 @@ def test_fake_responses_404_malformed_oversize_and_slow_are_safe(on_app):
     b'{"ip":"8.8.8.8","ports":[70000],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}',
     b'{"ip":"8.8.8.8","ports":[],"cpes":["not-a-cpe"],"hostnames":[],"tags":[],"vulns":[]}',
     b'{"ip":"8.8.8.8","ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":["GHSA-test"]}',
+    json.dumps({
+        "ip": "8.8.8.8", "ports": [], "cpes": [], "hostnames": [], "tags": [],
+        "vulns": ["CVE-\u0662\u0660\u0662\u0665-\u0661\u0662\u0663\u0664"],
+    }, ensure_ascii=False).encode("utf-8"),
+    json.dumps({
+        "ip": "8.8.8.8", "ports": [], "cpes": [], "hostnames": [], "tags": [],
+        "vulns": ["CVE-2025-" + "9" * 20],
+    }).encode("utf-8"),
     b'{"ip":"8.8.8.8","ip":"8.8.8.8","ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}',
     b'{"ip":"8.8.8.8","ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[],"x":NaN}',
     b'[]',

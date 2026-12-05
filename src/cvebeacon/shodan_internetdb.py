@@ -88,7 +88,7 @@ LAST_ERROR_CODES = (
     RESULT_ERROR_CODES | CANCELLED_CODES | {"storage-failed", "deadline"}
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
-_CVE = re.compile(r"CVE-\d{4}-\d{4,}\Z")
+_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,19}\Z")
 
 _NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
 _GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
