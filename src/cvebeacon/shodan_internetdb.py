@@ -178,18 +178,19 @@ def restore_generation_path(config: AppConfig) -> Path:
     return exposure_directory(config) / RESTORE_GENERATION_FILE
 
 
-def restore_generation(config: AppConfig) -> str:
-    """Return the current restore generation; a missing file means none yet.
+def restore_generation(config: AppConfig) -> str | None:
+    """Return the current restore generation, or None when the file is missing.
 
     The generation file lives beside the result files, never in a backup, so a
-    restore or rollback cannot bring an older generation back.
+    restore or rollback cannot bring an older generation back. A missing file
+    cannot prove any consent, so it never grants one.
     """
     try:
         data = read_bytes(
             restore_generation_path(config), RESTORE_GENERATION_BYTES
         )
     except FileNotFoundError:
-        return ""
+        return None
     try:
         value = data.decode("ascii").strip()
     except UnicodeDecodeError as exc:
@@ -440,7 +441,8 @@ def consent_active(config: AppConfig, client: str, *, users: UserStore | None = 
     except (CVEBeaconError, OSError, ValueError):
         return False
     return bool(
-        row
+        generation
+        and row
         and row["enabled"]
         and row["disclosure_version"] == DISCLOSURE_VERSION
         and row["generation"] == generation
@@ -524,6 +526,10 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
     if not enabled and (current is None or not current["enabled"]):
         return current
     generation = restore_generation(config)
+    if enabled and generation is None:
+        # Consent needs a generation to belong to. Write the private file
+        # before the consent row, so a failure leaves no active consent.
+        generation = reset_restore_generation(config)
     if (
         enabled
         and current
@@ -538,7 +544,7 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
     )
     return users.set_exposure_consent(
         key, client, enabled, actor=actor, at=stamp, disclosure_version=version,
-        generation=generation,
+        generation=generation or "",
     )
 
 

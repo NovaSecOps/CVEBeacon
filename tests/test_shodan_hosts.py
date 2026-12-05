@@ -386,6 +386,62 @@ def test_unreadable_restore_generation_is_no_consent_and_sends_nothing(on_app, m
     assert calls == []
 
 
+def test_consent_creates_a_restore_generation_file(on_app):
+    config, _, _, _ = on_app
+    path = shodan_internetdb.restore_generation_path(config)
+    assert not path.exists()
+    row = enable(config)
+    assert path.exists()
+    assert row["generation"] == shodan_internetdb.restore_generation(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_missing_restore_generation_is_no_consent_and_sends_nothing(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    shodan_internetdb.restore_generation_path(config).unlink()
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or (PUBLIC,),
+    )
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http") or FakeHttp(),
+    )
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme")
+    assert caught.value.code == "consent-required"
+    assert calls == []
+
+
+def test_consent_again_after_the_generation_file_was_deleted(on_app):
+    config, _, _, _ = on_app
+    first = enable(config)
+    path = shodan_internetdb.restore_generation_path(config)
+    path.unlink()
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    second = enable(config)
+    assert path.exists()
+    assert second["generation"] == shodan_internetdb.restore_generation(config)
+    assert second["generation"] != first["generation"]
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_an_empty_stored_generation_never_activates(on_app):
+    config, users, _, _ = on_app
+    users.set_exposure_consent(
+        web_assets.client_key("Acme"), "Acme", True, actor="admin",
+        at="2026-01-01T00:00:00+00:00",
+        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION, generation="",
+    )
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    assert shodan_internetdb.reset_restore_generation(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
 def test_disable_is_audited(on_app):
     config, users, _, client = on_app
     web_key = web_assets.client_key("Acme")

@@ -233,7 +233,8 @@ Consent is stored in the dashboard account database, in the same transaction as
 its audit row; the cached results file cannot grant consent. The operator switch
 and consent are re-read before every DNS lookup and every HTTP attempt, including
 retries. A backup restore resets consent by writing a new restore generation
-before it changes anything; consent given before a restore stays inactive even
+before it changes anything; a missing generation file grants no consent, and
+consent given before a restore stays inactive even
 if the restore fails or rolls back, and the page asks you to review the
 disclosure and consent again. Turning either off, or changing the
 disclosure version, stops the run
