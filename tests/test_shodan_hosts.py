@@ -1169,6 +1169,36 @@ def test_request_headers_are_fixed_cookieless_and_retried_at_most_once(on_app):
     assert "cookie" not in requests[1]
 
 
+def test_owned_keyless_client_retries_a_transient_failure(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    calls, settings = [], []
+    real = shodan_internetdb.HttpClient
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(500, headers={"Retry-After": "0"})
+        ip = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json=ok_body(ip=ip))
+
+    def factory(http_config, **kwargs):
+        settings.append(http_config)
+        return real(
+            http_config,
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", factory)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", resolver=lambda host: (PUBLIC,), sleep=lambda _: None)
+    assert summary.status == "ok" and summary.queried == 1
+    assert len(calls) == 2
+    assert len(settings) == 1
+    assert settings[0].retries == min(config.http.retries, shodan_internetdb.MAX_RETRIES)
+
+
 
 
 
