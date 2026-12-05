@@ -188,6 +188,7 @@ def _read_archive(folder: Path):
         raise StateError("the client archive name is invalid")
     if folder.is_symlink() or not folder.is_dir():
         raise StateError("the client archive is not a directory")
+    private_directory(folder, owner_only=True)
     return _read_manifest(folder, match.group("key"))
 
 
