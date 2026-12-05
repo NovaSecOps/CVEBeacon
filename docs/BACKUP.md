@@ -46,7 +46,14 @@ their owner-only permissions:
 - the `inventories/` directory beside the state database;
 - the `web-inventory/` directory, which holds saved Web detection snapshots;
 - the `web-assets/` directory, which holds client allowlists and Web assets
-  settings.
+  settings;
+- the `web-fingerprints/` directory beside the state database, if you use local
+  Wappalyzer-format fingerprints;
+- any Web allowlist CA bundle file that is stored outside the copied folders.
+
+Restore writes to the original paths recorded in the backup, so copying a
+backup and its configuration to a different root still restores to those
+recorded paths.
 
 The no-client inventory and client-assigned inventories share the private
 `inventories/` directory. A command-line restore of the account database should
@@ -172,10 +179,12 @@ the restore can report its outcome; the backup still contains both for a
 command-line restore with the service stopped. Restart or reload the dashboard
 after a restore that changes the configuration.
 
-Backups stored under the data directory are included in administrator updater
-snapshots, which keep their existing data-directory behaviour. Choose a
-`backup.directory` outside that data directory if snapshots must not contain
-them.
+An administrator updater snapshot does not include a recognized backup store,
+including one under the data directory. During an upgrade from 0.2.9 the
+installed updater still runs its older helper, which can rewrite backups stored
+inside the data directory during a rollback; such a backup then fails `backup
+verify` although its contents are intact. Before upgrading, keep a verified copy
+of the pre-upgrade backup outside the data directory.
 
 ## Dashboard
 

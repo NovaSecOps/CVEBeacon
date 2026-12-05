@@ -1,27 +1,48 @@
 # Upgrading CVEBeacon
 
-Configuration files remain valid except when `[inventory].path` names a
-reserved inventory file directly inside the managed `inventories` folder; move
-that file before upgrading as described below. The optional `[update]` section
-defaults to disabled and the optional `[backup]` section uses owner-only local
-defaults. Database migrations run locally and preserve existing records. Back up
-before upgrading with `cvebeacon backup create`; see
-[backup and restore](BACKUP.md). Do not run an older executable against newer
-schemas.
+Configuration files remain valid except for the reserved inventory path and the
+optional `[sources]` values described below; correct those before upgrading. The
+optional `[update]` section defaults to disabled and the optional `[backup]`
+section uses owner-only local defaults. Database migrations run locally and
+preserve existing records. Back up before upgrading with
+`cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
+older executable against newer schemas.
 
 ## Upgrading from 0.2.x to 0.3.0
 
 No database migration is needed: the state and watch schemas are unchanged from
-0.2.x. Existing configuration stays valid apart from the reserved managed
-inventory names described below.
+0.2.x. Existing configuration stays valid, with two exceptions. A configured
+`[inventory].path` that names a reserved file directly inside the managed
+`inventories` folder must be moved as described below. The four optional
+`[sources]` keys `vulncheck_enabled`, `vulncheck_api_key_env`,
+`vulncheck_api_key_file` and `shodan_cvedb_enabled` were ignored by 0.2.9 and
+are validated by 0.3.0. If your file already contains one, its value must be
+valid; in particular, `vulncheck_api_key_file` must name an existing, readable,
+owner-only file. Remove the key or correct its value before upgrading.
+
+Before upgrading, move `inventories/unassigned.json` out of the managed folder
+if it exists. 0.2.9 never creates that file; 0.3.0 reads it as the No client
+inventory.
 
 Install the core, extensions and automation packages at the same version. The
-companion packages now require `cvebeacon>=0.3.0,<0.4`; the native updater
-installs every previously installed package at the release version
-automatically.
+companion packages now require `cvebeacon>=0.3.0,<0.4`, and Automation also
+requires the matching Extensions package. The native updater installs every
+previously installed package at the release version automatically.
 
-Back up first, including the inventory and Web assets files and folders that a
-backup does not contain. See [backup and restore](BACKUP.md) for the exact list.
+Back up first, including the inventory, Web assets and fingerprint files and
+folders that a backup does not contain. Keep a verified copy of the pre-upgrade
+backup outside the data directory: the installed 0.2.9 updater can rewrite
+backups stored inside it during a rollback, and they then fail
+`cvebeacon backup verify` although their contents are intact. See
+[backup and restore](BACKUP.md) for the exact list.
+
+To roll back to 0.2.9 later, stop every writer. Move the live inventory, Web
+assets and data folders aside and put back the complete pre-upgrade copies
+taken from the same point in time. Do not overlay them: leftover 0.3.0
+inventory journals or No client files can make 0.2.9 reject validation or keep
+unreadable state. Restore the matching state, watch and account databases, the
+configuration file and the configured inventory file from that same point in
+time.
 
 ## Inventory files in the managed folder
 
@@ -709,6 +730,12 @@ include password hashes. The policy's `retention` overrides that count. A pendin
 transaction's snapshot is never pruned. Retained venvs are not deleted
 automatically. A new apply refuses an existing staging release directory;
 recover and inspect it before removing only that failed staging directory.
-For a deliberate later rollback, stop writers and restore the matching snapshot
-and code together. For a release predating `run --if-due`, also restore
-compatible timer and service settings before restarting the monitoring timer.
+For a deliberate later rollback, stop every writer. Move the live inventory, Web
+assets and data folders aside and put back the complete pre-upgrade copies
+taken from the same point in time. Do not overlay them: leftover 0.3.0
+inventory journals or No client files can make 0.2.9 reject validation or keep
+unreadable state. Restore the matching state, watch and account databases, the
+configuration file and the configured inventory file from that same point in
+time, then select the matching code release. For a release predating
+`run --if-due`, also restore compatible timer and service settings before
+restarting the monitoring timer.
