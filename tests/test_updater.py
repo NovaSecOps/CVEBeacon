@@ -588,6 +588,44 @@ def test_update_snapshot_and_restore_cover_databases_in_backup_looking_folders(
     update_state.verify_restore(config, tmp_path, snapshot)
 
 
+def test_update_discovery_never_opens_or_counts_the_client_archive(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    archive = config.inventory_directory / ".archive" / (
+        "a" * 64 + "-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    with sqlite3.connect(archive / "archived.db") as db:
+        db.execute("CREATE TABLE archived(value)")
+    for index in range(20):
+        (archive / f"filler-{index}").write_bytes(b"not a database")
+    (archive / "link").symlink_to(tmp_path / "outside")
+    monkeypatch.setattr(update_state, "MAX_ENTRIES", 10)
+
+    found = update_state.databases(config, tmp_path)
+
+    assert (archive / "archived.db").resolve() not in found
+    assert all(not path.is_relative_to(archive.resolve()) for path in found)
+
+
+def test_update_restore_refuses_a_snapshot_database_inside_the_client_archive(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    value = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+    row = next(item for item in value["databases"] if item["exists"])
+    row["path"] = ("inventories/.archive/" + "a" * 64
+                   + "-20260101T120000000000Z/state.db")
+    (snapshot / "manifest.json").write_text(json.dumps(value), encoding="utf-8")
+
+    with pytest.raises(update_state.SnapshotError, match="client archive"):
+        update_state.restore(config, tmp_path, snapshot)
+    assert not (tmp_path / row["path"]).exists()
+
+
 def test_configured_databases_inside_a_backup_named_folder_are_still_validated(tmp_path):
     config = write_config(tmp_path, inventory=False)
     folder = tmp_path / "backup-node"
