@@ -242,9 +242,9 @@ and CVE IDs labelled "Reported by Shodan InternetDB; unverified". The results
 are informational: they never create inventory rows, findings or alerts.
 Enabling, disabling and each run are recorded in the chained audit log with the
 client, actor, time, disclosure version and counts, including the number of
-addresses actually queried, never with IP addresses or hostnames. A run-start row is written before any DNS or HTTP request; if it
-cannot be written, nothing is sent. Malformed stored results are shown as
-unreadable.
+addresses actually queried, never with IP addresses or hostnames. A run-start
+row is written before any DNS or HTTP request; if it cannot be written, nothing
+is sent. Malformed stored results are shown as unreadable.
 
 ## 5. First scan
 

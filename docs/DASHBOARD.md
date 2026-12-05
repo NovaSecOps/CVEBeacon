@@ -541,10 +541,10 @@ column. They also contain the actor and time, the acknowledged disclosure
 version, and the number of hosts, resolved addresses, addresses actually
 queried, cached results, stored results and errors with fixed error codes. The
 queried count is the number of addresses queried, not hosts or requests. They
-never contain IP addresses or hostnames. A run also stops
-with status `cancelled` if the account-store path, the state path or the
-allowlist revision changes, or if the host's attestation expires. If the run-start audit row cannot be
-written, no DNS or HTTP request is made. Shodan's InternetDB data is free for
+never contain IP addresses or hostnames. A run also stops with status
+`cancelled` if the account-store path, the state path or the allowlist revision
+changes, or if the host's attestation expires. If the run-start audit row cannot
+be written, no DNS or HTTP request is made. Shodan's InternetDB data is free for
 non-commercial use and updated about once a week; review
 [Shodan's terms of use](https://www.shodan.io/terms) for your use case.
 
