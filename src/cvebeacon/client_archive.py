@@ -468,11 +468,14 @@ def _audit_exists(users, action: str, archive: str):
     return False
 
 
-def _audit(users, actor, action, archive, client, key, files, *, fault=None):
+def _audit(users, actor, action, archive, client, key, files, *, fault=None,
+           recovered=False):
     _fault(fault, "audit")
+    payload = {"archive": archive, "client": client, "files": files, "key": key}
+    if recovered:
+        payload["recovered"] = True
     detail = json.dumps(
-        {"archive": archive, "client": client, "files": files, "key": key},
-        ensure_ascii=False, separators=(",", ":"),
+        payload, ensure_ascii=False, separators=(",", ":"),
     )
     users.record_action(action, username=actor, actor=actor, detail=detail)
 
@@ -666,6 +669,11 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
     missing = [filename for filename in manifest.files if not _present(directory / filename)]
     if missing:
         raise StateError(f"restore did not put back {len(missing)} file(s)")
+    if not _audit_exists(users, "client_deleted", folder.name):
+        _audit(
+            users, actor, "client_deleted", folder.name, manifest.client,
+            manifest.key, len(manifest.files), fault=fault, recovered=True,
+        )
     if not _audit_exists(users, "client_restored", folder.name):
         _audit(
             users, actor, "client_restored", folder.name, manifest.client,

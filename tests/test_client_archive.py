@@ -517,6 +517,32 @@ def test_restore_interruption_continues_and_audits_once(tmp_path):
     assert detail["files"] == len(payloads)
 
 
+def test_restore_records_a_missing_delete_audit_before_its_own(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin",
+                      fault=_crash_before_audit)
+    assert not any(entry.action.startswith("client_deleted:")
+                   for entry in users.audit_entries())
+    archive = _only_archive(config)
+
+    assert restore_client(config, archive.name, users=users, actor="admin") == archive.name
+    audits = [entry.action for entry in users.audit_entries()
+              if entry.action.startswith(("client_deleted:", "client_restored:"))]
+    assert [action.split(":", 1)[0] for action in audits] == [
+        "client_deleted", "client_restored",
+    ]
+    deleted = json.loads(audits[0].split(":", 1)[1])
+    assert deleted["archive"] == archive.name
+    assert deleted["recovered"] is True
+    assert sum(entry.action.startswith("client_deleted:")
+               for entry in users.audit_entries()) == 1
+
+
 def test_restore_resumes_after_a_crash_between_link_and_unlink(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
