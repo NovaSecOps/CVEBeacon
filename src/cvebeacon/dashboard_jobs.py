@@ -61,11 +61,13 @@ RUN_OPERATIONS = (
 RETRY_OPERATIONS = ("watch-retry-failed", "watch-retry-ambiguous")
 FULL_HISTORY_OPERATIONS = frozenset({"watch-sync", "watch-run", "run"})
 WATCH_OPERATIONS = frozenset(RUN_OPERATIONS[1:-1]) | frozenset(RETRY_OPERATIONS) | {"notify-test", "watch-refresh"}
+EXPOSURE_LOOKUP_OPERATION = "web-exposure-lookup"
 
 OPERATION_LABELS = {
     "scan": "Scan inventory",
     "web-detect": "Detect client web technologies",
     "web-plan": "Show planned web requests",
+    EXPOSURE_LOOKUP_OPERATION: "Run Shodan host lookup",
     "watch-sync": "Synchronise watch data",
     "watch-refresh": "Fetch or refresh a CVE",
     "watch-evaluate": "Evaluate every stored CVE",
@@ -515,6 +517,7 @@ def build_command(
     include_secrets: bool = False,
     created_by: str | None = None,
     cve_id: str | None = None,
+    actor: str | None = None,
 ) -> list[str]:
     """Build the CLI child command without a shell or any secret value."""
     if operation not in OPERATION_LABELS:
@@ -555,6 +558,15 @@ def build_command(
         if label.startswith("-"):
             return [*base, "web-detect", *plan, "--", label]
         return [*base, "web-detect", label, *plan]
+    if operation == EXPOSURE_LOOKUP_OPERATION:
+        from .web_assets import client_label
+        label = client_label(client)
+        args = [*base, "web", "exposure-lookup"]
+        if actor:
+            args.append(f"--actor={actor}")
+        if label.startswith("-"):
+            return [*args, "--", label]
+        return [*args, label]
     if operation == "scan":
         return [*base, "scan"]
     if operation == "watch-refresh":

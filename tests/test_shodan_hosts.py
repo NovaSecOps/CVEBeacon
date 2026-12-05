@@ -16,6 +16,7 @@ import pytest
 
 from cvebeacon import dashboard, dashboard_exposure, shodan_internetdb, web_assets
 from cvebeacon.config import HttpConfig, load_config
+from cvebeacon.dashboard_jobs import build_command
 from cvebeacon.errors import ConfigurationError, SourceError, StateError
 from cvebeacon.launching import child_environment
 from cvebeacon.managed_inventory import client_key as managed_client_key
@@ -385,6 +386,174 @@ def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, mon
     key = web_assets.client_key("Acme")
     assert key in runs[0].action
     assert "Acme" not in runs[0].action
+
+
+def test_run_post_starts_a_background_job_at_once(on_app, monkeypatch):
+    config, _, app, client = on_app
+    enable(config)
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    called = []
+
+    def slow(*args, **kwargs):
+        time.sleep(0.6)
+        called.append(True)
+
+    monkeypatch.setattr(shodan_internetdb, "run_lookup", slow)
+    started = time.monotonic()
+    response = client.post(
+        f"/web-assets/{web_assets.client_key('Acme')}/exposure",
+        data={"csrf": csrf(client), "action": "run"})
+    elapsed = time.monotonic() - started
+    assert response.status_code == 303, response.text
+    assert elapsed < 0.3
+    assert called == []
+    jobs = manager.store.active()
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.operation == "web-exposure-lookup"
+    assert job.status == "queued"
+    assert list(job.argv) == build_command(
+        config, job.operation, client="Acme", actor="admin")
+    location = response.headers["Location"]
+    assert "result=started" in location and f"job={job.id}" in location
+    page = client.get(location)
+    assert page.status_code == 200
+    assert "Lookup running" in page.text
+    assert 'name="action" value="run"' not in page.text
+
+
+def test_lookup_job_uses_the_cli_command(on_app):
+    from cvebeacon.cli import _parser
+
+    config, _, _, _ = on_app
+    command = build_command(
+        config, "web-exposure-lookup", client="Acme", actor="admin")
+    assert command[-4:] == ["web", "exposure-lookup", "--actor=admin", "Acme"]
+    parsed = _parser().parse_args(command[command.index("--config"):])
+    assert parsed.command == "web"
+    assert parsed.web_command == "exposure-lookup"
+    assert parsed.client == "Acme"
+    assert parsed.actor == "admin"
+
+
+def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
+    from cvebeacon import cli
+
+    config, _, _, _ = on_app
+    enable(config)
+    fake = FakeHttp()
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda host, **kwargs: (PUBLIC,))
+    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda *a, **k: fake)
+    assert cli.main([
+        "--config", str(config.config_path), "web", "exposure-lookup", "Acme",
+        "--actor=backup-restore",
+    ]) == 0
+    assert fake.requests == [PUBLIC]
+    entry = next(item for item in consent_store(config).audit_entries()
+                 if item.action.startswith("shodan_exposure_run:"))
+    assert entry.actor == "backup-restore"
+
+
+def test_second_lookup_for_the_same_client_is_refused(on_app, monkeypatch):
+    config, _, app, client = on_app
+    enable(config)
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    first = client.post(url, data={"csrf": csrf(client), "action": "run"})
+    assert first.status_code == 303
+    second = client.post(url, data={"csrf": csrf(client), "action": "run"})
+    assert second.status_code == 409
+    assert "already running" in second.text
+    assert len(manager.store.active()) == 1
+
+
+def test_lookup_paces_requests_to_at_most_one_per_second(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    now = [100.0]
+    sleeps, starts = [], []
+
+    def monotonic():
+        return now[0]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def handler(request):
+        starts.append(monotonic())
+        ip = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json=ok_body(ip=ip))
+
+    http = shodan_internetdb.HttpClient(
+        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=0),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=sleep,
+        monotonic=monotonic,
+    )
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http,
+            resolver=lambda host: (PUBLIC, PUBLIC_TWO),
+            monotonic=monotonic, sleep=sleep,
+        )
+    finally:
+        http.close()
+    assert summary.status == "ok" and summary.queried == 2
+    assert starts == [100.0, 101.0]
+    assert sleeps == [1.0]
+
+
+def test_switch_off_mid_run_stops_before_the_next_request(on_app):
+    config, users, _, _ = on_app
+    enable(config)
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        set_global(config, False)
+        return httpx.Response(200, json=ok_body(ip=PUBLIC))
+
+    http = shodan_internetdb.HttpClient(
+        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=0),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=lambda _: None,
+    )
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http,
+            resolver=lambda host: (PUBLIC, PUBLIC_TWO),
+            sleep=lambda _: None,
+        )
+    finally:
+        http.close()
+    assert len(requests) == 1
+    assert summary.status == "cancelled"
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_error"] == "switched-off"
+    run = next(item for item in users.audit_entries()
+               if item.action.startswith("shodan_exposure_run:"))
+    assert '"codes": ["switched-off"]' in run.action
+
+
+def test_http_module_has_no_deadline_machinery():
+    import inspect
+
+    from cvebeacon import http
+
+    assert not hasattr(http, "DeadlineExceeded")
+    assert not hasattr(http, "run_before_deadline")
+    parameters = inspect.signature(http.HttpClient.stream_bytes).parameters
+    assert "deadline" not in parameters
+    assert "max_retries" not in parameters
+
+
+def consent_store(config):
+    return UserStore(config.watch.users_database)
 
 
 def test_cache_second_run_within_a_day_makes_no_request(on_app, monkeypatch):

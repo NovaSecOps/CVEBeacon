@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import suppress
 
-from flask import Blueprint, abort, g, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, g, redirect, render_template, request, url_for
 
 from . import shodan_internetdb
 from .dashboard import _text, requires
+from .dashboard_jobs import EXPOSURE_LOOKUP_OPERATION, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError
 from .watch.store import WatchStore
@@ -16,7 +18,7 @@ from .watch.users import UserStore
 RESULT_MESSAGES = {
     "enabled": "Shodan InternetDB host lookups are enabled for this client.",
     "disabled": "Shodan InternetDB host lookups are disabled for this client.",
-    "ran": "The host lookup finished.",
+    "started": "The host lookup was started in the background.",
 }
 ERROR_MESSAGES = {
     "operator-disabled": "Shodan InternetDB host lookups are disabled by the operator.",
@@ -55,6 +57,25 @@ def known_cves(config, identifiers):
     except (CVEBeaconError, OSError, sqlite3.Error, ValueError):
         return set()
     return found
+
+
+def _job_client(job) -> str | None:
+    """Return the client label a lookup job was started for."""
+    argv = list(job.argv)
+    if "exposure-lookup" not in argv:
+        return None
+    value = argv[-1]
+    return None if value in {"--", "exposure-lookup"} else value
+
+
+def active_lookup(manager, client: str):
+    """Return this client's queued or running lookup job, if any."""
+    if manager is None:
+        return None
+    for job in manager.store.active():
+        if job.operation == EXPOSURE_LOOKUP_OPERATION and _job_client(job) == client:
+            return job
+    return None
 
 
 def create_blueprint(config):
@@ -108,6 +129,10 @@ def create_blueprint(config):
         cve_ids = {
             cve for item in state["results"] for cve in item["vulns"]
         }
+        active_job = None
+        with suppress(CVEBeaconError, OSError, ValueError):
+            active_job = active_lookup(
+                current_app.extensions.get("dashboard_jobs"), client)
         return render_template(
             "web_exposure.html",
             client=client,
@@ -117,6 +142,7 @@ def create_blueprint(config):
             accounts_error=accounts_error,
             consent=consent,
             enabled=enabled,
+            active_job=active_job,
             disclosure_text=shodan_internetdb.DISCLOSURE_TEXT,
             disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
             terms_url=shodan_internetdb.TERMS_URL,
@@ -136,6 +162,8 @@ def create_blueprint(config):
     @requires("view", post="manage_web_assets")
     def index(key):
         require_accounts()
+        if "view" not in g.permissions:
+            abort(403)
         client = client_for(key)
         error = None
         notice = RESULT_MESSAGES.get(_text(request.args, "result", limit=20))
@@ -159,11 +187,30 @@ def create_blueprint(config):
                 shodan_internetdb.set_enabled(config, client, False, actor=g.user.username)
                 return redirect(url_for(".index", key=key, result="disabled"), code=303)
             if action == "run":
-                shodan_internetdb.run_lookup(config, client, actor=g.user.username)
-                return redirect(url_for(".index", key=key, result="ran"), code=303)
+                shodan_internetdb.require_enabled(config, client)
+                manager = current_app.extensions.get("dashboard_jobs")
+                if manager is None:
+                    raise CVEBeaconError("The dashboard job manager is unavailable.")
+                if active_lookup(manager, client) is not None:
+                    error = "A host lookup is already running for this client."
+                    return render(client, key=key, error=error, status=409)
+                argv = build_command(
+                    config, EXPOSURE_LOOKUP_OPERATION, client=client,
+                    actor=g.user.username,
+                )
+                job = manager.submit(
+                    EXPOSURE_LOOKUP_OPERATION, started_by=g.user.username,
+                    argv=argv,
+                )
+                return redirect(
+                    url_for(".index", key=key, result="started", job=job.id),
+                    code=303,
+                )
             abort(400)
         except shodan_internetdb.ExposureError as exc:
             error = ERROR_MESSAGES.get(exc.code, ACTION_ERROR)
+        except JobQueueFull as exc:
+            return render(client, key=key, error=str(exc), status=409)
         except (CVEBeaconError, OSError, ValueError):
             error = ACTION_ERROR
         return render(client, key=key, error=error, status=400)

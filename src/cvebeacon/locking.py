@@ -90,7 +90,7 @@ def run_lock_path(config) -> Path:
 def operation_lock_paths(config, operation: str) -> tuple[Path, ...]:
     """Select the stores written by an operation in canonical path order."""
     paths = set()
-    if operation in {"scan", "web-detect", "web-plan", "web-assets", "client-inventory"} or (operation == "run" and config.effective_inventory is not None):
+    if operation in {"scan", "web-detect", "web-plan", "web-assets", "client-inventory", "web-exposure-lookup"} or (operation == "run" and config.effective_inventory is not None):
         paths.add(Path(config.database_path).resolve().parent / LOCK_NAME)
     if (operation == "run" and config.watch.enabled) or operation.startswith("watch-"):
         paths.add(run_lock_path(config))

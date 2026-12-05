@@ -2,14 +2,21 @@
 {% set nav_active = 'web.index' %}
 {% from 'ui.html' import badge, button, card, callout, empty_state, link_button, page_header, table_wrap %}
 {% block title %}{{ client }} · Host exposure · CVEBeacon{% endblock %}
+{% block head %}{% if active_job %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% block content %}
 {% call page_header(client ~ ' host exposure', 'Optional Shodan InternetDB results for this client’s allowlisted web hosts. Results are informational and unverified.') %}
 {{ link_button('Web assets', url_for('web.index', client=client), kind='secondary') }}
 {{ link_button('Back to Clients', url_for('watch.clients'), kind='secondary') }}
 {% endcall %}
+<p class="help">Shodan data can be weeks old and is not verified. Only public addresses of allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared hosting show the provider's servers, not yours.</p>
 
 {% if notice %}{% call callout('success') %}<p>{{ notice }}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Host lookup action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
+{% if active_job %}
+{% call callout('info', 'Lookup running') %}
+<p>The host lookup job is queued or running. This page refreshes every three seconds; the stored result appears below when it finishes. <a href="{{ url_for('operations.job_detail', job_id=active_job.id) }}">Open job {{ active_job.id }}</a>.</p>
+{% endcall %}
+{% endif %}
 {% if state_error %}{% call callout('warning', 'Saved exposure state needs attention') %}<p>{{ state_error }}</p>{% endcall %}{% endif %}
 {% if accounts_error %}{% call callout('warning', 'Host lookups unavailable') %}<p>{{ accounts_error }}</p>{% endcall %}{% endif %}
 
@@ -36,10 +43,10 @@
 <p class="help">Enabling or disabling host lookups requires the <code>manage_web_assets</code> permission.</p>
 {% endif %}
 {% else %}
-<p>This client is opted in, with consent version {{ consent.disclosure_version }}. The last run was {{ watch_stamp(state.last_run) if state.last_run else 'not recorded' }}{% if state.last_status %} ({{ state.last_status }}){% endif %}.</p>
+<p>This client is opted in, with consent version {{ consent.disclosure_version }}. The last run was {{ watch_stamp(state.last_run) if state.last_run else 'not recorded' }}{% if state.last_status %} ({{ state.last_status }}{% if state.last_error %}: {{ 'switched off' if state.last_error == 'switched-off' else ('authorisation changed' if state.last_error == 'authorisation-changed' else state.last_error) }}{% endif %}){% endif %}.</p>
 <p class="help">At most {{ max_hosts }} allowlisted hosts and {{ max_addresses }} public addresses are checked per run. Each address is cached for {{ cache_hours }} hours. Only public unicast addresses are sent; private, loopback, link-local, multicast, reserved, carrier-grade NAT, documentation and unique-local addresses are refused.</p>
 {% if state.last_error %}<p class="help">Last run code: <code>{{ state.last_error }}</code>. Failed addresses are retried on the next run.</p>{% endif %}
-{% if can_manage %}
+{% if can_manage and not active_job %}
 <div class="form-actions">
 <form method="post" action="{{ url_for('web_exposure.index', key=key) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -59,7 +66,7 @@
 
 {% call card('Latest results', 'Reported by Shodan InternetDB; unverified. These results do not create inventory rows, findings or alerts.') %}
 {% if state.last_run %}
-<p class="help">Last run {{ watch_stamp(state.last_run) }}{% if state.last_status %} · status {{ state.last_status }}{% endif %}{% if state.last_error %} · code <code>{{ state.last_error }}</code>{% endif %}.</p>
+<p class="help">Last run {{ watch_stamp(state.last_run) }}{% if state.last_status %} · status {{ state.last_status }}{% endif %}{% if state.last_error %} · {% if state.last_status == 'cancelled' %}stopped: {{ 'switched off' if state.last_error == 'switched-off' else ('authorisation changed' if state.last_error == 'authorisation-changed' else state.last_error) }}{% else %}code <code>{{ state.last_error }}</code>{% endif %}{% endif %}.</p>
 {% endif %}
 {% if not state.last_run %}
 {{ empty_state('No host lookup has run', 'Enable host lookups and choose Run lookup now, or run web detection after opting in.') }}

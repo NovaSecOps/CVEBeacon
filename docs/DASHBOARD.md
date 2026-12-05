@@ -481,22 +481,39 @@ unicast addresses are sent; private, loopback, link-local, multicast, reserved,
 carrier-grade NAT, documentation and unique-local ranges are refused. Scoped
 IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms, site-local
 space and 6to4 addresses embedding a nonpublic IPv4 address are refused too.
+
+Shodan data can be weeks old and is not verified. Only public addresses of
+allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
+hosting show the provider's servers, not yours.
+
 Each address is requested at most once per 24 hours through the existing bounded
 HTTP client, using `GET https://internetdb.shodan.io/<ip>` with a fixed generic
-`CVEBeacon` User-Agent, no cookies and no extra headers. Each address is retried
-at most once. Shodan documents `200` and `422` responses; a `404` is treated
-locally as "no data". The whole lookup has one 60-second deadline covering DNS,
-HTTP and retries. Responses must be uncompressed, are size-limited and are
-strictly validated.
+`CVEBeacon` User-Agent, no cookies and no extra headers. Startup and request
+starts are paced to at most one per second across addresses and retries. Each
+request uses the shared HTTP client's normal connect and read timeouts and is
+retried at most once; a run has no separate deadline. Responses must be
+uncompressed, are size-limited and are strictly validated. Shodan documents
+`200` and `422` responses; a `404` is treated locally as "no data".
 
 Run the lookup with **Run lookup now**, or let it run after a successful
-`web-detect` web run for clients that opted in. Normal inventory scans do not
-run host lookups. The live operator switch and the account-store consent are
-re-read before every DNS lookup and every HTTP attempt, including retries. If
-either is turned off, or the disclosure version changes, the run stops with
-status `cancelled`. If the operator switch is off, the per-client control is
-hidden, stored results remain visible with their last-run time and no DNS
-resolution or Shodan request is made.
+`web-detect` web run for clients that opted in. **Run lookup now** starts a
+dashboard background job and returns at once; the Operations job history shows
+its log and exit code. The Host exposure page shows **Lookup running** while the
+job is queued or running and the stored result with its time afterwards. One
+lookup per client can be active; a second request is refused until it finishes.
+The same command can be run directly:
+
+```console
+cvebeacon --config CONFIG web exposure-lookup CLIENT
+```
+
+Normal inventory scans do not run host lookups. The live operator switch and the
+account-store consent are re-read before every DNS lookup and every HTTP attempt,
+including retries. If either is turned off, or the disclosure version changes,
+the run stops before the next request with status `cancelled` and the result
+code `switched-off` (shown as "stopped: switched off"). If the operator switch
+is off, the per-client control is hidden, stored results remain visible with
+their last-run time and no DNS resolution or Shodan request is made.
 
 Consent is stored in the dashboard account database together with its audit
 row, in one transaction; the cached results file cannot grant or change it. A

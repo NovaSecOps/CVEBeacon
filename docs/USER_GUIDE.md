@@ -207,26 +207,43 @@ carrier-grade NAT, documentation and unique-local addresses are refused, as are
 scoped IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms,
 site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
 checks at most 32 hosts and 64 addresses, retries each address at most once,
-has one 60-second deadline, and caches each address for 24 hours. It can be
-started with **Run lookup now** or after a successful web detection run. Normal
-inventory scans do not run host lookups.
+starts at most one request per second, and caches each address for 24 hours.
+Each request uses the normal HTTP client connect and read timeouts; there is no
+separate run deadline.
+
+Shodan data can be weeks old and is not verified. Only public addresses of
+allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
+hosting show the provider's servers, not yours.
+
+**Run lookup now** starts a background job and returns at once; the page shows
+**Lookup running** while it is queued or running and the stored result with its
+time afterwards. Only one lookup per client can be active. The same lookup can
+be started from the command line with:
+
+```console
+cvebeacon --config CONFIG web exposure-lookup CLIENT
+```
+
+It can also run after a successful web detection run for clients that opted in.
+Normal inventory scans do not run host lookups.
 
 Consent is stored in the dashboard account database, in the same transaction as
 its audit row; the cached results file cannot grant consent. The operator switch
 and consent are re-read before every DNS lookup and every HTTP attempt, including
-retries. Turning either off, or changing the disclosure version, cancels the run
-without further requests. Turning the operator switch off hides the per-client
-control, stops scheduled lookups even if clients remain opted in, and leaves the
-stored results and last-run time visible. Shodan documents `200` and `422`
-responses; a `404` is treated locally as "no data". The results page shows open
-ports, CPEs, tags and CVE IDs labelled "Reported by Shodan InternetDB;
-unverified". The results are informational: they never create inventory rows,
-findings or alerts. Enabling, disabling and each run are recorded in the chained
-audit log with the client, actor, time, disclosure version and counts, never
-with IP addresses or hostnames. A run-start row is written before any DNS or
-HTTP request; if it cannot be written, nothing is sent. Malformed stored results
-are shown as unreadable. Deleting a client must revoke its consent and remove
-its stored results.
+retries. Turning either off, or changing the disclosure version, stops the run
+before the next request with status `cancelled` (shown as "stopped: switched
+off"). Turning the operator switch off hides the per-client control, stops
+scheduled lookups even if clients remain opted in, and leaves the stored results
+and last-run time visible. Shodan documents `200` and `422` responses; a `404`
+is treated locally as "no data". The results page shows open ports, CPEs, tags
+and CVE IDs labelled "Reported by Shodan InternetDB; unverified". The results
+are informational: they never create inventory rows, findings or alerts.
+Enabling, disabling and each run are recorded in the chained audit log with the
+client, actor, time, disclosure version and counts, never with IP addresses or
+hostnames. A run-start row is written before any DNS or HTTP request; if it
+cannot be written, nothing is sent. Malformed stored results are shown as
+unreadable. Deleting a client must revoke its consent and remove its stored
+results.
 
 ## 5. First scan
 
