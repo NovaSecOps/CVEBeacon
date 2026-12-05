@@ -1406,13 +1406,17 @@ def run(args: argparse.Namespace) -> int:
         args.command == "export"
         and getattr(args, "export_command", None) == "stix"
     )
+    state_only = stix_export or (
+        args.command == "inventory"
+        and getattr(args, "inventory_command", None) in {"archives", "restore-client"}
+    )
     try:
         config = load_config(args.config)
     except ConfigurationError:
-        if not stix_export:
+        if not state_only:
             raise
-        # A state-only configuration is enough to read completed scan state;
-        # it needs no inventory path for this export.
+        # A state-only configuration is enough to read scan state or recover a
+        # client archive; neither needs an inventory path.
         config = load_config(args.config, allow_state_only=True)
     if stix_export:
         return _run_stix_export(args, config)

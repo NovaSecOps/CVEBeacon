@@ -14,6 +14,7 @@ from cvebeacon.client_archive import (
     ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
     delete_client, list_archives, restore_client, unfinished_archives,
 )
+from cvebeacon.config import load_config
 from cvebeacon.dashboard import create_app
 from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.inventory import load_inventory
@@ -1304,6 +1305,34 @@ def test_cli_lists_and_restores_an_archive(tmp_path, capsys):
     assert not _archive_folder(config, archive.name).exists()
     assert cli.main(["--config", str(config.config_path), "inventory", "archives"]) == 0
     assert "no archives" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["archives", "restore-client"])
+def test_cli_archive_commands_load_a_watch_off_state_only_config(tmp_path, capsys, command):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    text = config.config_path.read_text(encoding="utf-8")
+    config.config_path.write_text(
+        text.replace("[watch]\nenabled = true", "[watch]\nenabled = false"),
+        encoding="utf-8", newline="\n",
+    )
+    with pytest.raises(ConfigurationError, match="inventory.path is required"):
+        load_config(config.config_path)
+
+    arguments = ["--config", str(config.config_path), "inventory", command]
+    if command == "restore-client":
+        arguments.append(archive)
+    assert cli.main(arguments) == 0
+    output = capsys.readouterr().out
+    if command == "archives":
+        assert archive in output
+    else:
+        assert "restored" in output
+        for filename, data in payloads.items():
+            assert (config.inventory_directory / filename).read_bytes() == data
 
 
 def test_cli_restore_refuses_an_existing_file(tmp_path, capsys):
