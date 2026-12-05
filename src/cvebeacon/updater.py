@@ -1006,11 +1006,15 @@ class Native:
     def unfinished_client_archive(self):
         from .client_archive import unfinished_archives
 
-        config = load_config(self.policy.config)
         try:
-            found = unfinished_archives(config.inventory_directory)
+            with _service_credentials(self.policy):
+                config = load_config(self.policy.config, allow_state_only=True)
+                found = unfinished_archives(config.inventory_directory)
         except OPERATION_ERRORS:
-            raise UpdateError("the client archive storage could not be checked") from None
+            raise UpdateError(
+                "the client archive storage could not be checked",
+                reason_code="preflight-unfinished-client-archive",
+            ) from None
         if found:
             name = found[0]
             raise UpdateError(

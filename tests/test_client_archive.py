@@ -12,7 +12,7 @@ import pytest
 from cvebeacon import cli, client_archive, web_inventory_sync
 from cvebeacon.client_archive import (
     ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
-    delete_client, list_archives, restore_client,
+    delete_client, list_archives, restore_client, unfinished_archives,
 )
 from cvebeacon.dashboard import create_app
 from cvebeacon.errors import ConfigurationError, StateError
@@ -943,6 +943,26 @@ def test_list_archives_marks_a_symlinked_member_invalid_and_restore_refuses(tmp_
         restore_client(config, archive, users=users, actor="admin")
     assert outside.read_bytes() == b"OUTSIDE"
     assert not (config.inventory_directory / f"{key}.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_unfinished_archives_refuses_a_symlinked_inventory_directory(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key = managed_client_key(CLIENT)
+    outside = tmp_path / "outside"
+    folder = outside / ARCHIVE_DIRECTORY / f"{key}-20260101T120000000000Z"
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": 1, "client_key": key, "client": CLIENT,
+        "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
+        "files": [f"{key}.json"],
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
+    (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+    config.inventory_directory.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(StateError, match="symbolic link|symlink"):
+        unfinished_archives(config.inventory_directory)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")

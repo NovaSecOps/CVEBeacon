@@ -117,13 +117,13 @@ def _require_regular(path: Path, *, what="client inventory file", allow_links=Fa
     return True
 
 
-def _require_private_directory(path: Path) -> bool:
+def _require_private_directory(path: Path, *, owner_only=True) -> bool:
     """Validate an existing archive storage directory without creating it."""
     try:
         path.lstat()
     except FileNotFoundError:
         return False
-    private_directory(path, owner_only=True)
+    private_directory(path, owner_only=owner_only)
     return True
 
 
@@ -346,7 +346,11 @@ def _unfinished_archive(directory: Path, key: str):
 
 def unfinished_archives(directory: Path):
     """Every archive that still holds or links live files, newest first."""
-    root = _archive_root_for_directory(directory)
+    if not _require_private_directory(directory, owner_only=False):
+        return ()
+    root = directory / ARCHIVE_DIRECTORY
+    if not _require_private_directory(root, owner_only=False):
+        return ()
     try:
         entries = tuple(root.iterdir())
     except FileNotFoundError:

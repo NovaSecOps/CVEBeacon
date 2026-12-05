@@ -10,7 +10,8 @@ import sys
 import pytest
 
 from cvebeacon import updater as u
-from cvebeacon.errors import CVEBeaconError
+from cvebeacon.config import load_config
+from cvebeacon.errors import CVEBeaconError, ConfigurationError
 from cvebeacon.locking import RunLock
 from cvebeacon.private_storage import private_directory
 from cvebeacon.update_transaction import ensure_ready
@@ -226,6 +227,56 @@ def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(
         native.preflight(tmp_path / ".venv")
     assert folder.name in str(caught.value)
     assert "cvebeacon inventory restore-client" in str(caught.value)
+
+
+def _unfinished_archive(folder, key, client):
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": 1, "client_key": key, "client": client,
+        "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
+        "files": [f"{key}.json", f"{key}.client"],
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
+    (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_unfinished_client_archive_refuses_a_symlinked_inventory_directory(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key = client_key("Example client")
+    outside = tmp_path / "outside"
+    _unfinished_archive(outside / ".archive" / f"{key}-20260101T120000000000Z",
+                        key, "Example client")
+    config.inventory_directory.symlink_to(outside, target_is_directory=True)
+    native = object.__new__(u.Native)
+    native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
+
+    with pytest.raises(u.UpdateError, match="client archive storage could not be checked") as caught:
+        native.unfinished_client_archive()
+    assert caught.value.reason_code == "preflight-unfinished-client-archive"
+
+
+def test_unfinished_client_archive_loads_a_watch_off_config_with_only_web_sync(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key = client_key("Example client")
+    private_directory(config.inventory_directory, owner_only=True)
+    (config.inventory_directory / f"{key}.{'a' * 64}.web-sync").write_bytes(b"{}")
+    folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
+    _unfinished_archive(folder, key, "Example client")
+    text = config.config_path.read_text(encoding="utf-8")
+    config.config_path.write_text(
+        text.replace("[watch]\nenabled = true", "[watch]\nenabled = false"),
+        encoding="utf-8", newline="\n",
+    )
+    with pytest.raises(ConfigurationError, match="inventory.path is required"):
+        load_config(config.config_path)
+
+    native = object.__new__(u.Native)
+    native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
+    with pytest.raises(u.UpdateError, match="A delete or restore of this client is unfinished") as caught:
+        native.unfinished_client_archive()
+    assert folder.name in str(caught.value)
+    assert caught.value.reason_code == "preflight-unfinished-client-archive"
 
 
 def test_archive_warning_describes_finalization_without_claiming_timer_failure(transaction, monkeypatch):
