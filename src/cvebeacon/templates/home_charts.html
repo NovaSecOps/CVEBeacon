@@ -1,0 +1,85 @@
+{% from 'ui.html' import table_wrap %}
+
+{# Shared accessible SVG and data-table frame for Home charts. SVG content is the caller block. #}
+{% macro chart_frame(chart) %}
+{% if chart.state == 'available' %}
+<svg class="home-chart-svg" id="{{ chart.id }}" role="img" aria-labelledby="{{ chart.id }}-title {{ chart.id }}-desc" viewBox="{{ chart.view_box }}" xmlns="http://www.w3.org/2000/svg">
+<title id="{{ chart.id }}-title">{{ chart.title }}</title>
+<desc id="{{ chart.id }}-desc">{{ chart.description }}</desc>
+{{ caller() }}
+</svg>
+{% else %}<p class="home-chart-state" role="status">{{ chart.state_message }}</p>{% endif %}
+{% if chart.empty_message %}<p class="home-chart-empty" role="status">{{ chart.empty_message }}</p>{% endif %}
+{% if chart.note %}<p class="home-chart-note">{{ chart.note }}</p>{% endif %}
+{% if chart.state == 'available' %}
+<details class="disclosure home-chart-data">
+<summary>View data table</summary>
+{% call table_wrap(chart.table_label) %}
+<table>
+<caption>{{ chart.title }} values</caption>
+<thead><tr>{% for header in chart.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in chart.rows %}<tr>{% for cell in row.cells %}{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td{% if not chart.numeric_columns or loop.index0 in chart.numeric_columns %} class="num"{% endif %}>{{ cell }}</td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody>
+</table>
+{% endcall %}
+</details>
+{% endif %}
+{% endmacro %}
+
+{# Weekly line chart: weeks without a run stay empty; failed runs without warnings are not counts. #}
+{% macro weekly_coverage_line(chart) %}
+{% call chart_frame(chart) %}
+<text class="home-chart-axis-title" x="12" y="29">Coverage warnings (count)</text>
+{% if chart.show_incomplete_key %}
+<circle class="home-chart-key-marker home-chart-point-incomplete" cx="216" cy="25" r="4" aria-hidden="true" />
+<text class="home-chart-key" x="228" y="29" text-anchor="start">Count from an incomplete run</text>
+{% endif %}
+{% for tick in chart.ticks %}
+<line class="home-chart-grid" x1="{{ chart.plot_left }}" y1="{{ tick.y }}" x2="{{ chart.plot_right }}" y2="{{ tick.y }}" />
+<text class="home-chart-tick" x="{{ chart.plot_left - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end">{{ tick.value }}</text>
+{% endfor %}
+{% for segment in chart.segments %}
+<path class="home-chart-line" d="{{ segment }}" />
+{% endfor %}
+{% for point in chart.points %}
+{% if point.count is not none %}
+<g class="home-chart-point-group">
+<title>{{ point.label }}: {{ point.value_label }}</title>
+<circle class="home-chart-point{% if point.status == 'failed' %} home-chart-point-incomplete{% endif %}" cx="{{ point.x }}" cy="{{ point.y }}" r="4" />
+{% if point.show_value_label %}
+<text class="home-chart-point-value{% if point.status == 'failed' %} home-chart-point-value-incomplete{% endif %}" x="{{ point.x }}" y="{{ point.y - 9 }}" text-anchor="{{ point.label_anchor }}">{{ point.value_label }}</text>
+{% endif %}
+</g>
+{% elif point.incomplete %}
+<text class="home-chart-incomplete" x="{{ point.x }}" y="{{ chart.plot_bottom - 8 }}" text-anchor="start" transform="rotate(-90 {{ point.x }} {{ chart.plot_bottom - 8 }})">Incomplete</text>
+{% endif %}
+{% if point.show_week_label %}
+<text class="home-chart-tick home-chart-week" x="{{ point.x }}" y="{{ chart.plot_bottom + 18 }}" text-anchor="middle">{{ point.short_label }}</text>
+{% endif %}
+{% endfor %}
+<line class="home-chart-axis" x1="{{ chart.plot_left }}" y1="{{ chart.plot_bottom }}" x2="{{ chart.plot_right }}" y2="{{ chart.plot_bottom }}" />
+<text class="home-chart-axis-label" x="{{ (chart.plot_left + chart.plot_right) / 2 }}" y="{{ chart.plot_bottom + 46 }}" text-anchor="middle">Week</text>
+{% endcall %}
+{% endmacro %}
+
+{# Horizontal count bars use the shared accessible SVG/table frame above. #}
+{% macro horizontal_count_bars(chart) %}
+{% call chart_frame(chart) %}
+<text class="home-chart-axis-title" x="12" y="29">{{ chart.category_label }}</text>
+<text class="home-chart-axis-title" x="124" y="29">Count</text>
+{% for tick in (0, chart.max_value) %}
+{% set tick_x = 124 + (tick * 200 / chart.max_value) %}
+<line class="home-chart-grid" x1="{{ tick_x }}" y1="38" x2="{{ tick_x }}" y2="238" />
+<text class="home-chart-tick" x="{{ tick_x }}" y="253" text-anchor="middle">{{ tick }}</text>
+{% endfor %}
+{% for row in chart.rows %}
+{% set row_y = 48 + (loop.index0 * 31) %}
+{% set bar_width = row.value * 200 / chart.max_value %}
+{% set value_x = 124 + bar_width + 8 %}
+<text class="home-chart-category" x="10" y="{{ row_y + 15 }}">{{ row.label }}</text>
+<rect class="home-chart-bar {{ row.css_class }}" x="124" y="{{ row_y }}" width="{{ bar_width }}" height="18" rx="3" />
+<text class="home-chart-bar-value" x="{{ value_x }}" y="{{ row_y + 14 }}">{{ row.value }}</text>
+{% endfor %}
+<line class="home-chart-axis" x1="124" y1="238" x2="324" y2="238" />
+<text class="home-chart-axis-label" x="224" y="292" text-anchor="middle">{{ chart.value_label }}</text>
+{% endcall %}
+{% endmacro %}

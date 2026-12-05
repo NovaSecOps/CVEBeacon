@@ -12,7 +12,7 @@ from . import web_inventory_actions as actions
 from .dashboard_web import _CONFIDENCE_CHOICES as CONFIDENCE_CHOICES
 from .dashboard_web import (
     _CONFIDENCE_RANK, _in_snapshot, _read_managed, _review_metadata,
-    _severity_level, _site_label, _snapshot_ids,
+    _severity_level, _site_label, _snapshot_ids, section_show_changes, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .models import Applicability
@@ -205,7 +205,8 @@ def _read_technologies(config, client, notices):
             managed_assets = assets
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
-    return _group_products(products, snapshot_ids, snapshots_on, managed_assets)
+    rows = _group_products(products, snapshot_ids, snapshots_on, managed_assets)
+    return rows
 
 
 def reported_marks(client):
@@ -439,9 +440,14 @@ def build_report(config, client, args, *, export=False, now=None):
     notices = []
     if invalid:
         notices.append("Invalid time window. Showing the last 30 days by CVE published date.")
+    document = {}
+    output = None
+    show_changes = False
     try:
-        allowlist, _ = paths(config, client)
-        client = read_allowlist(allowlist, client)[0]["client"]
+        allowlist, output = paths(config, client)
+        document = read_allowlist(allowlist, client)[0]
+        client = document["client"]
+        show_changes = section_show_changes(config, allowlist, document)
         technologies = _read_technologies(config, client, notices)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
@@ -468,6 +474,7 @@ def build_report(config, client, args, *, export=False, now=None):
         notices.append(f"Results were truncated at {FINDINGS_CAP:,} findings; narrow the window or filters.")
 
     rows, chip_sets, severities = [], defaultdict(set), {}
+    site_cves = {}
     matched_rows = monitored = retained_cves = 0
     cves_capped = False
     with ExitStack() as stack:
@@ -495,6 +502,17 @@ def build_report(config, client, args, *, export=False, now=None):
                 for key in keys:
                     if cve.get(key) or cve["exploitation"] == key:
                         chip_sets[key].add(identifier)
+                if export:
+                    site = row["site"] or "Site not recorded"
+                    entry = site_cves.setdefault(site, {}).setdefault(identifier, {
+                        "severity": rank, "cisa_kev": False, "eu_kev": False,
+                        "vulncheck_kev": False, "active": False,
+                    })
+                    entry["severity"] = max(entry["severity"], rank)
+                    entry["cisa_kev"] |= bool(cve["cisa_kev"])
+                    entry["eu_kev"] |= bool(cve["eu_kev"])
+                    entry["vulncheck_kev"] |= bool(cve.get("vulncheck_kev"))
+                    entry["active"] |= cve["exploitation"] == "active"
             if export or len(rows) < PAGE_ROWS:
                 limit = EXPORT_CVES - retained_cves if export else PAGE_CVES_PER_ROW
                 coverage = ("unmonitored" if not row["covered_ids"] else
@@ -517,6 +535,19 @@ def build_report(config, client, args, *, export=False, now=None):
     summary_keys = ("sites", "cisa_kev", "eu_kev", "active")
     if vulncheck_on:
         summary_keys = ("sites", "cisa_kev", "eu_kev", "vulncheck_kev", "active")
+    site_totals = {}
+    for site, entries in site_cves.items():
+        site_totals[site] = {
+            "window_count": len(entries),
+            "critical": sum(entry["severity"] == SEVERITIES.index("critical")
+                            for entry in entries.values()),
+            "high": sum(entry["severity"] == SEVERITIES.index("high")
+                        for entry in entries.values()),
+            "cisa_kev": sum(entry["cisa_kev"] for entry in entries.values()),
+            "eu_kev": sum(entry["eu_kev"] for entry in entries.values()),
+            "vulncheck_kev": sum(entry["vulncheck_kev"] for entry in entries.values()),
+            "active": sum(entry["active"] for entry in entries.values()),
+        }
     summary = {
         **{key: len(chip_sets[key]) for key in summary_keys},
         "cves": len(severities),
@@ -528,5 +559,9 @@ def build_report(config, client, args, *, export=False, now=None):
         "client": client, "window": window.as_dict(), "generated_at": now.isoformat(),
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
+        "total_technologies": len(technologies), "site_totals": site_totals,
+        "tab_counts": {} if export else section_tab_counts(
+            config, client, output=output, document=document),
+        "show_changes": show_changes,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

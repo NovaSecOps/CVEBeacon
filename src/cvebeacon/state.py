@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Sequence
 
@@ -24,10 +24,33 @@ from .optional_sources import (
 from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
+COVERAGE_WEEKS = 12
 
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _coverage_week_start(value: datetime) -> datetime:
+    value = _utc(value)
+    return (value - timedelta(days=value.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+
+def coverage_week_keys(now: datetime | None = None) -> list[str]:
+    """Return the Monday dates of the rolling coverage window, oldest first."""
+    start = _coverage_week_start(now or datetime.now(timezone.utc))
+    return [
+        (start - timedelta(weeks=offset)).date().isoformat()
+        for offset in range(COVERAGE_WEEKS - 1, -1, -1)
+    ]
 
 
 def material_fingerprint(finding: Finding) -> str:
@@ -478,7 +501,13 @@ class StateStore:
                        (_timestamp(), "completed" if successful else "failed",
                         "Scan and configured deliveries completed" if successful else "Scan failed, coverage was incomplete, or delivery failed; inspect scanner logs", identifier))
 
-    def dashboard_snapshot(self, *, include_cvedb_only: bool = True) -> dict:
+    def dashboard_snapshot(
+        self,
+        *,
+        include_cvedb_only: bool = True,
+        include_coverage_weeks: bool = False,
+        now: datetime | None = None,
+    ) -> dict:
         """Read one consistent view without changing findings, events or delivery state."""
         self.initialize()
         with closing(self._connect()) as db:
@@ -512,6 +541,40 @@ class StateStore:
                 "deliveries": [dict(row) for row in db.execute("SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,e.asset_id,e.cve_id FROM deliveries d JOIN events e ON e.event_id=d.event_id ORDER BY d.updated_at DESC LIMIT 20")],
                 "delivery_counts": [dict(row) for row in db.execute("SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
             }
+            if include_coverage_weeks:
+                # Group by the UTC Monday that starts each week so a week that
+                # spans 31 December and 1 January stays in one bucket.
+                week_start = "date(completed_at, '-6 days', 'weekday 1')"
+                window_end = _utc(now or datetime.now(timezone.utc))
+                window_start = _coverage_week_start(window_end) - timedelta(
+                    weeks=COVERAGE_WEEKS - 1
+                )
+                snapshot["coverage_weeks"] = [
+                    dict(row) for row in db.execute(
+                        f"""
+                        SELECT week, completed_at, status, asset_count, coverage_unknown_count
+                        FROM (
+                            SELECT {week_start} AS week,
+                                   completed_at, status, asset_count, coverage_unknown_count,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY {week_start}
+                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, run_id DESC
+                                   ) AS week_position
+                            FROM runs
+                            WHERE strftime('%Y-%m-%d %H:%M:%f', completed_at) >= strftime('%Y-%m-%d %H:%M:%f', ?)
+                              AND strftime('%Y-%m-%d %H:%M:%f', completed_at) <= strftime('%Y-%m-%d %H:%M:%f', ?)
+                        )
+                        WHERE week_position = 1
+                        ORDER BY week
+                        LIMIT ?
+                        """,
+                        (
+                            window_start.isoformat(),
+                            window_end.isoformat(),
+                            COVERAGE_WEEKS,
+                        ),
+                    )
+                ]
             db.rollback()
             return snapshot
 

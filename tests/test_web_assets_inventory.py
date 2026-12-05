@@ -449,6 +449,21 @@ def test_changed_detection_results_between_preview_and_save_write_nothing(blank)
     assert not config.inventory_directory.exists()
 
 
+def test_inventory_save_publishes_under_the_lock_it_already_holds(blank, monkeypatch):
+    from cvebeacon import dashboard_inventory
+
+    config = blank[0]
+    client = seed(blank)
+    response = preview(client, ["w-nginx"])
+
+    def public_publish_must_not_run(*args, **kwargs):
+        raise AssertionError("the public publisher must not be called while the operation lock is held")
+
+    monkeypatch.setattr(dashboard_inventory, "publish_managed_inventory", public_publish_must_not_run)
+    assert save_inventory(client, response).status_code == 303
+    assert [asset.asset_id for asset in managed_rows(config)] == ["w-nginx-m"]
+
+
 def test_a_busy_inventory_lock_is_refused_without_writing(blank):
     config = blank[0]
     client = seed(blank)

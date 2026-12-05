@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from cvebeacon import cli, dashboard
+from cvebeacon import cli, dashboard, web_inventory
 from cvebeacon.config import load_config
+from cvebeacon.dashboard_setup import INVENTORY_PRESENT, _has_web_snapshot, _inventory_info
 from cvebeacon.dashboard_config import groups_for, dumps
 from cvebeacon.errors import ConfigurationError, InventoryValidationError
 from cvebeacon.inventory import load_inventory
@@ -122,6 +123,84 @@ def test_web_only_inventory_scan_and_dashboard(tmp_path, capsys):
     response = client.get("/assets")
     assert response.status_code == 200 and "Acme" in response.text and "nginx" in response.text
     assert cli.main(["--config", str(config.config_path), "inventory", "inspect"]) == 2
+
+
+def test_home_inventory_check_accepts_a_valid_enabled_web_snapshot(tmp_path):
+    config = config_file(tmp_path, enabled=True, path=False)
+    snapshot(config.database_path.parent / "web-inventory")
+    page = dashboard.create_app(config).test_client().get("/")
+    assert page.status_code == 200
+    assert '<li class="setup-step setup-done" id="setup-inventory">' in page.text
+    assert INVENTORY_PRESENT in page.text
+
+
+def test_invalid_enabled_web_snapshot_is_presence_only_on_home(tmp_path):
+    config = config_file(tmp_path, enabled=True, path=False)
+    directory = config.database_path.parent / "web-inventory"
+    private_directory(directory, owner_only=True)
+    (directory / "blocked.json").write_text("[]\n", encoding="utf-8", newline="\n")
+
+    page = dashboard.create_app(config).test_client().get("/")
+    assert page.status_code == 200
+    assert '<li class="setup-step setup-done" id="setup-inventory">' in page.text
+    assert INVENTORY_PRESENT in page.text
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="POSIX directory permissions and a non-root test account are required",
+)
+@pytest.mark.parametrize("mode", [0o300, 0o400], ids=["unlistable", "unsearchable"])
+def test_unlistable_web_snapshot_directory_makes_home_inventory_unknown(tmp_path, mode):
+    config = config_file(tmp_path, enabled=True, path=False)
+    directory = config.database_path.parent / "web-inventory"
+    private_directory(directory, owner_only=True)
+    (directory / "blocked.json").write_text("[]\n", encoding="utf-8", newline="\n")
+    directory.chmod(mode)
+    try:
+        page = dashboard.create_app(config).test_client().get("/")
+    finally:
+        directory.chmod(0o700)
+    assert page.status_code == 200
+    assert "Inventory information could not be read." in page.text
+    assert '<li class="setup-step setup-unknown" id="setup-inventory">' in page.text
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("saved.json", True),
+    ("X.JSON", os.name == "nt"),
+    ("saved.json.manifest.json", False),
+    ("saved.json.review.json", False),
+    ("saved.json.reported.json", False),
+    ("X.JSON.manifest.json", False),
+    ("X.JSON.MANIFEST.JSON", os.name == "nt"),
+    ("saved.j\u017fon", None),
+    (".hidden.json", True),
+    ("notes.txt", False),
+])
+def test_home_snapshot_presence_matches_the_loader(tmp_path, monkeypatch, name, expected):
+    """Home reports a snapshot exactly when the loader would try to read one.
+
+    ``None`` marks a name whose case matching depends on the platform's glob;
+    only agreement with the loader is checked.
+    """
+    directory = tmp_path / "web-inventory"
+    private_directory(directory, owner_only=True)
+    try:
+        (directory / name).write_text("[]\n", encoding="utf-8", newline="\n")
+    except OSError:
+        pytest.skip("file name not supported on this file system")
+    offered = []
+
+    def record(path):
+        offered.append(path.name)
+        raise ValueError("not read in this test")
+
+    monkeypatch.setattr(web_inventory, "read_web_snapshot", record)
+    web_inventory.append_snapshots([], directory)
+    assert bool(offered) is _has_web_snapshot(directory)
+    if expected is not None:
+        assert _has_web_snapshot(directory) is expected
 
 
 def test_empty_web_only_inventory_is_not_clean(tmp_path):

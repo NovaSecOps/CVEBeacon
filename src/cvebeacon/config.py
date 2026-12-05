@@ -69,6 +69,40 @@ def _validate_status_paths(config):
         raise ConfigurationError("configured paths must not use update status storage")
 
 
+def _validate_managed_inventory_path(config):
+    """Reject a configured source that would collide with managed inventory storage."""
+    inventory = config.inventory
+    if inventory is None or inventory.path is None:
+        return
+    from .managed_inventory import is_managed_storage_name
+
+    folder = config.inventory_directory
+    try:
+        managed = folder.resolve()
+    except (OSError, RuntimeError):
+        # A looping folder has no destination to collide with. Managed storage
+        # reports its own failure when it is used.
+        return
+    if folder.is_symlink():
+        try:
+            folder.stat()
+        except OSError:
+            # A dangling or looping symlink has no managed storage behind it.
+            return
+    path = inventory.path.resolve()
+    if not is_managed_storage_name(path.name, ignore_case=True):
+        return
+    try:
+        same_parent = os.path.samefile(path.parent, managed)
+    except OSError:
+        same_parent = str(path.parent).casefold() == str(managed).casefold()
+    if same_parent:
+        raise ConfigurationError(
+            f"inventory.path {path} must not use a managed file name in the managed inventory folder {managed}. "
+            "Move the inventory file out of the managed folder or choose a different name."
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class InventoryConfig:
     path: Path | None
@@ -289,10 +323,10 @@ def _positive_number(value: Any, name: str, *, minimum: float = 0) -> float:
     return number
 
 
-def _boolean(table: dict[str, Any], key: str, default: bool) -> bool:
+def _boolean(table: dict[str, Any], key: str, default: bool, name: str) -> bool:
     value = table.get(key, default)
     if not isinstance(value, bool):
-        raise ConfigurationError(f"{key} must be true or false")
+        raise ConfigurationError(f"{name} must be true or false")
     return value
 
 
@@ -336,7 +370,7 @@ def load_config(
     unknown_watch = sorted(set(watch_data) - WATCH_SETTINGS)
     if unknown_watch:
         raise ConfigurationError("unknown watch setting: " + ", ".join(unknown_watch))
-    watch_enabled = _boolean(watch_data, "enabled", False)
+    watch_enabled = _boolean(watch_data, "enabled", False, "watch.enabled")
     raw_watch_sources = watch_data.get("sources", list(WATCH_SOURCES))
     if not isinstance(raw_watch_sources, list) or not all(
         isinstance(value, str) and value.strip() for value in raw_watch_sources
@@ -443,7 +477,7 @@ def load_config(
         backup_directory = _resolve(base, raw_backup_directory.strip())
     backup_retention = _bounded_int(backup_data.get("retention_days", 7), "backup.retention_days", 1, 3650)
     backup_keep_min = _bounded_int(backup_data.get("keep_min", 3), "backup.keep_min", 0, 1000)
-    backup_compress = _boolean(backup_data, "compress", True)
+    backup_compress = _boolean(backup_data, "compress", True, "backup.compress")
     repository = update_data.get("repository", "NovaSecOps/CVEBeacon")
     if not valid_repository(repository):
         raise ConfigurationError("update.repository must be an owner/repository name")
@@ -463,8 +497,10 @@ def load_config(
     email_data = notification_data.get("email", {})
     if not isinstance(teams_data, dict) or not isinstance(email_data, dict):
         raise ConfigurationError("notification channel settings must be tables")
-    teams_enabled = _boolean(teams_data, "enabled", False)
-    email_enabled = _boolean(email_data, "enabled", False)
+    teams_enabled = _boolean(
+        teams_data, "enabled", False, "notifications.teams.enabled")
+    email_enabled = _boolean(
+        email_data, "enabled", False, "notifications.email.enabled")
 
     retries = http_data.get("retries", 3)
     if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= 10:
@@ -545,7 +581,8 @@ def load_config(
         output_dir=_resolve(base, output.get("directory", "reports")),
         web=WebConfig(sync_mode, _bounded_int(web.get("removal_grace_days", 30),
                                               "web.removal_grace_days", 0, 365),
-                      _boolean(web, "inventory_auto_remove", False)),
+                      _boolean(web, "inventory_auto_remove", False,
+                               "web.inventory_auto_remove")),
         http=HttpConfig(
             connect_timeout=_positive_number(
                 http_data.get("connect_timeout", 10), "http.connect_timeout"
@@ -560,18 +597,30 @@ def load_config(
             user_agent=user_agent,
         ),
         sources=SourceConfig(
-            osv_enabled=_boolean(source_data, "osv_enabled", True),
-            nvd_enabled=_boolean(source_data, "nvd_enabled", True),
-            cve_enabled=_boolean(source_data, "cve_enabled", True),
-            euvd_enabled=_boolean(source_data, "euvd_enabled", True),
-            cisa_kev_enabled=_boolean(source_data, "cisa_kev_enabled", True),
-            eu_kev_enabled=_boolean(source_data, "eu_kev_enabled", True),
-            epss_enabled=_boolean(source_data, "epss_enabled", True),
-            vulncheck_enabled=_boolean(source_data, "vulncheck_enabled", True),
+            osv_enabled=_boolean(source_data, "osv_enabled", True,
+                                 "sources.osv_enabled"),
+            nvd_enabled=_boolean(source_data, "nvd_enabled", True,
+                                 "sources.nvd_enabled"),
+            cve_enabled=_boolean(source_data, "cve_enabled", True,
+                                 "sources.cve_enabled"),
+            euvd_enabled=_boolean(source_data, "euvd_enabled", True,
+                                  "sources.euvd_enabled"),
+            cisa_kev_enabled=_boolean(source_data, "cisa_kev_enabled", True,
+                                      "sources.cisa_kev_enabled"),
+            eu_kev_enabled=_boolean(source_data, "eu_kev_enabled", True,
+                                    "sources.eu_kev_enabled"),
+            epss_enabled=_boolean(source_data, "epss_enabled", True,
+                                  "sources.epss_enabled"),
+            vulncheck_enabled=_boolean(source_data, "vulncheck_enabled", True,
+                                       "sources.vulncheck_enabled"),
             vulncheck_api_key_env=vulncheck_api_key_env.strip(),
             vulncheck_api_key_file=vulncheck_api_key_file,
-            shodan_cvedb_enabled=_boolean(source_data, "shodan_cvedb_enabled", False),
-            shodan_internetdb_enabled=_boolean(source_data, "shodan_internetdb_enabled", False),
+            shodan_cvedb_enabled=_boolean(
+                source_data, "shodan_cvedb_enabled", False,
+                "sources.shodan_cvedb_enabled"),
+            shodan_internetdb_enabled=_boolean(
+                source_data, "shodan_internetdb_enabled", False,
+                "sources.shodan_internetdb_enabled"),
             nvd_api_key_env=nvd_api_key_env.strip(),
             nvd_api_key_file=nvd_api_key_file,
             minimum_request_interval=_positive_number(
@@ -580,8 +629,15 @@ def load_config(
             ),
         ),
         product_mappings=tuple(mappings),
-        dashboard=DashboardConfig(hash_env.strip(), lifetime, _boolean(dashboard_data, "secure_cookie", False), idle),
-        update=UpdateConfig(_boolean(update_data, "enabled", False), _boolean(update_data, "daily", False), repository, _boolean(update_data, "allow_prereleases", False)),
+        dashboard=DashboardConfig(
+            hash_env.strip(), lifetime,
+            _boolean(dashboard_data, "secure_cookie", False,
+                     "dashboard.secure_cookie"), idle),
+        update=UpdateConfig(
+            _boolean(update_data, "enabled", False, "update.enabled"),
+            _boolean(update_data, "daily", False, "update.daily"), repository,
+            _boolean(update_data, "allow_prereleases", False,
+                     "update.allow_prereleases")),
         backup=BackupConfig(backup_directory, backup_retention, backup_keep_min, backup_compress),
         teams=TeamsConfig(
             enabled=teams_enabled,
@@ -621,4 +677,5 @@ def load_config(
         ),
     )
     _validate_status_paths(config)
+    _validate_managed_inventory_path(config)
     return config

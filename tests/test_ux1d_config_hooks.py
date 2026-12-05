@@ -32,7 +32,17 @@ def form_data(document, section, **changes):
             "row_count": str(len(groups))}
     for group in groups:
         for control in group["controls"]:
-            data[control["id"]] = control["value"]
+            structured = control.get("structured")
+            if not structured or structured.get("kind") != "providers":
+                data[control["id"]] = control["value"]
+                continue
+            prefix = control["form_prefix"]
+            data[prefix + "_mode"] = structured["mode"]
+            if structured["mode"] == "text":
+                data[control["id"]] = control["value"]
+            else:
+                for choice in structured["selected"]:
+                    data[f"{prefix}_{choice}"] = choice
     data.update(changes)
     return data
 

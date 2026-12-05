@@ -290,8 +290,15 @@ main:focus { outline: none; }
 .shell {
   display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   align-items: start; min-height: calc(100vh - var(--topbar-height));
+  /* Paint the sidebar column for the full document height. The sticky panel
+     scrolls inside it, so a long page never shows grey below the navigation. */
+  background: linear-gradient(to right,
+    var(--nav-bg) 0, var(--nav-bg) calc(var(--sidebar-width) - 1px),
+    var(--border) calc(var(--sidebar-width) - 1px), var(--border) var(--sidebar-width),
+    transparent var(--sidebar-width));
+  background-repeat: no-repeat;
 }
-.shell.no-sidebar { grid-template-columns: minmax(0, 1fr); }
+.shell.no-sidebar { grid-template-columns: minmax(0, 1fr); background: none; }
 
 .sidebar {
   position: sticky; top: var(--topbar-height);
@@ -353,6 +360,7 @@ button:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed;
    form.stack is the standard vertical layout for new pages. */
 form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin: var(--space-4) 0; }
 form.stack { flex-direction: column; align-items: stretch; gap: var(--space-4); max-width: 560px; }
+form.stack.inventory-add-form { flex-wrap: nowrap; }
 form.stack.inventory-review { max-width: none; }
 /* The Add to inventory form wraps the full-width products table. */
 form.stack.web-add-form { max-width: none; }
@@ -371,13 +379,15 @@ input[type="checkbox"], input[type="radio"] { min-height: 0; width: 1.1rem; heig
 input::placeholder { color: var(--text-muted); opacity: 1; }
 textarea { min-height: 96px; }
 input:focus, select:focus, textarea:focus { outline: 3px solid var(--focus); outline-offset: 1px; }
-input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--danger); }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
 .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .field > label { display: block; }
 .field-check { flex-direction: row; align-items: center; gap: var(--space-2); }
 .field-check label { font-weight: 500; display: inline; }
 .help { margin: 0; font-size: .86rem; color: var(--text-muted); font-weight: 400; }
 .field-error { margin: 0; font-size: .88rem; color: var(--danger-text); font-weight: 600; }
+.error-summary ul { margin: var(--space-1) 0 0; padding-left: 1.25rem; }
+.error-summary a { font-weight: 700; }
 .form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-4); margin: 0; }
 legend { font-weight: 650; padding: 0 var(--space-2); }
@@ -421,6 +431,39 @@ a.stat:hover { border-color: var(--accent); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
 .stat-warning { border-left: 4px solid var(--warning-text); }
 .stat-success { border-left: 4px solid var(--success-text); }
+.home-kpis .stat-value, .home-kpis .stat-help { overflow-wrap: anywhere; }
+.home-secondary-row {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: var(--space-3);
+  margin: 0 0 var(--space-5); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+}
+.home-secondary-item { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.home-secondary-value { font-size: 1.35rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.home-secondary-label { font-size: .9rem; font-weight: 650; }
+.home-secondary-help { color: var(--text-muted); font-size: .78rem; overflow-wrap: anywhere; }
+.home-chart-svg { display: block; width: 100%; max-width: 100%; height: auto; }
+.home-chart-grid { stroke: var(--border); stroke-width: 1; }
+.home-chart-axis { stroke: var(--text-muted); stroke-width: 1.25; }
+.home-chart-axis-title, .home-chart-axis-label { fill: var(--text); font-size: 14px; font-weight: 600; }
+.home-chart-tick { fill: var(--text-muted); font-size: 13px; }
+.home-chart-category { fill: var(--text); font-size: 15px; }
+.home-chart-bar-value { fill: var(--text); font-size: 15px; font-weight: 650; }
+.home-chart-bar-critical { fill: var(--critical-text); }
+.home-chart-bar-high { fill: var(--high-text); }
+.home-chart-bar-medium { fill: var(--medium-text); }
+.home-chart-bar-low { fill: var(--low-text); }
+.home-chart-bar-none { fill: var(--text-muted); }
+.home-chart-bar-unknown { fill: var(--accent); }
+.home-chart-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.home-chart-point { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+.home-chart-point-incomplete { fill: var(--surface); stroke: var(--warning-text); stroke-width: 2.5; }
+.home-chart-point-value { fill: var(--text); font-size: 13px; font-weight: 650; }
+.home-chart-point-value-incomplete { fill: var(--warning-text); }
+.home-chart-key { fill: var(--text-muted); font-size: 12px; font-weight: 600; }
+.home-chart-incomplete { fill: var(--warning-text); font-size: 12px; font-weight: 650; }
+.home-chart-state, .home-chart-empty { margin: 8px 0; color: var(--text-muted); }
+.home-chart-note { margin: 8px 0 0; color: var(--text-muted); font-size: .88rem; }
+.home-chart-data { margin-top: 12px; }
 
 /* Badges: text label always present; colour is reinforcement only. */
 .badge {
@@ -483,6 +526,9 @@ main > table { background: var(--surface); border: 1px solid var(--border); }
 /* Web detection results keep their tags together and constrain evidence panels. */
 .web-products-table { min-width: 0; table-layout: fixed; }
 .web-products-table td { min-width: 0; }
+.web-products-table th, .web-products-table td,
+.web-tech-table th, .web-tech-table td { padding: 10px 12px; }
+.web-products-table thead th, .web-tech-table thead th { font-size: .75rem; }
 /* Widths follow the header classes, so the optional select column cannot shift them. */
 .web-products-table thead th.web-select-cell { width: 2.75rem; }
 .web-products-table thead th.web-product-cell { width: 24%; }
@@ -555,8 +601,9 @@ a.web-chip:hover { border-color: var(--link); }
 dl { display: grid; grid-template-columns: minmax(160px, 240px) 1fr; gap: var(--space-3) var(--space-5); margin: 0 0 var(--space-4); }
 dt { font-weight: 650; color: var(--text); }
 dd { margin: 0; overflow-wrap: anywhere; }
-.inventory-summary dl { grid-template-columns: 1fr; row-gap: var(--space-2); }
+.inventory-summary dl { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2); }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
+.inventory-preview-title { overflow-wrap: anywhere; }
 dt .help, dd .help { display: block; margin-top: 2px; }
 
 /* Steps: progress through a multi-step flow */
@@ -629,6 +676,7 @@ details.disclosure > summary { font-weight: 600; }
 
 /* Anchor targets below the sticky top bar. */
 .section-block { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
+[id="reviews"] { scroll-margin-top: 6rem; }
 
 .breadcrumb {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -643,6 +691,7 @@ details.disclosure > summary { font-weight: 600; }
   display: flex; flex-wrap: wrap; gap: var(--space-1);
   margin: 0 0 var(--space-5); border-bottom: 1px solid var(--border);
 }
+.section-tabs-wrap { position: relative; }
 .section-tabs a {
   display: inline-flex; align-items: center; gap: var(--space-2);
   min-height: 44px; padding: 0 var(--space-3);
@@ -717,18 +766,50 @@ details.site-item > summary .chevron {
 }
 .product-group[open] > summary .chevron,
 details.site-item[open] > summary .chevron { transform: rotate(180deg); }
-.group-title, .site-name { color: var(--text); font-weight: 650; }
+.group-title, .site-name { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 650; }
 .group-meta, .site-meta { color: var(--text-muted); font-size: .88rem; }
 .group-body { padding: 0; }
+
+/* Findings: client groups contain one asset section per inventory item, and
+   each asset has a dense table with the assessment in a row detail. */
+.finding-asset { padding: var(--space-4); border-top: 1px solid var(--border); }
+.finding-group .finding-asset:first-child { border-top: 0; }
+.finding-asset-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-3); margin-bottom: var(--space-2); }
+.finding-asset-identity { min-width: 0; }
+.finding-asset-title { margin: 0; max-width: 100%; font-size: 1rem; font-weight: 650; overflow-wrap: anywhere; }
+.finding-asset-meta { margin: var(--space-1) 0 0; min-width: 0; max-width: 100%; color: var(--text-muted); font-size: .88rem; overflow-wrap: anywhere; }
+.finding-asset-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.finding-table { min-width: 0; table-layout: fixed; }
+.finding-table thead th { white-space: normal; }
+.finding-table thead th.finding-advisory-cell { width: 18%; }
+.finding-table thead th.finding-applies-cell { width: 14%; }
+.finding-table thead th.finding-severity-cell { width: 23%; }
+.finding-table thead th.finding-exploited-cell { width: 16%; }
+.finding-table thead th.finding-observed-cell { width: 29%; }
+.finding-table .finding-row > td { border-bottom: 0; }
+.finding-row-identity { margin: 0 0 var(--space-1); font-size: .84rem; color: var(--text); overflow-wrap: anywhere; }
+.finding-row-identity a { overflow-wrap: anywhere; }
+.finding-table .finding-detail-row > td { padding-top: 0; }
+.finding-table .row-details { margin: 0; }
+.finding-asset-collapse { margin-top: var(--space-3); }
+.finding-asset-collapse > summary {
+  display: list-item; width: fit-content; margin-bottom: var(--space-2);
+  color: var(--link); font-size: .86rem; font-weight: 600; cursor: pointer;
+}
+.finding-asset-collapse[open] > summary { color: var(--text); }
+.finding-table .row-details > summary { color: var(--link); font-size: .86rem; font-weight: 600; }
+.finding-table .row-details[open] > summary { color: var(--text); }
 
 /* Site list row: identity, badges and the authorisation line. */
 details.site-item > summary { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; }
 .site-identity { display: flex; flex-direction: column; min-width: 0; }
+.site-name { display: block; overflow-wrap: anywhere; }
 .site-url { color: var(--text-muted); font-size: .88rem; overflow-wrap: anywhere; }
 .site-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .site-meta { grid-column: 1 / -1; }
 .site-panel { padding: var(--space-4); }
 .summary-line { color: var(--text-muted); font-size: .92rem; }
+.section-heading { margin: var(--space-5) 0 var(--space-1); font-size: 1.25rem; font-weight: 650; }
 /* The remove-all disclosure must read as destructive before it is opened. */
 details.danger-zone { border-color: var(--danger-border); }
 details.danger-zone > summary { color: var(--danger-text); font-weight: 700; }
@@ -738,6 +819,20 @@ details.danger-zone .card-danger { box-shadow: none; }
 .filter-panel { margin: 0 0 var(--space-3); }
 .filter-panel > summary { display: none; }
 .filter-panel > summary::-webkit-details-marker { display: none; }
+/* The Findings filter card is a disclosure at every width, including desktop
+   where it keeps the sticky outer panel. */
+.findings-filter-panel > summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  min-height: 44px; padding: var(--space-2) var(--space-4);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--text); font-weight: 650; cursor: pointer; list-style: none;
+}
+.findings-filter-panel > summary::-webkit-details-marker { display: none; }
+.findings-filter-panel[open] > summary { border-radius: var(--radius) var(--radius) 0 0; }
+.findings-filter-panel > summary .chevron { margin-left: auto; color: var(--text-muted); transition: transform .12s ease; }
+.findings-filter-panel[open] > summary .chevron { transform: rotate(180deg); }
+.findings-filter-panel > .filter-bar { margin-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.findings-filter-panel:not([open]) > .filter-bar { display: none; }
 .filter-bar {
   display: grid; gap: var(--space-3); margin: 0 0 var(--space-3);
   padding: var(--space-4); background: var(--surface);
@@ -749,9 +844,26 @@ details.danger-zone .card-danger { box-shadow: none; }
 }
 .filter-confidence { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
 .filter-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* One Products filter row at 1400 px: the confidence fieldset gets a wider
+   column and the six single controls share the rest, so Site and Technology
+   stay on the same line. Below this width the grid wraps to the defaults.
+   Findings keeps the base auto-fit grid. */
+@media (min-width: 1400px) {
+  .filter-fields-products {
+    grid-template-columns: 16rem minmax(0, 0.75fr) minmax(0, 1.2fr) minmax(0, 0.75fr) minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1.25fr);
+    gap: var(--space-2) var(--space-3); align-items: start;
+  }
+  .filter-fields-products .filter-confidence {
+    flex-wrap: nowrap; align-items: center; gap: var(--space-1) var(--space-3);
+    border: 0; padding: 0;
+  }
+  .filter-fields-products .filter-confidence legend { padding: 0 var(--space-1); font-size: .8rem; }
+  .filter-fields-products .filter-confidence .field-check { white-space: nowrap; }
+}
 .filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0 0 var(--space-3); padding: 0; }
+.filter-chips > li { min-width: 0; max-width: 100%; }
 .filter-chip {
-  display: inline-block; padding: 2px var(--space-3);
+  display: inline-block; max-width: 100%; overflow-wrap: anywhere; padding: 2px var(--space-3);
   border: 1px solid var(--border-strong); border-radius: 999px;
   background: var(--surface-2); color: var(--text); font-size: .86rem; font-weight: 600;
 }
@@ -793,14 +905,14 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .table-dense th, .table-dense td { padding: 10px 12px; }
 .table-dense th { font-size: .75rem; }
 .review-table { table-layout: fixed; }
-.review-table thead th { white-space: normal; }
+.review-table thead th { white-space: normal; overflow-wrap: anywhere; }
 .review-table thead th.review-asset-cell { width: 9%; }
 .review-table thead th.review-reason-cell { width: 15%; }
-.review-table thead th.review-detail-cell { width: 33%; }
+.review-table thead th.review-detail-cell { width: 31%; }
 .review-table thead th.review-product-cell { width: 13%; }
 .review-table thead th.review-versions-cell { width: 14%; }
 .review-table thead th.review-status-cell { width: 8%; }
-.review-table thead th.review-retry-cell { width: 8%; }
+.review-table thead th.review-retry-cell { width: 10%; }
 
 /* Inventory sync proposals use one table per group and the same stacked pattern. */
 .web-sync-table { table-layout: fixed; }
@@ -809,6 +921,17 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .web-sync-table thead th.web-sync-site-cell { width: 20%; }
 .web-sync-table thead th.web-sync-change-cell { width: 36%; }
 .web-sync-table thead th.web-sync-actions-cell { width: 22%; }
+/* The product cell is a row heading, not a column header: keep normal case and weight. */
+.web-sync-table tbody th[scope="row"] {
+  background: transparent; color: var(--text); font-size: .93rem; font-weight: 650;
+  letter-spacing: normal; text-transform: none; white-space: normal;
+}
+/* The two sync selects sit in one compact row, with the save action directly below. */
+.sync-settings-form .field-grid {
+  display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4);
+  flex: none; width: 100%;
+}
+.sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
 /* Review entries stack as labelled rows on narrow screens, so the table never
    needs horizontal scrolling. Every cell stays visible, and explicit ARIA roles
@@ -859,10 +982,6 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (min-width: 901px) {
   .filter-panel { position: sticky; top: var(--topbar-height); z-index: 20; }
-  form.web-add-form { padding-bottom: 5rem; }
-  form.web-add-form-compact { padding-bottom: 0; }
-  .bulk-bar { position: sticky; bottom: var(--space-4); z-index: 15; }
-  .web-add-form-compact .bulk-bar { position: static; }
 }
 
 /* --------------------------------------------- 5. Legacy classes (still used) */
@@ -887,10 +1006,11 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 /* -------------------------------------------------------- 7. Responsive */
 
 @media (max-width: 900px) {
-  .shell { display: block; }
+  .shell { display: block; background: none; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .topbar { padding: var(--space-2) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .brand { width: auto; }
+  [id="reviews"] { scroll-margin-top: 9rem; }
   .js .topbar .nav-toggle { display: inline-flex; }
   .global-search { order: 3; flex: 1 0 100%; max-width: none; }
   .account-name { display: none; }
@@ -900,13 +1020,21 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .js .sidebar { display: none; }
   .js[data-nav="open"] .sidebar { display: block; }
   .card-grid { grid-template-columns: 1fr; }
+  .card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
     flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
-    padding: 2px 2px 0; scrollbar-width: thin;
+    padding: 2px var(--space-6) 0 2px; scrollbar-width: thin;
   }
   .section-tabs a { flex: 0 0 auto; white-space: nowrap; }
   .section-tabs a:focus-visible { outline-offset: -3px; }
+  /* A fade at the right edge shows that more tabs continue off screen. */
+  .section-tabs-wrap::after {
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0;
+    width: var(--space-6); pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--bg));
+  }
+  .section-tabs-wrap.is-at-end::after { display: none; }
   /* Below the desktop breakpoint the filter card collapses behind a summary. */
   .filter-panel > summary {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -928,6 +1056,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .stat-grid, .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat, .metrics section { padding: var(--space-3) var(--space-4); }
   .stat-value, .metrics strong { font-size: 1.6rem; }
+  .home-secondary-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card, .panel { padding: var(--space-4); }
   .page-actions { width: 100%; }
   .form-actions .btn, .form-actions button { flex: 1 1 auto; }
@@ -979,6 +1108,30 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
     text-transform: uppercase; color: var(--text-muted);
   }
   .web-tech-detail dd { margin: var(--space-1) 0 0; }
+  /* Findings rows stack as labelled cards so a long row never scrolls the page. */
+  .finding-table thead {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  .finding-table, .finding-table tbody, .finding-table tr,
+  .finding-table th, .finding-table td { display: block; width: 100%; }
+  .finding-table tr { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+  .finding-table tr:last-child { border-bottom: 0; }
+  .finding-table tr.finding-row { padding-bottom: 0; border-bottom: 0; }
+  .finding-table tr.finding-detail-row { padding-top: 0; }
+  .finding-table th, .finding-table td {
+    min-width: 0; padding: var(--space-1) 0; border: 0; text-align: left;
+  }
+  .finding-table th::before, .finding-table td::before {
+    content: attr(data-label); display: block;
+    font-size: .72rem; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--text-muted);
+  }
+  .finding-table tr.finding-detail-row td::before { content: none; }
+  .finding-asset { padding: var(--space-3); }
+  .finding-asset-head { display: block; }
+  .finding-asset-badges { margin-top: var(--space-2); }
+  .finding-group > summary { padding: var(--space-3); }
 }
 
 @media (max-width: 40rem) {
@@ -992,7 +1145,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 @media print {
   .topbar, .sidebar, .skip-link, footer { display: none; }
   .section-tabs, .client-switcher, .breadcrumb, .filter-panel, .filter-bar, .bulk-bar { display: none; }
-  .shell { display: block; }
+  .shell { display: block; background: none; }
   body { background: #ffffff; color: #000000; }
 }
 

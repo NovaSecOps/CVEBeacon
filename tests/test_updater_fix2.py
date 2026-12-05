@@ -136,8 +136,14 @@ def test_post_unlink_sync_failure_retains_a_completed_recovery_entry(transaction
     updater, native, config = transaction
     real = u.sync_directory
     failed = []
+
     def fail(path):
-        if Path(path) == updater.policy.prefix and not (Path(path) / "update-journal.json").exists() and (Path(path) / "transactions").exists() and not failed:
+        archive = Path(path) / "transactions"
+        # The first prefix sync runs while the active journal still exists.
+        # Only the sync after the journal is unlinked follows the archive copy.
+        if (Path(path) == updater.policy.prefix
+                and not (Path(path) / "update-journal.json").exists()
+                and any(archive.glob("*.json")) and not failed):
             failed.append(True)
             raise OSError(errno.EIO, "synthetic active-name removal sync failure")
         return real(path)

@@ -21,7 +21,7 @@
 {% else %}
 <form method="post" class="stack" action="{{ url_for('web.run_job') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
-<div class="form-actions"><button class="btn btn-secondary" type="submit" name="action" value="web-plan" {% if not available %}disabled{% endif %}>Show planned requests</button><button class="btn" type="submit" name="action" value="web-detect" {% if not available %}disabled{% endif %}>Detect web technologies</button></div>
+<div class="form-actions"><button class="btn btn-secondary" type="submit" name="action" value="web-plan" {% if not available %}disabled{% endif %}>Show planned requests</button><button class="btn btn-secondary" type="submit" name="action" value="web-detect" {% if not available %}disabled{% endif %}>Detect web technologies</button></div>
 {% if not available %}<p class="help">The optional Extensions package is required before detection can run. The saved list can still be viewed.</p>{% endif %}
 </form>
 {% endif %}
@@ -68,7 +68,7 @@
 {% if last_job %}<p><a href="{{ url_for('operations.job_detail', job_id=last_job.id) }}">{{ last_job.label }}</a>: {{ last_job.status }} · {{ watch_stamp(last_job.created_at) }} · {{ last_job.exit_meaning }}</p>{% else %}<p class="muted">No detection job recorded yet.</p>{% endif %}
 {% endcall %}
 
-{% call card('Entries to review', 'Detection results that need a person to decide. Compare each one with the site before relying on it.') %}
+{% call card('Entries to review', 'Detection results that need a person to decide. Compare each one with the site before relying on it.', id='reviews') %}
 {% if reviews %}
 <p class="summary-line">{{ reviews | length }} entr{{ 'y needs' if reviews | length == 1 else 'ies need' }} review.</p>
 {% call table_wrap('Web detection entries to review') %}

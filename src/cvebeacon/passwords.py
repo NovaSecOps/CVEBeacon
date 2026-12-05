@@ -7,14 +7,19 @@ future dashboard login can verify the same stored hashes.
 from __future__ import annotations
 
 import getpass
+import re
 import secrets
 import warnings
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .errors import ConfigurationError
+from .errors import ConfigurationError, PasswordCheckUnavailable
 
 SCHEME = "scrypt:32768:8:1"
+# The salt and digest form the application writes and the dashboard accepts.
+# The scheme prefix is checked against the current SCHEME at call time so a
+# configured test scheme stays compatible.
+_STORED_HASH_BODY = re.compile(r"[A-Za-z0-9]{16,64}\$[0-9a-f]{128}")
 MIN_LENGTH = 12
 MAX_LENGTH = 1024
 CONFIRM_PROMPT = "Confirm password: "
@@ -99,12 +104,32 @@ def hash_password_value(password: str) -> str:
     return generate_password_hash(password, method=SCHEME)
 
 
+def valid_stored_hash(value: object) -> bool:
+    """Return whether a stored value has the only supported password-hash form."""
+    if not isinstance(value, str):
+        return False
+    prefix = f"{SCHEME}$"
+    return (
+        value.startswith(prefix)
+        and _STORED_HASH_BODY.fullmatch(value, len(prefix)) is not None
+    )
+
+
 def verify_password(encoded: object, password: object) -> bool:
-    if not isinstance(encoded, str) or not encoded:
+    if not valid_stored_hash(encoded):
         return False
     if not isinstance(password, str) or len(password) > MAX_LENGTH:
-        password = ""
-    try:
-        return check_password_hash(encoded, password)
-    except (TypeError, ValueError):
         return False
+    try:
+        try:
+            password.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return check_password_hash(encoded, password)
+    except (TypeError, ValueError, MemoryError):
+        # The stored value and the input are well formed, so a computation
+        # failure is an outage, not a wrong password. Raise outside the
+        # handler so the backend text and the hash are not retained in the
+        # exception chain, and suppress any context that remains.
+        pass
+    raise PasswordCheckUnavailable() from None

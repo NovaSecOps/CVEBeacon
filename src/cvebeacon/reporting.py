@@ -143,7 +143,7 @@ def write_xlsx(results: Iterable[QueryResult], path: str | Path, *,
         ]
     if cvedb:
         headers += ["Shodan CVEDB KEV", "Shodan CVEDB Ransomware"]
-    headers += ["Rejected", "Published", "Modified", "Summary", "Sources", "Conflicts"]
+    headers += ["Rejected", "Published", "Modified", "Summary", "Sources", "Conflicts", "Client"]
     findings.append(headers)
     for result in values:
         for item in result.findings:
@@ -171,6 +171,7 @@ def write_xlsx(results: Iterable[QueryResult], path: str | Path, *,
                     if source_visible(x.source, vulncheck=vulncheck, cvedb=cvedb)
                 })),
                 "; ".join(item.conflicts),
+                item.asset.client.strip() or "No client",
             ]
             findings.append([_safe(_one_line(value)) for value in row])
     uncertainty = workbook.create_sheet("Uncertainty")

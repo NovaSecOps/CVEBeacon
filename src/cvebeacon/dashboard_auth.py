@@ -2,16 +2,18 @@
 
 from collections import OrderedDict
 import getpass
-import re
 import secrets
 from threading import BoundedSemaphore, Lock
 import time
 from dataclasses import dataclass
 
-from werkzeug.security import check_password_hash
-
 from .errors import ConfigurationError
-from .passwords import hash_password_value, read_new_password
+from .passwords import (
+    hash_password_value,
+    read_new_password,
+    valid_stored_hash,
+    verify_password,
+)
 
 
 def password_hash(config):
@@ -20,7 +22,7 @@ def password_hash(config):
         return None
     # Accept the maintained Werkzeug default, and reject plaintext/weak or
     # unbounded-work parameters before accepting any network requests.
-    if not re.fullmatch(r"scrypt:32768:8:1\$[A-Za-z0-9]{16,64}\$[0-9a-f]{128}", value):
+    if not valid_stored_hash(value):
         raise ConfigurationError("invalid dashboard password hash; regenerate with dashboard hash-password")
     return value
 
@@ -43,42 +45,74 @@ class DashboardAuth:
         self.clock = clock or time.monotonic
         self.lock = Lock()
         self.attempts = {}
+        self.pending = set()
         self.sessions = OrderedDict()
         self.max_origins = 4096
         self.max_sessions = 256
 
+    def _expire(self, now):
+        self.attempts = {
+            key: value for key, value in self.attempts.items() if value[2] > now
+        }
+
     def reserve(self, origin):
+        """Take an in-flight slot; failures are recorded only after a rejection."""
         now = self.clock()
         with self.lock:
-            self.attempts = {key: value for key, value in self.attempts.items() if value[2] > now}
-            failures, next_try, _ = self.attempts.get(origin, (0, 0, 0))
+            self._expire(now)
+            if origin in self.pending or len(self.pending) >= self.max_origins:
+                return False
+            _, next_try, _ = self.attempts.get(origin, (0, 0, 0))
             if now < next_try:
                 return False
+            self.pending.add(origin)
+        return True
+
+    def release(self, origin):
+        with self.lock:
+            self.pending.discard(origin)
+
+    def record_failure(self, origin):
+        now = self.clock()
+        with self.lock:
+            self._expire(now)
             if origin not in self.attempts and len(self.attempts) >= self.max_origins:
                 # A full table must not lock out all unrelated clients for
                 # fifteen minutes. Evict the least recently attempted origin.
                 oldest = min(self.attempts, key=lambda key: self.attempts[key][2])
                 self.attempts.pop(oldest)
+            failures, _, _ = self.attempts.get(origin, (0, 0, 0))
             failures = min(failures + 1, 7)
-            # Reserve before expensive hashing, so concurrent requests cannot
-            # bypass the delay. No sleeps occupy the server's worker threads.
-            self.attempts[origin] = (failures, now + min(2 ** (failures - 1), 60), now + 900)
-        return True
+            # Keep the delay after a completed rejection. No sleeps occupy the
+            # server's worker threads.
+            self.attempts[origin] = (
+                failures,
+                now + min(2 ** (failures - 1), 60),
+                now + 900,
+            )
+
+    def record_success(self, origin):
+        with self.lock:
+            self.attempts.pop(origin, None)
 
     def login(self, origin, password):
         if not self.reserve(origin):
             return None
-        if not isinstance(password, str) or len(password) > 1024 or not check_password_hash(self.encoded, password):
-            return None
-        with self.lock:
-            self.attempts.pop(origin, None)
-            now = self.clock()
-            self.sessions = OrderedDict((key, expiry) for key, expiry in self.sessions.items() if expiry > now)
-            while len(self.sessions) >= self.max_sessions:
-                self.sessions.popitem(last=False)
-            identifier = secrets.token_hex(32)
-            self.sessions[identifier] = now + self.lifetime
-            return identifier
+        try:
+            if not verify_password(self.encoded, password):
+                self.record_failure(origin)
+                return None
+            self.record_success(origin)
+            with self.lock:
+                now = self.clock()
+                self.sessions = OrderedDict((key, expiry) for key, expiry in self.sessions.items() if expiry > now)
+                while len(self.sessions) >= self.max_sessions:
+                    self.sessions.popitem(last=False)
+                identifier = secrets.token_hex(32)
+                self.sessions[identifier] = now + self.lifetime
+                return identifier
+        finally:
+            self.release(origin)
 
     def valid(self, identifier):
         with self.lock:
@@ -174,13 +208,18 @@ class AccountLoginThrottle(DashboardAuth):
         self.hash_slots = BoundedSemaphore(2)
 
     def authenticate(self, users, origin, username, password):
-        if not self.reserve(origin) or not self.hash_slots.acquire(blocking=False):
+        if not self.reserve(origin):
+            return None
+        if not self.hash_slots.acquire(blocking=False):
+            self.release(origin)
             return None
         try:
             proof = users.authenticate(username, password)
             if proof:
-                with self.lock:
-                    self.attempts.pop(origin, None)
+                self.record_success(origin)
+            else:
+                self.record_failure(origin)
             return proof
         finally:
+            self.release(origin)
             self.hash_slots.release()

@@ -47,7 +47,7 @@ from cvebeacon.watch.messages import (
     MessageTooLarge,
     OutgoingMessage,
 )
-from cvebeacon.watch.records import CVSSEntry, KEVFields, WatchRecord
+from cvebeacon.watch.records import CVSSEntry, KEVFields, Product, WatchRecord
 from cvebeacon.watch.store import WatchStore
 
 REAL_CONNECT = socket.socket.__mro__[1].connect
@@ -120,6 +120,13 @@ def deliver(config, store, handler, **kwargs):
     return deliver_pending(config, store, http, **kwargs)
 
 
+def size_capped_handler(requests, limit=CHANNEL_LIMITS["webhook"]):
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(413 if len(request.content) > limit else 200, json={})
+    return handler
+
+
 def test_success_marks_the_delivery_sent(tmp_path):
     config = make_config(tmp_path)
     store = seed(config)
@@ -138,6 +145,7 @@ def test_success_marks_the_delivery_sent(tmp_path):
     assert payload["version"] == 2
     assert payload["events"][0]["cve_id"] == "CVE-2026-0001"
     assert "affected_clients" not in payload["events"][0]
+    assert "unassigned_assets" not in payload["events"][0]
 
 
 def test_webhook_lists_affected_clients(tmp_path):
@@ -189,6 +197,57 @@ def test_webhook_lists_affected_clients(tmp_path):
         {"name": "Acme", "assets": 1, "status": "affected"},
         {"name": "Globex", "assets": 1, "status": "needs_review"},
     ]
+
+
+def test_webhook_reports_no_client_assets_without_exposing_them(tmp_path):
+    config = make_config(tmp_path)
+    store = seed(config)
+    no_client = Asset("internal-fw-1", "Acme", "Widget", "1")
+    review = Asset("internal-fw-2", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan(
+        [
+            QueryResult(
+                no_client,
+                (
+                    Finding(
+                        no_client,
+                        Vulnerability("CVE-2026-0001"),
+                        Applicability.AFFECTED,
+                        "high",
+                        "test",
+                    ),
+                ),
+                (),
+            ),
+            QueryResult(
+                review,
+                (
+                    Finding(
+                        review,
+                        Vulnerability("CVE-2026-0001"),
+                        Applicability.NEEDS_REVIEW,
+                        "limited",
+                        "test",
+                    ),
+                ),
+                (),
+            ),
+        ]
+    )
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    report = deliver(config, store, handler)
+    assert not report.failed
+    payload = json.loads(requests[0].content)
+    entry = payload["events"][0]
+    assert entry["unassigned_assets"] == {"affected": 1, "needs_review": 1}
+    assert "affected_clients" not in entry
+    assert "internal-fw-" not in requests[0].content.decode("utf-8")
+    assert "Unassigned" not in requests[0].content.decode("utf-8")
 
 
 def test_sending_is_committed_before_the_request(tmp_path):
@@ -2830,11 +2889,45 @@ def test_webhook_delivery_shrinks_clients_to_serialized_request_budget(tmp_path,
     store = seed(config, identifiers=identifiers, initial=initial)
     assets = [Asset(f"a{index}", "Acme", "Widget", "1",
         client=f"{index:04d}" + character * 116) for index in range(50)]
-    StateStore(config.database_path).record_scan([
-        QueryResult(asset, tuple(Finding(asset, Vulnerability(cve),
-            Applicability.AFFECTED, "high", "test") for cve in identifiers), ())
-        for asset in assets
-    ])
+    no_client_assets = [
+        Asset(f"fw{index}", "Acme", "Widget", "1") for index in range(3)
+    ]
+    StateStore(config.database_path).record_scan(
+        [
+            QueryResult(
+                asset,
+                tuple(
+                    Finding(
+                        asset,
+                        Vulnerability(cve),
+                        Applicability.AFFECTED,
+                        "high",
+                        "test",
+                    )
+                    for cve in identifiers
+                ),
+                (),
+            )
+            for asset in assets
+        ]
+        + [
+            QueryResult(
+                asset,
+                tuple(
+                    Finding(
+                        asset,
+                        Vulnerability(cve),
+                        Applicability.NEEDS_REVIEW,
+                        "limited",
+                        "test",
+                    )
+                    for cve in identifiers
+                ),
+                (),
+            )
+            for asset in no_client_assets
+        ]
+    )
     requests = []
     def handler(request):
         requests.append(request)
@@ -2847,6 +2940,7 @@ def test_webhook_delivery_shrinks_clients_to_serialized_request_budget(tmp_path,
     for event in json.loads(requests[0].content)["events"]:
         assert len(event.get("affected_clients", [])) + event["affected_clients_omitted"] == 50
         assert all(item["assets"] == 1 for item in event.get("affected_clients", []))
+        assert event["unassigned_assets"] == {"affected": 0, "needs_review": 3}
     assert all(row[1] == "sent" for row in rows(store))
 
 
@@ -2888,6 +2982,90 @@ def test_webhook_budget_never_blocks_a_document_without_clients(tmp_path, initia
     assert len(requests) == 1
     assert len(requests[0].content) > CHANNEL_LIMITS["webhook"]
     assert "affected_clients" not in requests[0].content.decode("utf-8")
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+@pytest.mark.parametrize("initial", (False, True))
+@pytest.mark.parametrize("count", (38, 40))
+def test_webhook_omits_unassigned_counts_when_the_request_would_exceed_the_budget(
+    tmp_path, initial, count
+):
+    config = make_config(tmp_path)
+    identifiers = tuple(f"CVE-2026-{index:04d}" for index in range(1, count + 1))
+    store = seed(config, identifiers=identifiers, initial=initial)
+    named = Asset("a1", "Acme", "Widget", "1", client="Acme")
+    unnamed = Asset("a2", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            tuple(
+                Finding(asset, Vulnerability(cve), Applicability.AFFECTED, "high", "test")
+                for cve in identifiers
+            ),
+            (),
+        )
+        for asset in (named, unnamed)
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == count
+    assert len(requests) == 1
+    assert len(requests[0]) <= CHANNEL_LIMITS["webhook"]
+    assert b'"unassigned_assets"' not in requests[0]
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+def test_webhook_omits_unassigned_counts_when_a_singleton_would_exceed_the_budget(tmp_path):
+    config = make_config(tmp_path)
+    products = tuple(
+        Product("Acme", f"{index:03d}" + "p" * (314 if index == 0 else 313))
+        for index in range(100)
+    )
+    store = seed(config, products=products)
+    asset = Asset("a1", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            (Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test"),),
+            (),
+        )
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == 1
+    assert len(requests) == 1
+    assert len(requests[0]) <= CHANNEL_LIMITS["webhook"]
+    assert b'"unassigned_assets"' not in requests[0]
+    assert all(row[1] == "sent" for row in rows(store))
+
+
+def test_webhook_includes_unassigned_counts_when_the_request_still_fits(tmp_path):
+    config = make_config(tmp_path)
+    products = tuple(
+        Product("Acme", f"{index:03d}" + "p" * 313)
+        for index in range(100)
+    )
+    store = seed(config, products=products)
+    asset = Asset("a1", "Acme", "Widget", "2")
+    StateStore(config.database_path).record_scan([
+        QueryResult(
+            asset,
+            (Finding(asset, Vulnerability("CVE-2026-0001"), Applicability.AFFECTED, "high", "test"),),
+            (),
+        )
+    ])
+    requests = []
+    report = deliver(config, store, size_capped_handler(requests))
+    assert not report.failed
+    assert report.channels[0].events == 1
+    assert len(requests) == 1
+    assert len(requests[0]) == CHANNEL_LIMITS["webhook"]
+    assert json.loads(requests[0])["events"][0]["unassigned_assets"] == {
+        "affected": 1,
+        "needs_review": 0,
+    }
     assert all(row[1] == "sent" for row in rows(store))
 
 

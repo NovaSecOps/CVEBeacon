@@ -484,6 +484,7 @@ def test_surrogate_passwords_fail_validation_cleanly(tmp_path):
         )
 
 
+@pytest.mark.real_password_scheme
 def test_dummy_hash_covers_passwordless_and_locked_accounts(
     tmp_path, monkeypatch
 ):
