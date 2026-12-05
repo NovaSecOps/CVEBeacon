@@ -188,9 +188,10 @@ the storage cannot be read or the page is not available, ask an administrator.
 To delete a client, open the client page and use **Delete client**. Type the
 client name to confirm. The client's managed inventory files move to a private
 archive under `inventories/.archive/`; web assets data and scan history are
-kept. Deletion needs `view` and `manage_inventory`. An administrator can list
-archives with `cvebeacon inventory archives` and restore one with
-`cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
+kept. Client delete needs storage with hard-link support, which normal local
+file systems have. Deletion needs `view` and `manage_inventory`. An
+administrator can list archives with `cvebeacon inventory archives` and restore
+one with `cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
 existing file or a client with the same key. An interrupted delete or restore
 blocks further writes for that client until its archive is restored with
 `restore-client`; a delete that stopped before its audit is still accounted for.

@@ -32,6 +32,7 @@ from watch_support import write_config
 
 CLIENT = "Example client"
 OTHER = "Other client"
+PROBE_PREFIX = ".archive-probe-"
 
 
 @pytest.fixture
@@ -483,6 +484,95 @@ def test_delete_refuses_an_external_hard_link_with_a_clear_message(tmp_path):
     assert "Remove the extra link" in message
     assert "restore-client" not in message
     assert _archives(config) == ()
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+
+
+def test_delete_refuses_when_hard_links_are_not_supported(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    before = [entry.action for entry in users.audit_entries()]
+
+    def unsupported(source, target, *args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "operation not supported")
+
+    monkeypatch.setattr(client_archive.os, "link", unsupported)
+    with pytest.raises(ConfigurationError) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+
+    assert str(caught.value) == (
+        "Client delete is not available on this storage: it cannot restore "
+        "files here (hard links are not supported). Nothing was changed."
+    )
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    assert not root.exists() or tuple(root.iterdir()) == ()
+    assert [entry.action for entry in users.audit_entries()] == before
+
+
+def test_restore_refuses_when_hard_links_are_not_supported(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    before = [entry.action for entry in users.audit_entries()]
+
+    def unsupported(source, target, *args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "operation not supported")
+
+    monkeypatch.setattr(client_archive.os, "link", unsupported)
+    with pytest.raises(ConfigurationError) as caught:
+        restore_client(config, archive, users=users, actor="admin")
+
+    assert str(caught.value) == (
+        "Client restore is not available on this storage: it cannot restore "
+        "files here (hard links are not supported). Nothing was moved."
+    )
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
+    assert _manifest(config, archive)["files"] == sorted(payloads)
+    assert [entry.action for entry in users.audit_entries()] == before
+    assert not any(path.name.startswith(PROBE_PREFIX)
+                   for path in list(folder.iterdir()) + list(config.inventory_directory.iterdir()))
+
+
+def test_stale_probe_files_are_ignored_by_listings_and_cleaned(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    stale = config.inventory_directory / f"{PROBE_PREFIX}stale"
+    stale.write_bytes(b"")
+
+    assert stale.name not in {path.name for path in inventory_files(config.inventory_directory)}
+    assert client_file_names(config.inventory_directory, key) == tuple(sorted(payloads))
+    assert [profile["name"] for profile in profiles(
+        config.inventory_directory, config.watch.users_database)] == [CLIENT]
+    assert _archives(config) == ()
+    assert unfinished_archives(config.inventory_directory) == ()
+
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    assert not stale.exists()
+    assert not any(path.name.startswith(PROBE_PREFIX) for path in folder.iterdir())
+
+    stale = folder / f"{PROBE_PREFIX}stale"
+    stale.write_bytes(b"")
+    assert [(entry.name, entry.state) for entry in _archives(config)] == [
+        (archive, "complete"),
+    ]
+    assert unfinished_archives(config.inventory_directory) == ()
+    assert client_file_names(config.inventory_directory, key) == ()
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    assert not stale.exists()
+    assert not folder.exists()
     for filename, data in payloads.items():
         assert (config.inventory_directory / filename).read_bytes() == data
 

@@ -34,6 +34,7 @@ ARCHIVE_NAME = re.compile(
 )
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_FILES = 10_000
+PROBE_PREFIX = ".archive-probe-"
 
 
 class ArchiveConflict(ConfigurationError):
@@ -487,6 +488,115 @@ def _audit(users, actor, action, archive, client, key, files, *, fault=None,
     users.record_action(action, username=actor, actor=actor, detail=detail)
 
 
+def _remove_probe_files(path: Path) -> bool:
+    try:
+        entries = tuple(path.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    removed = False
+    for entry in entries:
+        if not entry.name.startswith(PROBE_PREFIX):
+            continue
+        try:
+            entry.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            continue
+        removed = True
+    return removed
+
+
+def _cleanup_probes(directory: Path, *, key=None):
+    """Remove probe files left by an interrupted delete or restore probe."""
+    if _remove_probe_files(directory):
+        sync_directory(directory)
+    root = directory / ARCHIVE_DIRECTORY
+    try:
+        details = root.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(details.st_mode) or _reparse(details):
+        return
+    try:
+        folders = tuple(root.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for folder in folders:
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        if key is not None and not folder.name.startswith(f"{key}-"):
+            continue
+        if _remove_probe_files(folder):
+            sync_directory(folder)
+
+
+def _discard_probe(directory: Path, folder: Path, probe: Path, linked: Path):
+    for path in (linked, probe):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    for path in (directory, folder):
+        try:
+            sync_directory(path)
+        except OSError:
+            pass
+
+
+def _probe_restore_path(directory: Path, folder: Path, *, operation: str):
+    """Prove this storage can link an archived name into place before moving files."""
+    name = f"{PROBE_PREFIX}{secrets.token_hex(8)}"
+    probe = folder / name
+    linked = directory / name
+    descriptor = private_file(probe, create=True, exclusive=True)
+    os.close(descriptor)
+    try:
+        os.link(probe, linked)
+    except OSError as exc:
+        _discard_probe(directory, folder, probe, linked)
+        raise ConfigurationError(
+            f"Client {operation} is not available on this storage: it cannot "
+            "restore files here (hard links are not supported). Nothing was "
+            f"{'changed' if operation == 'delete' else 'moved'}."
+        ) from exc
+    try:
+        sync_directory(directory)
+        sync_directory(folder)
+        linked.unlink()
+        sync_directory(directory)
+        probe.unlink()
+        sync_directory(folder)
+    except OSError:
+        _discard_probe(directory, folder, probe, linked)
+        raise
+
+
+def _discard_new_archive(directory: Path, folder: Path, *, remove_root: bool):
+    """Remove an archive folder created for a delete that never moved a file."""
+    try:
+        entries = tuple(folder.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            entry.unlink()
+        except OSError:
+            pass
+    try:
+        folder.rmdir()
+        root = directory / ARCHIVE_DIRECTORY
+        sync_directory(root)
+        if remove_root:
+            try:
+                root.rmdir()
+            except OSError:
+                pass
+        sync_directory(directory)
+    except OSError:
+        pass
+
+
 def delete_client(config, key: str, name: str, *, users, actor: str, fault=None):
     """Move this client's managed files into an archive and audit the result."""
     lock = OperationLock(config, "client-inventory")
@@ -511,6 +621,7 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
         raise ConfigurationError("This client has no managed inventory files to delete.")
     _validate_sources(directory, current, key=key)
     private_directory(directory, owner_only=True)
+    _cleanup_probes(directory, key=key)
     unfinished = _unfinished_archive(directory, key)
     if unfinished is not None:
         raise ConfigurationError(
@@ -518,9 +629,15 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
             f"`cvebeacon inventory restore-client {unfinished}` to put its files "
             "back, or inspect and remove that folder, then delete again."
         )
+    root_present = _present(directory / ARCHIVE_DIRECTORY)
     folder, payload = _new_archive(directory, key, client, actor, current)
     files = tuple(payload["files"])
     _fault(fault, "manifest")
+    try:
+        _probe_restore_path(directory, folder, operation="delete")
+    except ConfigurationError:
+        _discard_new_archive(directory, folder, remove_root=not root_present)
+        raise
     for filename in _move_order(files):
         _move_into_archive(directory, folder, filename)
         _fault(fault, f"moved:{filename}")
@@ -616,6 +733,8 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
     private_directory(directory, owner_only=True)
     private_directory(directory / ARCHIVE_DIRECTORY, owner_only=True)
     private_directory(folder, owner_only=True)
+    match = ARCHIVE_NAME.fullmatch(folder.name)
+    _cleanup_probes(directory, key=match.group("key") if match else None)
     if not _present(folder / MANIFEST_NAME):
         # A crash after the manifest was removed but before the empty folder
         # was removed leaves nothing to restore. Finish that cleanup.
@@ -661,6 +780,8 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
         plan.append(("move", filename))
     if set(client_file_names(directory, manifest.key)) - names:
         raise ArchiveConflict("A client with the same key already exists.")
+    if any(action == "move" for action, _ in plan):
+        _probe_restore_path(directory, folder, operation="restore")
     for action, filename in plan:
         _fault(fault, f"before:{filename}")
         source = folder / filename
