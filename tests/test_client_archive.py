@@ -2,6 +2,7 @@
 
 from dataclasses import asdict
 import json
+import os
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -423,6 +424,27 @@ def test_restore_finishes_after_the_manifest_was_already_removed(tmp_path):
     assert restore_client(config, archive, users=users, actor="admin") == archive
     assert not folder.exists()
     assert sum(entry.action.startswith("client_restored:") for entry in users.audit_entries()) == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_restore_refuses_a_symlinked_archive_directory_and_keeps_external_files(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, _ = write_client(config, CLIENT)
+    outside = tmp_path / "outside"
+    private_directory(outside, owner_only=True)
+    name = f"{key}-20260101T120000000000Z"
+    external = outside / name
+    private_directory(external, owner_only=True)
+    (config.inventory_directory / ARCHIVE_DIRECTORY).symlink_to(
+        outside, target_is_directory=True,
+    )
+
+    with pytest.raises(ConfigurationError, match="not found"):
+        restore_client(config, name, users=users, actor="admin")
+    assert external.is_dir()
+    assert tuple(external.iterdir()) == ()
 
 
 def test_restore_refuses_existing_destination_without_changing_anything(tmp_path):

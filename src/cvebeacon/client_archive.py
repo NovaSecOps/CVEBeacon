@@ -446,6 +446,8 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
 
 
 def _archive_folder(directory: Path, value):
+    if directory.is_symlink() or (directory / ARCHIVE_DIRECTORY).is_symlink():
+        raise ConfigurationError("that client archive was not found")
     text = str(value)
     if not text:
         raise ConfigurationError("choose a client archive to restore")
@@ -510,18 +512,18 @@ def restore_client(config, archive, *, users=None, actor=None, fault=None):
 def _restore_locked(config, archive, *, users, actor, fault=None):
     directory = config.inventory_directory
     folder = _archive_folder(directory, archive)
-    try:
-        manifest = _read_archive(folder)
-    except StateError:
+    private_directory(directory, owner_only=True)
+    private_directory(directory / ARCHIVE_DIRECTORY, owner_only=True)
+    private_directory(folder, owner_only=True)
+    if not _present(folder / MANIFEST_NAME):
         # A crash after the manifest was removed but before the empty folder
         # was removed leaves nothing to restore. Finish that cleanup.
-        if (not (folder / MANIFEST_NAME).exists()
-                and not (folder / MANIFEST_NAME).is_symlink()
-                and not any(folder.iterdir())):
+        if not any(folder.iterdir()):
             folder.rmdir()
             sync_directory(directory / ARCHIVE_DIRECTORY)
             return folder.name
-        raise
+        raise StateError("the client archive manifest is missing")
+    manifest = _read_archive(folder)
     plan = []
     names = set(manifest.files)
     for filename in _move_order(manifest.files):
