@@ -435,6 +435,30 @@ def test_client_name_variants_use_the_same_key(tmp_path):
     assert (config.inventory_directory / f"{key}.json").exists() is False
 
 
+def test_long_non_bmp_client_name_is_audited_on_delete_and_restore(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    name = "\U0001f3e2" * 120
+    key, payloads = write_client(config, name)
+
+    archive = delete_client(config, key, name, users=users, actor="admin")
+    deleted = [entry.action for entry in users.audit_entries()
+               if entry.action.startswith("client_deleted:")]
+    assert len(deleted) == 1
+    detail = json.loads(deleted[0].split(":", 1)[1])
+    assert detail["client"] == name
+    assert detail["files"] == len(payloads)
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    restored = [entry.action for entry in users.audit_entries()
+                if entry.action.startswith("client_restored:")]
+    assert len(restored) == 1
+    detail = json.loads(restored[0].split(":", 1)[1])
+    assert detail["client"] == name
+    assert detail["files"] == len(payloads)
+
+
 def test_archive_directory_is_ignored_by_managed_storage(tmp_path):
     config = write_config(tmp_path, inventory=False)
     key, payloads = write_client(config, CLIENT)

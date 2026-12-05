@@ -337,7 +337,7 @@ def _audit(users, actor, action, archive, client, key, files, *, fault=None):
     _fault(fault, "audit")
     detail = json.dumps(
         {"archive": archive, "client": client, "files": files, "key": key},
-        ensure_ascii=True, separators=(",", ":"),
+        ensure_ascii=False, separators=(",", ":"),
     )
     users.record_action(action, username=actor, actor=actor, detail=detail)
 
