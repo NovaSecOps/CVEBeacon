@@ -973,11 +973,16 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                 finally:
                     if attempts[0]:
                         queried += 1
-                result.update(ip=ip, queried_at=moment.isoformat())
+                if isinstance(result, dict):
+                    result.update(ip=ip, queried_at=moment.isoformat())
+                else:
+                    result = {"ip": ip, "queried_at": moment.isoformat()}
                 if not _valid_result(result):
-                    code = ("response-too-large"
-                            if _wire_size(result) > MAX_RESULT_BYTES
-                            else "invalid-response")
+                    try:
+                        oversized = _wire_size(result) > MAX_RESULT_BYTES
+                    except (KeyError, TypeError, ValueError):
+                        oversized = False
+                    code = "response-too-large" if oversized else "invalid-response"
                     errors += 1
                     codes.add(code)
                     result = {

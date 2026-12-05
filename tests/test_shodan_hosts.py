@@ -1354,14 +1354,18 @@ def test_full_cache_round_trip_stays_within_the_file_limit(tmp_path):
     assert state["results"][0]["cpes"] == results[0]["cpes"]
 
 
-def test_invalid_new_result_becomes_a_fixed_error(on_app, monkeypatch):
+@pytest.mark.parametrize("bad", [
+    {"status": "ok", "ports": [0], "cpes": [], "hostnames": [],
+     "tags": [], "vulns": [], "detail": ""},
+    None,
+])
+def test_invalid_new_result_becomes_a_fixed_error(on_app, monkeypatch, bad):
     config, _, _, _ = on_app
     enable(config)
 
     def bad_fetch(http, ip, **kwargs):
         if ip == PUBLIC:
-            return {"status": "ok", "ports": [0], "cpes": [], "hostnames": [],
-                    "tags": [], "vulns": [], "detail": ""}
+            return copy.deepcopy(bad)
         return valid_result(ip=ip, ports=[443], cpes=[], hostnames=[], tags=[], vulns=[])
 
     monkeypatch.setattr(shodan_internetdb, "fetch", bad_fetch)
