@@ -774,6 +774,20 @@ def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
         assert path.stat().st_nlink == 1
 
 
+def test_list_archives_reports_unfinished_after_link_before_unlink_crash(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, _ = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=_crash_after_link)
+
+    assert _only_archive(config).state == "unfinished"
+    assert unfinished_archives(config.inventory_directory) == (archive,)
+
+
 def test_restore_refuses_an_archived_file_with_an_extra_hard_link(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)

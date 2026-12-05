@@ -140,6 +140,15 @@ def _same_identity(first: Path, second: Path):
     return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
 
 
+def _manifest_state(directory: Path, manifest) -> str:
+    if manifest.state != "complete":
+        return "unfinished"
+    if any(_present(directory / name) and _same_identity(directory / name, manifest.folder / name)
+           for name in manifest.files):
+        return "unfinished"
+    return "complete"
+
+
 def _move_order(names):
     return sorted(names, key=lambda name: (name.endswith(".client"), name))
 
@@ -314,7 +323,7 @@ def list_archives(config):
         found.append(ArchiveEntry(
             name=manifest.name, client=manifest.client, key=manifest.key,
             created_at=manifest.created_at, files=len(manifest.files),
-            state=manifest.state,
+            state=_manifest_state(config.inventory_directory, manifest),
         ))
     return tuple(found)
 
@@ -336,10 +345,7 @@ def _unfinished_archive(directory: Path, key: str):
             manifest = _read_archive(entry)
         except (ConfigurationError, OSError, StateError):
             return entry.name
-        if manifest.state != "complete":
-            return entry.name
-        if any(_present(directory / name) and _same_identity(directory / name, entry / name)
-               for name in manifest.files):
+        if _manifest_state(directory, manifest) != "complete":
             return entry.name
     return None
 
@@ -366,10 +372,7 @@ def unfinished_archives(directory: Path):
         except (ConfigurationError, OSError, StateError):
             found.append(folder.name)
             continue
-        if manifest.state != "complete" or any(
-            _present(directory / name) and _same_identity(directory / name, folder / name)
-            for name in manifest.files
-        ):
+        if _manifest_state(directory, manifest) != "complete":
             found.append(folder.name)
     return tuple(found)
 

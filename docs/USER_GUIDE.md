@@ -194,10 +194,10 @@ archives with `cvebeacon inventory archives` and restore one with
 existing file or a client with the same key. An interrupted delete or restore
 blocks further writes for that client until its archive is restored with
 `restore-client`; a delete that stopped before its audit is still accounted for.
-`cvebeacon inventory archives` shows whether an archive is complete or invalid.
-Remove a complete archive by hand only after checking that it is not needed;
-inspect an invalid folder before removing it. Backups do not include the
-`inventories/` directory, so copy it separately with the state data.
+`cvebeacon inventory archives` shows whether an archive is complete, unfinished
+or invalid. Remove a complete archive by hand only after checking that it is
+not needed; inspect an invalid folder before removing it. Backups do not
+include the `inventories/` directory, so copy it separately with the state data.
 
 ## 5. First scan
 

@@ -681,10 +681,10 @@ existing file. The archive directory is not read as inventory. An interrupted
 delete or restore blocks further writes for that client until its archive is
 restored with `restore-client ARCHIVE`; restore also records a missing deletion
 audit entry. `cvebeacon inventory archives` shows whether each archive is
-complete or invalid. Remove a complete archive by hand only after checking that
-the client does not need restoring; inspect an invalid folder before removing
-it. Backups do not include the `inventories/` directory, so copy it separately
-with the state data if needed.
+complete, unfinished or invalid. Remove a complete archive by hand only after
+checking that the client does not need restoring; inspect an invalid folder
+before removing it. Backups do not include the `inventories/` directory, so
+copy it separately with the state data if needed.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
