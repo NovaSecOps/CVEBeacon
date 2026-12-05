@@ -163,6 +163,15 @@ previous files are restored automatically from that safety backup and the
 safety identifier is reported. If automatic rollback itself fails, the error
 names the safety backup for manual recovery.
 
+As its first step under the shared lock, before verification, validation,
+staging or publication, restore writes a new host-exposure restore generation
+in the data directory. That private file is not part of any backup, so a
+restore or rollback cannot bring an older generation back. Every host-exposure
+consent recorded before the restore is inactive afterwards, including one
+restored from the backup or from the safety rollback, and it stays inactive if
+the restore fails. Review the disclosure and enable the client again after a
+restore.
+
 Absent records are not destructive: if the backup recorded a database or secret
 as absent and live data now exists at that path, restore leaves it in place and
 reports it as preserved. Use a matching backup or move the live data aside

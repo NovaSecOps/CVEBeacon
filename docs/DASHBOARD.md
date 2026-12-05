@@ -522,8 +522,12 @@ their last-run time and no DNS resolution or Shodan request is made.
 Consent is stored in the dashboard account database together with its audit
 row, in one transaction; the cached results file cannot grant or change it. A
 consent for an older disclosure version is inactive and can be enabled again
-after reviewing the current disclosure. The feature is unavailable when the
-account store is missing.
+after reviewing the current disclosure. A backup restore writes a new restore
+generation before it changes anything, so every consent given before the
+restore is inactive afterwards, even if the backup or its automatic rollback
+restores the old consent row. The Host exposure page says when a restore reset
+consent; review the disclosure and enable the client again. The feature is
+unavailable when the account store is missing.
 
 Results are informational only and are labelled "Reported by Shodan InternetDB;
 unverified". They never create inventory rows, findings or alerts. CVE IDs link

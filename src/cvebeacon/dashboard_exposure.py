@@ -130,11 +130,22 @@ def create_blueprint(config):
         accounts_available = False
         accounts_error = None
         consent = None
+        consent_reset = False
+        generation = None
         try:
             users = UserStore(config.watch.users_database)
             accounts_available = users.dashboard_accounts()
             if accounts_available:
                 consent = users.exposure_consent(key)
+                try:
+                    generation = shodan_internetdb.restore_generation(config)
+                except (CVEBeaconError, OSError, ValueError):
+                    generation = None
+                consent_reset = bool(
+                    consent
+                    and generation is not None
+                    and consent["generation"] != generation
+                )
         except (CVEBeaconError, OSError, ValueError):
             accounts_error = (
                 "The dashboard account store is unavailable; host lookup consent "
@@ -143,7 +154,9 @@ def create_blueprint(config):
         enabled = bool(
             consent
             and consent["enabled"]
+            and generation is not None
             and consent["disclosure_version"] == shodan_internetdb.DISCLOSURE_VERSION
+            and consent["generation"] == generation
         )
         results = {item["ip"]: item for item in state["results"]}
         groups = [
@@ -167,6 +180,7 @@ def create_blueprint(config):
             accounts_available=accounts_available,
             accounts_error=accounts_error,
             consent=consent,
+            consent_reset=consent_reset,
             enabled=enabled,
             active_job=active_job,
             disclosure_text=shodan_internetdb.DISCLOSURE_TEXT,

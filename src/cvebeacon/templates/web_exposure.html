@@ -28,6 +28,9 @@
 
 {% if global_enabled and accounts_available %}
 {% call card('Consent and run') %}
+{% if consent_reset %}
+{% call callout('warning') %}<p>Consent was reset by a restore. Review the disclosure and consent again.</p>{% endcall %}
+{% endif %}
 {% if not enabled %}
 <p>{{ disclosure_text }}</p>
 <p class="help">Shodan’s <a href="{{ terms_url }}" rel="noopener noreferrer">terms of use</a> apply. Enabling this client is recorded in the audit log with the consent version.</p>

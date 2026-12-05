@@ -251,110 +251,92 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path):
     assert (safety.path / "config.toml").read_text(encoding="utf-8").endswith("# local change\n")
 
 
-def test_restore_invalidates_enabled_exposure_consent(tmp_path, monkeypatch):
+def enable_exposure_consent(config):
+    users = UserStore(config.watch.users_database)
+    if not users.dashboard_accounts():
+        users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    shodan_internetdb.set_enabled(
+        config, "Acme", True, actor="admin", acknowledged=True,
+        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+    )
+    return web_assets.client_key("Acme")
+
+
+def test_cli_restore_resets_consent_and_enabling_again_activates(tmp_path):
     config = write_config(
         tmp_path,
         inventory=False,
         extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
-    users = UserStore(config.watch.users_database)
-    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    key = web_assets.client_key("Acme")
-    shodan_internetdb.set_enabled(
-        config, "Acme", True, actor="admin", acknowledged=True,
-        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
-    )
-    assert UserStore(config.watch.users_database).exposure_consent(key)["enabled"] is True
+    key = enable_exposure_consent(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
     created = backup.create(config)
-    assert backup.verify(config, created.id).id == created.id
-    shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
-    assert UserStore(config.watch.users_database).exposure_consent(key)["enabled"] is False
+    assert all(
+        "restore-generation" not in row["name"]
+        for row in manifest(created)["files"]
+    )
+    before = shodan_internetdb.restore_generation(config)
     assert cli.main([
         "--config", str(config.config_path), "backup", "restore", created.id, "--yes",
     ]) == 0
+    after = shodan_internetdb.restore_generation(config)
+    assert len(after) == 32 and after != before
     restored = UserStore(config.watch.users_database)
-    assert restored.exposure_consent(key)["enabled"] is False
+    row = restored.exposure_consent(key)
+    assert row["enabled"] is True
+    assert row["generation"] != after
     assert restored.verify_audit() is None
-    entries = [item for item in restored.audit_entries()
-               if item.action.startswith("shodan_exposure_disable:")]
-    assert entries[-1].actor == "backup-restore"
-    assert backup.verify(config, created.id).id == created.id
-    calls = []
-    monkeypatch.setattr(
-        shodan_internetdb, "resolve_addresses",
-        lambda *args, **kwargs: calls.append("dns") or ("8.8.8.8",),
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    if os.name == "posix":
+        path = shodan_internetdb.restore_generation_path(config)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.stat().st_mode & 0o777 == 0o700
+    enabled = shodan_internetdb.set_enabled(
+        config, "Acme", True, actor="admin", acknowledged=True,
+        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
     )
-    monkeypatch.setattr(
-        shodan_internetdb, "HttpClient",
-        lambda *args, **kwargs: calls.append("http") or SimpleNamespace(),
-    )
-    web_assets.save_allowlist(
-        web_assets.paths(config, "Acme")[0],
-        {"client": "Acme", "assets": [{
-            "hostname": "example.invalid", "scheme": "https", "port": 443,
-            "path": "/", "authorized_by": "admin",
-            "authorized_at": "2020-01-01T00:00:00Z",
-        }]},
-    )
-    assert shodan_internetdb.scheduled_run(config, "Acme") is None
-    assert calls == []
+    assert enabled["generation"] == after
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
 
 
-def test_preserved_account_store_restore_invalidates_consent(tmp_path, monkeypatch):
+def test_restore_with_a_preserved_absent_account_store_resets_consent(tmp_path):
     config = write_config(
         tmp_path,
         inventory=False,
         extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
-    users = UserStore(config.watch.users_database)
-    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    key = web_assets.client_key("Acme")
-    shodan_internetdb.set_enabled(
-        config, "Acme", True, actor="admin", acknowledged=True,
-        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
-    )
     created = backup.create(config)
-    text = config.config_path.read_text(encoding="utf-8")
-    config.config_path.write_text(
-        text.replace(
-            "shodan_internetdb_enabled = true", "shodan_internetdb_enabled = false"),
-        encoding="utf-8", newline="\n",
+    key = enable_exposure_consent(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    result = backup.restore(config, created.id)
+    assert "users" in result.get("preserved", [])
+    restored = UserStore(config.watch.users_database).exposure_consent(key)
+    assert restored["enabled"] is True
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_dashboard_preserved_store_restore_resets_consent(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
+    key = enable_exposure_consent(config)
+    created = backup.create(config)
     monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
     result = backup.restore(config, created.id)
     assert "users" in result.get("skipped", [])
-    restored = UserStore(config.watch.users_database)
-    assert restored.exposure_consent(key)["enabled"] is False
-    assert restored.verify_audit() is None
-    entries = [item for item in restored.audit_entries()
-               if item.action.startswith("shodan_exposure_disable:")]
-    assert entries[-1].actor == "backup-restore"
-
-
-def test_restore_preserved_absent_account_store_invalidates_consent(tmp_path):
-    config = write_config(
-        tmp_path,
-        inventory=False,
-        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
-    )
-    created = backup.create(config)
-    users = UserStore(config.watch.users_database)
-    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    key = web_assets.client_key("Acme")
+    restored = UserStore(config.watch.users_database).exposure_consent(key)
+    assert restored["enabled"] is True
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
     shodan_internetdb.set_enabled(
         config, "Acme", True, actor="admin", acknowledged=True,
         disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
     )
-    result = backup.restore(config, created.id)
-    assert "users" in result.get("preserved", [])
-    restored = UserStore(config.watch.users_database)
-    assert restored.exposure_consent(key)["enabled"] is False
-    entries = [item for item in restored.audit_entries()
-               if item.action.startswith("shodan_exposure_disable:")]
-    assert entries[-1].actor == "backup-restore"
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
 
 
-def test_restore_interruption_after_invalidation_keeps_consent_off(tmp_path, monkeypatch):
+def test_failed_restore_rollback_does_not_reactivate_consent(tmp_path, monkeypatch):
     config = write_config(
         tmp_path,
         inventory=False,
@@ -362,60 +344,116 @@ def test_restore_interruption_after_invalidation_keeps_consent_off(tmp_path, mon
     )
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    key = web_assets.client_key("Acme")
-    shodan_internetdb.set_enabled(
-        config, "Acme", True, actor="admin", acknowledged=True,
-        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
-    )
     created = backup.create(config)
+    key = enable_exposure_consent(config)
+    users_path = Path(config.watch.users_database).resolve()
+    real = backup._restore_database_content
+    failures = []
 
-    def interrupted(item):
-        raise RuntimeError("interrupted before publication")
+    def fail_after_users(source, target):
+        result = real(source, target)
+        if Path(target).resolve() == users_path and not failures:
+            failures.append(target)
+            raise OSError("injected failure after users publication")
+        return result
 
-    def no_rollback(*args, **kwargs):
-        raise RuntimeError("interrupted before rollback")
-
-    monkeypatch.setattr(backup, "_replace_staged", interrupted)
-    monkeypatch.setattr(backup, "_rollback", no_rollback)
-    with pytest.raises(backup.BackupError, match="rollback"):
+    monkeypatch.setattr(backup, "_restore_database_content", fail_after_users)
+    with pytest.raises(backup.BackupError, match="previous state restored"):
         backup.restore(config, created.id)
-    assert UserStore(config.watch.users_database).exposure_consent(key)["enabled"] is False
+    assert failures
+    after = shodan_internetdb.restore_generation(config)
+    assert after
+    restored = UserStore(config.watch.users_database).exposure_consent(key)
+    assert restored["enabled"] is True
+    assert restored["generation"] != after
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
 
 
-def test_restore_interruption_after_publication_keeps_consent_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", ["_verify", "_stage_restore"])
+def test_restore_interruption_after_the_generation_write_keeps_consent_inactive(
+        tmp_path, monkeypatch, stage):
     config = write_config(
         tmp_path,
         inventory=False,
         extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
-    users = UserStore(config.watch.users_database)
-    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    key = web_assets.client_key("Acme")
-    shodan_internetdb.set_enabled(
-        config, "Acme", True, actor="admin", acknowledged=True,
-        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+    key = enable_exposure_consent(config)
+    created = backup.create(config)
+    before = shodan_internetdb.restore_generation(config)
+
+    def interrupted(*args, **kwargs):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(backup, stage, interrupted)
+    with pytest.raises(backup.BackupError):
+        backup.restore(config, created.id)
+    after = shodan_internetdb.restore_generation(config)
+    assert after and after != before
+    restored = UserStore(config.watch.users_database).exposure_consent(key)
+    assert restored["enabled"] is True
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_restore_interruption_after_partial_publication_keeps_consent_inactive(
+        tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
+    key = enable_exposure_consent(config)
     created = backup.create(config)
     real_replace = backup._replace_staged
 
     def publish_then_interrupt(item):
         real_replace(item)
-        if item.kind == "config":
-            raise RuntimeError("interrupted after publication")
+        raise RuntimeError("interrupted after publication")
 
     def no_rollback(*args, **kwargs):
         raise RuntimeError("interrupted before rollback")
 
-    monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
     monkeypatch.setattr(backup, "_replace_staged", publish_then_interrupt)
     monkeypatch.setattr(backup, "_rollback", no_rollback)
     with pytest.raises(backup.BackupError, match="rollback"):
         backup.restore(config, created.id)
-    assert "shodan_internetdb_enabled = true" in config.config_path.read_text(
-        encoding="utf-8")
+    restored = UserStore(config.watch.users_database).exposure_consent(key)
+    assert restored["enabled"] is True
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_restored_consent_table_without_a_generation_is_no_consent(tmp_path):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key = web_assets.client_key("Acme")
+    with sqlite3.connect(config.watch.users_database) as db:
+        db.execute("DROP TABLE cb_exposure_consent")
+        db.execute(
+            "CREATE TABLE cb_exposure_consent ("
+            "client_key TEXT PRIMARY KEY, client TEXT NOT NULL, "
+            "enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), "
+            "actor TEXT NOT NULL, at TEXT NOT NULL, "
+            "disclosure_version TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO cb_exposure_consent VALUES (?,?,1,'admin',?,?)",
+            (key, "Acme", "2020-01-01T00:00:00+00:00", "1"),
+        )
+        db.commit()
+    created = backup.create(config)
+    backup.restore(config, created.id)
     restored = UserStore(config.watch.users_database)
-    assert restored.exposure_consent(key)["enabled"] is False
-    assert restored.verify_audit() is None
+    assert restored.exposure_consent(key) is None
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    shodan_internetdb.set_enabled(
+        config, "Acme", True, actor="admin", acknowledged=True,
+        disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+    )
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
 
 
 def test_restore_migrates_an_older_account_store_without_consent(tmp_path):

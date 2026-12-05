@@ -232,7 +232,11 @@ Normal inventory scans do not run host lookups.
 Consent is stored in the dashboard account database, in the same transaction as
 its audit row; the cached results file cannot grant consent. The operator switch
 and consent are re-read before every DNS lookup and every HTTP attempt, including
-retries. Turning either off, or changing the disclosure version, stops the run
+retries. A backup restore resets consent by writing a new restore generation
+before it changes anything; consent given before a restore stays inactive even
+if the restore fails or rolls back, and the page asks you to review the
+disclosure and consent again. Turning either off, or changing the
+disclosure version, stops the run
 before the next request with status `cancelled` (shown as "stopped: switched
 off"). Turning the operator switch off hides the per-client control, stops
 scheduled lookups even if clients remain opted in, and leaves the stored results

@@ -16,6 +16,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import secrets
 import socket
 import threading
 import time
@@ -59,6 +60,8 @@ CACHE_AGE = timedelta(hours=24)
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_RESPONSE_ITEMS = 20_000
 EXPOSURE_DIRECTORY = "web-exposure"
+RESTORE_GENERATION_FILE = "restore-generation"
+RESTORE_GENERATION_BYTES = 64
 EXPOSURE_FILE_LIMIT = 8 * 1024 * 1024
 EXPOSURE_ITEM_LIMIT = 1_000_000
 # Leave room in the state file for host mappings, run metadata and JSON
@@ -169,6 +172,44 @@ def exposure_directory(config: AppConfig) -> Path:
 
 def state_path(config: AppConfig, client: str) -> Path:
     return exposure_directory(config) / f"{client_key(client)}.json"
+
+
+def restore_generation_path(config: AppConfig) -> Path:
+    return exposure_directory(config) / RESTORE_GENERATION_FILE
+
+
+def restore_generation(config: AppConfig) -> str:
+    """Return the current restore generation; a missing file means none yet.
+
+    The generation file lives beside the result files, never in a backup, so a
+    restore or rollback cannot bring an older generation back.
+    """
+    try:
+        data = read_bytes(
+            restore_generation_path(config), RESTORE_GENERATION_BYTES
+        )
+    except FileNotFoundError:
+        return ""
+    try:
+        value = data.decode("ascii").strip()
+    except UnicodeDecodeError as exc:
+        raise ConfigurationError(
+            "The restore generation could not be read"
+        ) from exc
+    if len(value) != 32 or any(
+        character not in "0123456789abcdef" for character in value
+    ):
+        raise ConfigurationError("The restore generation could not be read")
+    return value
+
+
+def reset_restore_generation(config: AppConfig) -> str:
+    """Write a new restore generation before a restore changes anything."""
+    path = restore_generation_path(config)
+    private_directory(path.parent, owner_only=True)
+    generation = secrets.token_hex(16)
+    replace_bytes(path, generation.encode("ascii") + b"\n")
+    return generation
 
 
 def default_state(client: str) -> dict:
@@ -394,10 +435,15 @@ def consent_for(config: AppConfig, client: str, *, users: UserStore | None = Non
 
 def consent_active(config: AppConfig, client: str, *, users: UserStore | None = None) -> bool:
     row = consent_for(config, client, users=users)
+    try:
+        generation = restore_generation(config)
+    except (CVEBeaconError, OSError, ValueError):
+        return False
     return bool(
         row
         and row["enabled"]
         and row["disclosure_version"] == DISCLOSURE_VERSION
+        and row["generation"] == generation
         and client_key(row["client"]) == client_key(client)
     )
 
@@ -475,9 +521,16 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
             )
     key = client_key(client)
     current = users.exposure_consent(key)
-    if enabled and current and current["enabled"] and current["disclosure_version"] == DISCLOSURE_VERSION:
-        return current
     if not enabled and (current is None or not current["enabled"]):
+        return current
+    generation = restore_generation(config)
+    if (
+        enabled
+        and current
+        and current["enabled"]
+        and current["disclosure_version"] == DISCLOSURE_VERSION
+        and current["generation"] == generation
+    ):
         return current
     stamp = _utc(now).isoformat()
     version = DISCLOSURE_VERSION if enabled else (
@@ -485,6 +538,7 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
     )
     return users.set_exposure_consent(
         key, client, enabled, actor=actor, at=stamp, disclosure_version=version,
+        generation=generation,
     )
 
 

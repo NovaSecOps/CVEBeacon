@@ -35,6 +35,7 @@ from .locking import (
 )
 from .private_storage import private_directory, private_file
 from .publication import replace_file
+from .shodan_internetdb import reset_restore_generation
 from .snapshot import (
     SnapshotError,
     copy_sqlite,
@@ -44,7 +45,6 @@ from .snapshot import (
     sync_file,
 )
 from .watch.channels import SecretRef
-from .watch.users import invalidate_exposure_consents
 
 BACKUP_MANIFEST = "manifest.json"
 BACKUP_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[0-9]{1,4})?")
@@ -969,6 +969,10 @@ def _restore(config: AppConfig, backup_id: str) -> dict:
 
 
 def _restore_locked(config: AppConfig, backup_id: str) -> dict:
+    # Reset host-exposure consent before anything is staged or published. The
+    # new generation stays even if this restore fails or rolls back, so every
+    # earlier consent needs to be given again.
+    reset_restore_generation(config)
     backup, manifest = _verify(config, backup_id)
     _refuse_newer(manifest)
     restored, validation_directory, validation_copies = _validate_restored_config(
@@ -999,29 +1003,7 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
         created: list[Path] = []
         try:
             items, created = _stage_restore(backup.path, manifest, config, skip_roles)
-            users_targets = {
-                Path(config.watch.users_database).resolve(),
-                Path(restored.watch.users_database).resolve(),
-            }
-            stamp = datetime.now(timezone.utc).isoformat()
-
-            def invalidate_live_consents() -> None:
-                for target in sorted(users_targets, key=str):
-                    invalidate_exposure_consents(
-                        target, actor="backup-restore", at=stamp,
-                    )
-
             try:
-                # Invalidate a replacement before it is published, and every
-                # live store before any restored file can make it effective.
-                for item in items:
-                    if item.kind == "database" and (
-                        item.reference == "users" or item.target in users_targets
-                    ):
-                        invalidate_exposure_consents(
-                            item.temporary, actor="backup-restore", at=stamp,
-                        )
-                invalidate_live_consents()
                 for item in items:
                     _replace_staged(item)
                 from .update_state import migrate
@@ -1029,12 +1011,10 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 migrate(load_config(config.config_path))
             except KeyboardInterrupt:
                 _rollback(config, safety, skip_roles=skip_roles, created=created)
-                invalidate_live_consents()
                 raise
             except BaseException as exc:
                 try:
                     _rollback(config, safety, skip_roles=skip_roles, created=created)
-                    invalidate_live_consents()
                 except BaseException as rollback_exc:
                     raise BackupError(
                         f"restore failed ({type(exc).__name__}) and automatic rollback "

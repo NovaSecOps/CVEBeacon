@@ -96,7 +96,8 @@ _SCHEMA = (
         enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
         actor TEXT NOT NULL,
         at TEXT NOT NULL,
-        disclosure_version TEXT NOT NULL
+        disclosure_version TEXT NOT NULL,
+        generation TEXT NOT NULL
     )""",
 )
 
@@ -279,68 +280,6 @@ def append_audit_row(
         (chain_hash(previous["chain"] if previous else "", values), row_id),
     )
     return row_id
-
-
-def invalidate_exposure_consents(path: Path, *, actor: str, at: str) -> int:
-    """Disable every enabled host-exposure consent in a staged account store.
-
-    A restore installs a staged copy that has already been verified against the
-    backup manifest. Each invalidation and its chained audit entry share one
-    transaction. A database created before the consent table simply returns
-    zero rows and is left for the normal migration after installation.
-    """
-    try:
-        if not Path(path).exists():
-            return 0
-        with closing(sqlite3.connect(path, timeout=30)) as db:
-            db.row_factory = sqlite3.Row
-            table = db.execute(
-                "SELECT 1 FROM sqlite_master "
-                "WHERE type='table' AND name='cb_exposure_consent'"
-            ).fetchone()
-            if table is None:
-                return 0
-            columns = {
-                str(row["name"])
-                for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
-            }
-            if not {
-                "client_key", "client", "enabled", "actor", "at",
-                "disclosure_version",
-            } <= columns:
-                return 0
-            rows = db.execute(
-                "SELECT client_key,client,disclosure_version "
-                "FROM cb_exposure_consent WHERE enabled=1 ORDER BY client_key"
-            ).fetchall()
-            if not rows:
-                return 0
-            with db:
-                for row in rows:
-                    db.execute(
-                        "UPDATE cb_exposure_consent "
-                        "SET enabled=0, actor=?, at=? WHERE client_key=?",
-                        (actor, at, row["client_key"]),
-                    )
-                    payload = json.dumps(
-                        {
-                            "client": str(row["client"]),
-                            "key": str(row["client_key"]),
-                            "at": at,
-                            "disclosure": str(row["disclosure_version"]),
-                        },
-                        ensure_ascii=False,
-                        sort_keys=True,
-                    )
-                    append_audit_row(
-                        db, f"shodan_exposure_disable:{payload}", actor, at,
-                        actor=actor,
-                    )
-            return len(rows)
-    except sqlite3.Error as exc:
-        raise StateError(
-            f"cannot invalidate restored host exposure consent: {exc}"
-        ) from exc
 
 
 # Closing any raw descriptor of a database can drop every POSIX record lock
@@ -772,6 +711,7 @@ class UserStore:
             self._migrate_email_keys(db)
             self._migrate_audit_actor(db)
             self._migrate_credential_version(db)
+            self._migrate_exposure_consent_generation(db)
             self._migrate_roles(db)
             self._ensure_store_id(db)
             db.commit()
@@ -873,6 +813,20 @@ class UserStore:
         }
         if "actor" not in columns:
             db.execute("ALTER TABLE cb_user_audit ADD COLUMN actor TEXT")
+
+    @staticmethod
+    def _migrate_exposure_consent_generation(db: sqlite3.Connection) -> None:
+        columns = {
+            row["name"]
+            for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
+        }
+        if "generation" not in columns:
+            # Consent rows written before restore generations existed cannot
+            # name the generation they were given under, so they stay NULL and
+            # read as no consent.
+            db.execute(
+                "ALTER TABLE cb_exposure_consent ADD COLUMN generation TEXT"
+            )
 
     @staticmethod
     def _user(row) -> User:
@@ -984,12 +938,20 @@ class UserStore:
                 "host exposure requires the dashboard account store"
             )
         with closing(self._connect(create=False)) as db:
+            columns = {
+                str(row["name"])
+                for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
+            }
+            if "generation" not in columns:
+                # A restored store from before restore generations cannot prove
+                # current consent.
+                return None
             row = db.execute(
-                "SELECT client_key,client,enabled,actor,at,disclosure_version "
-                "FROM cb_exposure_consent WHERE client_key=?",
+                "SELECT client_key,client,enabled,actor,at,disclosure_version,"
+                "generation FROM cb_exposure_consent WHERE client_key=?",
                 (client_key,),
             ).fetchone()
-        if row is None:
+        if row is None or row["generation"] is None:
             return None
         return {
             "client_key": str(row["client_key"]),
@@ -998,6 +960,7 @@ class UserStore:
             "actor": str(row["actor"]),
             "at": str(row["at"]),
             "disclosure_version": str(row["disclosure_version"]),
+            "generation": str(row["generation"]),
         }
 
     def set_exposure_consent(
@@ -1009,12 +972,14 @@ class UserStore:
         actor: str,
         at: str,
         disclosure_version: str,
+        generation: str,
         permission: str = "manage_web_assets",
     ) -> dict:
         """Write one consent row and its audit row in a single transaction.
 
         The acting account and its permission are rechecked inside the same
         transaction, so a role change racing the request cannot take effect.
+        The restore generation is recorded with the consent it belongs to.
         """
         if not isinstance(client_key, str) or not client_key:
             raise ConfigurationError("a web-assets key is required")
@@ -1022,6 +987,8 @@ class UserStore:
             raise ConfigurationError("a client label is required")
         if type(enabled) is not bool:
             raise ConfigurationError("consent state must be true or false")
+        if not isinstance(generation, str) or len(generation) > 64:
+            raise ConfigurationError("a restore generation is required")
         if permission not in PERMISSIONS:
             raise ConfigurationError("unknown permission")
         if not self.dashboard_accounts():
@@ -1036,6 +1003,7 @@ class UserStore:
             "actor": str(actor),
             "at": stamp,
             "disclosure_version": str(disclosure_version),
+            "generation": generation,
         }
         with self.transaction() as db:
             row = self._find_username(db, actor)
@@ -1046,14 +1014,15 @@ class UserStore:
                 raise ConfigurationError("permission required")
             db.execute(
                 "INSERT INTO cb_exposure_consent"
-                "(client_key,client,enabled,actor,at,disclosure_version) "
-                "VALUES (?,?,?,?,?,?) "
+                "(client_key,client,enabled,actor,at,disclosure_version,generation) "
+                "VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(client_key) DO UPDATE SET "
                 "client=excluded.client,enabled=excluded.enabled,"
                 "actor=excluded.actor,at=excluded.at,"
-                "disclosure_version=excluded.disclosure_version",
+                "disclosure_version=excluded.disclosure_version,"
+                "generation=excluded.generation",
                 (client_key, record["client"], int(enabled), record["actor"],
-                 stamp, record["disclosure_version"]),
+                 stamp, record["disclosure_version"], generation),
             )
             payload = json.dumps(
                 {

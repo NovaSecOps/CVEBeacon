@@ -340,6 +340,52 @@ def test_enable_requires_csrf_permission_acknowledgement_and_version(on_app, mon
     assert not users.verify_audit()
 
 
+def test_restore_generation_resets_consent_and_enabling_again_activates(on_app):
+    config, _, _, client = on_app
+    web_key = web_assets.client_key("Acme")
+    enable(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    generation = shodan_internetdb.reset_restore_generation(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    row = consent(config)
+    assert row["enabled"] is True and row["generation"] != generation
+    page = client.get(f"/web-assets/{web_key}/exposure")
+    assert page.status_code == 200
+    assert (
+        "Consent was reset by a restore. Review the disclosure and consent again."
+        in page.text
+    )
+    assert "Enable host lookups for this client" in page.text
+    response = client.post(f"/web-assets/{web_key}/exposure", data={
+        "csrf": csrf(client), "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION})
+    assert response.status_code == 303
+    assert consent(config)["generation"] == generation
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_unreadable_restore_generation_is_no_consent_and_sends_nothing(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    path = shodan_internetdb.restore_generation_path(config)
+    shodan_internetdb.reset_restore_generation(config)
+    path.write_bytes(b"x" * 32 + b"\n")
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or (PUBLIC,),
+    )
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http") or FakeHttp(),
+    )
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(config, "Acme")
+    assert caught.value.code == "consent-required"
+    assert calls == []
+
+
 def test_disable_is_audited(on_app):
     config, users, _, client = on_app
     web_key = web_assets.client_key("Acme")
@@ -1125,6 +1171,22 @@ def test_revoke_between_dns_and_http_cancels_the_run(on_app):
     assert summary.status == "cancelled"
     assert fake.requests == []
     assert consent(config)["enabled"] is False
+
+
+def test_restore_generation_change_between_dns_and_http_cancels_the_run(on_app):
+    config, _, _, _ = on_app
+    enable(config)
+    fake = FakeHttp()
+
+    def resolve(host):
+        shodan_internetdb.reset_restore_generation(config)
+        return (PUBLIC,)
+
+    summary = shodan_internetdb.run_lookup(config, "Acme", http=fake, resolver=resolve)
+    assert summary.status == "cancelled"
+    assert fake.requests == []
+    state = shodan_internetdb.read_state(config, "Acme")
+    assert state["last_error"] == "switched-off"
 
 
 def test_switch_off_during_retry_makes_no_second_request(on_app):
