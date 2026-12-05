@@ -459,6 +459,28 @@ def test_restore_refuses_a_new_client_with_the_same_key(tmp_path):
         assert not (config.inventory_directory / filename).exists()
 
 
+@pytest.mark.parametrize("suffix", [
+    ".20260201T120000000000Z.json",
+    f".{'b' * 64}.web-sync",
+])
+def test_restore_refuses_other_managed_files_for_the_same_key(tmp_path, suffix):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    extra = f"{key}{suffix}"
+    _write(config.inventory_directory, extra, b"EXTRA")
+
+    with pytest.raises(ArchiveConflict, match="same key"):
+        restore_client(config, archive, users=users, actor="admin")
+    assert (config.inventory_directory / extra).read_bytes() == b"EXTRA"
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
+
+
 def test_restore_never_replaces_a_file_created_after_preflight(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)

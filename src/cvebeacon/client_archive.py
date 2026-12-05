@@ -550,9 +550,8 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
         if source.lstat().st_nlink != 1:
             raise ArchiveConflict(f"Restore refused because {filename} has extra links.")
         plan.append(("move", filename))
-    for name in (f"{manifest.key}.client", f"{manifest.key}.json"):
-        if name not in names and _present(directory / name):
-            raise ArchiveConflict("A client with the same key already exists.")
+    if set(client_file_names(directory, manifest.key)) - names:
+        raise ArchiveConflict("A client with the same key already exists.")
     for action, filename in plan:
         _fault(fault, f"before:{filename}")
         source = folder / filename
