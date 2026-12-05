@@ -1446,13 +1446,13 @@ def test_shared_password_mode_cannot_read_retained_results(tmp_path, monkeypatch
         app.extensions["dashboard_jobs"].shutdown()
 
 
-def test_proxy_environment_passes_all_proxy_to_the_child(tmp_path, monkeypatch):
+def test_child_environment_does_not_forward_all_proxy(tmp_path, monkeypatch):
     config = make_config(tmp_path, enabled=True)
     monkeypatch.setenv("ALL_PROXY", "http://proxy.example:8080")
     monkeypatch.setenv("all_proxy", "http://proxy.example:8080")
     environment = child_environment(config)
-    assert environment["ALL_PROXY"] == "http://proxy.example:8080"
-    assert environment["all_proxy"] == "http://proxy.example:8080"
+    assert "ALL_PROXY" not in environment
+    assert "all_proxy" not in environment
 
 
 def append_config(config, block):
