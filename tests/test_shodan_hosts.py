@@ -454,12 +454,12 @@ def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
     monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda *a, **k: fake)
     assert cli.main([
         "--config", str(config.config_path), "web", "exposure-lookup", "Acme",
-        "--actor=backup-restore",
+        "--actor=cli-user",
     ]) == 0
     assert fake.requests == [PUBLIC]
     entry = next(item for item in consent_store(config).audit_entries()
                  if item.action.startswith("shodan_exposure_run:"))
-    assert entry.actor == "backup-restore"
+    assert entry.actor == "cli-user"
 
 
 def test_second_lookup_for_the_same_client_is_refused(on_app, monkeypatch):

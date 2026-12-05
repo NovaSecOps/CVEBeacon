@@ -500,8 +500,9 @@ Run the lookup with **Run lookup now**, or let it run after a successful
 dashboard background job and returns at once; the Operations job history shows
 its log and exit code. The Host exposure page shows **Lookup running** while the
 job is queued or running and the stored result with its time afterwards. One
-lookup per client can be active; a second request is refused until it finishes.
-The same command can be run directly:
+lookup per client can be active; a second dashboard request for the same client
+is refused until its job finishes, and command-line runs share the same storage
+lock. The same command can be run directly:
 
 ```console
 cvebeacon --config CONFIG web exposure-lookup CLIENT
