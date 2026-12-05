@@ -11,7 +11,7 @@ from .updater import EARLIEST, MAX_NOTES, check, diagnostic_version, read_status
 UPDATE_REASON_TEXT = {
     "preflight-crontab-unreadable": "The crontab could not be read inside the update service.",
     "preflight-managed-crontab": "A managed schedule must be removed before the updater can continue.",
-    "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating.",
+    "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with cvebeacon inventory restore-client before updating.",
     "preflight-failed": "The updater could not complete its access checks.",
     "check-network": "The updater could not reach the release service.",
     "check-failed": "The release check could not be completed.",
