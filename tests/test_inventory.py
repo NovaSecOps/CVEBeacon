@@ -145,6 +145,24 @@ def test_managed_and_snapshot_contract_reads_treat_a_whitespace_only_version_as_
         assert [asset.version for asset in reader(data)] == [""]
 
 
+@pytest.mark.parametrize("row, expected", [
+    ({"asset_id": "a", "vendor": "Acme", "product": "widget", "version": "1\x7f.0"},
+     "1\x7f.0"),
+    ({"asset_id": "a", "vendor": "Acme", "product": "widget", "version": "\t",
+      "purl": "pkg:pypi/widget@1.2"}, "1.2"),
+])
+def test_legacy_versions_load_from_managed_history_and_web_snapshots(row, expected):
+    # read_inventory reads saved managed versions; read_contract is the Web
+    # snapshot import boundary. Both use the same row validation as configured
+    # inventory files.
+    from cvebeacon.managed_inventory import read_inventory
+    from cvebeacon.web_inventory import read_contract
+
+    data = json.dumps([{**row, "client": "Acme"}]).encode("utf-8")
+    for reader in (read_contract, read_inventory):
+        assert [asset.version for asset in reader(data)] == [expected]
+
+
 def test_duplicate_ids_are_case_insensitive(tmp_path):
     path = tmp_path / "duplicate.json"
     path.write_text(json.dumps(ROWS + [{**ROWS[0], "Asset": "SRV-1"}]), encoding="utf-8")
