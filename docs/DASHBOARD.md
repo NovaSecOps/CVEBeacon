@@ -677,10 +677,12 @@ name and both `view` and `manage_inventory`, so viewers cannot use it. The page
 then shows the archive name. An administrator can list archives with
 `cvebeacon inventory archives` and move one back with
 `cvebeacon inventory restore-client ARCHIVE`; restore refuses to replace any
-existing file. The archive directory is not read as inventory. To free space,
-remove an archive folder by hand only after checking that the client does not
-need restoring. Backups do not include the `inventories/` directory, so copy it
-separately with the state data if needed.
+existing file. The archive directory is not read as inventory. An interrupted
+deletion refuses another delete until its archive is restored and the client is
+deleted again; restore records the audit entry that the interrupted delete did
+not. To free space, remove an archive folder by hand only after checking that
+the client does not need restoring. Backups do not include the `inventories/`
+directory, so copy it separately with the state data if needed.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and

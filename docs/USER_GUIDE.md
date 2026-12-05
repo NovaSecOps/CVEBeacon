@@ -191,9 +191,12 @@ archive under `inventories/.archive/`; web assets data and scan history are
 kept. Deletion needs `view` and `manage_inventory`. An administrator can list
 archives with `cvebeacon inventory archives` and restore one with
 `cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
-existing file or a client with the same key. To free space, remove an archive
-folder by hand only after checking that it is not needed. Backups do not include
-the `inventories/` directory, so copy it separately with the state data.
+existing file or a client with the same key. An interrupted deletion refuses
+another delete until its archive is restored with `restore-client` and the
+client is deleted again; restore records its own audit entry, so a delete that
+stopped before its audit is still accounted for. To free space, remove an
+archive folder by hand only after checking that it is not needed. Backups do not
+include the `inventories/` directory, so copy it separately with the state data.
 
 ## 5. First scan
 
