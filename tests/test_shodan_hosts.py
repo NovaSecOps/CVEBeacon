@@ -421,6 +421,7 @@ def test_run_post_starts_a_background_job_at_once(on_app, monkeypatch):
     assert page.status_code == 200
     assert "Lookup running" in page.text
     assert 'name="action" value="run"' not in page.text
+    assert 'name="action" value="disable"' in page.text
 
 
 def test_lookup_job_uses_the_cli_command(on_app):

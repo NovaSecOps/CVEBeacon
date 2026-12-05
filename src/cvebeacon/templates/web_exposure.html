@@ -46,13 +46,15 @@
 <p>This client is opted in, with consent version {{ consent.disclosure_version }}. The last run was {{ watch_stamp(state.last_run) if state.last_run else 'not recorded' }}{% if state.last_status %} ({{ state.last_status }}{% if state.last_error %}: {{ 'switched off' if state.last_error == 'switched-off' else ('authorisation changed' if state.last_error == 'authorisation-changed' else state.last_error) }}{% endif %}){% endif %}.</p>
 <p class="help">At most {{ max_hosts }} allowlisted hosts and {{ max_addresses }} public addresses are checked per run. Each address is cached for {{ cache_hours }} hours. Only public unicast addresses are sent; private, loopback, link-local, multicast, reserved, carrier-grade NAT, documentation and unique-local addresses are refused.</p>
 {% if state.last_error %}<p class="help">Last run code: <code>{{ state.last_error }}</code>. Failed addresses are retried on the next run.</p>{% endif %}
-{% if can_manage and not active_job %}
+{% if can_manage %}
 <div class="form-actions">
+{% if not active_job %}
 <form method="post" action="{{ url_for('web_exposure.index', key=key) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="action" value="run">
   {{ button('Run lookup now') }}
 </form>
+{% endif %}
 <form method="post" action="{{ url_for('web_exposure.index', key=key) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="action" value="disable">
