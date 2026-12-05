@@ -1774,6 +1774,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
 
 def _reject_password_arguments(arguments: list[str]) -> None:
     for value in arguments:
+        if value == "--":
+            break
         if value == "--password-stdin":
             continue
         token = value.split("=", 1)[0]
