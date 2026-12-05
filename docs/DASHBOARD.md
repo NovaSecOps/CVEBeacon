@@ -508,7 +508,7 @@ is refused until its job finishes, and command-line runs share the same storage
 lock. The same command can be run directly:
 
 ```console
-cvebeacon --config CONFIG web exposure-lookup CLIENT
+cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
 ```
 
 Normal inventory scans do not run host lookups. The live operator switch and the

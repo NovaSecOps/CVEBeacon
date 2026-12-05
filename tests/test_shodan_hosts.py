@@ -427,17 +427,18 @@ def test_run_post_starts_a_background_job_at_once(on_app, monkeypatch):
 
 
 def test_lookup_job_uses_the_cli_command(on_app):
-    from cvebeacon.cli import _parser
+    from cvebeacon.cli import _parser, _reject_password_arguments
 
     config, _, _, _ = on_app
-    for label in ("Acme", "--help"):
+    for label in ("Acme", "--help", "--", "exposure-lookup", "-prod", "-p", "Mixed Case"):
         command = build_command(
             config, "web-exposure-lookup", client=label, actor="admin")
-        assert command[-1] == label
-        if label.startswith("-"):
-            assert command[-2] == "--"
+        assert command[-1] == "--actor=admin"
+        assert f"--client={label}" in command
         assert command[command.index("--config") + 1] == str(config.config_path)
-        parsed = _parser().parse_args(command[command.index("--config"):])
+        arguments = command[command.index("--config") + 2:]
+        _reject_password_arguments(arguments)
+        parsed = _parser().parse_args(arguments)
         assert parsed.command == "web"
         assert parsed.web_command == "exposure-lookup"
         assert parsed.client == label
@@ -445,7 +446,7 @@ def test_lookup_job_uses_the_cli_command(on_app):
 
 
 @pytest.mark.parametrize(
-    "label", ["--", "exposure-lookup", "-prod", "Acme", "Mixed Case"])
+    "label", ["--", "exposure-lookup", "-prod", "-p", "Acme", "Mixed Case"])
 def test_lookup_jobs_identify_their_client_by_key(on_app, label):
     config, _, _, _ = on_app
     argv = build_command(
@@ -508,8 +509,8 @@ def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
         lambda host, **kwargs: (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda *a, **k: fake)
     assert cli.main([
-        "--config", str(config.config_path), "web", "exposure-lookup", "Acme",
-        "--actor=cli-user",
+        "--config", str(config.config_path), "web", "exposure-lookup",
+        "--client=Acme", "--actor=cli-user",
     ]) == 0
     assert fake.requests == [PUBLIC]
     entry = next(item for item in consent_store(config).audit_entries()

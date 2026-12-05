@@ -561,12 +561,10 @@ def build_command(
     if operation == EXPOSURE_LOOKUP_OPERATION:
         from .web_assets import client_label
         label = client_label(client)
-        args = [*base, "web", "exposure-lookup"]
+        args = [*base, "web", "exposure-lookup", f"--client={label}"]
         if actor:
             args.append(f"--actor={actor}")
-        if label.startswith("-"):
-            return [*args, "--", label]
-        return [*args, label]
+        return args
     if operation == "scan":
         return [*base, "scan"]
     if operation == "watch-refresh":

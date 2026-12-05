@@ -222,7 +222,7 @@ time afterwards. Only one lookup per client can be active. The same lookup can
 be started from the command line with:
 
 ```console
-cvebeacon --config CONFIG web exposure-lookup CLIENT
+cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
 ```
 
 It can also run after a successful web detection run for clients that opted in.

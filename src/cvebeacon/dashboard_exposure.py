@@ -69,20 +69,11 @@ def _job_client(job) -> str | None:
     argv = list(job.argv)
     for index in range(len(argv) - 1):
         if argv[index] == "web" and argv[index + 1] == "exposure-lookup":
-            rest = argv[index + 2:]
-            position = 0
-            while position < len(rest):
-                if rest[position] == "--":
-                    position += 1
-                    break
-                if rest[position].startswith("--actor="):
-                    position += 1
-                    continue
-                if rest[position] == "--actor":
-                    position += 2
-                    continue
-                break
-            return rest[position] if position == len(rest) - 1 else None
+            for value in argv[index + 2:]:
+                if value.startswith("--client="):
+                    label = value.split("=", 1)[1]
+                    return label or None
+            return None
     return None
 
 

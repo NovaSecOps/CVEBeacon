@@ -975,13 +975,6 @@ def test_password_stdin_flag_is_allowed_by_the_prescan():
     )
 
 
-def test_password_prescan_stops_at_the_end_of_options():
-    cli._reject_password_arguments(
-        ["--config", "x.toml", "web", "exposure-lookup", "--", "-prod"])
-    cli._reject_password_arguments(
-        ["web", "exposure-lookup", "--", "--pass-through"])
-
-
 @pytest.mark.parametrize(
     "flag",
     [

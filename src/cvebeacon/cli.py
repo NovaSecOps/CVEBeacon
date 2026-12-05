@@ -126,7 +126,7 @@ def _parser() -> argparse.ArgumentParser:
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
         "exposure-lookup", help="run one opt-in Shodan InternetDB host lookup")
-    exposure.add_argument("client")
+    exposure.add_argument("--client", required=True, metavar="LABEL")
     exposure.add_argument("--actor", help="account to record in the audit log")
     serve = commands.add_parser("serve", help="serve the monitoring dashboard")
     serve.add_argument("--host", default="127.0.0.1")
@@ -1774,8 +1774,6 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
 
 def _reject_password_arguments(arguments: list[str]) -> None:
     for value in arguments:
-        if value == "--":
-            break
         if value == "--password-stdin":
             continue
         token = value.split("=", 1)[0]
