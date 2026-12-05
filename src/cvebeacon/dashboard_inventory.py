@@ -135,6 +135,10 @@ def _notes():
 
 
 def _commit_change(config, event, key, detail, changes, *, system=False, sync_client=None):
+    if key != UNASSIGNED_KEY:
+        from .client_archive import require_no_unfinished_archive
+
+        require_no_unfinished_archive(config.inventory_directory, key)
     users = UserStore(config.watch.users_database) if system else _users()
     if system and not users.path.is_file():
         raise StateError("The account database is required to audit inventory sync.")

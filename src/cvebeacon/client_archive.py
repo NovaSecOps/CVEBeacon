@@ -156,10 +156,10 @@ def _write_manifest(folder: Path, manifest: dict):
         temporary.unlink(missing_ok=True)
 
 
-def _read_manifest(folder: Path, key: str):
+def _read_manifest(folder: Path, key: str, *, owner_only=True):
     path = folder / MANIFEST_NAME
     try:
-        descriptor = private_file(path, readonly=True)
+        descriptor = private_file(path, readonly=True, owner_only=owner_only)
     except FileNotFoundError as exc:
         raise StateError("the client archive manifest is missing") from exc
     with os.fdopen(descriptor, "rb") as stream:
@@ -192,14 +192,24 @@ def _read_manifest(folder: Path, key: str):
     )
 
 
-def _read_archive(folder: Path):
+def _reparse(details):
+    return bool(getattr(details, "st_file_attributes", 0)
+                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _read_archive(folder: Path, *, owner_only=True):
     match = ARCHIVE_NAME.fullmatch(folder.name)
     if match is None:
         raise StateError("the client archive name is invalid")
-    if folder.is_symlink() or not folder.is_dir():
+    try:
+        details = folder.lstat()
+    except FileNotFoundError as exc:
+        raise StateError("the client archive is not a directory") from exc
+    if not stat.S_ISDIR(details.st_mode) or _reparse(details):
         raise StateError("the client archive is not a directory")
-    private_directory(folder, owner_only=True)
-    return _read_manifest(folder, match.group("key"))
+    if owner_only:
+        private_directory(folder, owner_only=True)
+    return _read_manifest(folder, match.group("key"), owner_only=owner_only)
 
 
 def _folders(root: Path):
@@ -307,6 +317,55 @@ def _unfinished_archive(directory: Path, key: str):
                for name in manifest.files):
             return entry.name
     return None
+
+
+def unfinished_archives(directory: Path):
+    """Every archive that still holds or links live files, newest first."""
+    root = _archive_root_for_directory(directory)
+    try:
+        entries = tuple(root.iterdir())
+    except FileNotFoundError:
+        return ()
+    except NotADirectoryError as exc:
+        raise StateError("client archive storage is not a directory") from exc
+    found = []
+    for folder in sorted(entries, key=lambda path: path.name, reverse=True):
+        if ARCHIVE_NAME.fullmatch(folder.name) is None:
+            continue
+        try:
+            manifest = _read_archive(folder, owner_only=False)
+        except (ConfigurationError, OSError, StateError):
+            found.append(folder.name)
+            continue
+        if manifest.state != "complete" or any(
+            _present(directory / name) and _same_identity(directory / name, folder / name)
+            for name in manifest.files
+        ):
+            found.append(folder.name)
+    return tuple(found)
+
+
+def require_no_unfinished_archive(directory: Path, key: str):
+    """Refuse a managed-file write while a delete or restore is unfinished."""
+    name = _unfinished_archive(directory, key)
+    if name is not None:
+        raise ConfigurationError(
+            f"A delete or restore of this client is unfinished: {name}. Run "
+            f"`cvebeacon inventory restore-client {name}` first."
+        )
+
+
+def path_inside_archive(path: Path, directory: Path) -> bool:
+    """Whether a configured path resolves into the client archive subtree."""
+    try:
+        archive = (directory / ARCHIVE_DIRECTORY).resolve()
+        candidate = Path(path).resolve()
+    except (OSError, RuntimeError):
+        return False
+    if candidate == archive or candidate.is_relative_to(archive):
+        return True
+    archive_text = os.path.normcase(str(archive)) + os.sep
+    return os.path.normcase(str(candidate)).startswith(archive_text)
 
 
 def _linked_archive(directory: Path, key: str, name: str):

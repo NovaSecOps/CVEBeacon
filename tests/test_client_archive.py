@@ -1,13 +1,14 @@
 """Deleting a client moves its managed files into a restorable archive."""
 
 from dataclasses import asdict
+import hashlib
 import json
 import os
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
-from cvebeacon import cli, client_archive
+from cvebeacon import cli, client_archive, web_inventory_sync
 from cvebeacon.client_archive import (
     ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
     delete_client, list_archives, restore_client,
@@ -17,6 +18,7 @@ from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.managed_inventory import (
     client_key as managed_client_key, inventory_files, is_managed_storage_name, profiles,
+    publish_managed_inventory,
 )
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory
@@ -538,6 +540,136 @@ def test_restore_resumes_after_a_crash_between_link_and_unlink(tmp_path):
     assert not folder.exists()
     assert sum(entry.action.startswith("client_restored:")
                for entry in users.audit_entries()) == 1
+
+
+def _crash_after_moves(count):
+    seen = 0
+
+    def fault(label):
+        nonlocal seen
+        if label.startswith("moved:"):
+            seen += 1
+            if seen == count:
+                raise Crash(label)
+
+    return fault
+
+
+def test_inventory_save_refuses_while_restore_is_unfinished_and_works_after(
+        tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT, history=5, sync=0)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    # Move the current inventory and all five saved versions back, then stop
+    # before the profile. The archive is unfinished but the live files include
+    # every original version.
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin",
+                       fault=_crash_after_moves(6))
+    assert (config.inventory_directory / f"{key}.json").exists()
+    assert (folder / f"{key}.client").exists()
+    _assert_no_loss(config, key, payloads)
+
+    path = config.inventory_directory / f"{key}.json"
+    assets = [Asset("new-asset", vendor="Example", product="Widget", version="2",
+                    client=CLIENT)]
+    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+        publish_managed_inventory(
+            config, path, assets,
+            expected_revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+            users=users, proof=None, mode="replace", client=CLIENT, system=True,
+        )
+    assert archive in str(caught.value)
+    assert "cvebeacon inventory restore-client" in str(caught.value)
+    _assert_no_loss(config, key, payloads)
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    assert not folder.exists()
+    publish_managed_inventory(
+        config, path, assets,
+        expected_revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+        users=users, proof=None, mode="replace", client=CLIENT, system=True,
+    )
+    assert b"new-asset" in path.read_bytes()
+
+
+def test_client_profile_create_refuses_while_archive_is_unfinished(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT, history=0, sync=0)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin",
+                       fault=_crash_after_moves(1))
+    assert not (config.inventory_directory / f"{key}.client").exists()
+
+    response = browser.post("/watch/clients/add", data={
+        "csrf": csrf(browser, "/watch/clients/add"), "name": CLIENT,
+        "contact": "private-contact@example.test", "notes": "recreated",
+    })
+    assert response.status_code == 400
+    assert "A delete or restore of this client is unfinished" in response.text
+    assert archive in response.text
+    assert not (config.inventory_directory / f"{key}.client").exists()
+    assert (folder / f"{key}.client").exists()
+
+
+def test_web_sync_state_save_refuses_while_archive_is_unfinished(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT, history=0, sync=0)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin",
+                       fault=_crash_after_moves(1))
+
+    session = web_inventory_sync.Session(
+        config=config, settings=None, client=CLIENT,
+        path=config.inventory_directory / f"{key}.json",
+        state_file=web_inventory_sync.state_path(config, CLIENT),
+        legacy_path=None, profile={"name": CLIENT}, previous=None, assets=[],
+        state=web_inventory_sync._empty_state(CLIENT), evidence=None, proposals={},
+        before=b"", now=web_inventory_sync._now(),
+    )
+    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+        session.save_observations()
+    assert archive in str(caught.value)
+    assert not session.state_file.exists()
+
+
+def test_web_sync_mode_refuses_while_archive_is_unfinished(deployment):
+    from cvebeacon import web_assets
+
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT, history=0, sync=0)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin",
+                       fault=_crash_after_moves(1))
+    allowlist, _ = web_assets.paths(config, CLIENT)
+    proof = users.authenticate("manager", PASSWORD)
+
+    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+        web_inventory_sync.save_mode(config, allowlist, CLIENT, "auto", "off", users, proof)
+    assert archive in str(caught.value)
+    assert not web_inventory_sync.mode_path(allowlist).exists()
+
+
+def test_web_sync_detection_start_refuses_while_archive_is_unfinished(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT, history=0, sync=0)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin",
+                       fault=_crash_after_moves(1))
+
+    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+        web_inventory_sync.detection_started(config, CLIENT, "a" * 32)
+    assert archive in str(caught.value)
+    assert not web_inventory_sync.state_path(config, CLIENT).exists()
 
 
 def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):

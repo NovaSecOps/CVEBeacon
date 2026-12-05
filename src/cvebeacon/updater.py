@@ -121,6 +121,7 @@ REASON_STEPS = {
 REASON_CODES = frozenset(REASON_STEPS.values()) | frozenset({
     "preflight-crontab-unreadable",
     "preflight-managed-crontab",
+    "preflight-unfinished-client-archive",
     "check-network",
     "verify-signature",
     "backup-database-busy",
@@ -1002,7 +1003,24 @@ class Native:
             raise UpdateError("remove the service account's managed cron schedule before adopting or applying updates",
                               reason_code="preflight-managed-crontab")
 
+    def unfinished_client_archive(self):
+        from .client_archive import unfinished_archives
+
+        config = load_config(self.policy.config)
+        try:
+            found = unfinished_archives(config.inventory_directory)
+        except OPERATION_ERRORS:
+            raise UpdateError("the client archive storage could not be checked") from None
+        if found:
+            name = found[0]
+            raise UpdateError(
+                f"A delete or restore of this client is unfinished: {name}. Run "
+                f"`cvebeacon inventory restore-client {name}` first.",
+                reason_code="preflight-unfinished-client-archive",
+            )
+
     def preflight(self, venv):
+        self.unfinished_client_archive()
         self.service_access(venv)
         self.managed_cron()
         paths = self.lock_paths(venv / "bin/python")

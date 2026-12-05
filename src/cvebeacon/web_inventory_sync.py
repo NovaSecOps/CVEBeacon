@@ -82,9 +82,16 @@ def mode(config, allowlist):
                     active, active == "auto" and remove)
 
 
+def _require_writable(config, client):
+    from .client_archive import require_no_unfinished_archive
+
+    require_no_unfinished_archive(config.inventory_directory, client_key(client))
+
+
 def save_mode(config, allowlist, client, value, removal, users, proof):
     if value not in MODE_CHOICES or removal not in REMOVAL_CHOICES:
         raise ConfigurationError("Select a valid sync mode and automatic removal setting.")
+    _require_writable(config, client)
     path = mode_path(allowlist)
     old = mode(config, allowlist)
     if (old.mode_override, old.removal_override) == (value, removal):
@@ -526,6 +533,7 @@ class Session:
     def save_observations(self):
         data = _encoded(self.state)
         if data != self.before or self.legacy_path is not None:
+            _require_writable(self.config, self.client)
             private_directory(self.path.parent, owner_only=True)
             web_assets.replace_bytes(self.state_file, data)
             self.finish_migration()
@@ -727,6 +735,7 @@ def inspect(config, client):
 
 def detection_started(config, client, run_id):
     """Prevent an interrupted detection from making an older review actionable."""
+    _require_writable(config, client)
     try:
         recover(config.inventory_directory, config.watch.users_database)
         path = state_path(config, client)
@@ -745,6 +754,7 @@ def detection_started(config, client, run_id):
 
 def detection_finished(config, client, run_id):
     """Record detection completion while the caller holds the inventory operation lock."""
+    _require_writable(config, client)
     try:
         recover(config.inventory_directory, config.watch.users_database)
         allowlist, output = web_assets.paths(config, client)
