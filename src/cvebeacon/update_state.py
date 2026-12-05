@@ -120,6 +120,8 @@ def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_S
 
 
 def databases(config, data, *, validate_known=True):
+    from .backup import _backup_store
+
     data = Path(data).resolve(strict=True)
     paths = {config.database_path, config.watch.database, config.watch.users_database}
     for path in paths:
@@ -136,6 +138,16 @@ def databases(config, data, *, validate_known=True):
                     initialized = False
                 if initialized:
                     directories.remove(UPDATE_STATUS_DIR)
+        # A recognized backup store holds copies, not live state. Leave it
+        # untouched during both snapshot and restore.
+        live = []
+        for name in directories:
+            path = Path(parent) / name
+            if path.is_symlink():
+                raise SnapshotError("data directory must not contain symbolic links")
+            if not _backup_store(path):
+                live.append(name)
+        directories[:] = live
         for name in directories + files:
             count += 1
             if count > 20000:

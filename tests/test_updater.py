@@ -14,11 +14,13 @@ import zipfile
 import httpx
 import pytest
 
-from cvebeacon import updater as u, update_state
+from cvebeacon import backup, updater as u, update_state
 from cvebeacon.config import HttpConfig, UpdateConfig, load_config
 from cvebeacon.errors import CVEBeaconError
 from cvebeacon.http import HttpClient
 from cvebeacon.locking import RunInProgress, RunLock
+from cvebeacon.state import StateStore
+from cvebeacon.watch.store import WatchStore
 from watch_support import write_config
 
 
@@ -529,6 +531,22 @@ def test_adopt_preserves_absolute_venv_path(transaction):
     assert updater.current().joinpath(".venv").resolve() == prefix / ".venv"
     with pytest.raises(u.UpdateError, match="already"):
         updater.adopt()
+
+
+def test_update_snapshot_and_restore_leave_a_verified_backup_unchanged(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    created = backup.create(config, created_by="tester")
+    assert backup.verify(config, created.id).id == created.id
+
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    update_state.restore(config, tmp_path, snapshot)
+    update_state.verify_restore(config, tmp_path, snapshot)
+
+    assert backup.verify(config, created.id).id == created.id
 
 
 def test_sqlite_online_backup_includes_committed_wal_and_private_accounts(tmp_path):
