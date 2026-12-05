@@ -155,20 +155,24 @@ def databases(config, data, *, validate_known=True):
             return False
         return True
 
-    archive = _archive_root(config)
+    archive_path = config.inventory_directory / ARCHIVE_DIRECTORY
+    archive = None if archive_path.is_symlink() else _archive_root(config)
     count = 0
     for parent, directories, files in os.walk(data, followlinks=False):
         here = Path(parent)
         # A deleted client's archive is not live state. Leave it out of the
-        # entry limit and never probe it for a database header.
+        # entry limit and never probe it for a database header. A symlink is
+        # never pruned here, so the discovery check below still rejects it.
         kept = []
         for name in directories:
-            try:
-                archived = (here / name).resolve() == archive
-            except (OSError, RuntimeError):
-                archived = False
-            if not archived:
-                kept.append(name)
+            candidate = here / name
+            if archive is not None and not candidate.is_symlink():
+                try:
+                    if candidate.resolve() == archive:
+                        continue
+                except (OSError, RuntimeError):
+                    pass
+            kept.append(name)
         directories[:] = kept
         if here == data and UPDATE_STATUS_DIR in directories:
             advisory = data / UPDATE_STATUS_DIR
