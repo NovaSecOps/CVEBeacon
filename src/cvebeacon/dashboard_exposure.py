@@ -7,7 +7,7 @@ from contextlib import suppress
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, url_for
 
-from . import shodan_internetdb
+from . import shodan_internetdb, web_assets
 from .dashboard import _text, requires
 from .dashboard_jobs import (
     EXPOSURE_LOOKUP_OPERATION,
@@ -16,7 +16,7 @@ from .dashboard_jobs import (
     build_command,
 )
 from .dashboard_ops import require_accounts
-from .errors import CVEBeaconError
+from .errors import CVEBeaconError, ConfigurationError
 from .watch.store import WatchStore
 from .watch.users import UserStore
 
@@ -67,15 +67,41 @@ def known_cves(config, identifiers):
 def _job_client(job) -> str | None:
     """Return the client label a lookup job was started for."""
     argv = list(job.argv)
-    if "exposure-lookup" not in argv:
+    for index in range(len(argv) - 1):
+        if argv[index] == "web" and argv[index + 1] == "exposure-lookup":
+            rest = argv[index + 2:]
+            position = 0
+            while position < len(rest):
+                if rest[position] == "--":
+                    position += 1
+                    break
+                if rest[position].startswith("--actor="):
+                    position += 1
+                    continue
+                if rest[position] == "--actor":
+                    position += 2
+                    continue
+                break
+            return rest[position] if position == len(rest) - 1 else None
+    return None
+
+
+def _client_key(label: str) -> str | None:
+    try:
+        return web_assets.client_key(label)
+    except ConfigurationError:
         return None
-    value = argv[-1]
-    return None if value in {"--", "exposure-lookup"} else value
 
 
 def _active_lookup(jobs, client: str):
+    key = _client_key(client)
+    if key is None:
+        return None
     for job in jobs:
-        if job.operation == EXPOSURE_LOOKUP_OPERATION and _job_client(job) == client:
+        if job.operation != EXPOSURE_LOOKUP_OPERATION:
+            continue
+        label = _job_client(job)
+        if label is not None and _client_key(label) == key:
             return job
     return None
 

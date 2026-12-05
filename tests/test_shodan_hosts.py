@@ -17,7 +17,7 @@ import pytest
 
 from cvebeacon import dashboard, dashboard_exposure, shodan_internetdb, web_assets
 from cvebeacon.config import HttpConfig, load_config
-from cvebeacon.dashboard_jobs import build_command
+from cvebeacon.dashboard_jobs import Job, build_command
 from cvebeacon.errors import ConfigurationError, SourceError, StateError
 from cvebeacon.launching import child_environment
 from cvebeacon.managed_inventory import client_key as managed_client_key
@@ -441,6 +441,31 @@ def test_lookup_job_uses_the_cli_command(on_app):
         assert parsed.web_command == "exposure-lookup"
         assert parsed.client == label
         assert parsed.actor == "admin"
+
+
+@pytest.mark.parametrize(
+    "label", ["--", "exposure-lookup", "-prod", "Acme", "Mixed Case"])
+def test_lookup_jobs_identify_their_client_by_key(on_app, label):
+    config, _, _, _ = on_app
+    argv = build_command(
+        config, "web-exposure-lookup", client=label, actor="admin")
+    job = Job(
+        1, "web-exposure-lookup", "queued", "admin",
+        "2026-01-01T00:00:00+00:00", None, None, None, False,
+        "job-1.log", None, tuple(argv),
+    )
+
+    class Store:
+        def active(self):
+            return (job,)
+
+    class Manager:
+        store = Store()
+
+    assert dashboard_exposure._job_client(job) == web_assets.client_label(label)
+    for variant in (label, label.upper(), f"  {label}  "):
+        assert dashboard_exposure.active_lookup(Manager(), variant) is job
+    assert dashboard_exposure.active_lookup(Manager(), "Other") is None
 
 
 def test_exposure_lookup_cli_runs_one_lookup(on_app, monkeypatch):
