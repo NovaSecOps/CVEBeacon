@@ -261,9 +261,8 @@ fi
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
    assets data. Also copy the configured inventory file from `[inventory].path`,
-   the private `inventories/` directory beside the monitoring database
-   (including its `.archive/` directory when present), the `web-inventory/`
-   directory of saved Web snapshots and the `web-assets/` directory of client
+   the private `inventories/` directory beside the monitoring database, the
+   `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
    allowlists and Web assets settings. Keep their owner-only permissions and
    restore the inventory directory with the matching account database.
 3. Obtain the release from the configured GitHub repository. Verify

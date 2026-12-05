@@ -43,8 +43,7 @@ For a complete copy, stop writers and copy these alongside the backup, keeping
 their owner-only permissions:
 
 - the configured inventory file named by `[inventory].path`;
-- the `inventories/` directory beside the state database, including its
-  `.archive/` directory when present;
+- the `inventories/` directory beside the state database;
 - the `web-inventory/` directory, which holds saved Web detection snapshots;
 - the `web-assets/` directory, which holds client allowlists and Web assets
   settings.

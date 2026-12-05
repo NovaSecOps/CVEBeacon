@@ -531,8 +531,7 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     assert "it does not contain inventory or Web assets data" in upgrading
     for sentence in (
         "the configured inventory file named by `[inventory].path`",
-        "the `inventories/` directory beside the state database, including its "
-        "`.archive/` directory when present",
+        "the `inventories/` directory beside the state database;",
         "the `web-inventory/` directory, which holds saved Web detection snapshots",
         "the `web-assets/` directory, which holds client allowlists and Web assets "
         "settings",
