@@ -1560,6 +1560,11 @@ class Updater:
             self.failure_step = "lock"
             with self._locks(self.record):
                 self.event("lock")
+                # Every data-directory run lock is held now, so no client
+                # delete or restore can start before a rollback. Check once
+                # more before the snapshot instead of refusing the rollback.
+                self.failure_step = "preflight"
+                self.native.unfinished_client_archive()
                 self.failure_step = "freeze"
                 self.native.freeze(p.units)
                 self.event("freeze")

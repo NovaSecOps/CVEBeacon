@@ -238,6 +238,9 @@ class FakeNative:
         return self.versions
 
     def preflight(self, venv):
+        self.unfinished_client_archive()
+
+    def unfinished_client_archive(self):
         pass
 
     def service_access(self, venv):
@@ -610,7 +613,7 @@ def test_update_discovery_never_opens_or_counts_the_client_archive(tmp_path, mon
     assert all(not path.is_relative_to(archive.resolve()) for path in found)
 
 
-def _unfinished_client_archive(config, name="Example client"):
+def _client_archive(config, name="Example client", *, complete=False):
     key = client_key(name)
     folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
     private_directory(folder, owner_only=True)
@@ -621,6 +624,8 @@ def _unfinished_client_archive(config, name="Example client"):
     }
     (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
     (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+    if complete:
+        (folder / f"{key}.client").write_bytes(b"ARCHIVED")
     return folder
 
 
@@ -632,49 +637,76 @@ def _inventory_tree(config):
     }
 
 
-def test_update_backup_refuses_while_a_client_archive_is_unfinished(tmp_path):
-    config = write_config(tmp_path, inventory=False)
-    StateStore(config.database_path).initialize()
-    WatchStore(config.watch.database).initialize()
-    private_directory(config.inventory_directory, owner_only=True)
-    live = config.inventory_directory / f"{client_key('Other client')}.json"
-    live.write_bytes(b"LIVE")
-    live.chmod(0o600)
-    folder = _unfinished_client_archive(config)
-    before = _inventory_tree(config)
-    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
-    snapshot.mkdir()
-
-    with pytest.raises(
-            update_state.SnapshotError,
-            match="A delete or restore of this client is unfinished") as caught:
-        update_state.backup(config, tmp_path, snapshot)
-    assert folder.name in str(caught.value)
-    assert "cvebeacon inventory restore-client" in str(caught.value)
-    assert _inventory_tree(config) == before
-
-
-def test_update_restore_refuses_while_a_client_archive_is_unfinished(tmp_path):
+@pytest.mark.parametrize("complete", [True, False])
+def test_update_restore_never_refuses_an_archive_and_leaves_it_untouched(tmp_path, complete):
     config = write_config(tmp_path, inventory=False)
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
     snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
     snapshot.mkdir()
     update_state.backup(config, tmp_path, snapshot)
-    key = client_key("Example client")
-    folder = _unfinished_client_archive(config)
-    live = config.inventory_directory / f"{key}.json"
-    live.write_bytes(b"HALF-RESTORED")
-    live.chmod(0o600)
+    folder = _client_archive(config, complete=complete)
     before = _inventory_tree(config)
 
-    with pytest.raises(
-            update_state.SnapshotError,
-            match="A delete or restore of this client is unfinished") as caught:
-        update_state.restore(config, tmp_path, snapshot)
-    assert folder.name in str(caught.value)
+    update_state.restore(config, tmp_path, snapshot)
+    update_state.verify_restore(config, tmp_path, snapshot)
+
     assert _inventory_tree(config) == before
-    assert live.read_bytes() == b"HALF-RESTORED"
+    assert folder.exists()
+
+
+def test_end_to_end_rollback_completes_with_no_client_archive(transaction):
+    updater, native, config = transaction
+    native.failure = "migrate"
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+    assert updater.current().name == "0.1.0"
+    assert value(config.watch.database) == "old"
+    assert not (config.inventory_directory / ".archive").exists()
+
+
+def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snapshot(
+        transaction, monkeypatch):
+    updater, native, config = transaction
+    key = client_key("Example client")
+    name = f"{key}-20260101T120000000000Z"
+    message = (f"A delete or restore of this client is unfinished: {name}. Run "
+               f"`cvebeacon inventory restore-client {name}` first.")
+    checks = []
+
+    def check():
+        checks.append(True)
+        if len(checks) > 1:
+            raise u.UpdateError(message, reason_code="preflight-unfinished-client-archive")
+
+    native.unfinished_client_archive = check
+    private_directory(config.inventory_directory, owner_only=True)
+    (config.inventory_directory / f"{key}.json").write_bytes(b"LIVE")
+    before_config = config.config_path.read_bytes()
+    before_inventory = _inventory_tree(config)
+    phases = []
+    checkpoint = updater._checkpoint
+
+    def record_checkpoint(phase, **fields):
+        phases.append(phase)
+        return checkpoint(phase, **fields)
+
+    monkeypatch.setattr(updater, "_checkpoint", record_checkpoint)
+
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+
+    assert len(checks) == 2
+    assert "snapshot" not in phases
+    assert "backup" not in native.calls and "install" not in native.calls
+    assert updater.current().name == "0.1.0"
+    assert config.config_path.read_bytes() == before_config
+    assert _inventory_tree(config) == before_inventory
+    assert value(config.watch.database) == "old"
+    assert native.calls == ["probe", "stop", "stop", "freeze", "start", "doctor", "probe", "start"]
+    result = json.loads((updater.policy.prefix / "update-result.json").read_text(encoding="utf-8"))
+    assert result["result"] == "rolled-back"
+    assert result["reason"] == "preflight-unfinished-client-archive"
 
 
 def test_update_restore_refuses_a_snapshot_database_inside_the_client_archive(tmp_path):
