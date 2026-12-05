@@ -98,9 +98,14 @@ def smoke(directory):
                  g0_username="alerts", g0_password_file_new=SECRET)
             config = load_config(path)
             assert config.watch.channels[0].secret("password").file.read_text() == SECRET
-            save("rules", g0_name="critical", g0_condition="{ cvss_min = 9.0 }",
-                 g0_channels='["soc"]', g0_events='["match"]')
-            assert load_config(path).watch.rules[0].name == "critical"
+            save("rules", g0_name="critical", b0_join="any",
+                 b0_cvss_min_use="include", b0_cvss_min_value="9.0",
+                 b0_channels="soc", b0_events="match", g0_p_nvd="nvd")
+            rule = load_config(path).watch.rules[0]
+            assert rule.name == "critical"
+            assert rule.condition.contains_leaf("cvss_min", 9.0)
+            assert rule.channels == ("soc",)
+            assert rule.events == ("match",)
 
             users = app.extensions["dashboard_users"]
             proof = users.authenticate("admin", PASSWORD)
