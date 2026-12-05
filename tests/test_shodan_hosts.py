@@ -1281,6 +1281,18 @@ def test_last_run_stays_visible_while_the_global_switch_is_off(on_app):
     assert PUBLIC in page.text
 
 
+def test_client_page_reads_the_live_operator_switch(on_app):
+    config, _, _, client = on_app
+    key = make_client_profile(client, name="Acme")
+    page = client.get(f"/watch/clients/{key}?name=Acme")
+    assert page.status_code == 200
+    assert "Host exposure" in page.text
+    set_global(config, False)
+    hidden = client.get(f"/watch/clients/{key}?name=Acme")
+    assert hidden.status_code == 200
+    assert "Host exposure" not in hidden.text
+
+
 def test_client_page_hides_the_link_without_an_allowlist(on_app):
     config, _, _, client = on_app
     key = make_client_profile(client, name="Beta")

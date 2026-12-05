@@ -16,7 +16,7 @@ import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
-from . import web_assets
+from . import shodan_internetdb, web_assets
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -326,9 +326,8 @@ def create_blueprint(config):
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             web_asset_count=web_asset_count,
             web_key=web_assets.client_key(profile["name"]),
-            shodan_enabled=config.sources.shodan_internetdb_enabled,
             exposure_link=bool(
-                config.sources.shodan_internetdb_enabled
+                shodan_internetdb.live_global_enabled(config)
                 and g.accounts and "view" in g.permissions and web_asset_count
             ),
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
