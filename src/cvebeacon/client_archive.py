@@ -31,7 +31,7 @@ MANIFEST_VERSION = 1
 ARCHIVE_NAME = re.compile(
     r"(?P<key>[0-9a-f]{64})-(?P<stamp>[0-9]{8}T[0-9]{6,12}Z)"
 )
-MAX_MANIFEST_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_FILES = 10_000
 
 
@@ -132,12 +132,19 @@ def _move_order(names):
 
 
 def _write_manifest(folder: Path, manifest: dict):
+    encoded = json.dumps(
+        manifest, ensure_ascii=True, separators=(",", ":"),
+    ) + "\n"
+    files = manifest.get("files")
+    if not isinstance(files, list) or len(files) > MAX_FILES:
+        raise ConfigurationError("This client has too many managed inventory files to archive.")
+    if len(encoded.encode("utf-8")) > MAX_MANIFEST_BYTES:
+        raise ConfigurationError("The client archive manifest is too large.")
     temporary = folder / f".manifest-{secrets.token_hex(8)}.tmp"
     descriptor = private_file(temporary, create=True, exclusive=True)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            json.dump(manifest, stream, ensure_ascii=True, separators=(",", ":"))
-            stream.write("\n")
+            stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, folder / MANIFEST_NAME)
@@ -228,7 +235,14 @@ def _new_archive(directory: Path, key: str, client: str, actor: str, files):
         "created_by": actor,
         "files": list(files),
     }
-    _write_manifest(folder, manifest)
+    try:
+        _write_manifest(folder, manifest)
+    except BaseException:
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
+        raise
     sync_directory(root)
     sync_directory(directory)
     return folder, manifest

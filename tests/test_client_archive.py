@@ -6,12 +6,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import cli
+from cvebeacon import cli, client_archive
 from cvebeacon.client_archive import (
-    ARCHIVE_DIRECTORY, ArchiveConflict, client_file_names, delete_client, list_archives,
-    restore_client,
+    ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
+    delete_client, list_archives, restore_client,
 )
 from cvebeacon.dashboard import create_app
+from cvebeacon.errors import ConfigurationError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.managed_inventory import (
     client_key as managed_client_key, inventory_files, is_managed_storage_name, profiles,
@@ -457,6 +458,65 @@ def test_long_non_bmp_client_name_is_audited_on_delete_and_restore(tmp_path):
     detail = json.loads(restored[0].split(":", 1)[1])
     assert detail["client"] == name
     assert detail["files"] == len(payloads)
+
+
+def test_manifest_limits_admit_every_allowed_file_count():
+    key = "a" * 64
+    files = [f"{key}.{index:064x}.web-sync" for index in range(MAX_FILES)]
+    manifest = {
+        "version": 1,
+        "client_key": key,
+        "client": "\U0001f3e2" * 120,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "created_by": "a" * 120,
+        "files": files,
+    }
+    encoded = json.dumps(manifest, ensure_ascii=True, separators=(",", ":")) + "\n"
+    assert len(encoded.encode("utf-8")) <= MAX_MANIFEST_BYTES
+
+
+def test_delete_refuses_a_client_over_the_manifest_file_limit_and_moves_nothing(
+        tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    monkeypatch.setattr(client_archive, "MAX_FILES", len(payloads) - 1)
+
+    with pytest.raises(ConfigurationError, match="too many"):
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert all((config.inventory_directory / name).exists() for name in payloads)
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    assert not root.exists() or tuple(root.iterdir()) == ()
+
+    monkeypatch.setattr(client_archive, "MAX_FILES", len(payloads))
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert _only_archive(config).name == archive
+    assert client_file_names(config.inventory_directory, key) == ()
+
+
+def test_write_manifest_refuses_an_encoded_manifest_over_the_size_limit(
+        tmp_path, monkeypatch):
+    folder = tmp_path / "archive"
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": 1,
+        "client_key": "a" * 64,
+        "client": CLIENT,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "created_by": "admin",
+        "files": [f"{'a' * 64}.json"],
+    }
+    encoded = json.dumps(manifest, ensure_ascii=True, separators=(",", ":")) + "\n"
+    monkeypatch.setattr(client_archive, "MAX_MANIFEST_BYTES", len(encoded) - 1)
+
+    with pytest.raises(ConfigurationError, match="too large"):
+        client_archive._write_manifest(folder, manifest)
+    assert tuple(folder.iterdir()) == ()
+
+    monkeypatch.setattr(client_archive, "MAX_MANIFEST_BYTES", len(encoded))
+    client_archive._write_manifest(folder, manifest)
+    assert (folder / "manifest.json").read_bytes() == encoded.encode("utf-8")
 
 
 def test_archive_directory_is_ignored_by_managed_storage(tmp_path):
