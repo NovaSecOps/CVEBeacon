@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
+from .client_archive import ARCHIVE_DIRECTORY
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError
 from .locking import (
@@ -158,19 +159,20 @@ def _configured_databases(config: AppConfig) -> list[tuple[Path, str | None, boo
     ]
 
 
-def _sqlite_files(root: Path, excluded: Path) -> set[Path]:
+def _sqlite_files(root: Path, excluded) -> set[Path]:
     result: set[Path] = set()
     try:
         root = root.resolve(strict=True)
     except OSError:
         return result
+    excluded = tuple(excluded)
     count = 0
     for parent, directories, files in os.walk(root, followlinks=False):
         here = Path(parent)
         directories[:] = [
             name for name in directories
             if not (here / name).is_symlink()
-            and not _inside((here / name).resolve(), excluded)
+            and not any(_inside((here / name).resolve(), item) for item in excluded)
             and not _backup_store(here / name)
         ]
         for name in directories + files:
@@ -179,7 +181,7 @@ def _sqlite_files(root: Path, excluded: Path) -> set[Path]:
                 raise BackupError("data directory exceeds the backup entry limit")
         for name in files:
             path = here / name
-            if path.is_symlink() or _inside(path.resolve(), excluded):
+            if path.is_symlink() or any(_inside(path.resolve(), item) for item in excluded):
                 continue
             try:
                 if path.stat().st_size == 0:
@@ -290,7 +292,8 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             seen.add(path)
             targets.append((path, role, required))
         data = Path(config.database_path).parent
-        for path in sorted(_sqlite_files(data, excluded)):
+        archive = (config.inventory_directory / ARCHIVE_DIRECTORY).resolve()
+        for path in sorted(_sqlite_files(data, (excluded, archive))):
             if path in seen:
                 continue
             seen.add(path)
@@ -806,6 +809,10 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
     }
     seen: set[Path] = {Path(config.config_path).resolve()}
     backup_directory = backup_root(config).resolve()
+    archive_roots = {
+        (Path(config.inventory_directory) / ARCHIVE_DIRECTORY).resolve(),
+        (Path(restored.inventory_directory) / ARCHIVE_DIRECTORY).resolve(),
+    }
     for row in manifest["databases"]:
         if not row["exists"]:
             continue
@@ -818,6 +825,8 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
         seen.add(target)
         if _inside(target, backup_directory):
             raise BackupError("restore target must not be inside the backup store")
+        if any(_inside(target, root) for root in archive_roots):
+            raise BackupError("restore target must not be inside the client archive")
         if not (_inside(target, current_data) or _inside(target, restored_data)
                 or target in current_configured or target in restored_configured):
             raise BackupError("restore target is outside the configured state")
@@ -833,6 +842,8 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
         seen.add(target)
         if _inside(target, backup_directory):
             raise BackupError("restore target must not be inside the backup store")
+        if any(_inside(target, root) for root in archive_roots):
+            raise BackupError("restore target must not be inside the client archive")
         if not (_inside(target, current_data) or _inside(target, restored_data)
                 or target in current_secrets or target in restored_secrets):
             raise BackupError("restore target is outside the configured secret files")
