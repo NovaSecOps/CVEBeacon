@@ -19,8 +19,10 @@ from cvebeacon.config import HttpConfig, UpdateConfig, load_config
 from cvebeacon.errors import CVEBeaconError
 from cvebeacon.http import HttpClient
 from cvebeacon.locking import RunInProgress, RunLock
+from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
+from cvebeacon.web_assets import client_key
 from watch_support import write_config
 
 
@@ -606,6 +608,73 @@ def test_update_discovery_never_opens_or_counts_the_client_archive(tmp_path, mon
 
     assert (archive / "archived.db").resolve() not in found
     assert all(not path.is_relative_to(archive.resolve()) for path in found)
+
+
+def _unfinished_client_archive(config, name="Example client"):
+    key = client_key(name)
+    folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": 1, "client_key": key, "client": name,
+        "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
+        "files": [f"{key}.json", f"{key}.client"],
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
+    (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+    return folder
+
+
+def _inventory_tree(config):
+    directory = config.inventory_directory
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*")) if path.is_file()
+    }
+
+
+def test_update_backup_refuses_while_a_client_archive_is_unfinished(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    private_directory(config.inventory_directory, owner_only=True)
+    live = config.inventory_directory / f"{client_key('Other client')}.json"
+    live.write_bytes(b"LIVE")
+    live.chmod(0o600)
+    folder = _unfinished_client_archive(config)
+    before = _inventory_tree(config)
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+
+    with pytest.raises(
+            update_state.SnapshotError,
+            match="A delete or restore of this client is unfinished") as caught:
+        update_state.backup(config, tmp_path, snapshot)
+    assert folder.name in str(caught.value)
+    assert "cvebeacon inventory restore-client" in str(caught.value)
+    assert _inventory_tree(config) == before
+
+
+def test_update_restore_refuses_while_a_client_archive_is_unfinished(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    key = client_key("Example client")
+    folder = _unfinished_client_archive(config)
+    live = config.inventory_directory / f"{key}.json"
+    live.write_bytes(b"HALF-RESTORED")
+    live.chmod(0o600)
+    before = _inventory_tree(config)
+
+    with pytest.raises(
+            update_state.SnapshotError,
+            match="A delete or restore of this client is unfinished") as caught:
+        update_state.restore(config, tmp_path, snapshot)
+    assert folder.name in str(caught.value)
+    assert _inventory_tree(config) == before
+    assert live.read_bytes() == b"HALF-RESTORED"
 
 
 def test_update_restore_refuses_a_snapshot_database_inside_the_client_archive(tmp_path):

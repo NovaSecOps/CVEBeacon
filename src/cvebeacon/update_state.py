@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from .client_archive import ARCHIVE_DIRECTORY
+from .client_archive import ARCHIVE_DIRECTORY, unfinished_archives
 from .config import UPDATE_STATUS_DIR, load_config
 from .errors import CVEBeaconError
 from .inventory_journal import recover, remove_file
@@ -255,7 +255,17 @@ def _managed_files(config, *, include_sync=True):
     return files
 
 
+def _refuse_unfinished_archive(config):
+    found = unfinished_archives(config.inventory_directory)
+    if found:
+        raise SnapshotError(
+            f"A delete or restore of this client is unfinished: {found[0]}. Run "
+            f"`cvebeacon inventory restore-client {found[0]}` first."
+        )
+
+
 def _managed_snapshot(config, destination):
+    _refuse_unfinished_archive(config)
     recover(config.inventory_directory, config.watch.users_database)
     files = _managed_files(config)
     if len(files) > MAX_MANAGED_FILES:
@@ -390,6 +400,7 @@ def _reject_archive_targets(config, data, manifest):
 
 
 def restore(config, data, source):
+    _refuse_unfinished_archive(config)
     source = Path(source)
     manifest = _manifest(source, data)
     _reject_archive_targets(config, data, manifest)
