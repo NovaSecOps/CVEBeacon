@@ -3,7 +3,7 @@
 from dataclasses import asdict
 import json
 import os
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
@@ -280,6 +280,44 @@ def test_delete_card_is_hidden_without_managed_client_files(deployment):
     assert f"/watch/clients/{key}/delete" not in page.text
 
 
+@pytest.mark.parametrize("suffix", [
+    ".20260101T120000000000Z.json",
+    f".{'c' * 64}.web-sync",
+])
+def test_delete_form_carries_the_name_for_a_history_client_with_leftover_files(
+        deployment, suffix):
+    config, users, app, browser = deployment
+    name = "History leftover"
+    StateStore(config.database_path).record_scan([QueryResult(
+        Asset("history-asset", vendor="Example", product="Widget", version="1", client=name),
+        (), (),
+    )])
+    key = client_key(name)
+    _write(config.inventory_directory, f"{key}{suffix}", b"LEFTOVER")
+    detail = f"/watch/clients/{key}?{urlencode({'name': name})}"
+
+    page = browser.get(detail)
+    assert page.status_code == 200
+    assert name in page.text
+    assert "Delete this client" in page.text
+    action = f"/watch/clients/{key}/delete?{urlencode({'name': name})}"
+    assert action in page.text
+
+    without_name = browser.post(f"/watch/clients/{key}/delete", data={
+        "csrf": csrf(browser, detail), "confirm_name": name,
+    })
+    assert without_name.status_code == 404
+    assert (config.inventory_directory / f"{key}{suffix}").exists()
+
+    response = browser.post(action, data={
+        "csrf": csrf(browser, detail), "confirm_name": name,
+    })
+    assert response.status_code == 303
+    archive = parse_qs(urlsplit(response.headers["Location"]).query)["deleted"][0]
+    assert not (config.inventory_directory / f"{key}{suffix}").exists()
+    assert _manifest(config, archive)["files"] == [f"{key}{suffix}"]
+
+
 @pytest.mark.parametrize("crash", [
     pytest.param(_crash_after_manifest, id="after-manifest"),
     pytest.param(_crash_after_rename(0), id="after-rename-1"),
@@ -320,7 +358,7 @@ def test_delete_crash_loses_no_file_and_restores_every_file(tmp_path, crash):
     pytest.param(_crash_after_rename(5), id="after-rename-6"),
     pytest.param(_crash_before_audit, id="before-audit"),
 ])
-def test_delete_retry_continues_the_same_archive(tmp_path, crash):
+def test_delete_refuses_an_unfinished_archive_then_restore_and_delete(tmp_path, crash):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
@@ -331,19 +369,36 @@ def test_delete_retry_continues_the_same_archive(tmp_path, crash):
     first = _only_archive(config)
     _assert_no_loss(config, key, payloads)
 
-    assert delete_client(config, key, CLIENT, users=users, actor="admin") == first.name
-    assert delete_client(config, key, CLIENT, users=users, actor="admin") == first.name
-    folder = _archive_folder(config, first.name)
+    with pytest.raises(ConfigurationError) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    if first.state == "unfinished":
+        assert "An unfinished archive exists for this client" in str(caught.value)
+        assert first.name in str(caught.value)
+    else:
+        assert "no managed inventory files to delete" in str(caught.value)
+    _assert_no_loss(config, key, payloads)
+
+    assert restore_client(config, first.name, users=users, actor="admin") == first.name
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert _archives(config) == ()
+
+    second = delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert second != first.name
+    folder = _archive_folder(config, second)
     for filename, data in payloads.items():
         assert not (config.inventory_directory / filename).exists()
         assert (folder / filename).read_bytes() == data
     assert client_file_names(config.inventory_directory, key) == ()
-    audits = [entry for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
-    assert len(audits) == 1
+    assert [(entry.name, entry.state) for entry in _archives(config)] == [(second, "complete")]
+    assert sum(entry.action.startswith("client_deleted:")
+               for entry in users.audit_entries()) == 1
+    assert sum(entry.action.startswith("client_restored:")
+               for entry in users.audit_entries()) == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
-def test_delete_retry_refuses_public_archive_directories(tmp_path):
+def test_delete_refuses_an_archive_folder_open_to_other_accounts(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
@@ -352,16 +407,77 @@ def test_delete_retry_refuses_public_archive_directories(tmp_path):
         delete_client(config, key, CLIENT, users=users, actor="admin",
                       fault=_crash_after_manifest)
     archive = _only_archive(config)
-    root = config.inventory_directory / ARCHIVE_DIRECTORY
     folder = _archive_folder(config, archive.name)
-    root.chmod(0o777)
     folder.chmod(0o777)
 
-    with pytest.raises(StateError, match="owner-only"):
+    with pytest.raises(ConfigurationError, match="unfinished archive exists") as caught:
         delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert archive.name in str(caught.value)
     for filename, data in payloads.items():
         assert (config.inventory_directory / filename).read_bytes() == data
     assert (folder / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("broken", ["no-manifest", "bad-manifest", "bad-name"])
+def test_delete_refuses_a_broken_archive_for_the_key(tmp_path, broken):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    folder_name = f"{key}-notes" if broken == "bad-name" else f"{key}-20260101T120000000000Z"
+    folder = _archive_folder(config, folder_name)
+    private_directory(folder, owner_only=True)
+    if broken == "bad-manifest":
+        _write(folder, "manifest.json", b"{not json")
+
+    with pytest.raises(ConfigurationError, match="unfinished archive exists") as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert folder.name in str(caught.value)
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert folder.is_dir()
+
+
+def test_delete_of_a_recreated_client_creates_a_new_complete_archive(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    first = delete_client(config, key, CLIENT, users=users, actor="admin")
+    first_manifest = _manifest(config, first)
+
+    key, payloads = write_client(config, CLIENT, history=1, sync=0)
+    second = delete_client(config, key, CLIENT, users=users, actor="admin")
+
+    assert second != first
+    assert _manifest(config, first) == first_manifest
+    assert _manifest(config, second)["files"] == sorted(payloads)
+    for filename, data in payloads.items():
+        assert not (config.inventory_directory / filename).exists()
+        assert (_archive_folder(config, second) / filename).read_bytes() == data
+    assert [entry.state for entry in _archives(config)] == ["complete", "complete"]
+    assert sum(entry.action.startswith("client_deleted:")
+               for entry in users.audit_entries()) == 2
+
+
+def test_delete_refuses_an_external_hard_link_with_a_clear_message(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    os.link(config.inventory_directory / f"{key}.json", tmp_path / "outside.json")
+
+    with pytest.raises(ConfigurationError) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    message = str(caught.value)
+    assert message.startswith("Delete refused because ")
+    assert f"{key}.json" in message
+    assert "has extra hard links" in message
+    assert "Remove the extra link" in message
+    assert "restore-client" not in message
+    assert _archives(config) == ()
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
 
 
 def test_restore_interruption_continues_and_audits_once(tmp_path):
@@ -456,6 +572,76 @@ def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
         assert path.stat().st_nlink == 1
 
 
+def test_restore_refuses_an_archived_file_with_an_extra_hard_link(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    source = folder / f"{key}.json"
+    os.link(source, tmp_path / "outside-archive.json")
+
+    with pytest.raises(ArchiveConflict) as caught:
+        restore_client(config, archive, users=users, actor="admin")
+    message = str(caught.value)
+    assert str(source) in message
+    assert "has extra hard links" in message
+    assert f"restore-client {archive}" in message
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
+    assert not any(entry.action.startswith("client_restored:") for entry in users.audit_entries())
+
+
+def test_restore_reports_an_existing_destination_before_extra_links(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    target = config.inventory_directory / f"{key}.json"
+    _write(config.inventory_directory, target.name, b"NEW-CONTENT")
+    os.link(target, tmp_path / "outside-target.json")
+
+    with pytest.raises(ArchiveConflict) as caught:
+        restore_client(config, archive, users=users, actor="admin")
+    message = str(caught.value)
+    assert str(target) in message
+    assert "already exists" in message
+    assert "extra hard links" not in message
+    assert f"restore-client {archive}" in message
+    assert target.read_bytes() == b"NEW-CONTENT"
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+
+
+def test_restore_refuses_a_half_linked_file_with_an_extra_link(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=_crash_after_link)
+    linked = [name for name in payloads if (config.inventory_directory / name).exists()]
+    assert len(linked) == 1
+    source = folder / linked[0]
+    os.link(config.inventory_directory / linked[0], tmp_path / "third-link.json")
+
+    with pytest.raises(ArchiveConflict) as caught:
+        restore_client(config, archive, users=users, actor="admin")
+    message = str(caught.value)
+    assert str(source) in message
+    assert "has extra hard links" in message
+    assert f"restore-client {archive}" in message
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
 def test_restore_refuses_a_public_inventory_directory(tmp_path):
     config = write_config(tmp_path, inventory=False)
@@ -495,6 +681,44 @@ def test_restore_finishes_after_the_manifest_was_already_removed(tmp_path):
     assert restore_client(config, archive, users=users, actor="admin") == archive
     assert not folder.exists()
     assert sum(entry.action.startswith("client_restored:") for entry in users.audit_entries()) == 1
+
+
+def test_restore_reports_leftover_files_after_every_file_is_back(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    _write(folder, "leftover.tmp", b"STRAY")
+
+    with pytest.raises(StateError) as caught:
+        restore_client(config, archive, users=users, actor="admin")
+    message = str(caught.value)
+    assert "All client files were restored. Inspect and remove" in message
+    assert str(folder) in message
+    assert "leftover.tmp" in message
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert not (folder / "manifest.json").exists()
+    assert (folder / "leftover.tmp").read_bytes() == b"STRAY"
+    assert [(entry.name, entry.state) for entry in _archives(config)] == [
+        (archive, "invalid"),
+    ]
+
+    with pytest.raises(ConfigurationError, match="unfinished archive exists") as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert archive in str(caught.value)
+
+    (folder / "leftover.tmp").unlink()
+    folder.rmdir()
+    second = delete_client(config, key, CLIENT, users=users, actor="admin")
+    for filename, data in payloads.items():
+        assert (_archive_folder(config, second) / filename).read_bytes() == data
+    assert sum(entry.action.startswith("client_deleted:")
+               for entry in users.audit_entries()) == 2
+    assert sum(entry.action.startswith("client_restored:")
+               for entry in users.audit_entries()) == 1
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")

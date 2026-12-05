@@ -15,11 +15,10 @@ from time import monotonic
 import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
-from werkzeug.exceptions import NotFound
 
 from . import web_assets
 from .client_archive import (
-    ARCHIVE_NAME, ArchiveConflict, archive_for_key, client_file_names, delete_client,
+    ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
 )
 from .clients import client_name, client_page
 from .dashboard import _text, requires
@@ -610,18 +609,7 @@ def create_blueprint(config):
         _changes_allowed(config)
         if not KEY.fullmatch(key):
             abort(404)
-        try:
-            archive = archive_for_key(config, key)
-        except (OSError, StateError):
-            archive = None
-        try:
-            profile = profile_for(key)
-        except NotFound:
-            if archive is None:
-                abort(404)
-            # A crash can leave the profile already archived. Continue the
-            # unfinished archive under its own name.
-            profile = {"name": archive.client, "notes": "", "contact": ""}
+        profile = profile_for(key)
         typed = _text(request.form, "confirm_name", required=True, limit=120)
         try:
             typed = normalized_client(typed)

@@ -197,7 +197,7 @@
 <p>The client's inventory files move to an archive. Web assets data and scan history are kept. An administrator can restore the client with <code>cvebeacon inventory restore-client</code>.</p>
 <details class="disclosure">
 <summary>Delete this client</summary>
-<form method="post" class="stack" action="{{ url_for('client_inventory.delete', key=key) }}">
+<form method="post" class="stack" action="{{ url_for('client_inventory.delete', key=key, name=profile.name) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label for="delete-confirm">Type <strong>{{ profile.name }}</strong> exactly to confirm</label>
   <input id="delete-confirm" name="confirm_name" required maxlength="120" autocomplete="off">
