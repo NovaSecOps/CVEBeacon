@@ -491,9 +491,11 @@ HTTP client, using `GET https://internetdb.shodan.io/<ip>` with a fixed generic
 `CVEBeacon` User-Agent, no cookies and no extra headers. Startup and request
 starts are paced to at most one per second across addresses and retries. Each
 request uses the shared HTTP client's normal connect and read timeouts and is
-retried at most once; a run has no separate deadline. Responses must be
-uncompressed, are size-limited and are strictly validated. Shodan documents
-`200` and `422` responses; a `404` is treated locally as "no data".
+retried at most once; a run has no separate deadline. With up to 64 addresses at
+one request per second, a full run usually takes about a minute or more.
+Responses must be uncompressed, are size-limited and are strictly validated.
+Shodan documents `200` and `422` responses; a `404` is treated locally as
+"no data".
 
 Run the lookup with **Run lookup now**, or let it run after a successful
 `web-detect` web run for clients that opted in. **Run lookup now** starts a

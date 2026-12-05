@@ -209,7 +209,8 @@ site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
 checks at most 32 hosts and 64 addresses, retries each address at most once,
 starts at most one request per second, and caches each address for 24 hours.
 Each request uses the normal HTTP client connect and read timeouts; there is no
-separate run deadline.
+separate run deadline. With up to 64 addresses at one request per second, a full
+run usually takes about a minute or more.
 
 Shodan data can be weeks old and is not verified. Only public addresses of
 allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
