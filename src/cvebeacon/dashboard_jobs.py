@@ -610,6 +610,10 @@ class JobQueueFull(CVEBeaconError):
     """The bounded set of pending jobs is full."""
 
 
+class JobConflict(CVEBeaconError):
+    """A submission conflicts with a job that is already active."""
+
+
 class _JobStorageTransition:
     """A reserved job-manager configuration update, published after a save."""
 
@@ -777,6 +781,7 @@ class JobManager(_JobLane):
         started_by: str,
         argv: list[str],
         audit: bool = True,
+        conflict: Callable[[tuple[Job, ...]], str | None] | None = None,
     ) -> Job:
         if operation not in OPERATION_LABELS:
             raise ConfigurationError("unknown operation")
@@ -786,8 +791,13 @@ class JobManager(_JobLane):
             if self._reserved:
                 raise ConfigurationError(
                     "a configuration change is in progress; try again")
-            if len(self.store.active()) >= MAX_PENDING_JOBS:
+            active = self.store.active()
+            if len(active) >= MAX_PENDING_JOBS:
                 raise JobQueueFull("the job queue is full; wait for a job to finish")
+            if conflict is not None:
+                message = conflict(active)
+                if message:
+                    raise JobConflict(message)
             job = self.store.create(operation, started_by, argv)
             try:
                 if audit:

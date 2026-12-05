@@ -9,7 +9,12 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 
 from . import shodan_internetdb
 from .dashboard import _text, requires
-from .dashboard_jobs import EXPOSURE_LOOKUP_OPERATION, JobQueueFull, build_command
+from .dashboard_jobs import (
+    EXPOSURE_LOOKUP_OPERATION,
+    JobConflict,
+    JobQueueFull,
+    build_command,
+)
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError
 from .watch.store import WatchStore
@@ -68,14 +73,18 @@ def _job_client(job) -> str | None:
     return None if value in {"--", "exposure-lookup"} else value
 
 
+def _active_lookup(jobs, client: str):
+    for job in jobs:
+        if job.operation == EXPOSURE_LOOKUP_OPERATION and _job_client(job) == client:
+            return job
+    return None
+
+
 def active_lookup(manager, client: str):
     """Return this client's queued or running lookup job, if any."""
     if manager is None:
         return None
-    for job in manager.store.active():
-        if job.operation == EXPOSURE_LOOKUP_OPERATION and _job_client(job) == client:
-            return job
-    return None
+    return _active_lookup(manager.store.active(), client)
 
 
 def create_blueprint(config):
@@ -191,9 +200,6 @@ def create_blueprint(config):
                 manager = current_app.extensions.get("dashboard_jobs")
                 if manager is None:
                     raise CVEBeaconError("The dashboard job manager is unavailable.")
-                if active_lookup(manager, client) is not None:
-                    error = "A host lookup is already running for this client."
-                    return render(client, key=key, error=error, status=409)
                 argv = build_command(
                     config, EXPOSURE_LOOKUP_OPERATION, client=client,
                     actor=g.user.username,
@@ -201,6 +207,10 @@ def create_blueprint(config):
                 job = manager.submit(
                     EXPOSURE_LOOKUP_OPERATION, started_by=g.user.username,
                     argv=argv,
+                    conflict=lambda active: (
+                        "A host lookup is already running for this client."
+                        if _active_lookup(active, client) is not None else None
+                    ),
                 )
                 return redirect(
                     url_for(".index", key=key, result="started", job=job.id),
@@ -209,7 +219,7 @@ def create_blueprint(config):
             abort(400)
         except shodan_internetdb.ExposureError as exc:
             error = ERROR_MESSAGES.get(exc.code, ACTION_ERROR)
-        except JobQueueFull as exc:
+        except (JobConflict, JobQueueFull) as exc:
             return render(client, key=key, error=str(exc), status=409)
         except (CVEBeaconError, OSError, ValueError):
             error = ACTION_ERROR

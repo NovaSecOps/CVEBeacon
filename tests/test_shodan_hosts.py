@@ -9,6 +9,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 
 import httpx
@@ -473,6 +474,43 @@ def test_second_lookup_for_the_same_client_is_refused(on_app, monkeypatch):
     second = client.post(url, data={"csrf": csrf(client), "action": "run"})
     assert second.status_code == 409
     assert "already running" in second.text
+    assert len(manager.store.active()) == 1
+
+
+def test_concurrent_lookups_start_only_one_job(on_app, monkeypatch):
+    config, _, app, _ = on_app
+    enable(config)
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    barrier = threading.Barrier(2)
+    original = manager.submit
+
+    def synchronized(*args, **kwargs):
+        barrier.wait(timeout=10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "submit", synchronized)
+    url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    clients = [app.test_client(), app.test_client()]
+    for item in clients:
+        login(item, "admin")
+    tokens = [csrf(item) for item in clients]
+    responses = []
+
+    def post(client, token):
+        responses.append(client.post(
+            url, data={"csrf": token, "action": "run"}))
+
+    threads = [
+        threading.Thread(target=post, args=(client, token))
+        for client, token in zip(clients, tokens)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert all(not thread.is_alive() for thread in threads)
+    assert sorted(response.status_code for response in responses) == [303, 409]
     assert len(manager.store.active()) == 1
 
 
