@@ -194,7 +194,7 @@ def try_consent_lock(
     A restore holds this lock for its whole publication and rollback. Consent
     changes use an empty wait so they never block the dashboard for long.
     """
-    lock = RunLock(consent_lock_path(config))
+    lock = RunLock(consent_lock_path(config), owner_only=True)
     deadline = monotonic() + max(0.0, wait)
     delay = 0.05
     while True:

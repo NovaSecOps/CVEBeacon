@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import threading
 import time
 
@@ -433,6 +434,47 @@ def test_consent_creates_a_restore_generation_file(on_app):
     assert path.exists()
     assert row["generation"] == shodan_internetdb.restore_generation(config)
     assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_consent_lock_is_owner_only_under_a_permissive_umask(on_app):
+    config, _, _, _ = on_app
+    previous = os.umask(0o022)
+    try:
+        enable(config)
+    finally:
+        os.umask(previous)
+    lock = shodan_internetdb.consent_lock_path(config)
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    assert stat.S_IMODE(lock.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+@pytest.mark.parametrize("mode", [0o644, 0o666])
+def test_enabling_fails_closed_when_the_consent_lock_is_not_owner_only(on_app, mode):
+    config, _, _, _ = on_app
+    lock = shodan_internetdb.consent_lock_path(config)
+    lock.parent.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(lock.parent, 0o700)
+    lock.write_bytes(b"")
+    os.chmod(lock, mode)
+    with pytest.raises(StateError):
+        enable(config)
+    assert consent(config) is None
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions")
+def test_enabling_fails_closed_when_the_exposure_directory_is_not_owner_only(on_app):
+    config, _, _, _ = on_app
+    directory = shodan_internetdb.exposure_directory(config)
+    directory.mkdir(mode=0o755, exist_ok=True)
+    os.chmod(directory, 0o755)
+    with pytest.raises(StateError):
+        shodan_internetdb.try_consent_lock(config)
+    with pytest.raises(StateError):
+        enable(config)
+    assert consent(config) is None
 
 
 def test_missing_restore_generation_is_no_consent_and_sends_nothing(on_app, monkeypatch):

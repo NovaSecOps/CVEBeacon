@@ -240,8 +240,10 @@ class RunLock:
     different inode. Metadata is written only while the lock is held.
     """
 
-    def __init__(self, path: str | Path, *, command: str | None = None):
+    def __init__(self, path: str | Path, *, command: str | None = None,
+                 owner_only: bool = False):
         self.path = Path(path)
+        self._owner_only = owner_only
         self._owner_path: Path | None = None
         self._owner_identity: tuple[int, int] | None = None
         self._owner_descriptor: int | None = None
@@ -512,7 +514,7 @@ class RunLock:
     def _open(self, *, create: bool = True) -> int:
         try:
             if create:
-                private_directory(self.path.parent)
+                private_directory(self.path.parent, owner_only=self._owner_only)
             else:
                 for parent in (self.path.parent, *self.path.parent.parents):
                     details = parent.lstat()
@@ -520,7 +522,8 @@ class RunLock:
                         raise CVEBeaconError("operation storage directory must not be a link")
             # Windows byte-range probes require a writable descriptor, but
             # never create or write files while observing dashboard state.
-            return private_file(self.path, create=create, readonly=not create and os.name != "nt", owner_only=False)
+            return private_file(self.path, create=create, readonly=not create and os.name != "nt",
+                                owner_only=self._owner_only)
         except FileNotFoundError:
             if not create:
                 raise

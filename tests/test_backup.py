@@ -493,8 +493,8 @@ def test_disable_is_not_blocked_by_the_consent_lock(tmp_path):
         extra="\n[sources]\nshodan_internetdb_enabled = true\n",
     )
     enable_exposure_consent(config)
-    lock = RunLock(Path(config.database_path).parent / "web-exposure" / "consent.lock")
-    assert lock.acquire()
+    lock = shodan_internetdb.try_consent_lock(config)
+    assert lock is not None
     try:
         with pytest.raises(shodan_internetdb.ExposureError) as caught:
             shodan_internetdb.set_enabled(
