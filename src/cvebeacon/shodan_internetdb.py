@@ -715,7 +715,11 @@ def _fresh(value: str, now: datetime) -> bool:
 
 
 class _Pacer:
-    """Space request starts at least ``interval`` seconds apart."""
+    """Space request starts at least ``interval`` seconds apart.
+
+    ``wait`` only sleeps; the caller records the start with ``started`` after
+    its final authorisation check and immediately before dispatch.
+    """
 
     def __init__(self, interval: float, *, monotonic, sleep) -> None:
         self.interval = interval
@@ -731,8 +735,10 @@ class _Pacer:
             remaining = self.interval - (now - self._last)
             if remaining > 0:
                 self._sleep(remaining)
-                now = self._monotonic()
-        self._last = now
+
+    def started(self) -> None:
+        if self.interval > 0:
+            self._last = self._monotonic()
 
 
 def _clear_cookies(http) -> None:
@@ -874,10 +880,13 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         def check() -> None:
             # Check before waiting so a switched-off run stops at once, and
             # again after the wait so no request is sent after it changed.
+            # The start is recorded only after the final check, just before
+            # dispatch, so a slow check cannot shorten the next interval.
             guard(address=ip)
             pacer.wait()
             _clear_cookies(client_http)
             guard(address=ip)
+            pacer.started()
         return check
 
     owned = http is None

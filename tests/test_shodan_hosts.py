@@ -605,6 +605,49 @@ def test_lookup_paces_requests_to_at_most_one_per_second(on_app):
     assert sleeps == [1.0]
 
 
+def test_request_start_is_recorded_after_the_final_check(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    now = [0.0]
+    starts, checks = [], [0]
+    original = shodan_internetdb._guard
+
+    def guard(*args, **kwargs):
+        original(*args, **kwargs)
+        checks[0] += 1
+        if checks[0] == 4:
+            # The last check before the first dispatch is slow.
+            now[0] += 0.75
+
+    def monotonic():
+        return now[0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    def handler(request):
+        starts.append(monotonic())
+        ip = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json=ok_body(ip=ip))
+
+    monkeypatch.setattr(shodan_internetdb, "_guard", guard)
+    http = shodan_internetdb.HttpClient(
+        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=0),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=sleep,
+        monotonic=monotonic,
+    )
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=http,
+            resolver=lambda host: (PUBLIC, PUBLIC_TWO),
+            monotonic=monotonic, sleep=sleep)
+    finally:
+        http.close()
+    assert summary.status == "ok" and summary.queried == 2
+    assert starts == [0.75, 1.75]
+
+
 def test_switch_off_mid_run_stops_before_the_next_request(on_app):
     config, users, _, _ = on_app
     enable(config)
