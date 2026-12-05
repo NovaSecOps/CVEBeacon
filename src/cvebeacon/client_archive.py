@@ -110,10 +110,20 @@ def _require_regular(path: Path, *, what="client inventory file", allow_links=Fa
         details = path.lstat()
     except FileNotFoundError:
         return False
-    if not stat.S_ISREG(details.st_mode):
+    if not stat.S_ISREG(details.st_mode) or _reparse(details):
         raise ConfigurationError(f"{what} must be a regular file: {path.name}")
     if not allow_links and details.st_nlink != 1:
         raise ConfigurationError(f"{what} must be a regular file without links: {path.name}")
+    return True
+
+
+def _require_private_directory(path: Path) -> bool:
+    """Validate an existing archive storage directory without creating it."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    private_directory(path, owner_only=True)
     return True
 
 
@@ -209,10 +219,14 @@ def _read_archive(folder: Path, *, owner_only=True):
         raise StateError("the client archive is not a directory")
     if owner_only:
         private_directory(folder, owner_only=True)
-    return _read_manifest(folder, match.group("key"), owner_only=owner_only)
+    manifest = _read_manifest(folder, match.group("key"), owner_only=owner_only)
+    for filename in manifest.files:
+        _require_regular(folder / filename, what="archived client file", allow_links=True)
+    return manifest
 
 
 def _folders(root: Path):
+    _require_private_directory(root)
     try:
         if root.is_symlink():
             raise StateError("client archive storage must not be a symbolic link")
@@ -270,14 +284,22 @@ def _archive_root_for_directory(directory: Path, *, create=False):
             sync_directory(directory)
         else:
             private_directory(root, owner_only=True)
-    elif root.is_symlink():
-        raise StateError("client archive storage must not be a symbolic link")
+    else:
+        try:
+            details = root.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISDIR(details.st_mode) or _reparse(details):
+                raise StateError("client archive storage must not be a symbolic link")
     return root
 
 
 def list_archives(config):
     """Every valid archive folder, newest first."""
+    _require_private_directory(config.inventory_directory)
     root = _archive_root_for_directory(config.inventory_directory)
+    _require_private_directory(root)
     found = []
     for folder in _folders(root):
         try:
@@ -298,8 +320,11 @@ def list_archives(config):
 
 
 def _unfinished_archive(directory: Path, key: str):
+    _require_private_directory(directory)
+    root = _archive_root_for_directory(directory)
+    _require_private_directory(root)
     try:
-        entries = tuple(_archive_root_for_directory(directory).iterdir())
+        entries = tuple(root.iterdir())
     except FileNotFoundError:
         return None
     except NotADirectoryError as exc:

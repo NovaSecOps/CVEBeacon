@@ -895,6 +895,65 @@ def test_restore_reports_leftover_files_after_every_file_is_back(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_list_archives_marks_a_symlinked_member_invalid_and_restore_refuses(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    outside = tmp_path / "outside.json"
+    outside.write_bytes(b"OUTSIDE")
+    member = folder / f"{key}.json"
+    member.unlink()
+    member.symlink_to(outside)
+
+    entry = _only_archive(config)
+    assert entry.state == "invalid"
+    with pytest.raises(ConfigurationError, match="regular file"):
+        restore_client(config, archive, users=users, actor="admin")
+    assert outside.read_bytes() == b"OUTSIDE"
+    assert not (config.inventory_directory / f"{key}.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_list_archives_refuses_a_symlinked_inventory_directory(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    delete_client(config, key, CLIENT, users=users, actor="admin")
+    real = tmp_path / "real-inventories"
+    config.inventory_directory.rename(real)
+    config.inventory_directory.symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(StateError, match="symbolic link|symlink"):
+        list_archives(config)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junction creation needs Windows")
+def test_list_archives_refuses_a_junction_archive_root(tmp_path):
+    import subprocess
+
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    delete_client(config, key, CLIENT, users=users, actor="admin")
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    outside = tmp_path / "outside-archive"
+    root.rename(outside)
+    result = subprocess.run(
+        [os.environ.get("COMSPEC", "cmd.exe"), "/c", "mklink", "/J", str(root), str(outside)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    with pytest.raises(StateError, match="symbolic link|link"):
+        list_archives(config)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_restore_refuses_a_symlinked_archive_directory_and_keeps_external_files(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
