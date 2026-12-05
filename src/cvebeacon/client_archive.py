@@ -613,6 +613,9 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
         _fault(fault, f"before:{filename}")
         source = folder / filename
         if action == "unlink":
+            # The first pass made the live name durable before removing the
+            # archive name. A retry sees both names and must repeat that order.
+            sync_directory(directory)
             os.unlink(source)
             sync_directory(folder)
         else:

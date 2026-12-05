@@ -1,6 +1,7 @@
 """Deleting a client moves its managed files into a restorable archive."""
 
 from dataclasses import asdict
+import errno
 import hashlib
 import json
 import os
@@ -670,6 +671,46 @@ def test_web_sync_detection_start_refuses_while_archive_is_unfinished(deployment
         web_inventory_sync.detection_started(config, CLIENT, "a" * 32)
     assert archive in str(caught.value)
     assert not web_inventory_sync.state_path(config, CLIENT).exists()
+
+
+def test_restore_retry_syncs_the_live_directory_before_removing_archive_name(
+        tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=_crash_after_link)
+    linked = [name for name in payloads if (config.inventory_directory / name).exists()]
+    assert len(linked) == 1
+
+    real_sync = client_archive.sync_directory
+    syncs = []
+
+    def fail_destination(path):
+        syncs.append(path)
+        if (path == config.inventory_directory
+                and (folder / linked[0]).exists()
+                and (config.inventory_directory / linked[0]).exists()):
+            raise OSError(errno.EIO, "synthetic destination sync failure")
+        return real_sync(path)
+
+    monkeypatch.setattr(client_archive, "sync_directory", fail_destination)
+    with pytest.raises(OSError, match="destination sync"):
+        restore_client(config, archive, users=users, actor="admin")
+    assert syncs and syncs[0] == config.inventory_directory
+    assert (folder / linked[0]).exists()
+    assert (config.inventory_directory / linked[0]).exists()
+
+    monkeypatch.setattr(client_archive, "sync_directory", real_sync)
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    for name, data in payloads.items():
+        path = config.inventory_directory / name
+        assert path.read_bytes() == data
+        assert path.stat().st_nlink == 1
 
 
 def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
