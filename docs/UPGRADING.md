@@ -9,6 +9,20 @@ before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). Do not run an older executable against newer
 schemas.
 
+## Upgrading from 0.2.x to 0.3.0
+
+No database migration is needed: the state and watch schemas are unchanged from
+0.2.x. Existing configuration stays valid apart from the reserved managed
+inventory names described below.
+
+Install the core, extensions and automation packages at the same version. The
+companion packages now require `cvebeacon>=0.3.0,<0.4`; the native updater
+installs every previously installed package at the release version
+automatically.
+
+Back up first, including the inventory and Web assets files and folders that a
+backup does not contain. See [backup and restore](BACKUP.md) for the exact list.
+
 ## Inventory files in the managed folder
 
 The `inventories` folder beside the state database belongs to managed inventory
@@ -244,9 +258,14 @@ fi
    own documented procedure. Keep backups and configuration copies private.
    SQLite files may have live WAL contents: a simple file copy is insufficient.
    Record all paths and ownership.
-   Also copy the private `inventories/` directory beside the monitoring database.
-   It contains client profiles, current uploads and retained versions. Keep its
-   owner-only permissions and restore it with the matching account database.
+   A backup contains only the databases, the configuration file and, when
+   selected, referenced secret files; it does not contain inventory or Web
+   assets data. Also copy the configured inventory file from `[inventory].path`,
+   the private `inventories/` directory beside the monitoring database
+   (including its `.archive/` directory when present), the `web-inventory/`
+   directory of saved Web snapshots and the `web-assets/` directory of client
+   allowlists and Web assets settings. Keep their owner-only permissions and
+   restore the inventory directory with the matching account database.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the

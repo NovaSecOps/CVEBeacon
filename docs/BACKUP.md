@@ -35,12 +35,24 @@ discovered automatically; back it up with the automation guide's procedure.
 Directories that are themselves backup stores are never discovered as owned
 databases, even after `backup.directory` changes.
 
+### Files to copy separately
+
+A backup contains only the databases, the configuration file and, when selected,
+referenced secret files. It does not contain inventory files or Web assets data.
+For a complete copy, stop writers and copy these alongside the backup, keeping
+their owner-only permissions:
+
+- the configured inventory file named by `[inventory].path`;
+- the `inventories/` directory beside the state database, including its
+  `.archive/` directory when present;
+- the `web-inventory/` directory, which holds saved Web detection snapshots;
+- the `web-assets/` directory, which holds client allowlists and Web assets
+  settings.
+
 The no-client inventory and client-assigned inventories share the private
-`inventories/` directory. For a manual backup of dashboard-managed inventories,
-stop writers and copy that directory alongside this backup. Keep its owner-only
-permissions. A command-line restore of the account database should use the
-matching inventory directory copy. The administrator updater takes its own
-snapshots that include both stores.
+`inventories/` directory. A command-line restore of the account database should
+use the matching inventory directory copy. The administrator updater takes its
+own snapshots of the managed inventory files.
 
 Each SQLite file is copied with SQLite's online backup API, integrity-checked,
 and hashed. A normal file copy is not sufficient while a database is using WAL.

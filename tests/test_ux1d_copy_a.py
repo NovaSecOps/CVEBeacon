@@ -515,3 +515,26 @@ def test_inventory_recovery_docs_state_restore_requirements():
         "Restore an unreadable no-client list from `/inventory/unassigned`, or a "
         "client list from that client's page."
     ) in flat("USER_GUIDE.md")
+
+
+def test_upgrade_and_backup_docs_state_the_files_to_copy():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+
+    def flat(name):
+        return " ".join((docs / name).read_text(encoding="utf-8").split())
+
+    upgrading = flat("UPGRADING.md")
+    backup = flat("BACKUP.md")
+    assert "Upgrading from 0.2.x to 0.3.0" in upgrading
+    assert "the state and watch schemas are unchanged from 0.2.x" in upgrading
+    assert "cvebeacon>=0.3.0,<0.4" in upgrading
+    assert "it does not contain inventory or Web assets data" in upgrading
+    for sentence in (
+        "the configured inventory file named by `[inventory].path`",
+        "the `inventories/` directory beside the state database, including its "
+        "`.archive/` directory when present",
+        "the `web-inventory/` directory, which holds saved Web detection snapshots",
+        "the `web-assets/` directory, which holds client allowlists and Web assets "
+        "settings",
+    ):
+        assert sentence in backup
