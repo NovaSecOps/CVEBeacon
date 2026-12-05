@@ -90,6 +90,14 @@ def _validate_managed_inventory_path(config):
             # A dangling or looping symlink has no managed storage behind it.
             return
     path = inventory.path.resolve()
+    from .client_archive import path_inside_archive
+
+    if path_inside_archive(path, folder):
+        raise ConfigurationError(
+            f"inventory.path {path} must not be inside the client archive "
+            f"{folder / '.archive'}. Move the inventory file out of the archive "
+            "or choose a different name."
+        )
     if not is_managed_storage_name(path.name, ignore_case=True):
         return
     try:

@@ -121,6 +121,7 @@ REASON_STEPS = {
 REASON_CODES = frozenset(REASON_STEPS.values()) | frozenset({
     "preflight-crontab-unreadable",
     "preflight-managed-crontab",
+    "preflight-unfinished-client-archive",
     "check-network",
     "verify-signature",
     "backup-database-busy",
@@ -1002,7 +1003,28 @@ class Native:
             raise UpdateError("remove the service account's managed cron schedule before adopting or applying updates",
                               reason_code="preflight-managed-crontab")
 
+    def unfinished_client_archive(self):
+        from .client_archive import unfinished_archives
+
+        try:
+            with _service_credentials(self.policy):
+                config = load_config(self.policy.config, allow_state_only=True)
+                found = unfinished_archives(config.inventory_directory)
+        except OPERATION_ERRORS:
+            raise UpdateError(
+                "the client archive storage could not be checked",
+                reason_code="preflight-unfinished-client-archive",
+            ) from None
+        if found:
+            name = found[0]
+            raise UpdateError(
+                f"A delete or restore of this client is unfinished: {name}. Run "
+                f"`cvebeacon inventory restore-client {name}` first.",
+                reason_code="preflight-unfinished-client-archive",
+            )
+
     def preflight(self, venv):
+        self.unfinished_client_archive()
         self.service_access(venv)
         self.managed_cron()
         paths = self.lock_paths(venv / "bin/python")
@@ -1538,6 +1560,11 @@ class Updater:
             self.failure_step = "lock"
             with self._locks(self.record):
                 self.event("lock")
+                # Every data-directory run lock is held now, so no client
+                # delete or restore can start before a rollback. Check once
+                # more before the snapshot instead of refusing the rollback.
+                self.failure_step = "preflight"
+                self.native.unfinished_client_archive()
                 self.failure_step = "freeze"
                 self.native.freeze(p.units)
                 self.event("freeze")

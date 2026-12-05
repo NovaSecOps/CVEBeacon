@@ -17,6 +17,9 @@ import unicodedata
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
 from . import web_assets
+from .client_archive import (
+    ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
+)
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -132,6 +135,10 @@ def _notes():
 
 
 def _commit_change(config, event, key, detail, changes, *, system=False, sync_client=None):
+    if key != UNASSIGNED_KEY:
+        from .client_archive import require_no_unfinished_archive
+
+        require_no_unfinished_archive(config.inventory_directory, key)
     users = UserStore(config.watch.users_database) if system else _users()
     if system and not users.path.is_file():
         raise StateError("The account database is required to audit inventory sync.")
@@ -241,6 +248,12 @@ def create_blueprint(config):
         unassigned=False,
     ):
         path = active_path(key)
+        can_delete = False
+        if not unassigned:
+            try:
+                can_delete = bool(client_file_names(directory, key))
+            except (ConfigurationError, OSError, StateError):
+                can_delete = False
         warning = None
         read_only = False
         data = None
@@ -335,6 +348,7 @@ def create_blueprint(config):
             row_start=row_start + 1 if count else 0,
             row_end=min(row_start + len(display_assets), count or 0),
             row_previous=row_previous, row_next=row_next, history=history,
+            can_delete=can_delete,
         ), status
 
     @bp.app_template_global()
@@ -592,6 +606,38 @@ def create_blueprint(config):
                         "Inventory removed. You can upload or restore an inventory to run scans."),
         }
         return render_detail(key, profile, notice=notices.get(request.args.get("result")))
+
+    @bp.post("/watch/clients/<key>/delete")
+    @requires(MANAGE)
+    def delete(key):
+        _changes_allowed(config)
+        if not KEY.fullmatch(key):
+            abort(404)
+        profile = profile_for(key)
+        typed = _text(request.form, "confirm_name", required=True, limit=120)
+        try:
+            typed = normalized_client(typed)
+        except ConfigurationError:
+            typed = None
+        if typed != profile["name"]:
+            return render_detail(
+                key, profile, error="Type the client name exactly to delete it.", status=400,
+            )
+        try:
+            archived = delete_client(
+                config, key, profile["name"], users=_users(), actor=g.user.username,
+            )
+        except ArchiveConflict as exc:
+            return render_detail(key, profile, error=str(exc), status=409)
+        except ConfigurationError as exc:
+            return render_detail(key, profile, error=str(exc), status=400)
+        except (OSError, StateError):
+            return render_detail(
+                key, profile,
+                error="The client could not be deleted. Check storage and retry.",
+                status=503,
+            )
+        return redirect(url_for("watch.clients", deleted=archived), code=303)
 
     @bp.get("/watch/clients/inventory-template")
     @requires("view")

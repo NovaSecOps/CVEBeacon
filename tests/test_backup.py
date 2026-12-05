@@ -522,6 +522,66 @@ password_file = "secret.txt"
     assert secret.read_text(encoding="utf-8") == "outside secret"
 
 
+def test_backup_discovery_ignores_the_client_archive(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    archive = config.inventory_directory / ".archive" / (
+        "a" * 64 + "-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    with sqlite3.connect(archive / "archived.db") as db:
+        db.execute("CREATE TABLE archived(value TEXT)")
+        db.execute("INSERT INTO archived VALUES ('not live state')")
+    for index in range(20):
+        (archive / f"filler-{index}").write_bytes(b"not a database")
+    (archive / "link").symlink_to(tmp_path / "outside")
+    monkeypatch.setattr(backup, "MAX_ENTRIES", 10)
+
+    created = backup.create(config)
+
+    assert created.databases == 2
+    paths = {Path(row["path"]).resolve() for row in manifest(created)["databases"]}
+    assert all(not path.is_relative_to(archive.resolve()) for path in paths)
+
+
+@pytest.mark.parametrize("kind", ["database", "secret"])
+def test_restore_refuses_a_target_inside_the_client_archive(tmp_path, kind):
+    archive = tmp_path / "inventories" / ".archive" / (
+        "a" * 64 + "-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    if kind == "database":
+        config = write_config(tmp_path, inventory=False)
+        seed(config)
+        created = backup.create(config)
+        value = manifest(created)
+        row = next(item for item in value["databases"] if item["exists"])
+        row["path"] = str(archive / "state.db")
+        write_manifest(created, value)
+        target = archive / "state.db"
+    else:
+        target = archive / "secret.txt"
+        target.write_text("archived secret", encoding="utf-8")
+        target.chmod(0o600)
+        channels = f"""
+[watch.channels.mail]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["security@example.com"]
+password_file = '{target}'
+"""
+        config = write_config(tmp_path, inventory=False, channels=channels)
+        created = backup.create(config, include_secrets=True)
+        assert Path(manifest(created)["secrets"][0]["path"]) == target
+        target.write_text("live secret", encoding="utf-8")
+
+    with pytest.raises(backup.BackupError, match="client archive"):
+        backup.restore(config, created.id)
+    if kind == "database":
+        assert not target.exists()
+    else:
+        assert target.read_text(encoding="utf-8") == "live secret"
+
+
 def test_discovery_skips_old_backup_directories(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)

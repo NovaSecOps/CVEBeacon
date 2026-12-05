@@ -29,6 +29,12 @@
 {{ page_header('Clients', 'Manage client inventories and see what the latest successful scan found.',
                url_for('client_inventory.add') if can_add else none, 'Add client' if can_add else none) }}
 
+{% if deleted_archive %}
+{% call callout('success', 'Client deleted') %}
+<p>The client's inventory files moved to archive <code>{{ deleted_archive }}</code>. Web assets data and scan history were kept. An administrator can restore the client with <code>cvebeacon inventory restore-client {{ deleted_archive }}</code>.</p>
+{% endcall %}
+{% endif %}
+
 {% if managed_clients %}
 {% call card('Clients added in the dashboard', 'Open a client to manage their inventory and see their findings.') %}
 {% call table_wrap('Clients added in the dashboard') %}
