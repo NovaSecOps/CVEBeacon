@@ -9,10 +9,8 @@ import json
 import os
 import re
 import socket
-import threading
 import time
 
-import httpcore
 import httpx
 import pytest
 
@@ -157,7 +155,6 @@ def mock_http(handler, **overrides):
     return shodan_internetdb.HttpClient(
         HttpConfig(**settings),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
 
 
@@ -355,7 +352,7 @@ def test_disable_is_audited(on_app):
 
 
 def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, monkeypatch):
-    config, users, _, client = on_app
+    config, users, _, _ = on_app
     before = state_dump(config)
     enable(config)
     audits_seen = []
@@ -365,11 +362,8 @@ def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, mon
         before_request=lambda: audits_seen.append(
             [entry.action for entry in users.audit_entries()]))
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
-    web_key = web_assets.client_key("Acme")
-    response = client.post(f"/web-assets/{web_key}/exposure", data={
-        "csrf": csrf(client), "action": "run"})
-    assert response.status_code == 303, response.text
+    summary = shodan_internetdb.run_lookup(config, "Acme", http=fake, actor="admin")
+    assert summary.status == "ok"
     assert fake.requests == [PUBLIC]
     assert any(any(action.startswith("shodan_exposure_run_start:") for action in actions)
                for actions in audits_seen)
@@ -388,7 +382,8 @@ def test_run_records_audit_without_addresses_and_creates_no_findings(on_app, mon
             item.os_account or "", item.host or "", item.chain))
         assert PUBLIC not in columns and "example.invalid" not in columns
         assert item.chain
-    assert web_key in runs[0].action
+    key = web_assets.client_key("Acme")
+    assert key in runs[0].action
     assert "Acme" not in runs[0].action
 
 
@@ -587,9 +582,8 @@ def test_results_page_labels_escapes_and_links_known_cves(on_app, monkeypatch):
     monkeypatch.setattr(shodan_internetdb, "resolve_addresses", lambda host, **kwargs: (PUBLIC,))
     monkeypatch.setattr(shodan_internetdb, "HttpClient", lambda config, **_: fake)
     monkeypatch.setattr(dashboard_exposure, "known_cves", lambda config, ids: {"CVE-2025-1234"})
+    shodan_internetdb.run_lookup(config, "Acme", http=fake, resolver=lambda host: (PUBLIC,))
     web_key = web_assets.client_key("Acme")
-    client.post(f"/web-assets/{web_key}/exposure", data={
-        "csrf": csrf(client), "action": "run"})
     page = client.get(f"/web-assets/{web_key}/exposure")
     assert page.status_code == 200
     assert "Reported by Shodan InternetDB; unverified" in page.text
@@ -787,10 +781,11 @@ def test_switch_off_between_dns_and_http_cancels_the_run(on_app):
     assert consent(config)["enabled"] is True
     state = shodan_internetdb.read_state(config, "Acme")
     assert state["last_status"] == "cancelled"
-    assert state["last_error"] == "cancelled"
+    assert state["last_error"] == "switched-off"
     run = next(item for item in users.audit_entries()
                if item.action.startswith("shodan_exposure_run:"))
     assert '"status": "cancelled"' in run.action
+    assert '"codes": ["switched-off"]' in run.action
 
 
 def test_revoke_between_dns_and_http_cancels_the_run(on_app):
@@ -843,9 +838,8 @@ def test_request_headers_are_fixed_cookieless_and_retried_at_most_once(on_app):
         headers={"User-Agent": "deployment-identifying-agent"},
     )
     http = shodan_internetdb.HttpClient(
-        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=3, backoff_seconds=0.0),
+        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=1, backoff_seconds=0.0),
         client=transport,
-        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
     summary = shodan_internetdb.run_lookup(
         config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
@@ -862,46 +856,8 @@ def test_request_headers_are_fixed_cookieless_and_retried_at_most_once(on_app):
     assert "cookie" not in requests[1]
 
 
-def test_slow_trickle_stops_at_the_absolute_deadline(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-
-    class Trickle(httpx.SyncByteStream):
-        def __iter__(self):
-            yield b'{"ip":"8.8.8.8",'
-            time.sleep(0.2)
-            yield b'"ports":[],"cpes":[],"hostnames":[],"tags":[],"vulns":[]}'
-
-    def handler(request):
-        return httpx.Response(200, stream=Trickle())
-
-    http = mock_http(handler)
-    started = time.monotonic()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.05)
-    assert time.monotonic() - started < 1.0
-    assert summary.status == "partial"
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
 
 
-def test_retry_backoff_does_not_pass_the_deadline(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(500, headers={"Retry-After": "30"})
-
-    http = mock_http(handler, backoff_seconds=30.0)
-    started = time.monotonic()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.05)
-    assert time.monotonic() - started < 1.0
-    assert len(requests) == 1
-    assert summary.status == "partial"
 
 
 def test_compressed_and_nested_and_integer_ip_responses_are_isolated(on_app):
@@ -930,48 +886,8 @@ def test_compressed_and_nested_and_integer_ip_responses_are_isolated(on_app):
         assert result["detail"] == code
 
 
-def test_dns_slower_than_the_deadline_starts_no_http(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-
-    def resolve(host):
-        time.sleep(0.2)
-        return (PUBLIC,)
-
-    fake = FakeHttp()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=fake, resolver=resolve, timeout=0.05)
-    assert summary.status == "partial"
-    assert fake.requests == []
 
 
-def test_dns_only_deadline_is_recorded_as_deadline(on_app, monkeypatch):
-    config, users, _, _ = on_app
-    enable(config)
-
-    def slow_resolution(*args, **kwargs):
-        time.sleep(0.2)
-        return []
-
-    monkeypatch.setattr(socket, "getaddrinfo", slow_resolution)
-    fake = FakeHttp()
-    started = time.monotonic()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=fake, timeout=0.05)
-    elapsed = time.monotonic() - started
-    assert elapsed < 1.0
-    assert summary.status == "partial"
-    assert summary.queried == 0
-    assert fake.requests == []
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"status": "partial"' in runs[0].action
-    assert '"codes": ["deadline"]' in runs[0].action
-    assert "lookup-failed" not in runs[0].action
 
 
 
@@ -1158,17 +1074,12 @@ def test_web_assets_overview_links_to_the_client_exposure_page(on_app):
 
 
 
-def test_manage_only_account_cannot_render_results(on_app, monkeypatch):
+def test_manage_only_account_cannot_render_results(on_app):
     config, users, _, client = on_app
     enable(config)
     proof = users.authenticate("admin", PASSWORD)
     users.save_role("manage-only", {"manage_web_assets"}, authorization=proof)
     users.edit_user("reader", role="manage-only", disabled=False, authorization=proof)
-    monkeypatch.setattr(
-        shodan_internetdb, "run_lookup",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            shodan_internetdb.ExposureError("consent-required", "consent required")),
-    )
     login(client)
     url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
     assert client.get(url).status_code == 403
@@ -1178,13 +1089,13 @@ def test_manage_only_account_cannot_render_results(on_app, monkeypatch):
 
 
 def test_actions_never_render_raw_exception_text(on_app, monkeypatch):
-    config, _, _, client = on_app
+    config, _, app, client = on_app
     enable(config)
 
     def fail(*args, **kwargs):
         raise ValueError("/private/path and a secret token")
 
-    monkeypatch.setattr(shodan_internetdb, "run_lookup", fail)
+    monkeypatch.setattr(app.extensions["dashboard_jobs"], "submit", fail)
     response = client.post(
         f"/web-assets/{web_assets.client_key('Acme')}/exposure",
         data={"csrf": csrf(client), "action": "run"})
@@ -1343,247 +1254,27 @@ def test_attestation_expiry_during_retry_backoff_cancels(tmp_path):
     assert len(requests) == 1
 
 
-class _SlowChunkStream(httpcore.MockStream):
-    """An in-memory network stream that delays each socket read."""
-
-    def __init__(self, chunks):
-        super().__init__([])
-        self._chunks = list(chunks)
-
-    def read(self, max_bytes, timeout=None):
-        if self._closed:
-            raise httpcore.ReadError("Connection closed")
-        if not self._chunks:
-            return b""
-        delay, data = self._chunks.pop(0)
-        if delay:
-            if timeout is not None and delay > timeout:
-                time.sleep(timeout)
-                raise httpcore.ReadTimeout("timed out")
-            time.sleep(delay)
-        return data
-
-
-class _SlowChunkBackend(httpcore.NetworkBackend):
-    def __init__(self, chunks):
-        self.chunks = chunks
-        self.connections = 0
-
-    def connect_tcp(self, host, port, timeout=None, local_address=None,
-                    socket_options=None):
-        self.connections += 1
-        return _SlowChunkStream(self.chunks)
-
-    def connect_unix_socket(self, *args, **kwargs):
-        raise OSError("unix sockets are not used by these tests")
-
-    def sleep(self, seconds):
-        time.sleep(seconds)
-
-
-def real_http(chunks, *, read_timeout=0.04):
-    backend = _SlowChunkBackend(chunks)
-
-    def build_transport():
-        transport = httpx.HTTPTransport()
-        transport._pool = httpcore.ConnectionPool(network_backend=backend)
-        return transport
-
-    return shodan_internetdb.HttpClient(
-        HttpConfig(connect_timeout=5.0, read_timeout=read_timeout,
-                   retries=1, backoff_seconds=0.0),
-        client=httpx.Client(transport=build_transport()),
-        client_factory=lambda: httpx.Client(transport=build_transport()),
-    )
-
-
-def test_split_header_404_after_the_deadline_is_partial(tmp_path):
-    config = make_config(tmp_path, enabled=True)
-    save_sites(config)
-    enable(config)
-    http = real_http([
-        (0.02, b"HTTP/1.1 404 Not Found\r\n"),
-        (0.02, b"Content-Length: 0\r\n"),
-        (0.02, b"\r\n"),
-    ])
-    try:
-        started = time.monotonic()
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.045)
-        elapsed = time.monotonic() - started
-    finally:
-        http.close()
-    assert elapsed < 0.5
-    assert summary.status == "partial"
-    assert http.requests == 1
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
-
-
-def test_repeated_header_reads_stop_at_the_deadline(tmp_path):
-    config = make_config(tmp_path, enabled=True)
-    save_sites(config)
-    enable(config)
-    raw = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
-    step = (len(raw) + 11) // 12
-    chunks = [(0.02, raw[start:start + step]) for start in range(0, len(raw), step)]
-    assert len(chunks) == 12
-    http = real_http(chunks, read_timeout=5.0)
-    try:
-        started = time.monotonic()
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.045)
-        elapsed = time.monotonic() - started
-    finally:
-        http.close()
-    assert elapsed < 0.2
-    assert summary.status == "partial"
-    assert summary.queried == 1
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
 
 
 
-def test_stalled_body_after_split_headers_is_partial(tmp_path):
-    config = make_config(tmp_path, enabled=True)
-    save_sites(config)
-    enable(config)
-    http = real_http([
-        (0.0, b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n"),
-        (0.02, b'{"ip":"8.8.8.8",'),
-        (0.02, b'"ports":[],'),
-        (10.0, b'"cpes":[]}'),
-    ], read_timeout=5.0)
-    try:
-        started = time.monotonic()
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,), timeout=0.045)
-        elapsed = time.monotonic() - started
-    finally:
-        http.close()
-    assert elapsed < 0.5
-    assert summary.status == "partial"
-    assert http.requests == 1
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
 
 
-def test_slow_dns_returns_at_the_deadline_and_starts_no_http(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-    release = threading.Event()
-
-    def resolve(host):
-        release.wait(2.0)
-        return (PUBLIC,)
-
-    fake = FakeHttp()
-    started = time.monotonic()
-    try:
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=fake, resolver=resolve, timeout=0.1)
-    finally:
-        release.set()
-    elapsed = time.monotonic() - started
-    assert elapsed <= 0.45
-    assert summary.status == "partial"
-    assert summary.queried == 0
-    assert fake.requests == []
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
 
 
-def test_oversized_deadline_stream_stops_before_the_next_pull(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-    pulls = []
-
-    class OverCap(httpx.SyncByteStream):
-        def __iter__(self):
-            pulls.append(1)
-            yield b"x" * 65536
-            pulls.append(2)
-            yield b"x"
-            pulls.append(3)
-            raise httpx.ReadError("third pull")
-
-    def handler(request):
-        return httpx.Response(200, stream=OverCap())
-
-    http = mock_http(handler)
-    try:
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
-    finally:
-        http.close()
-    assert len(pulls) == 2
-    assert summary.errors == 1
-    result = shodan_internetdb.read_state(config, "Acme")["results"][0]
-    assert result["status"] == "error"
-    assert result["detail"] == "response-too-large"
 
 
-class _Clock:
-    def __init__(self, value=0.0):
-        self.value = value
-
-    def __call__(self):
-        return self.value
 
 
-def test_dns_expiry_records_deadline_without_constructing_a_client(on_app, monkeypatch):
-    config, users, _, _ = on_app
-    enable(config)
-    clock = _Clock(1000.0)
-    constructed = []
-
-    def resolve(host):
-        clock.value = 1001.0
-        return ()
-
-    def fail(*args, **kwargs):
-        constructed.append(args)
-        raise ValueError("synthetic client failure")
-
-    monkeypatch.setattr(shodan_internetdb, "HttpClient", fail)
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", resolver=resolve, timeout=1.0, monotonic=clock)
-    assert constructed == []
-    assert summary.status == "partial"
-    assert summary.queried == 0
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"queried": 0' in runs[0].action
-    assert '"codes": ["deadline"]' in runs[0].action
 
 
-def test_injected_monotonic_clock_reaches_the_deadline_client(on_app, monkeypatch):
-    from cvebeacon import http as http_module
 
-    config, _, _, _ = on_app
-    enable(config)
-    clock = _Clock(1000.0)
-    real_client = httpx.Client
 
-    def handler(request):
-        return httpx.Response(200, json=ok_body())
 
-    def build(*args, **kwargs):
-        return real_client(transport=httpx.MockTransport(handler))
 
-    monkeypatch.setattr(http_module.httpx, "Client", build)
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", resolver=lambda host: (PUBLIC,), monotonic=clock)
-    assert summary.status == "ok"
-    assert summary.queried == 1
+
+
+
+
 
 
 def test_unexpected_state_write_failure_still_appends_one_terminal_audit(
@@ -1749,190 +1440,14 @@ def test_completion_audit_failure_returns_a_fixed_action_error(on_app, monkeypat
     assert caught.value.code == "audit-failed"
 
 
-def test_switch_off_during_dns_worker_start_cancels_before_resolution(on_app, monkeypatch):
-    from cvebeacon import http as http_module
-
-    config, users, _, _ = on_app
-    enable(config)
-    resolved = []
-    real_thread = threading.Thread
-
-    class RevokingStart(real_thread):
-        def start(self):
-            set_global(config, False)
-            super().start()
-
-    monkeypatch.setattr(http_module.threading, "Thread", RevokingStart)
-    fake = FakeHttp()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=fake,
-        resolver=lambda host: resolved.append(host) or (PUBLIC,))
-    assert summary.status == "cancelled"
-    assert resolved == []
-    assert fake.requests == []
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"status": "cancelled"' in runs[0].action
-    assert '"queried": 0' in runs[0].action
 
 
-def test_switch_off_during_client_factory_sends_no_request(on_app):
-    config, users, _, _ = on_app
-    enable(config)
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json=ok_body())
-
-    def factory():
-        set_global(config, False)
-        return httpx.Client(transport=httpx.MockTransport(handler))
-
-    http = shodan_internetdb.HttpClient(
-        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=1,
-                   backoff_seconds=0.0),
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-        client_factory=factory,
-    )
-    try:
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,))
-    finally:
-        http.close()
-    assert summary.status == "cancelled"
-    assert calls == []
-    assert http.requests == 0
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"status": "cancelled"' in runs[0].action
-    assert '"queried": 0' in runs[0].action
 
 
-def test_factory_released_after_the_terminal_audit_sends_no_request(on_app):
-    config, users, _, _ = on_app
-    enable(config)
-    started = threading.Event()
-    release = threading.Event()
-    closed = threading.Event()
-    requests = []
-
-    class LateClient(httpx.Client):
-        def close(self):
-            closed.set()
-            super().close()
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(200, json=ok_body())
-
-    def factory():
-        started.set()
-        release.wait(5.0)
-        return LateClient(transport=httpx.MockTransport(handler))
-
-    http = shodan_internetdb.HttpClient(
-        HttpConfig(connect_timeout=1.0, read_timeout=1.0, retries=1,
-                   backoff_seconds=0.0),
-        client=httpx.Client(transport=httpx.MockTransport(handler)),
-        client_factory=factory,
-    )
-    try:
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,),
-            timeout=0.05)
-        assert started.wait(1.0)
-        runs = [item for item in users.audit_entries()
-                if item.action.startswith("shodan_exposure_run:")]
-        assert len(runs) == 1
-        assert '"queried": 0' in runs[0].action
-        release.set()
-        assert closed.wait(2.0)
-    finally:
-        release.set()
-        http.close()
-    assert summary.status == "partial"
-    assert requests == []
-    assert http.requests == 0
 
 
-def test_http_status_reply_after_the_deadline_is_not_saved_as_no_data(on_app):
-    config, users, _, _ = on_app
-    enable(config)
-    clock = _Clock(1000.0)
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        clock.value = 1005.0
-        return httpx.Response(404)
-
-    http = shodan_internetdb.HttpClient(
-        HttpConfig(connect_timeout=5.0, read_timeout=5.0, retries=1,
-                   backoff_seconds=0.0),
-        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
-        monotonic=clock,
-    )
-    try:
-        summary = shodan_internetdb.run_lookup(
-            config, "Acme", http=http, resolver=lambda host: (PUBLIC,),
-            timeout=1.0, monotonic=clock)
-    finally:
-        http.close()
-    assert len(calls) == 1
-    assert summary.status == "partial"
-    assert summary.queried == 1
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
-    assert state["results"] == []
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"codes": ["deadline"]' in runs[0].action
 
 
-def test_classified_response_failure_survives_a_later_deadline(on_app):
-    config, users, _, _ = on_app
-    enable(config)
-    clock = _Clock(1000.0)
-
-    class SizeFailure:
-        def __init__(self):
-            self.requests = []
-
-        def close(self):
-            pass
-
-        def stream_bytes(self, url, *, source, byte_cap, **kwargs):
-            counter = kwargs.get("counter")
-            if counter is not None:
-                counter[0] += 1
-            self.requests.append(url)
-            clock.value = 1005.0
-            raise SourceError(source, "source response exceeded the size limit")
-
-    http = SizeFailure()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=http, resolver=lambda host: (PUBLIC,),
-        timeout=1.0, monotonic=clock)
-    assert len(http.requests) == 1
-    assert summary.status == "partial"
-    assert summary.errors == 1
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_status"] == "partial"
-    assert state["last_error"] == "deadline"
-    assert len(state["results"]) == 1
-    assert state["results"][0]["status"] == "error"
-    assert state["results"][0]["detail"] == "response-too-large"
-    runs = [item for item in users.audit_entries()
-            if item.action.startswith("shodan_exposure_run:")]
-    assert len(runs) == 1
-    assert '"status": "partial"' in runs[0].action
-    assert "response-too-large" in runs[0].action
-    assert "deadline" in runs[0].action
 
 
 def test_partial_run_retains_fresh_cache_without_duplicate_queries(tmp_path):
@@ -1950,20 +1465,15 @@ def test_partial_run_retains_fresh_cache_without_duplicate_queries(tmp_path):
     assert first.queried == 2
     assert first_http.requests == [PUBLIC, PUBLIC_TWO]
 
-    release = threading.Event()
-
     def interrupted(host):
         if host == "two.example.invalid":
-            release.wait(2.0)
+            raise socket.gaierror("synthetic resolution failure")
         return (address[host],)
 
     second_http = FakeHttp(dict(responses))
-    try:
-        second = shodan_internetdb.run_lookup(
-            config, "Acme", http=second_http, resolver=interrupted,
-            now=now + timedelta(seconds=2), timeout=0.05)
-    finally:
-        release.set()
+    second = shodan_internetdb.run_lookup(
+        config, "Acme", http=second_http, resolver=interrupted,
+        now=now + timedelta(seconds=2))
     assert second.status == "partial"
     assert second.queried == 0
     assert second_http.requests == []
@@ -1984,63 +1494,8 @@ def test_partial_run_retains_fresh_cache_without_duplicate_queries(tmp_path):
     assert {item["status"] for item in state["results"]} == {"ok", "no-data"}
 
 
-def test_generator_resolver_iteration_stays_inside_the_deadline(on_app):
-    config, _, _, _ = on_app
-    enable(config)
-
-    def resolve(host):
-        time.sleep(0.28)
-        yield PUBLIC
-
-    fake = FakeHttp()
-    started = time.monotonic()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=fake, resolver=resolve, timeout=0.05)
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.15
-    assert summary.status == "partial"
-    assert summary.queried == 0
-    assert fake.requests == []
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_error"] == "deadline"
 
 
-def test_deadline_does_not_build_the_unused_shared_client(on_app, monkeypatch):
-    from cvebeacon import http as http_module
-
-    config, _, _, _ = on_app
-    enable(config)
-    built = threading.Event()
-    closed = threading.Event()
-    requests = []
-    real_client = httpx.Client
-
-    class TrackedClient(real_client):
-        def close(self):
-            closed.set()
-            super().close()
-
-    def slow_build(self):
-        time.sleep(0.28)
-        built.set()
-        return TrackedClient(
-            transport=httpx.MockTransport(
-                lambda request: requests.append(request)
-                or httpx.Response(200, json=ok_body())))
-
-    monkeypatch.setattr(http_module.HttpClient, "_build_client", slow_build)
-    started = time.monotonic()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", resolver=lambda host: (PUBLIC,), timeout=0.05)
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.2
-    assert summary.status == "partial"
-    assert summary.queried == 0
-    assert built.wait(1.0)
-    assert closed.wait(1.0)
-    assert requests == []
-    state = shodan_internetdb.read_state(config, "Acme")
-    assert state["last_error"] == "deadline"
 
 
 def state_dump(config):

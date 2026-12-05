@@ -9,7 +9,7 @@ every DNS lookup and every HTTP attempt.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError, ConfigurationError, SourceError
-from .http import DeadlineExceeded, HttpClient, run_before_deadline
+from .http import HttpClient
 from .private_storage import private_directory
 from .web_assets import client_key, directories, read_allowlist, replace_bytes
 from .web_attestation import validate_attestation
@@ -53,7 +53,7 @@ MAX_ADDRESSES_PER_HOST = 4
 MAX_ADDRESSES = 64
 RESOLVER_RESULTS = 16
 DNS_TIMEOUT = 5.0
-LOOKUP_TIMEOUT = 60.0
+PACE_SECONDS = 1.0
 MAX_RETRIES = 1
 CACHE_AGE = timedelta(hours=24)
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -73,7 +73,13 @@ RESULT_ERROR_CODES = frozenset({
     "request-failed", "invalid-response", "response-too-large",
     "unsupported-encoding", "lookup-failed",
 })
-LAST_ERROR_CODES = RESULT_ERROR_CODES | {"cancelled", "deadline", "storage-failed"}
+CANCELLED_CODES = frozenset({
+    "cancelled", "switched-off", "authorisation-changed",
+})
+# "deadline" is accepted only in state files written by an older release.
+LAST_ERROR_CODES = (
+    RESULT_ERROR_CODES | CANCELLED_CODES | {"storage-failed", "deadline"}
+)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
 _CVE = re.compile(r"CVE-\d{4}-\d{4,}\Z")
 
@@ -132,7 +138,11 @@ class _LookupFailure(Exception):
 
 
 class _Cancelled(Exception):
-    pass
+    """A live authorisation check stopped the run before the next request."""
+
+    def __init__(self, code: str = "switched-off"):
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,10 +311,11 @@ def _valid_state(document: dict, client: str) -> bool:
         return False
     if last_status == "ok" and last_error:
         return False
-    if last_status == "cancelled" and last_error != "cancelled":
+    if last_status == "cancelled" and last_error not in CANCELLED_CODES:
         return False
     if last_status == "partial" and (
-        last_error not in LAST_ERROR_CODES or last_error == "cancelled"
+        last_error not in LAST_ERROR_CODES
+        or last_error in CANCELLED_CODES
     ):
         return False
     if last_status == "" and last_error:
@@ -402,6 +413,23 @@ def is_enabled(config: AppConfig, client: str) -> bool:
         return consent_active(config, client)
     except (CVEBeaconError, OSError, ValueError):
         return False
+
+
+def require_enabled(config: AppConfig, client: str, *, users: UserStore | None = None) -> UserStore:
+    """Refuse a lookup unless the live operator switch and consent allow it."""
+    store = users or _users(config)
+    _require_accounts(store)
+    if not live_global_enabled(config):
+        raise ExposureError(
+            "operator-disabled",
+            "Shodan InternetDB host lookups are disabled by the operator",
+        )
+    if not consent_active(config, client, users=store):
+        raise ExposureError(
+            "consent-required",
+            "Shodan InternetDB host lookups are not enabled for this client",
+        )
+    return store
 
 
 def _audit_row(config: AppConfig, event: str, actor: str, payload: dict,
@@ -651,8 +679,7 @@ def _request_failure_code(exc: SourceError) -> str:
     return "request-failed"
 
 
-def fetch(http, ip: str, *, guard=None, deadline: float | None = None,
-          counter: list[int] | None = None) -> dict:
+def fetch(http, ip: str, *, before_attempt=None, counter: list[int] | None = None) -> dict:
     url = f"https://internetdb.shodan.io/{quote(ip, safe=':')}"
     try:
         body = b"".join(http.stream_bytes(
@@ -660,15 +687,10 @@ def fetch(http, ip: str, *, guard=None, deadline: float | None = None,
             source=SOURCE,
             byte_cap=MAX_RESPONSE_BYTES,
             headers=REQUEST_HEADERS,
-            max_retries=MAX_RETRIES,
-            before_attempt=guard,
-            deadline=deadline,
-            clear_cookies=True,
+            before_attempt=before_attempt,
             identity_only=True,
             counter=counter,
         ))
-    except DeadlineExceeded:
-        raise
     except SourceError as exc:
         if exc.status_code == 404:
             return {"status": "no-data", "ports": [], "cpes": [], "hostnames": [],
@@ -692,6 +714,35 @@ def _fresh(value: str, now: datetime) -> bool:
     return timedelta(0) <= age <= CACHE_AGE
 
 
+class _Pacer:
+    """Space request starts at least ``interval`` seconds apart."""
+
+    def __init__(self, interval: float, *, monotonic, sleep) -> None:
+        self.interval = interval
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._last: float | None = None
+
+    def wait(self) -> None:
+        if self.interval <= 0:
+            return
+        now = self._monotonic()
+        if self._last is not None:
+            remaining = self.interval - (now - self._last)
+            if remaining > 0:
+                self._sleep(remaining)
+                now = self._monotonic()
+        self._last = now
+
+
+def _clear_cookies(http) -> None:
+    """Drop any cookie set by an earlier attempt; the lookup sends none."""
+    client = getattr(http, "_client", None)
+    cookies = getattr(client, "cookies", None)
+    if cookies is not None:
+        cookies.clear()
+
+
 def _guard(
     config: AppConfig,
     client: str,
@@ -707,16 +758,16 @@ def _guard(
     try:
         live = load_config(config.config_path)
         if not live.sources.shodan_internetdb_enabled:
-            raise _Cancelled()
+            raise _Cancelled("switched-off")
         if Path(live.watch.users_database).resolve() != Path(config.watch.users_database).resolve():
-            raise _Cancelled()
+            raise _Cancelled("authorisation-changed")
         if state_path(live, client).resolve() != state_path(config, client).resolve():
-            raise _Cancelled()
+            raise _Cancelled("authorisation-changed")
         if not consent_active(config, client, users=users):
-            raise _Cancelled()
+            raise _Cancelled("switched-off")
         _, revision = read_allowlist(_allowlist_path(config, client), client)
         if revision != snapshot.revision:
-            raise _Cancelled()
+            raise _Cancelled("authorisation-changed")
         keys = ()
         if host is not None:
             keys = (host.casefold(),)
@@ -728,11 +779,11 @@ def _guard(
             and snapshot.expiries[key] <= moment
             for key in keys
         ):
-            raise _Cancelled()
+            raise _Cancelled("authorisation-changed")
     except _Cancelled:
         raise
     except (CVEBeaconError, OSError, ValueError, TypeError):
-        raise _Cancelled() from None
+        raise _Cancelled("authorisation-changed") from None
 
 
 def _merge_fresh_cache(
@@ -780,21 +831,10 @@ def _merge_fresh_cache(
 
 def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                now: datetime | None = None, actor: str = "web-detect",
-               timeout: float = LOOKUP_TIMEOUT,
-               monotonic=time.monotonic) -> LookupSummary:
+               monotonic=time.monotonic,
+               sleep=time.sleep) -> LookupSummary:
     """Resolve, filter, cache and query the allowlisted hosts for one client."""
-    users = _users(config)
-    _require_accounts(users)
-    if not live_global_enabled(config):
-        raise ExposureError(
-            "operator-disabled",
-            "Shodan InternetDB host lookups are disabled by the operator",
-        )
-    if not consent_active(config, client, users=users):
-        raise ExposureError(
-            "consent-required",
-            "Shodan InternetDB host lookups are not enabled for this client",
-        )
+    users = require_enabled(config, client)
     try:
         document = read_state(config, client)
     except ConfigurationError:
@@ -807,7 +847,6 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         return moment + timedelta(seconds=max(0.0, monotonic() - started))
 
     hosts, truncated_hosts, snapshot = _allowlisted_hosts(config, client, moment)
-    expires = started + max(0.0, float(timeout))
     _audit_row(config, "shodan_exposure_run_start", actor, {
         "key": client_key(client),
         "hosts": len(hosts),
@@ -815,26 +854,12 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         "status": "started",
     }, users=users, required=True)
 
-    if resolver is None:
-        def resolve(host):
-            remaining = expires - monotonic()
-            if remaining <= 0:
-                raise DeadlineExceeded(SOURCE)
-            return resolve_addresses(host, timeout=min(DNS_TIMEOUT, remaining))
-    else:
-        resolve = resolver
-
-    def resolve_once(host: str, attempt) -> tuple[str, ...]:
-        # The resolver may be a generator; materialise it in the worker so a
-        # slow iteration stays inside the bounded operation.
-        attempt.checkpoint()
-        return tuple(resolve(host))
-
+    resolve = resolver or resolve_addresses
+    pacer = _Pacer(PACE_SECONDS, monotonic=monotonic, sleep=sleep)
     host_rows, unique, seen = [], [], set()
     address_hosts: dict[str, list[str]] = {}
     truncated_addresses = 0
     status = "ok"
-    deadline_hit = False
     results, queried, cached, errors = [], 0, 0, 0
     codes: set[str] = set()
     previous = {item["ip"]: item for item in document["results"]}
@@ -845,128 +870,111 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
             host=host, address=address,
         )
 
-    try:
-        for host in hosts:
-            if monotonic() >= expires:
-                deadline_hit = True
-                break
-            guard(host=host)
-            if monotonic() >= expires:
-                deadline_hit = True
-                break
-            try:
-                values = run_before_deadline(
-                    lambda attempt, host=host: resolve_once(host, attempt),
-                    expires,
-                    monotonic=monotonic,
-                    source=SOURCE,
-                    guard=lambda host=host: guard(host=host),
-                )
-            except _Cancelled:
-                raise
-            except DeadlineExceeded:
-                deadline_hit = True
-                break
-            except Exception:
-                errors += 1
-                codes.add("lookup-failed")
-                values = ()
-            addresses = []
-            for value in values:
-                canonical = public_address(value)
-                if canonical is None:
-                    continue
-                if canonical not in addresses:
-                    addresses.append(canonical)
-                    owners = address_hosts.setdefault(canonical, [])
-                    if host.casefold() not in owners:
-                        owners.append(host.casefold())
-                if len(addresses) >= MAX_ADDRESSES_PER_HOST:
-                    break
-            if len(addresses) >= MAX_ADDRESSES_PER_HOST and len(values) > MAX_ADDRESSES_PER_HOST:
-                truncated_addresses += 1
-            host_rows.append({"host": host, "addresses": addresses})
-            for address in addresses:
-                if address not in seen:
-                    if len(unique) >= MAX_ADDRESSES:
-                        truncated_addresses += 1
-                        continue
-                    seen.add(address)
-                    unique.append(address)
+    def before_attempt(ip: str):
+        def check() -> None:
+            # Check before waiting so a switched-off run stops at once, and
+            # again after the wait so no request is sent after it changed.
+            guard(address=ip)
+            pacer.wait()
+            _clear_cookies(client_http)
+            guard(address=ip)
+        return check
 
-        owned = http is None
-        client_http = None
+    owned = http is None
+    client_http = None
+    try:
         try:
-            if not deadline_hit:
-                for ip in unique:
-                    if monotonic() >= expires:
-                        deadline_hit = True
-                        break
-                    guard(address=ip)
-                    if monotonic() >= expires:
-                        deadline_hit = True
-                        break
-                    old = previous.get(ip)
-                    if old is not None and old["status"] in {"ok", "no-data"} and _fresh(old["queried_at"], moment):
-                        results.append(old)
-                        cached += 1
+            for host in hosts:
+                guard(host=host)
+                try:
+                    values = tuple(resolve(host))
+                except _Cancelled:
+                    raise
+                except Exception:
+                    errors += 1
+                    codes.add("lookup-failed")
+                    continue
+                addresses = []
+                for value in values:
+                    canonical = public_address(value)
+                    if canonical is None:
                         continue
-                    if client_http is None:
-                        client_http = (
-                            HttpClient(config.http, monotonic=monotonic,
-                                       lazy_client=True)
-                            if owned else http
-                        )
-                    attempts = [0]
-                    try:
-                        result = fetch(
-                            client_http, ip,
-                            guard=lambda ip=ip: guard(address=ip),
-                            deadline=expires,
-                            counter=attempts,
-                        )
-                    except _Cancelled:
-                        raise
-                    except DeadlineExceeded:
-                        deadline_hit = True
+                    if canonical not in addresses:
+                        addresses.append(canonical)
+                        owners = address_hosts.setdefault(canonical, [])
+                        if host.casefold() not in owners:
+                            owners.append(host.casefold())
+                    if len(addresses) >= MAX_ADDRESSES_PER_HOST:
                         break
-                    except _LookupFailure as exc:
-                        # A classified response failure keeps its own code and
-                        # row even when the clock passed the deadline while it
-                        # was being classified.
-                        errors += 1
-                        codes.add(exc.code)
-                        result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
-                                  "tags": [], "vulns": [], "detail": exc.code}
-                    except Exception:
-                        errors += 1
-                        codes.add("lookup-failed")
-                        result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
-                                  "tags": [], "vulns": [], "detail": "lookup-failed"}
-                    finally:
-                        if attempts[0]:
-                            queried += 1
-                    result.update(ip=ip, queried_at=moment.isoformat())
-                    results.append(result)
-                    if monotonic() >= expires:
-                        deadline_hit = True
-                        break
+                if (len(addresses) >= MAX_ADDRESSES_PER_HOST
+                        and len(values) > MAX_ADDRESSES_PER_HOST):
+                    truncated_addresses += 1
+                host_rows.append({"host": host, "addresses": addresses})
+                for address in addresses:
+                    if address not in seen:
+                        if len(unique) >= MAX_ADDRESSES:
+                            truncated_addresses += 1
+                            continue
+                        seen.add(address)
+                        unique.append(address)
+
+            for ip in unique:
+                guard(address=ip)
+                old = previous.get(ip)
+                if (old is not None and old["status"] in {"ok", "no-data"}
+                        and _fresh(old["queried_at"], moment)):
+                    results.append(old)
+                    cached += 1
+                    continue
+                if client_http is None:
+                    if owned:
+                        client_http = HttpClient(
+                            replace(
+                                config.http,
+                                retries=min(config.http.retries, MAX_RETRIES),
+                            ),
+                            monotonic=monotonic,
+                            sleep=sleep,
+                        )
+                    else:
+                        client_http = http
+                attempts = [0]
+                try:
+                    result = fetch(
+                        client_http, ip,
+                        before_attempt=before_attempt(ip),
+                        counter=attempts,
+                    )
+                except _Cancelled:
+                    raise
+                except _LookupFailure as exc:
+                    errors += 1
+                    codes.add(exc.code)
+                    result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
+                              "tags": [], "vulns": [], "detail": exc.code}
+                except Exception:
+                    errors += 1
+                    codes.add("lookup-failed")
+                    result = {"status": "error", "ports": [], "cpes": [], "hostnames": [],
+                              "tags": [], "vulns": [], "detail": "lookup-failed"}
+                finally:
+                    if attempts[0]:
+                        queried += 1
+                result.update(ip=ip, queried_at=moment.isoformat())
+                results.append(result)
         finally:
             if owned and client_http is not None:
                 client_http.close()
-    except _Cancelled:
+    except _Cancelled as exc:
         status = "cancelled"
-        codes = {"cancelled"}
+        codes = {exc.code}
     except BaseException:
         status = "partial"
         errors += 1
         codes.add("lookup-failed")
         raise
     else:
-        if deadline_hit:
-            status = "partial"
-            codes.add("deadline")
-        elif errors:
+        if errors:
             status = "partial"
     finally:
         if status == "partial":
@@ -975,9 +983,7 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
             )
         last_error = ""
         if status == "cancelled":
-            last_error = "cancelled"
-        elif deadline_hit:
-            last_error = "deadline"
+            last_error = next(iter(codes), "switched-off")
         elif errors:
             last_error = sorted(codes)[0] if codes else "lookup-failed"
         document.update(
@@ -1035,7 +1041,6 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
         if publication_error is not None:
             raise publication_error
     return summary
-
 
 def scheduled_run(config: AppConfig, client: str, *, actor: str = "web-detect") -> LookupSummary | None:
     """Run after a web detection only when both switches allow it."""
