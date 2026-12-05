@@ -206,8 +206,9 @@ public unicast addresses. Private, loopback, link-local, multicast, reserved,
 carrier-grade NAT, documentation and unique-local addresses are refused, as are
 scoped IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms,
 site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
-checks at most 32 hosts and 64 addresses, retries each address at most once,
-starts at most one request per second, and caches each address for 24 hours.
+checks at most 32 hosts and 64 addresses, with at most four addresses per host,
+retries each address at most once, starts at most one request per second, and
+caches each address for 24 hours.
 Each request uses the normal HTTP client connect and read timeouts; there is no
 separate run deadline. With up to 64 addresses at one request per second, a full
 run usually takes about a minute or more.
@@ -240,8 +241,8 @@ is treated locally as "no data". The results page shows open ports, CPEs, tags
 and CVE IDs labelled "Reported by Shodan InternetDB; unverified". The results
 are informational: they never create inventory rows, findings or alerts.
 Enabling, disabling and each run are recorded in the chained audit log with the
-client, actor, time, disclosure version and counts, never with IP addresses or
-hostnames. A run-start row is written before any DNS or HTTP request; if it
+client, actor, time, disclosure version and counts, including the number of
+addresses actually queried, never with IP addresses or hostnames. A run-start row is written before any DNS or HTTP request; if it
 cannot be written, nothing is sent. Malformed stored results are shown as
 unreadable.
 

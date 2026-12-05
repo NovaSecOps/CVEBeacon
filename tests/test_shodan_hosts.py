@@ -486,6 +486,17 @@ def test_exposure_docs_describe_caching_pacing_and_consent():
         "Request starts are paced to at most one per second across addresses "
         "and retries."
     ) in dashboard
+    assert "with at most four addresses per host" in dashboard
+    assert "with at most four addresses per host" in user_guide
+    assert "The queried count is the number of addresses queried" in dashboard
+    assert "including the number of addresses actually queried" in user_guide
+    limits = (
+        "Shodan data can be weeks old and is not verified. Only public addresses "
+        "of allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN "
+        "or shared hosting show the provider's servers, not yours."
+    )
+    assert limits in dashboard
+    assert limits in user_guide
     assert "Deleting a client must revoke its consent" not in dashboard
     assert "Deleting a client must revoke its consent" not in user_guide
 

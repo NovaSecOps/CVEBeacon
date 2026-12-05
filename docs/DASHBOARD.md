@@ -538,8 +538,10 @@ The chained audit records `shodan_exposure_enable`, `shodan_exposure_disable`,
 a run-start row before any egress, and a completion row. Run rows identify the
 client by its opaque web key rather than its label, and keep the machine host
 column. They also contain the actor and time, the acknowledged disclosure
-version, and the number of addresses, requests, results and errors with fixed
-error codes. They never contain IP addresses or hostnames. A run also stops
+version, and the number of hosts, resolved addresses, addresses actually
+queried, cached results, stored results and errors with fixed error codes. The
+queried count is the number of addresses queried, not hosts or requests. They
+never contain IP addresses or hostnames. A run also stops
 with status `cancelled` if the account-store path, the state path or the
 allowlist revision changes, or if the host's attestation expires. If the run-start audit row cannot be
 written, no DNS or HTTP request is made. Shodan's InternetDB data is free for
