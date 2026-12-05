@@ -12,12 +12,13 @@ import re
 import sqlite3
 import stat
 import tarfile
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 from cvebeacon import backup, cli, dashboard, shodan_internetdb, snapshot, web_assets
-from cvebeacon.config import BackupConfig
+from cvebeacon.config import BackupConfig, load_config
 from cvebeacon.dashboard_jobs import JobStore, build_command
 from cvebeacon.locking import LOCK_NAME, RunLock
 from cvebeacon.state import SCHEMA_VERSION as STATE_SCHEMA
@@ -260,6 +261,315 @@ def enable_exposure_consent(config):
         disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
     )
     return web_assets.client_key("Acme")
+
+
+def test_dashboard_restore_holds_the_consent_lock_through_publication(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    key = enable_exposure_consent(config)
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    created = backup.create(config)
+    monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
+    monkeypatch.setattr(shodan_internetdb, "CONSENT_LOCK_TIMEOUT", 0)
+    entered = threading.Event()
+    release = threading.Event()
+    real_stage = backup._stage_restore
+
+    def paused_stage(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return real_stage(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "_stage_restore", paused_stage)
+    outcome = {}
+
+    def run_restore():
+        try:
+            outcome["result"] = backup.restore(config, created.id)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run_restore)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(shodan_internetdb.ExposureError) as caught:
+            shodan_internetdb.set_enabled(
+                config, "Acme", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        assert caught.value.code == "consent-busy"
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert "error" not in outcome
+    assert "users" in outcome["result"].get("skipped", [])
+    row = UserStore(config.watch.users_database).exposure_consent(key)
+    assert row["enabled"] is True
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_consent_lock_covers_cli_restore_and_rollback(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    enable_exposure_consent(config)
+    created = backup.create(config)
+    monkeypatch.setattr(shodan_internetdb, "CONSENT_LOCK_TIMEOUT", 0)
+    entered = threading.Event()
+    release = threading.Event()
+    real_verify = backup._verify
+
+    def paused_verify(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return real_verify(*args, **kwargs)
+
+    users_path = Path(config.watch.users_database).resolve()
+    real_replace_database = backup._restore_database_content
+    failures = []
+
+    def fail_after_users(source, target):
+        result = real_replace_database(source, target)
+        if Path(target).resolve() == users_path and not failures:
+            failures.append(target)
+            raise OSError("injected failure after users publication")
+        return result
+
+    monkeypatch.setattr(backup, "_verify", paused_verify)
+    monkeypatch.setattr(backup, "_restore_database_content", fail_after_users)
+    outcome = {}
+
+    def run_restore():
+        try:
+            outcome["result"] = backup.restore(config, created.id)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run_restore)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(shodan_internetdb.ExposureError) as caught:
+            shodan_internetdb.set_enabled(
+                config, "Acme", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        assert caught.value.code == "consent-busy"
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert failures
+    assert isinstance(outcome.get("error"), backup.BackupError)
+    assert "previous state restored" in str(outcome["error"])
+    after = shodan_internetdb.restore_generation(config)
+    row = UserStore(config.watch.users_database).exposure_consent(
+        web_assets.client_key("Acme"))
+    assert row["enabled"] is True
+    assert row["generation"] != after
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_a_consent_before_the_restore_cannot_join_the_new_generation(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    UserStore(config.watch.users_database).add(
+        "admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    created = backup.create(config)
+    monkeypatch.setattr(shodan_internetdb, "CONSENT_LOCK_TIMEOUT", 0)
+    entered = threading.Event()
+    release = threading.Event()
+    real_reset = shodan_internetdb.reset_restore_generation
+    calls = []
+
+    def paused_reset(current):
+        calls.append(current)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(10)
+        return real_reset(current)
+
+    monkeypatch.setattr(shodan_internetdb, "reset_restore_generation", paused_reset)
+    outcome = {}
+
+    def run_consent():
+        try:
+            outcome["row"] = shodan_internetdb.set_enabled(
+                config, "Acme", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run_consent)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(backup.BackupError, match="Exposure consent is being changed"):
+            backup.restore(config, created.id)
+        assert not shodan_internetdb.restore_generation_path(config).exists()
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert "error" not in outcome
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    consented = backup.create(config)
+    backup.restore(config, consented.id)
+    after = shodan_internetdb.restore_generation(config)
+    row = UserStore(config.watch.users_database).exposure_consent(
+        web_assets.client_key("Acme"))
+    assert row["enabled"] is True
+    assert row["generation"] != after
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
+def test_two_first_consents_refuse_the_second(tmp_path, monkeypatch):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    UserStore(config.watch.users_database).add(
+        "admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+    entered = threading.Event()
+    release = threading.Event()
+    real_reset = shodan_internetdb.reset_restore_generation
+    calls = []
+
+    def paused_reset(current):
+        calls.append(current)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(10)
+        return real_reset(current)
+
+    monkeypatch.setattr(shodan_internetdb, "reset_restore_generation", paused_reset)
+    outcome = {}
+
+    def run_consent():
+        try:
+            outcome["row"] = shodan_internetdb.set_enabled(
+                config, "Acme", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run_consent)
+    thread.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(shodan_internetdb.ExposureError) as caught:
+            shodan_internetdb.set_enabled(
+                config, "Beta", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        assert caught.value.code == "consent-busy"
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert "error" not in outcome
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    assert shodan_internetdb.consent_for(config, "Beta") is None
+
+
+def test_disable_is_not_blocked_by_the_consent_lock(tmp_path):
+    config = write_config(
+        tmp_path,
+        inventory=False,
+        extra="\n[sources]\nshodan_internetdb_enabled = true\n",
+    )
+    enable_exposure_consent(config)
+    lock = RunLock(Path(config.database_path).parent / "web-exposure" / "consent.lock")
+    assert lock.acquire()
+    try:
+        with pytest.raises(shodan_internetdb.ExposureError) as caught:
+            shodan_internetdb.set_enabled(
+                config, "Acme", True, actor="admin", acknowledged=True,
+                disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
+            )
+        assert caught.value.code == "consent-busy"
+        row = shodan_internetdb.set_enabled(config, "Acme", False, actor="admin")
+        assert row["enabled"] is False
+    finally:
+        lock.release()
+
+
+def test_restore_rotates_the_generation_of_another_data_folder(tmp_path, monkeypatch):
+    data_a = tmp_path / "data_a"
+    data_b = tmp_path / "data_b"
+    data_a.mkdir(mode=0o700)
+    data_b.mkdir(mode=0o700)
+    path = tmp_path / "config.toml"
+
+    def write_config_for(data, enabled):
+        path.write_text(
+            f"""
+[inventory]
+path = "missing-inventory.csv"
+
+[state]
+database = "{data}/cvebeacon.db"
+
+[output]
+directory = "reports"
+
+[watch]
+enabled = false
+database = "{data}/watch.db"
+
+[backup]
+directory = "backups"
+
+[sources]
+shodan_internetdb_enabled = {str(enabled).lower()}
+""",
+            encoding="utf-8",
+        )
+        path.chmod(0o600)
+        return load_config(path)
+
+    config_a = write_config_for("data_a", True)
+    key = enable_exposure_consent(config_a)
+    before = shodan_internetdb.restore_generation(config_a)
+    assert before
+    created = backup.create(config_a)
+    config_b = write_config_for("data_b", False)
+    assert shodan_internetdb.restore_generation(config_b) is None
+    backup.restore(config_b, created.id)
+    live = load_config(path)
+    after = shodan_internetdb.restore_generation(live)
+    assert after and after != before
+    row = UserStore(live.watch.users_database).exposure_consent(key)
+    assert row["enabled"] is True
+    assert row["generation"] == before
+    assert shodan_internetdb.is_enabled(live, "Acme") is False
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or (),
+    )
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http"),
+    )
+    with pytest.raises(shodan_internetdb.ExposureError) as caught:
+        shodan_internetdb.run_lookup(live, "Acme")
+    assert caught.value.code == "consent-required"
+    assert calls == []
 
 
 def test_cli_restore_resets_consent_and_enabling_again_activates(tmp_path):

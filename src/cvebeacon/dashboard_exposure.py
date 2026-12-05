@@ -33,6 +33,9 @@ ERROR_MESSAGES = {
     "stale-disclosure": (
         "The disclosure changed. Review the current disclosure and acknowledge it again."
     ),
+    "consent-busy": (
+        "A restore or another consent change is in progress. Try again."
+    ),
     "consent-required": (
         "Shodan InternetDB host lookups are not enabled for this client."
     ),

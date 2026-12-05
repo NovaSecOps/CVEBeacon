@@ -25,6 +25,7 @@ from urllib.parse import quote
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError, ConfigurationError, SourceError
 from .http import HttpClient
+from .locking import RunLock
 from .private_storage import private_directory
 from .web_assets import client_key, directories, read_allowlist, replace_bytes
 from .web_attestation import validate_attestation
@@ -62,6 +63,8 @@ MAX_RESPONSE_ITEMS = 20_000
 EXPOSURE_DIRECTORY = "web-exposure"
 RESTORE_GENERATION_FILE = "restore-generation"
 RESTORE_GENERATION_BYTES = 64
+CONSENT_LOCK_FILE = "consent.lock"
+CONSENT_LOCK_TIMEOUT = 5.0
 EXPOSURE_FILE_LIMIT = 8 * 1024 * 1024
 EXPOSURE_ITEM_LIMIT = 1_000_000
 # Leave room in the state file for host mappings, run metadata and JSON
@@ -176,6 +179,32 @@ def state_path(config: AppConfig, client: str) -> Path:
 
 def restore_generation_path(config: AppConfig) -> Path:
     return exposure_directory(config) / RESTORE_GENERATION_FILE
+
+
+def consent_lock_path(config: AppConfig) -> Path:
+    return exposure_directory(config) / CONSENT_LOCK_FILE
+
+
+def try_consent_lock(
+    config: AppConfig, *, wait: float = 0.0,
+    monotonic=time.monotonic, sleep=time.sleep,
+) -> RunLock | None:
+    """Take the exposure consent lock, waiting at most ``wait`` seconds.
+
+    A restore holds this lock for its whole publication and rollback. Consent
+    changes use an empty wait so they never block the dashboard for long.
+    """
+    lock = RunLock(consent_lock_path(config))
+    deadline = monotonic() + max(0.0, wait)
+    delay = 0.05
+    while True:
+        if lock.acquire():
+            return lock
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None
+        sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.25)
 
 
 def restore_generation(config: AppConfig) -> str | None:
@@ -502,50 +531,64 @@ def _audit_row(config: AppConfig, event: str, actor: str, payload: dict,
 def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
                 acknowledged: bool = False, now: datetime | None = None,
                 disclosure_version: str | None = None) -> dict | None:
-    users = _users(config)
-    _require_accounts(users)
-    submitted = DISCLOSURE_VERSION if disclosure_version is None else disclosure_version
+    lock = None
     if enabled:
-        if not live_global_enabled(config):
+        # The lock is first so every check, the generation read or creation,
+        # and the consent commit cannot interleave with a restore.
+        lock = try_consent_lock(config)
+        if lock is None:
             raise ExposureError(
-                "operator-disabled",
-                "Shodan InternetDB host lookups are disabled by the operator",
+                "consent-busy",
+                "A restore or another consent change is in progress. Try again.",
             )
-        if not acknowledged:
-            raise ExposureError(
-                "acknowledgement-required",
-                "Acknowledge the host lookup disclosure before enabling this client",
-            )
-        if submitted != DISCLOSURE_VERSION:
-            raise ExposureError(
-                "stale-disclosure",
-                "Review the current host lookup disclosure and acknowledge it again",
-            )
-    key = client_key(client)
-    current = users.exposure_consent(key)
-    if not enabled and (current is None or not current["enabled"]):
-        return current
-    generation = restore_generation(config)
-    if enabled and generation is None:
-        # Consent needs a generation to belong to. Write the private file
-        # before the consent row, so a failure leaves no active consent.
-        generation = reset_restore_generation(config)
-    if (
-        enabled
-        and current
-        and current["enabled"]
-        and current["disclosure_version"] == DISCLOSURE_VERSION
-        and current["generation"] == generation
-    ):
-        return current
-    stamp = _utc(now).isoformat()
-    version = DISCLOSURE_VERSION if enabled else (
-        current["disclosure_version"] if current else DISCLOSURE_VERSION
-    )
-    return users.set_exposure_consent(
-        key, client, enabled, actor=actor, at=stamp, disclosure_version=version,
-        generation=generation or "",
-    )
+    try:
+        users = _users(config)
+        _require_accounts(users)
+        submitted = DISCLOSURE_VERSION if disclosure_version is None else disclosure_version
+        if enabled:
+            if not live_global_enabled(config):
+                raise ExposureError(
+                    "operator-disabled",
+                    "Shodan InternetDB host lookups are disabled by the operator",
+                )
+            if not acknowledged:
+                raise ExposureError(
+                    "acknowledgement-required",
+                    "Acknowledge the host lookup disclosure before enabling this client",
+                )
+            if submitted != DISCLOSURE_VERSION:
+                raise ExposureError(
+                    "stale-disclosure",
+                    "Review the current host lookup disclosure and acknowledge it again",
+                )
+        key = client_key(client)
+        current = users.exposure_consent(key)
+        if not enabled and (current is None or not current["enabled"]):
+            return current
+        generation = restore_generation(config)
+        if enabled and generation is None:
+            # Consent needs a generation to belong to. Write the private file
+            # before the consent row, so a failure leaves no active consent.
+            generation = reset_restore_generation(config)
+        if (
+            enabled
+            and current
+            and current["enabled"]
+            and current["disclosure_version"] == DISCLOSURE_VERSION
+            and current["generation"] == generation
+        ):
+            return current
+        stamp = _utc(now).isoformat()
+        version = DISCLOSURE_VERSION if enabled else (
+            current["disclosure_version"] if current else DISCLOSURE_VERSION
+        )
+        return users.set_exposure_consent(
+            key, client, enabled, actor=actor, at=stamp, disclosure_version=version,
+            generation=generation or "",
+        )
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def _literal(value: str):

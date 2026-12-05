@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
+from . import shodan_internetdb
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError
 from .locking import (
@@ -35,7 +36,6 @@ from .locking import (
 )
 from .private_storage import private_directory, private_file
 from .publication import replace_file
-from .shodan_internetdb import reset_restore_generation
 from .snapshot import (
     SnapshotError,
     copy_sqlite,
@@ -968,81 +968,126 @@ def _restore(config: AppConfig, backup_id: str) -> dict:
         return _restore_locked(config, backup_id)
 
 
-def _restore_locked(config: AppConfig, backup_id: str) -> dict:
-    # Reset host-exposure consent before anything is staged or published. The
-    # new generation stays even if this restore fails or rolls back, so every
-    # earlier consent needs to be given again.
-    reset_restore_generation(config)
-    backup, manifest = _verify(config, backup_id)
-    _refuse_newer(manifest)
-    restored, validation_directory, validation_copies = _validate_restored_config(
-        config, backup.path, manifest
-    )
+def _acquire_consent_locks(configs) -> list:
+    """Take one exposure consent lock per data folder in canonical order."""
+    locks = []
     try:
-        _validate_restore(config, restored, manifest, validation_copies)
-        own_job = dashboard_job_id()
-        active = [job for job in _active_jobs(config) if job["id"] != own_job]
-        if active:
-            labels = ", ".join(
-                f"job {job['id']} ({job['operation']}, {job['status']})" for job in active
+        for config in sorted(
+            configs,
+            key=lambda item: str(shodan_internetdb.restore_generation_path(item).resolve()),
+        ):
+            lock = shodan_internetdb.try_consent_lock(
+                config, wait=shodan_internetdb.CONSENT_LOCK_TIMEOUT
             )
-            raise BackupError(
-                "restore refused while dashboard jobs are active: " + labels
-                + "; wait for them to finish or cancel them from the Operations page"
-            )
-        skip_roles = {"users", "jobs"} if own_job is not None else set()
-        preserved = _preserved_absent(manifest)
-        safety = _create(
-            config,
-            include_secrets=bool(manifest["secrets"]),
-            created_by="pre-restore",
-            extra_databases=[Path(row["path"]) for row in manifest["databases"] if row["exists"]],
-            extra_secret_paths=[Path(row["path"]) for row in manifest["secrets"]],
-        )
-        items: list[_StagedFile] = []
-        created: list[Path] = []
-        try:
-            items, created = _stage_restore(backup.path, manifest, config, skip_roles)
-            try:
-                for item in items:
-                    _replace_staged(item)
-                from .update_state import migrate
-
-                migrate(load_config(config.config_path))
-            except KeyboardInterrupt:
-                _rollback(config, safety, skip_roles=skip_roles, created=created)
-                raise
-            except BaseException as exc:
-                try:
-                    _rollback(config, safety, skip_roles=skip_roles, created=created)
-                except BaseException as rollback_exc:
-                    raise BackupError(
-                        f"restore failed ({type(exc).__name__}) and automatic rollback "
-                        f"from safety backup {safety.id} is incomplete "
-                        f"({type(rollback_exc).__name__}); restore it manually"
-                    ) from None
+            if lock is None:
                 raise BackupError(
-                    f"restore failed ({type(exc).__name__}); previous state restored "
-                    f"from safety backup {safety.id}"
-                ) from None
+                    "Exposure consent is being changed; try the restore again."
+                )
+            locks.append(lock)
+    except BaseException:
+        for lock in reversed(locks):
+            lock.release()
+        raise
+    return locks
+
+
+def _restore_locked(config: AppConfig, backup_id: str) -> dict:
+    locks = []
+    validation_directory = None
+    try:
+        # Hold the exposure consent lock from before the first generation write
+        # through publication and rollback, so a concurrent consent change
+        # cannot adopt the new generation.
+        locks.extend(_acquire_consent_locks([config]))
+        # Reset host-exposure consent before anything is staged or published. The
+        # new generation stays even if this restore fails or rolls back, so every
+        # earlier consent needs to be given again.
+        shodan_internetdb.reset_restore_generation(config)
+        backup, manifest = _verify(config, backup_id)
+        _refuse_newer(manifest)
+        restored, validation_directory, validation_copies = _validate_restored_config(
+            config, backup.path, manifest
+        )
+        try:
+            _validate_restore(config, restored, manifest, validation_copies)
+            restored_generation = shodan_internetdb.restore_generation_path(restored)
+            current_generation = shodan_internetdb.restore_generation_path(config)
+            if restored_generation.resolve() != current_generation.resolve():
+                target = restored_generation.resolve()
+                if _inside(target, backup_root(config).resolve()):
+                    raise BackupError(
+                        "restore generation must not be inside the backup store"
+                    )
+                # Consent in another data folder needs its own new generation
+                # before the restored configuration starts to use it.
+                locks.extend(_acquire_consent_locks([restored]))
+                shodan_internetdb.reset_restore_generation(restored)
+            own_job = dashboard_job_id()
+            active = [job for job in _active_jobs(config) if job["id"] != own_job]
+            if active:
+                labels = ", ".join(
+                    f"job {job['id']} ({job['operation']}, {job['status']})" for job in active
+                )
+                raise BackupError(
+                    "restore refused while dashboard jobs are active: " + labels
+                    + "; wait for them to finish or cancel them from the Operations page"
+                )
+            skip_roles = {"users", "jobs"} if own_job is not None else set()
+            preserved = _preserved_absent(manifest)
+            safety = _create(
+                config,
+                include_secrets=bool(manifest["secrets"]),
+                created_by="pre-restore",
+                extra_databases=[Path(row["path"]) for row in manifest["databases"] if row["exists"]],
+                extra_secret_paths=[Path(row["path"]) for row in manifest["secrets"]],
+            )
+            items: list[_StagedFile] = []
+            created: list[Path] = []
+            try:
+                items, created = _stage_restore(backup.path, manifest, config, skip_roles)
+                try:
+                    for item in items:
+                        _replace_staged(item)
+                    from .update_state import migrate
+
+                    migrate(load_config(config.config_path))
+                except KeyboardInterrupt:
+                    _rollback(config, safety, skip_roles=skip_roles, created=created)
+                    raise
+                except BaseException as exc:
+                    try:
+                        _rollback(config, safety, skip_roles=skip_roles, created=created)
+                    except BaseException as rollback_exc:
+                        raise BackupError(
+                            f"restore failed ({type(exc).__name__}) and automatic rollback "
+                            f"from safety backup {safety.id} is incomplete "
+                            f"({type(rollback_exc).__name__}); restore it manually"
+                        ) from None
+                    raise BackupError(
+                        f"restore failed ({type(exc).__name__}); previous state restored "
+                        f"from safety backup {safety.id}"
+                    ) from None
+            finally:
+                for item in items:
+                    item.temporary.unlink(missing_ok=True)
+            skipped = sorted({
+                row["role"] for row in manifest["databases"]
+                if row.get("role") in skip_roles and row["exists"]
+            })
+            return {
+                "restored": backup_id,
+                "safety": safety.id,
+                "databases": sum(1 for item in items if item.kind == "database"),
+                "secrets": [item.reference for item in items if item.kind == "secret"],
+                **({"skipped": skipped} if skipped else {}),
+                **({"preserved": preserved} if preserved else {}),
+            }
         finally:
-            for item in items:
-                item.temporary.unlink(missing_ok=True)
-        skipped = sorted({
-            row["role"] for row in manifest["databases"]
-            if row.get("role") in skip_roles and row["exists"]
-        })
-        return {
-            "restored": backup_id,
-            "safety": safety.id,
-            "databases": sum(1 for item in items if item.kind == "database"),
-            "secrets": [item.reference for item in items if item.kind == "secret"],
-            **({"skipped": skipped} if skipped else {}),
-            **({"preserved": preserved} if preserved else {}),
-        }
+            if validation_directory is not None:
+                validation_directory.cleanup()
     finally:
-        if validation_directory is not None:
-            validation_directory.cleanup()
+        for lock in reversed(locks):
+            lock.release()
 
 
 def prune(config: AppConfig) -> dict:
