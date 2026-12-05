@@ -61,6 +61,10 @@ MAX_RESPONSE_ITEMS = 20_000
 EXPOSURE_DIRECTORY = "web-exposure"
 EXPOSURE_FILE_LIMIT = 8 * 1024 * 1024
 EXPOSURE_ITEM_LIMIT = 1_000_000
+# Leave room in the state file for host mappings, run metadata and JSON
+# overhead when every address holds a result.
+EXPOSURE_METADATA_BYTES = 1 * 1024 * 1024
+MAX_RESULT_BYTES = (EXPOSURE_FILE_LIMIT - EXPOSURE_METADATA_BYTES) // MAX_ADDRESSES
 RESPONSE_FIELDS = {"ip", "ports", "cpes", "hostnames", "tags", "vulns"}
 MAX_PORTS = 1024
 MAX_CPES = 1024
@@ -234,7 +238,7 @@ def _wire_size(item: dict) -> int:
             separators=(",", ":"),
         ).encode("utf-8")
     except (TypeError, ValueError, UnicodeError):
-        return MAX_RESPONSE_BYTES + 1
+        return MAX_RESULT_BYTES + 1
     return len(data)
 
 
@@ -262,7 +266,7 @@ def _valid_result(item) -> bool:
         and _unique_valid(item["vulns"], _valid_vuln, MAX_VULNS)
     ):
         return False
-    return _wire_size(item) <= MAX_RESPONSE_BYTES
+    return _wire_size(item) <= MAX_RESULT_BYTES
 
 
 def _valid_host(item) -> bool:
@@ -970,6 +974,17 @@ def run_lookup(config: AppConfig, client: str, *, resolver=None, http=None,
                     if attempts[0]:
                         queried += 1
                 result.update(ip=ip, queried_at=moment.isoformat())
+                if not _valid_result(result):
+                    code = ("response-too-large"
+                            if _wire_size(result) > MAX_RESULT_BYTES
+                            else "invalid-response")
+                    errors += 1
+                    codes.add(code)
+                    result = {
+                        "status": "error", "ports": [], "cpes": [], "hostnames": [],
+                        "tags": [], "vulns": [], "detail": code,
+                        "ip": ip, "queried_at": moment.isoformat(),
+                    }
                 results.append(result)
         finally:
             if owned and client_http is not None:

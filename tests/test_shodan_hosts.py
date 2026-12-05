@@ -1313,6 +1313,55 @@ def test_full_cache_round_trip_stays_within_the_file_limit(tmp_path):
     assert state["results"][0]["cpes"] == results[0]["cpes"]
 
 
+def test_invalid_new_result_becomes_a_fixed_error(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+
+    def bad_fetch(http, ip, **kwargs):
+        if ip == PUBLIC:
+            return {"status": "ok", "ports": [0], "cpes": [], "hostnames": [],
+                    "tags": [], "vulns": [], "detail": ""}
+        return valid_result(ip=ip, ports=[443], cpes=[], hostnames=[], tags=[], vulns=[])
+
+    monkeypatch.setattr(shodan_internetdb, "fetch", bad_fetch)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=FakeHttp(),
+        resolver=lambda host: (PUBLIC, PUBLIC_TWO))
+    assert summary.status == "partial" and summary.errors == 1
+    state = shodan_internetdb.read_state(config, "Acme")
+    rows = {item["ip"]: item for item in state["results"]}
+    assert rows[PUBLIC]["status"] == "error"
+    assert rows[PUBLIC]["detail"] == "invalid-response"
+    assert rows[PUBLIC_TWO]["status"] == "ok"
+
+
+def test_oversized_new_result_becomes_a_fixed_error(on_app, monkeypatch):
+    config, _, _, _ = on_app
+    enable(config)
+    oversized = [
+        f"cpe:/a:example:product:{'x' * 480}:{index:04d}" for index in range(300)
+    ]
+
+    def large_fetch(http, ip, **kwargs):
+        if ip == PUBLIC:
+            return {"status": "ok", "ports": [], "cpes": oversized,
+                    "hostnames": [], "tags": [], "vulns": [], "detail": ""}
+        return valid_result(ip=ip, ports=[443], cpes=[], hostnames=[], tags=[], vulns=[])
+
+    monkeypatch.setattr(shodan_internetdb, "fetch", large_fetch)
+    summary = shodan_internetdb.run_lookup(
+        config, "Acme", http=FakeHttp(),
+        resolver=lambda host: (PUBLIC, PUBLIC_TWO))
+    assert summary.status == "partial" and summary.errors == 1
+    state = shodan_internetdb.read_state(config, "Acme")
+    rows = {item["ip"]: item for item in state["results"]}
+    assert rows[PUBLIC]["status"] == "error"
+    assert rows[PUBLIC]["detail"] == "response-too-large"
+    assert rows[PUBLIC_TWO]["status"] == "ok"
+    path = shodan_internetdb.state_path(config, "Acme")
+    assert path.stat().st_size < shodan_internetdb.EXPOSURE_FILE_LIMIT
+
+
 def test_unreadable_results_are_reported_and_do_not_block_a_fresh_run(on_app, monkeypatch):
     config, _, _, client = on_app
     enable(config)
