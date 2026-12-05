@@ -394,8 +394,11 @@ def test_delete_refuses_an_unfinished_archive_then_restore_and_delete(tmp_path, 
         assert (folder / filename).read_bytes() == data
     assert client_file_names(config.inventory_directory, key) == ()
     assert [(entry.name, entry.state) for entry in _archives(config)] == [(second, "complete")]
-    assert sum(entry.action.startswith("client_deleted:")
-               for entry in users.audit_entries()) == 1
+    deleted = [entry.action for entry in users.audit_entries()
+               if entry.action.startswith("client_deleted:")]
+    assert len(deleted) == 2
+    details = [json.loads(action.split(":", 1)[1]) for action in deleted]
+    assert sum(detail.get("recovered") is True for detail in details) == 1
     assert sum(entry.action.startswith("client_restored:")
                for entry in users.audit_entries()) == 1
 
