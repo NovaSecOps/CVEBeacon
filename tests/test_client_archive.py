@@ -1,0 +1,479 @@
+"""Deleting a client moves its managed files into a restorable archive."""
+
+from dataclasses import asdict
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from cvebeacon import cli
+from cvebeacon.client_archive import (
+    ARCHIVE_DIRECTORY, ArchiveConflict, client_file_names, delete_client, list_archives,
+    restore_client,
+)
+from cvebeacon.dashboard import create_app
+from cvebeacon.inventory import load_inventory
+from cvebeacon.managed_inventory import (
+    client_key as managed_client_key, inventory_files, is_managed_storage_name, profiles,
+)
+from cvebeacon.models import Asset
+from cvebeacon.private_storage import private_directory
+from cvebeacon.web_assets import client_key, replace_bytes
+from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_dashboard_watch import PASSWORD, csrf, login
+from watch_support import write_config
+
+CLIENT = "Example client"
+OTHER = "Other client"
+
+
+@pytest.fixture
+def deployment(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    admin = users.authenticate("admin", PASSWORD)
+    users.save_role("inventory", {"view", "manage_inventory"}, authorization=admin)
+    users.add("manager", password=PASSWORD, role="inventory")
+    users.add("reader", password=PASSWORD, role="viewer")
+    app = create_app(config)
+    browser = app.test_client()
+    login(browser, "manager")
+    return config, users, app, browser
+
+
+def _write(directory, name, data):
+    private_directory(directory, owner_only=True)
+    path = directory / name
+    replace_bytes(path, data)
+    return path
+
+
+def _profile(name, *, notes="private-notes-marker"):
+    return json.dumps(
+        {"name": name, "notes": notes, "contact": "private-contact@example.test"},
+        ensure_ascii=True,
+    ).encode("ascii")
+
+
+def _inventory(name, identifier, client_field=None):
+    return json.dumps(
+        [asdict(Asset(identifier, vendor="Example", product="Widget", version="1", client=client_field))],
+        ensure_ascii=True,
+    ).encode("ascii")
+
+
+def write_client(config, name, *, profile=True, current=True, history=2, sync=2):
+    directory = config.inventory_directory
+    key = managed_client_key(name)
+    payloads = {}
+    if profile:
+        payloads[f"{key}.client"] = _profile(name)
+    if current:
+        payloads[f"{key}.json"] = _inventory(name, f"asset-{key[:12]}", name)
+    for index in range(history):
+        payloads[f"{key}.2026010{index + 1}T120000000000Z.json"] = _inventory(
+            name, f"history-{index}", name,
+        )
+    if sync:
+        payloads[f"{key}.web-sync"] = b'{"client":"legacy"}'
+        payloads[f"{key}.{'a' * 64}.web-sync"] = b'{"client":"current"}'
+    for filename, data in payloads.items():
+        _write(directory, filename, data)
+    return key, payloads
+
+
+def _archives(config):
+    return list_archives(config)
+
+
+def _only_archive(config):
+    found = _archives(config)
+    assert len(found) == 1
+    return found[0]
+
+
+def _archive_folder(config, name):
+    return config.inventory_directory / ARCHIVE_DIRECTORY / name
+
+
+def _manifest(config, name):
+    return json.loads((_archive_folder(config, name) / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _assert_no_loss(config, key, payloads):
+    folder = _archive_folder(config, _only_archive(config).name)
+    manifest = _manifest(config, folder.name)
+    assert manifest["client_key"] == key
+    assert set(manifest["files"]) == set(payloads)
+    for filename, data in payloads.items():
+        source = config.inventory_directory / filename
+        archived = folder / filename
+        assert source.exists() != archived.exists()
+        assert (source if source.exists() else archived).read_bytes() == data
+
+
+class Crash(RuntimeError):
+    pass
+
+
+def _crash_after_manifest(label):
+    if label == "manifest":
+        raise Crash(label)
+
+
+def _crash_after_rename(index):
+    seen = 0
+
+    def fault(label):
+        nonlocal seen
+        if label.startswith("moved:"):
+            seen += 1
+            if seen > index:
+                raise Crash(label)
+
+    return fault
+
+
+def _crash_before_audit(label):
+    if label == "audit":
+        raise Crash(label)
+
+
+def test_delete_moves_only_the_clients_managed_files(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT)
+    other_key, other_payloads = write_client(config, OTHER, history=1, sync=0)
+    _write(config.inventory_directory, "unassigned.json", _inventory("", "no-client", ""))
+    _write(config.inventory_directory, "configured.json", b"CONFIGURED-MARKER")
+    web_assets = config.database_path.parent / "web-assets"
+    web_inventory = config.database_path.parent / "web-inventory"
+    web_file = _write(web_assets, f"{key}.json", b'{"client":"Example client","assets":[]}')
+    scan_file = _write(web_inventory, f"{key}.json", b"SCAN-MARKER")
+    before_other = {name: (config.inventory_directory / name).read_bytes() for name in other_payloads}
+
+    detail = f"/watch/clients/{key}"
+    page = browser.get(detail)
+    assert page.status_code == 200
+    assert ("The client's inventory files move to an archive. Web assets data and "
+            "scan history are kept.") in page.text
+    assert "cvebeacon inventory restore-client" in page.text
+
+    response = browser.post(f"{detail}/delete", data={
+        "csrf": csrf(browser, detail), "confirm_name": CLIENT,
+    })
+    assert response.status_code == 303
+    location = response.headers["Location"]
+    name = parse_qs(urlsplit(location).query)["deleted"][0]
+    assert name.startswith(f"{key}-")
+    folder = _archive_folder(config, name)
+    manifest = _manifest(config, name)
+    assert manifest["client"] == CLIENT
+    assert manifest["files"] == sorted(payloads)
+    assert set(manifest["files"]) == set(payloads)
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
+
+    assert all((config.inventory_directory / name).read_bytes() == data
+               for name, data in before_other.items())
+    assert (config.inventory_directory / "unassigned.json").read_bytes() == _inventory("", "no-client", "")
+    assert (config.inventory_directory / "configured.json").read_bytes() == b"CONFIGURED-MARKER"
+    assert web_file.read_bytes() == b'{"client":"Example client","assets":[]}'
+    assert scan_file.read_bytes() == b"SCAN-MARKER"
+    assert client_file_names(config.inventory_directory, key) == ()
+
+    loaded = load_inventory(config.effective_inventory, snapshot_directory=config.database_path.parent / "web-inventory")
+    assert CLIENT not in {asset.client for asset in loaded}
+    assert OTHER in {asset.client for asset in loaded}
+    assert CLIENT not in {profile["name"] for profile in profiles(config.inventory_directory)}
+    assert CLIENT not in browser.get("/inventory").text
+    assert CLIENT not in browser.get("/watch/clients").text
+    assert name in browser.get(location).text
+
+    audits = [entry.action for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
+    assert len(audits) == 1
+    detail = json.loads(audits[0].split(":", 1)[1])
+    assert detail == {"archive": name, "client": CLIENT, "files": len(payloads), "key": key}
+    assert "private-notes-marker" not in audits[0]
+
+
+def test_delete_leaves_a_configured_inventory_file_untouched(tmp_path):
+    config = write_config(tmp_path, inventory=True)
+    configured = tmp_path / "missing-inventory.csv"
+    data = (
+        b"asset_id,vendor,product,version,client\n"
+        b"configured-asset,Example,Widget,1,Configured client\n"
+    )
+    configured.write_bytes(data)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+
+    delete_client(config, key, CLIENT, users=users, actor="admin")
+
+    assert configured.read_bytes() == data
+    loaded = load_inventory(config.effective_inventory)
+    assert [asset.asset_id for asset in loaded] == ["configured-asset"]
+    assert CLIENT not in {asset.client for asset in loaded}
+
+
+def test_delete_requires_permission_csrf_and_the_exact_name(deployment):
+    config, users, app, browser = deployment
+    key, payloads = write_client(config, CLIENT)
+    detail = f"/watch/clients/{key}"
+
+    viewer = app.test_client()
+    login(viewer, "reader")
+    denied = viewer.post(f"{detail}/delete", data={"csrf": csrf(viewer, detail), "confirm_name": CLIENT})
+    assert denied.status_code == 403
+    assert all((config.inventory_directory / name).exists() for name in payloads)
+
+    missing_csrf = browser.post(f"{detail}/delete", data={"confirm_name": CLIENT})
+    assert missing_csrf.status_code == 400
+    assert all((config.inventory_directory / name).exists() for name in payloads)
+
+    wrong = browser.post(f"{detail}/delete", data={
+        "csrf": csrf(browser, detail), "confirm_name": "Not the client",
+    })
+    assert wrong.status_code == 400
+    assert all((config.inventory_directory / name).exists() for name in payloads)
+    assert _archives(config) == ()
+
+
+@pytest.mark.parametrize("crash", [
+    pytest.param(_crash_after_manifest, id="after-manifest"),
+    pytest.param(_crash_after_rename(0), id="after-rename-1"),
+    pytest.param(_crash_after_rename(1), id="after-rename-2"),
+    pytest.param(_crash_after_rename(2), id="after-rename-3"),
+    pytest.param(_crash_after_rename(3), id="after-rename-4"),
+    pytest.param(_crash_after_rename(4), id="after-rename-5"),
+    pytest.param(_crash_after_rename(5), id="after-rename-6"),
+    pytest.param(_crash_before_audit, id="before-audit"),
+])
+def test_delete_crash_loses_no_file_and_restores_every_file(tmp_path, crash):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin", fault=crash)
+    _assert_no_loss(config, key, payloads)
+    archive = _only_archive(config)
+    assert archive.state in {"complete", "unfinished"}
+
+    restored = restore_client(config, archive.name, users=users, actor="admin")
+    assert restored == archive.name
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert not _archive_folder(config, archive.name).exists()
+    assert _archives(config) == ()
+
+
+@pytest.mark.parametrize("crash", [
+    pytest.param(_crash_after_manifest, id="after-manifest"),
+    pytest.param(_crash_after_rename(0), id="after-rename-1"),
+    pytest.param(_crash_after_rename(1), id="after-rename-2"),
+    pytest.param(_crash_after_rename(2), id="after-rename-3"),
+    pytest.param(_crash_after_rename(3), id="after-rename-4"),
+    pytest.param(_crash_after_rename(4), id="after-rename-5"),
+    pytest.param(_crash_after_rename(5), id="after-rename-6"),
+    pytest.param(_crash_before_audit, id="before-audit"),
+])
+def test_delete_retry_continues_the_same_archive(tmp_path, crash):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin", fault=crash)
+    first = _only_archive(config)
+    _assert_no_loss(config, key, payloads)
+
+    assert delete_client(config, key, CLIENT, users=users, actor="admin") == first.name
+    assert delete_client(config, key, CLIENT, users=users, actor="admin") == first.name
+    folder = _archive_folder(config, first.name)
+    for filename, data in payloads.items():
+        assert not (config.inventory_directory / filename).exists()
+        assert (folder / filename).read_bytes() == data
+    assert client_file_names(config.inventory_directory, key) == ()
+    audits = [entry for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
+    assert len(audits) == 1
+
+
+def test_restore_interruption_continues_and_audits_once(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    seen = 0
+
+    def interrupt(label):
+        nonlocal seen
+        if label.startswith("moved:"):
+            seen += 1
+            if seen == 1:
+                raise Crash(label)
+
+    with pytest.raises(Crash):
+        restore_client(config, archive, users=users, actor="admin", fault=interrupt)
+    assert folder.exists()
+    assert any((config.inventory_directory / name).exists() for name in payloads)
+    assert any((folder / name).exists() for name in payloads)
+
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert not folder.exists()
+    audits = [entry for entry in users.audit_entries() if entry.action.startswith("client_restored:")]
+    assert len(audits) == 1
+    detail = json.loads(audits[0].action.split(":", 1)[1])
+    assert detail["archive"] == archive
+    assert detail["files"] == len(payloads)
+
+
+def test_restore_refuses_existing_destination_without_changing_anything(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    current = f"{key}.json"
+    _write(config.inventory_directory, current, b"NEW-CONTENT")
+
+    with pytest.raises(ArchiveConflict):
+        restore_client(config, archive, users=users, actor="admin")
+    assert (config.inventory_directory / current).read_bytes() == b"NEW-CONTENT"
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+    assert not any(entry.action.startswith("client_restored:") for entry in users.audit_entries())
+
+
+def test_restore_refuses_a_new_client_with_the_same_key(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT, profile=False)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    _write(config.inventory_directory, f"{key}.client", _profile(CLIENT, notes="new client"))
+
+    with pytest.raises(ArchiveConflict, match="same key"):
+        restore_client(config, archive, users=users, actor="admin")
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
+
+
+def test_restore_never_replaces_a_file_created_after_preflight(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+
+    second = sorted(payloads)[1]
+
+    def create_destination(label):
+        if label == f"before:{second}":
+            _write(config.inventory_directory, second, b"INTERVENING")
+
+    with pytest.raises(ArchiveConflict):
+        restore_client(config, archive, users=users, actor="admin", fault=create_destination)
+    assert (config.inventory_directory / second).read_bytes() == b"INTERVENING"
+    assert (folder / second).read_bytes() == payloads[second]
+
+    (config.inventory_directory / second).unlink()
+    assert restore_client(config, archive, users=users, actor="admin") == archive
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+
+
+def test_client_name_variants_use_the_same_key(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    name = "Caf\u00e9"
+    variant = "Cafe\u0301"
+    assert managed_client_key(name) == managed_client_key(variant)
+    key, payloads = write_client(config, name)
+    archive = delete_client(config, key, variant, users=users, actor="admin")
+    manifest = _manifest(config, archive)
+    assert manifest["client"] == name
+    assert set(manifest["files"]) == set(payloads)
+    assert (config.inventory_directory / f"{key}.json").exists() is False
+
+
+def test_archive_directory_is_ignored_by_managed_storage(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    key, payloads = write_client(config, CLIENT)
+    archive_root = config.inventory_directory / ARCHIVE_DIRECTORY
+    private_directory(archive_root, owner_only=True)
+    folder = archive_root / f"{key}-20260101T120000000000Z"
+    private_directory(folder, owner_only=True)
+    (folder / "manifest.json").write_text(json.dumps({
+        "version": 1, "client_key": key, "client": CLIENT,
+        "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
+        "files": [f"{key}.json"],
+    }), encoding="utf-8")
+    (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+
+    assert is_managed_storage_name(ARCHIVE_DIRECTORY) is False
+    assert is_managed_storage_name(ARCHIVE_DIRECTORY, ignore_case=True) is False
+    assert set(path.name for path in inventory_files(config.inventory_directory)) == {f"{key}.json"}
+    assert [profile["name"] for profile in profiles(config.inventory_directory)] == [CLIENT]
+    loaded = load_inventory(config.effective_inventory)
+    assert [asset.asset_id for asset in loaded] == [f"asset-{key[:12]}"]
+    assert {path.name for path in config.inventory_directory.iterdir()} >= {ARCHIVE_DIRECTORY}
+
+
+def test_cli_lists_and_restores_an_archive(tmp_path, capsys):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin", fault=_crash_after_manifest)
+    archive = _only_archive(config)
+    assert cli.main(["--config", str(config.config_path), "inventory", "archives"]) == 0
+    output = capsys.readouterr().out
+    assert archive.name in output
+    assert CLIENT in output
+    assert "unfinished" in output
+
+    assert cli.main([
+        "--config", str(config.config_path), "inventory", "restore-client", archive.name,
+    ]) == 0
+    assert "restored" in capsys.readouterr().out
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert not _archive_folder(config, archive.name).exists()
+    assert cli.main(["--config", str(config.config_path), "inventory", "archives"]) == 0
+    assert "no archives" in capsys.readouterr().out
+
+
+def test_cli_restore_refuses_an_existing_file(tmp_path, capsys):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert cli.main(["--config", str(config.config_path), "inventory", "archives"]) == 0
+    output = capsys.readouterr().out
+    assert "complete" in output
+    _write(config.inventory_directory, f"{key}.json", b"NEW-CONTENT")
+
+    assert cli.main([
+        "--config", str(config.config_path), "inventory", "restore-client", archive,
+    ]) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert (config.inventory_directory / f"{key}.json").read_bytes() == b"NEW-CONTENT"
+    assert _archive_folder(config, archive).exists()

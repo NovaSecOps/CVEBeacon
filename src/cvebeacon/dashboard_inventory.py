@@ -15,8 +15,10 @@ from time import monotonic
 import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
+from werkzeug.exceptions import NotFound
 
 from . import web_assets
+from .client_archive import ARCHIVE_NAME, ArchiveConflict, archive_for_key, delete_client
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
@@ -592,6 +594,42 @@ def create_blueprint(config):
                         "Inventory removed. You can upload or restore an inventory to run scans."),
         }
         return render_detail(key, profile, notice=notices.get(request.args.get("result")))
+
+    @bp.post("/watch/clients/<key>/delete")
+    @requires(MANAGE)
+    def delete(key):
+        _changes_allowed(config)
+        if not KEY.fullmatch(key):
+            abort(404)
+        archive = archive_for_key(config, key)
+        try:
+            profile = profile_for(key)
+        except NotFound:
+            if archive is None:
+                abort(404)
+            # A crash can leave the profile already archived. Continue the
+            # unfinished archive under its own name.
+            profile = {"name": archive.client, "notes": "", "contact": ""}
+        typed = _text(request.form, "confirm_name", required=True, limit=120)
+        if normalized_client(typed) != profile["name"]:
+            return render_detail(
+                key, profile, error="Type the client name exactly to delete it.", status=400,
+            )
+        try:
+            archived = delete_client(
+                config, key, profile["name"], users=_users(), actor=g.user.username,
+            )
+        except ArchiveConflict as exc:
+            return render_detail(key, profile, error=str(exc), status=409)
+        except ConfigurationError as exc:
+            return render_detail(key, profile, error=str(exc), status=400)
+        except (OSError, StateError):
+            return render_detail(
+                key, profile,
+                error="The client could not be deleted. Check storage and retry.",
+                status=503,
+            )
+        return redirect(url_for("watch.clients", deleted=archived), code=303)
 
     @bp.get("/watch/clients/inventory-template")
     @requires("view")

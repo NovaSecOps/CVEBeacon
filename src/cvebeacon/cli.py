@@ -69,11 +69,14 @@ def _parser() -> argparse.ArgumentParser:
     query.add_argument("--asset-id", default="manual-query")
     asset = commands.add_parser("asset", help="query one configured inventory asset")
     asset.add_argument("asset_id")
-    inventory = commands.add_parser("inventory", help="inspect or validate inventory input")
+    inventory = commands.add_parser("inventory", help="inspect, validate or restore inventory input")
     inventory_sub = inventory.add_subparsers(dest="inventory_command", required=True)
     inspect = inventory_sub.add_parser("inspect"); inspect.add_argument("path", nargs="?")
     validate = inventory_sub.add_parser("validate"); validate.add_argument("path", nargs="?")
     validate.add_argument("--identities", action="store_true", help="show the selected identity path for each asset")
+    inventory_sub.add_parser("archives", help="list client deletion archives")
+    restore_client = inventory_sub.add_parser("restore-client", help="move an archived client's files back")
+    restore_client.add_argument("archive")
     history = commands.add_parser("history", help="show material finding history")
     history.add_argument("--asset-id"); history.add_argument("--cve-id", "--advisory-id", dest="cve_id"); history.add_argument("--limit", type=int, default=100)
     export = commands.add_parser("export", help="run a current query and write a report without committing state")
@@ -1503,7 +1506,9 @@ def run(args: argparse.Namespace) -> int:
             )
         if args.command in {"scan", "export", "asset", "doctor"}:
             _inventory_config(config)
-        if args.command == "inventory" and not args.path:
+        if (args.command == "inventory"
+                and args.inventory_command in {"inspect", "validate"}
+                and not args.path):
             _inventory_config(config)
         if args.command == "scan":
             return _run_scan(config, report=args.report)
@@ -1562,6 +1567,21 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         serve(config, host=args.host, port=args.port, allow_unauthenticated_remote=args.allow_unauthenticated_remote)
         return 0
     if args.command == "inventory":
+        if args.inventory_command == "archives":
+            from .client_archive import list_archives
+            found = list_archives(config)
+            if not found:
+                print("no archives")
+            for entry in found:
+                client = entry.client or "unknown"
+                when = entry.created_at or "unknown"
+                print(f"{entry.name}  {client}  {when}  {entry.files} file(s)  {entry.state}")
+            return 0
+        if args.inventory_command == "restore-client":
+            from .client_archive import restore_client
+            name = restore_client(config, args.archive)
+            print(f"restored {name}")
+            return 0
         inventory_config = _inventory_for(config, args.path)
         if args.inventory_command == "inspect":
             if inventory_config.path is None:

@@ -1,0 +1,516 @@
+"""Move a client's managed inventory files into a restorable archive.
+
+Every managed client file is either in its normal place or in the archive at
+every moment. Deletion renames files; restore links each archived file into
+place without replacing an existing destination and then removes the archive
+copy. File contents are never read, rewritten or validated here.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+
+from .errors import ConfigurationError, StateError
+from .inventory_journal import ARCHIVE as HISTORY_NAME, SYNC_STATE_NAME, recover
+from .locking import OperationLock
+from .managed_inventory import KEY, client_key, normalized_client
+from .private_storage import private_directory, private_file
+from .snapshot import sync_directory
+
+ARCHIVE_DIRECTORY = ".archive"
+MANIFEST_NAME = "manifest.json"
+MANIFEST_VERSION = 1
+ARCHIVE_NAME = re.compile(
+    r"(?P<key>[0-9a-f]{64})-(?P<stamp>[0-9]{8}T[0-9]{6,12}Z)"
+)
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_FILES = 10_000
+
+
+class ArchiveConflict(ConfigurationError):
+    """Restore cannot proceed without replacing a destination."""
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveManifest:
+    folder: Path
+    name: str
+    key: str
+    client: str
+    created_at: str
+    created_by: str
+    files: tuple[str, ...]
+
+    @property
+    def state(self):
+        present = sum(
+            1 for filename in self.files
+            if (self.folder / filename).is_file()
+            and not (self.folder / filename).is_symlink()
+        )
+        return "complete" if present == len(self.files) else "unfinished"
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveEntry:
+    name: str
+    client: str
+    key: str
+    created_at: str
+    files: int
+    state: str
+
+
+def _utc_stamp():
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def _entries(directory: Path):
+    try:
+        if directory.is_symlink():
+            raise StateError("managed inventory storage must not be a symbolic link")
+        return tuple(directory.iterdir())
+    except FileNotFoundError:
+        return ()
+    except NotADirectoryError as exc:
+        raise StateError("managed inventory storage is not a directory") from exc
+
+
+def _client_file_name(name, key):
+    if name in {f"{key}.json", f"{key}.client"}:
+        return True
+    match = HISTORY_NAME.fullmatch(name)
+    if match is not None and match.group("key") == key:
+        return True
+    match = SYNC_STATE_NAME.fullmatch(name)
+    return match is not None and name.startswith(f"{key}.")
+
+
+def client_file_names(directory: Path, key: str):
+    """The managed files owned by this client key, using main's name rules."""
+    if not KEY.fullmatch(key):
+        raise ConfigurationError("invalid client key")
+    return tuple(sorted(
+        path.name for path in _entries(directory)
+        if _client_file_name(path.name, key)
+    ))
+
+
+def _require_regular(path: Path, *, what="client inventory file"):
+    try:
+        details = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(details.st_mode):
+        raise ConfigurationError(f"{what} must be a regular file: {path.name}")
+    return True
+
+
+def _present(path: Path):
+    return path.exists() or path.is_symlink()
+
+
+def _same_identity(first: Path, second: Path):
+    try:
+        one = first.stat(follow_symlinks=False)
+        two = second.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
+
+
+def _move_order(names):
+    return sorted(names, key=lambda name: (name.endswith(".client"), name))
+
+
+def _write_manifest(folder: Path, manifest: dict):
+    temporary = folder / f".manifest-{secrets.token_hex(8)}.tmp"
+    descriptor = private_file(temporary, create=True, exclusive=True)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(manifest, stream, ensure_ascii=True, separators=(",", ":"))
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, folder / MANIFEST_NAME)
+        sync_directory(folder)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_manifest(folder: Path, key: str):
+    path = folder / MANIFEST_NAME
+    try:
+        descriptor = private_file(path, readonly=True)
+    except FileNotFoundError as exc:
+        raise StateError("the client archive manifest is missing") from exc
+    with os.fdopen(descriptor, "rb") as stream:
+        raw = stream.read(MAX_MANIFEST_BYTES + 1)
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise StateError("the client archive manifest is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError) as exc:
+        raise StateError("the client archive manifest is invalid") from exc
+    if (not isinstance(data, dict) or data.get("version") != MANIFEST_VERSION
+            or data.get("client_key") != key):
+        raise StateError("the client archive manifest is invalid")
+    client = data.get("client")
+    created_at = data.get("created_at")
+    created_by = data.get("created_by")
+    files = data.get("files")
+    if (not isinstance(client, str) or not client or len(client) > 120
+            or client_key(client) != key
+            or not isinstance(created_at, str) or not created_at
+            or not isinstance(created_by, str) or not created_by
+            or len(created_by) > 120
+            or not isinstance(files, list) or not files or len(files) > MAX_FILES
+            or any(not isinstance(name, str) or not _client_file_name(name, key) for name in files)
+            or len(set(files)) != len(files)):
+        raise StateError("the client archive manifest is invalid")
+    return ArchiveManifest(
+        folder=folder, name=folder.name, key=key, client=client,
+        created_at=created_at, created_by=created_by, files=tuple(files),
+    )
+
+
+def _read_archive(folder: Path):
+    match = ARCHIVE_NAME.fullmatch(folder.name)
+    if match is None:
+        raise StateError("the client archive name is invalid")
+    if folder.is_symlink() or not folder.is_dir():
+        raise StateError("the client archive is not a directory")
+    return _read_manifest(folder, match.group("key"))
+
+
+def _folders(root: Path):
+    try:
+        if root.is_symlink():
+            raise StateError("client archive storage must not be a symbolic link")
+        found = tuple(root.iterdir())
+    except FileNotFoundError:
+        return ()
+    except NotADirectoryError as exc:
+        raise StateError("client archive storage is not a directory") from exc
+    return tuple(sorted(
+        (path for path in found
+         if not path.is_symlink() and path.is_dir()
+         and ARCHIVE_NAME.fullmatch(path.name) is not None),
+        key=lambda path: path.name,
+        reverse=True,
+    ))
+
+
+def _new_archive(directory: Path, key: str, client: str, actor: str, files):
+    root = _archive_root_for_directory(directory, create=True)
+    while True:
+        folder = root / f"{key}-{_utc_stamp()}"
+        try:
+            folder.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        break
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": MANIFEST_VERSION,
+        "client_key": key,
+        "client": client,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_by": actor,
+        "files": list(files),
+    }
+    _write_manifest(folder, manifest)
+    sync_directory(root)
+    sync_directory(directory)
+    return folder, manifest
+
+
+def _archive_root_for_directory(directory: Path, *, create=False):
+    root = directory / ARCHIVE_DIRECTORY
+    if create:
+        private_directory(directory, owner_only=True)
+        if not root.exists() and not root.is_symlink():
+            private_directory(root, owner_only=True)
+            sync_directory(directory)
+        else:
+            private_directory(root, owner_only=True)
+    elif root.is_symlink():
+        raise StateError("client archive storage must not be a symbolic link")
+    return root
+
+
+def archive_for_key(config, key: str):
+    """The newest archive for a client key, complete or unfinished."""
+    if not KEY.fullmatch(key):
+        return None
+    return _find_archive(config.inventory_directory, key)
+
+
+def list_archives(config):
+    """Every valid archive folder, newest first."""
+    root = _archive_root_for_directory(config.inventory_directory)
+    found = []
+    for folder in _folders(root):
+        try:
+            manifest = _read_manifest(folder, ARCHIVE_NAME.fullmatch(folder.name).group("key"))
+        except (ConfigurationError, OSError, StateError):
+            match = ARCHIVE_NAME.fullmatch(folder.name)
+            found.append(ArchiveEntry(
+                name=folder.name, client="", key=match.group("key") if match else "",
+                created_at="", files=0, state="invalid",
+            ))
+            continue
+        found.append(ArchiveEntry(
+            name=manifest.name, client=manifest.client, key=manifest.key,
+            created_at=manifest.created_at, files=len(manifest.files),
+            state=manifest.state,
+        ))
+    return tuple(found)
+
+
+def _find_archive(directory: Path, key: str, *, unfinished=None):
+    for folder in _folders(_archive_root_for_directory(directory)):
+        match = ARCHIVE_NAME.fullmatch(folder.name)
+        if match is None or match.group("key") != key:
+            continue
+        try:
+            manifest = _read_manifest(folder, key)
+        except (ConfigurationError, OSError, StateError):
+            continue
+        if unfinished is None or (manifest.state == "unfinished") == unfinished:
+            return manifest
+    return None
+
+
+def _validate_sources(directory: Path, names):
+    for name in names:
+        _require_regular(directory / name)
+
+
+def _move_into_archive(directory: Path, folder: Path, name: str):
+    source = directory / name
+    target = folder / name
+    target_present = target.exists() or target.is_symlink()
+    if target_present:
+        _require_regular(target, what="archived client file")
+        if not _present(source):
+            return
+        raise StateError(f"the client archive already contains {name}")
+    if not _require_regular(source):
+        raise StateError(f"the client inventory file {name} is missing")
+    os.rename(source, target)
+    sync_directory(directory)
+    sync_directory(folder)
+
+
+def _fault(fault, label):
+    if fault is not None:
+        fault(label)
+
+
+def _audit_exists(users, action: str, archive: str):
+    prefix = action + ":"
+    for entry in users.audit_entries():
+        if not entry.action.startswith(prefix):
+            continue
+        try:
+            detail = json.loads(entry.action[len(prefix):])
+        except ValueError:
+            continue
+        if isinstance(detail, dict) and detail.get("archive") == archive:
+            return True
+    return False
+
+
+def _audit(users, actor, action, archive, client, key, files, *, fault=None):
+    if _audit_exists(users, action, archive):
+        return
+    _fault(fault, "audit")
+    detail = json.dumps(
+        {"archive": archive, "client": client, "files": files, "key": key},
+        ensure_ascii=True, separators=(",", ":"),
+    )
+    users.record_action(action, username=actor, actor=actor, detail=detail)
+
+
+def delete_client(config, key: str, name: str, *, users, actor: str, fault=None):
+    """Move this client's managed files into an archive and audit the result."""
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        recover(config.inventory_directory, config.watch.users_database)
+        return _delete_locked(config, key, name, users=users, actor=actor, fault=fault)
+    finally:
+        lock.release()
+
+
+def _delete_locked(config, key, name, *, users, actor, fault=None):
+    if not KEY.fullmatch(key):
+        raise ConfigurationError("invalid client key")
+    client = normalized_client(name)
+    if client_key(client) != key:
+        raise ConfigurationError("the client name does not match its key")
+    directory = config.inventory_directory
+    current = client_file_names(directory, key)
+    if current:
+        _validate_sources(directory, current)
+        manifest = _find_archive(directory, key, unfinished=True)
+        if manifest is None:
+            folder, payload = _new_archive(directory, key, client, actor, current)
+            client = payload["client"]
+            files = tuple(payload["files"])
+        else:
+            folder = manifest.folder
+            client = manifest.client
+            files = sorted((*manifest.files, *(set(current) - set(manifest.files))))
+            if set(files) != set(manifest.files):
+                _write_manifest(folder, {
+                    "version": MANIFEST_VERSION,
+                    "client_key": key,
+                    "client": client,
+                    "created_at": manifest.created_at,
+                    "created_by": manifest.created_by,
+                    "files": list(files),
+                })
+        _fault(fault, "manifest")
+        for filename in _move_order(files):
+            _move_into_archive(directory, folder, filename)
+            _fault(fault, f"moved:{filename}")
+    else:
+        manifest = _find_archive(directory, key)
+        if manifest is None:
+            raise ConfigurationError("This client has no managed inventory files to delete.")
+        folder = manifest.folder
+        client = manifest.client
+        files = manifest.files
+    missing = [filename for filename in files if not _present(folder / filename)]
+    if missing:
+        raise StateError(f"the client archive is missing {len(missing)} file(s)")
+    _audit(
+        users, actor, "client_deleted", folder.name, client, key,
+        len(files), fault=fault,
+    )
+    return folder.name
+
+
+def _archive_folder(directory: Path, value):
+    text = str(value)
+    if not text:
+        raise ConfigurationError("choose a client archive to restore")
+    if "/" in text or "\\" in text:
+        path = Path(text).expanduser()
+        try:
+            path = path.resolve()
+            root = (directory / ARCHIVE_DIRECTORY).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ConfigurationError("that client archive was not found") from exc
+        if path.parent != root:
+            raise ConfigurationError("that client archive was not found")
+        text = path.name
+    if ARCHIVE_NAME.fullmatch(text) is None:
+        raise ConfigurationError("that client archive was not found")
+    folder = directory / ARCHIVE_DIRECTORY / text
+    if folder.is_symlink() or not folder.is_dir():
+        raise ConfigurationError("that client archive was not found")
+    return folder
+
+
+def _move_no_replace(source: Path, target: Path):
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise ArchiveConflict(f"Restore refused because {target.name} already exists.") from None
+    except OSError as exc:
+        if exc.errno in {errno.EEXIST, errno.ENOTEMPTY}:
+            raise ArchiveConflict(f"Restore refused because {target.name} already exists.") from None
+        raise
+    try:
+        os.unlink(source)
+    except OSError:
+        # The link is published; a rerun sees both names and removes the
+        # archive copy after confirming they still refer to the same file.
+        raise
+    sync_directory(target.parent)
+    sync_directory(source.parent)
+
+
+def restore_client(config, archive, *, users=None, actor=None, fault=None):
+    """Put every archived file back and remove the empty archive folder."""
+    lock = OperationLock(config, "client-inventory")
+    if not lock.acquire():
+        raise ConfigurationError("A scan or inventory change is in progress. Try again when it finishes.")
+    try:
+        recover(config.inventory_directory, config.watch.users_database)
+        if users is None:
+            from .watch.users import UserStore
+            users = UserStore(config.watch.users_database)
+        if actor is None:
+            from .watch.reported import os_account
+            actor = os_account()
+        return _restore_locked(config, archive, users=users, actor=actor, fault=fault)
+    finally:
+        lock.release()
+
+
+def _restore_locked(config, archive, *, users, actor, fault=None):
+    directory = config.inventory_directory
+    folder = _archive_folder(directory, archive)
+    manifest = _read_archive(folder)
+    plan = []
+    names = set(manifest.files)
+    for filename in _move_order(manifest.files):
+        source = folder / filename
+        target = directory / filename
+        source_present = _present(source)
+        target_present = _present(target)
+        if source_present:
+            _require_regular(source, what="archived client file")
+        if target_present:
+            _require_regular(target, what="client inventory destination")
+            if source_present and _same_identity(source, target):
+                plan.append(("unlink", filename))
+                continue
+            if source_present:
+                raise ArchiveConflict(f"Restore refused because {filename} already exists.")
+            continue
+        if not source_present:
+            raise StateError(f"the client archive is missing {filename}")
+        plan.append(("move", filename))
+    for name in (f"{manifest.key}.client", f"{manifest.key}.json"):
+        if name not in names and _present(directory / name):
+            raise ArchiveConflict("A client with the same key already exists.")
+    for action, filename in plan:
+        _fault(fault, f"before:{filename}")
+        source = folder / filename
+        if action == "unlink":
+            os.unlink(source)
+            sync_directory(folder)
+        else:
+            _move_no_replace(source, directory / filename)
+        _fault(fault, f"moved:{filename}")
+    missing = [filename for filename in manifest.files if not _present(directory / filename)]
+    if missing:
+        raise StateError(f"restore did not put back {len(missing)} file(s)")
+    _audit(
+        users, actor, "client_restored", folder.name, manifest.client,
+        manifest.key, len(manifest.files), fault=fault,
+    )
+    leftovers = sorted(
+        path.name for path in folder.iterdir() if path.name != MANIFEST_NAME
+    )
+    if leftovers:
+        raise StateError("the client archive still contains files and was not removed")
+    (folder / MANIFEST_NAME).unlink()
+    sync_directory(folder)
+    folder.rmdir()
+    sync_directory(directory / ARCHIVE_DIRECTORY)
+    return folder.name
