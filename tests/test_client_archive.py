@@ -310,6 +310,28 @@ def test_delete_retry_continues_the_same_archive(tmp_path, crash):
     assert len(audits) == 1
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_delete_retry_refuses_public_archive_directories(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin",
+                      fault=_crash_after_manifest)
+    archive = _only_archive(config)
+    root = config.inventory_directory / ARCHIVE_DIRECTORY
+    folder = _archive_folder(config, archive.name)
+    root.chmod(0o777)
+    folder.chmod(0o777)
+
+    with pytest.raises(StateError, match="owner-only"):
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    for filename, data in payloads.items():
+        assert (config.inventory_directory / filename).read_bytes() == data
+    assert (folder / "manifest.json").exists()
+
+
 def test_restore_interruption_continues_and_audits_once(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -400,6 +422,23 @@ def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
         path = config.inventory_directory / name
         assert path.read_bytes() == data
         assert path.stat().st_nlink == 1
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
+def test_restore_refuses_a_public_inventory_directory(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+    folder = _archive_folder(config, archive)
+    config.inventory_directory.chmod(0o777)
+
+    with pytest.raises(StateError, match="owner-only"):
+        restore_client(config, archive, users=users, actor="admin")
+    for filename, data in payloads.items():
+        assert (folder / filename).read_bytes() == data
+        assert not (config.inventory_directory / filename).exists()
 
 
 def test_restore_finishes_after_the_manifest_was_already_removed(tmp_path):

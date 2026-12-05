@@ -300,7 +300,7 @@ def _find_archive(directory: Path, key: str, *, unfinished=None):
         if match is None or match.group("key") != key:
             continue
         try:
-            manifest = _read_manifest(folder, key)
+            manifest = _read_archive(folder)
         except (ConfigurationError, OSError, StateError):
             continue
         if unfinished is None or (manifest.state == "unfinished") == unfinished:
@@ -406,6 +406,8 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
     current = client_file_names(directory, key)
     if current:
         _validate_sources(directory, current, key=key)
+        private_directory(directory, owner_only=True)
+        private_directory(directory / ARCHIVE_DIRECTORY, owner_only=True)
         manifest = _find_archive(directory, key, unfinished=True)
         if manifest is None:
             folder, payload = _new_archive(directory, key, client, actor, current)
