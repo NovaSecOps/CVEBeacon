@@ -567,7 +567,7 @@ type = "smtp"
 host = "smtp.example.com"
 from = "alerts@example.com"
 to = ["security@example.com"]
-password_file = "{target}"
+password_file = '{target}'
 """
         config = write_config(tmp_path, inventory=False, channels=channels)
         created = backup.create(config, include_secrets=True)

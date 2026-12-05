@@ -668,12 +668,21 @@ def test_delete_refuses_an_archive_folder_on_another_volume(tmp_path, monkeypatc
     before = [entry.action for entry in users.audit_entries()]
     original_stat = Path.stat
 
+    class OtherVolume:
+        def __init__(self, details):
+            self._details = details
+
+        def __getattr__(self, name):
+            return getattr(self._details, name)
+
+        @property
+        def st_dev(self):
+            return self._details.st_dev + 1
+
     def other_volume(self, *args, **kwargs):
         details = original_stat(self, *args, **kwargs)
         if self.parent.name == ARCHIVE_DIRECTORY:
-            values = list(details)[:10]
-            values[2] += 1
-            return os.stat_result(values)
+            return OtherVolume(details)
         return details
 
     monkeypatch.setattr(Path, "stat", other_volume)

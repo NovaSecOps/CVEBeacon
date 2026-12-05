@@ -259,7 +259,15 @@ def _new_archive(directory: Path, key: str, client: str, actor: str, files):
     while True:
         folder = root / f"{key}-{_utc_stamp()}"
         try:
-            folder.mkdir(mode=0o700)
+            if os.name == "nt":
+                # The client inventory lock is held, so no other writer can
+                # create this name. The Windows helper creates the folder with
+                # an owner-only ACL instead of an inherited one.
+                if folder.exists() or folder.is_symlink():
+                    raise FileExistsError(folder)
+                private_directory(folder, owner_only=True)
+            else:
+                folder.mkdir(mode=0o700)
         except FileExistsError:
             continue
         break
