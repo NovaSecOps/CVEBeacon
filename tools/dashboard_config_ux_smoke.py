@@ -66,6 +66,18 @@ def smoke(directory):
                 assert response.status_code == 303
                 return response
 
+            def preview_text_rule(**changes):
+                page = client.get("/config/rules")
+                assert page.status_code == 200
+                data = controls(page.text, "preview")
+                for name in tuple(data):
+                    if name.startswith("b0_"):
+                        data.pop(name)
+                data.update(b0_mode="text", g0_p_nvd="nvd",
+                            g0_channels='["email"]', g0_events='["match"]')
+                data.update(changes)
+                return client.post("/config/rules", data=data)
+
             login()
             confirm("channels", preview("channels", g0_name="email", g0_host="smtp.example.com",
                                         g0_from="alerts@example.com", g0_to=" one@example.com, two@example.com, one@example.com "))
@@ -73,9 +85,9 @@ def smoke(directory):
             assert tomllib.loads(path.read_text())["watch"]["channels"]["email"]["to"] == ["one@example.com", "two@example.com"]
             response = confirm("channels", preview("channels", g0_format="html"))
             assert client.get(response.headers["location"]).status_code == 200
-            assert "Saved; takes effect on the next run" in client.get(response.headers["location"]).text
+            assert "Saved. Settings take effect on the next run." in client.get(response.headers["location"]).text
             assert client.get("/").status_code == 200
-            bad = preview("rules", g0_name="example", g0_condition="{ kev = true }", g0_channels='["email"]')
+            bad = preview_text_rule(g0_name="example", g0_condition="{ kev = true }")
             assert bad.status_code == 400
             assert "watch.rules[0].condition.kev must be one of cisa, eu, any" in bad.text
             assert "{ kev = true }" in bad.text
@@ -88,11 +100,17 @@ def smoke(directory):
                 ("sources", {"g0_nvd_api_key_file": pasted, "g0_minimum_request_interval": "oops"}),
                 ("sources", {"g0_nvd_api_key_file": pasted}),
                 ("watch", {"g0_initial": pasted}),
-                ("rules", {"g0_name": "example", "g0_channels": '["email"]', "g0_condition": '{ kev = "' + pasted + '" }'}),
-                ("rules", {"g0_name": "example", "g0_channels": '["email"]', "g0_condition": '{ kev = true } # ' + pasted}),
-                ("rules", {"g0_name": "example", "g0_channels": '["email"]', "g0_condition": '{ kev = ["SYNTHETICTOKEN123"] }'}),
             ]:
                 refused = preview(section, **changes)
+                assert refused.status_code == 400
+                assert pasted not in refused.text
+                assert "SYNTHETICTOKEN123" not in refused.text
+            for changes in [
+                {"g0_name": "example", "g0_condition": '{ kev = "' + pasted + '" }'},
+                {"g0_name": "example", "g0_condition": "{ kev = true } # " + pasted},
+                {"g0_name": "example", "g0_condition": '{ kev = ["SYNTHETICTOKEN123"] }'},
+            ]:
+                refused = preview_text_rule(**changes)
                 assert refused.status_code == 400
                 assert pasted not in refused.text
                 assert "SYNTHETICTOKEN123" not in refused.text

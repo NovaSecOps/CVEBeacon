@@ -125,10 +125,9 @@ def _validate_rows(rows: Iterable[tuple[str, Mapping[str, Any]]], columns: Mappi
                     raise ValueError("must be text; numeric, date, boolean and compound values cannot preserve inventory spelling")
                 # Exact package identifiers must not undergo compatibility
                 # Unicode normalization (which can change registry identity).
-                if canonical == "version":
-                    value = normalize_version(raw)
-                else:
-                    value = _normalized(raw) if canonical in {"asset_id", "category", "system_id", "client"} or (not advanced and canonical in {"vendor", "product"}) else (raw or "").strip()
+                # Versions keep the 0.2.x acceptance rule so existing inventory
+                # rows load with the same text and identity.
+                value = _normalized(raw) if canonical in {"asset_id", "category", "system_id", "client"} or (not advanced and canonical in {"vendor", "product"}) else (raw or "").strip()
                 values[canonical] = value
                 if "\x00" in values[canonical]:
                     raise ValueError("contains a null character")

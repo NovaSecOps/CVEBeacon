@@ -35,12 +35,30 @@ discovered automatically; back it up with the automation guide's procedure.
 Directories that are themselves backup stores are never discovered as owned
 databases, even after `backup.directory` changes.
 
+### Files to copy separately
+
+A backup contains only the databases, the configuration file and, when selected,
+referenced secret files. It does not contain inventory files or Web assets data.
+For a complete copy, stop writers and copy these alongside the backup, keeping
+their owner-only permissions:
+
+- the configured inventory file named by `[inventory].path`;
+- the `inventories/` directory beside the state database;
+- the `web-inventory/` directory, which holds saved Web detection snapshots;
+- the `web-assets/` directory, which holds client allowlists and Web assets
+  settings;
+- the `web-fingerprints/` directory beside the state database, if you use local
+  Wappalyzer-format fingerprints;
+- any Web allowlist CA bundle file that is stored outside the copied folders.
+
+Restore writes to the database paths recorded in the backup and refuses
+targets outside the configured state. Restore with the configuration that
+names those same paths, for example on the same machine and folder layout.
+
 The no-client inventory and client-assigned inventories share the private
-`inventories/` directory. For a manual backup of dashboard-managed inventories,
-stop writers and copy that directory alongside this backup. Keep its owner-only
-permissions. A command-line restore of the account database should use the
-matching inventory directory copy. The administrator updater takes its own
-snapshots that include both stores.
+`inventories/` directory. A command-line restore of the account database should
+use the matching inventory directory copy. The administrator updater takes its
+own snapshots of the managed inventory files.
 
 Each SQLite file is copied with SQLite's online backup API, integrity-checked,
 and hashed. A normal file copy is not sufficient while a database is using WAL.
@@ -161,10 +179,12 @@ the restore can report its outcome; the backup still contains both for a
 command-line restore with the service stopped. Restart or reload the dashboard
 after a restore that changes the configuration.
 
-Backups stored under the data directory are included in administrator updater
-snapshots, which keep their existing data-directory behaviour. Choose a
-`backup.directory` outside that data directory if snapshots must not contain
-them.
+An administrator updater snapshot does not include a recognized backup store,
+including one under the data directory. During an upgrade from 0.2.9 the
+installed updater still runs its older helper, which can rewrite backups stored
+inside the data directory during a rollback; such a backup then fails `backup
+verify` although its contents are intact. Before upgrading, keep a verified copy
+of the pre-upgrade backup outside the data directory.
 
 ## Dashboard
 

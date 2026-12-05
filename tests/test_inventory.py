@@ -45,7 +45,7 @@ def test_validation_reports_duplicate_and_blank(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["json", "csv"])
-def test_control_only_versions_are_rejected_before_stripping(tmp_path, kind):
+def test_whitespace_only_versions_are_treated_as_omitted(tmp_path, kind):
     path = tmp_path / f"inventory.{kind}"
     if kind == "json":
         path.write_text(json.dumps([{
@@ -53,8 +53,15 @@ def test_control_only_versions_are_rejected_before_stripping(tmp_path, kind):
     else:
         path.write_text('asset_id,vendor,product,version\na,v,p,"\t"\n',
                         encoding="utf-8", newline="\n")
-    with pytest.raises(InventoryValidationError,
-                       match="version cannot be normalized: contains a control character"):
+    assert load_inventory(InventoryConfig(path=path))[0].version == ""
+
+
+def test_a_legacy_version_containing_a_null_character_is_still_rejected(tmp_path):
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps([{
+        "asset_id": "a", "vendor": "v", "product": "p", "version": "1\x00.0",
+    }]), encoding="utf-8")
+    with pytest.raises(InventoryValidationError, match="contains a null character"):
         load_inventory(InventoryConfig(path=path))
 
 
@@ -69,6 +76,44 @@ def test_padded_versions_load_without_the_padding(tmp_path, kind):
                         encoding="utf-8", newline="\n")
     asset = load_inventory(InventoryConfig(path=path))[0]
     assert asset.version == "2.1"
+
+
+CPE_WITH_VERSION = "cpe:2.3:a:acme:widget:2.0:*:*:*:*:*:*:*"
+
+# Results measured with the published 0.2.9 wheel through configured loading.
+LEGACY_VERSION_RESULTS = (
+    ("1.0", None, None, ("loaded", "1.0", "")),
+    (" 1.0 ", None, None, ("loaded", "1.0", "")),
+    ("\n1.0\r\n", None, None, ("loaded", "1.0", "")),
+    ("1\x7f.0", None, None, ("loaded", "1\x7f.0", "")),
+    ("1\x85.0", None, None, ("loaded", "1\x85.0", "")),
+    ("1\u00a0.0", None, None, ("loaded", "1\u00a0.0", "")),
+    ("1\u200b.0", None, None, ("loaded", "1\u200b.0", "")),
+    ("\uff11.\uff12", None, None, ("loaded", "\uff11.\uff12", "")),
+    ("\t", "pkg:pypi/widget@1.2", None, ("loaded", "1.2", "pkg:pypi/widget@1.2")),
+    ("\u00a0", "pkg:pypi/widget@1.2", None, ("loaded", "1.2", "pkg:pypi/widget@1.2")),
+    ("\t", None, CPE_WITH_VERSION, ("loaded", "2.0", "")),
+    ("1\x00.0", None, None, ("rejected",)),
+    ("1\x01.0", None, None, ("rejected",)),
+    ("1\n.0", None, None, ("rejected",)),
+)
+
+
+@pytest.mark.parametrize("version,purl,cpe,expected", LEGACY_VERSION_RESULTS)
+def test_legacy_version_acceptance_matches_029(tmp_path, version, purl, cpe, expected):
+    row = {"asset_id": "a", "vendor": "Acme", "product": "widget", "version": version}
+    if purl is not None:
+        row["purl"] = purl
+    if cpe is not None:
+        row["cpe"] = cpe
+    path = tmp_path / "inventory.json"
+    path.write_text(json.dumps([row]), encoding="utf-8")
+    try:
+        asset = load_inventory(InventoryConfig(path=path))[0]
+        result = ("loaded", asset.version, asset.purl if purl is not None else "")
+    except InventoryValidationError:
+        result = ("rejected",)
+    assert result == expected
 
 
 def test_managed_and_snapshot_contract_reads_accept_a_padded_version():
@@ -90,16 +135,32 @@ def test_empty_and_space_only_versions_remain_valid(tmp_path):
     assert [asset.version for asset in load_inventory(InventoryConfig(path=path))] == ["", ""]
 
 
-def test_managed_and_snapshot_contract_reads_reject_a_control_only_version():
+def test_managed_and_snapshot_contract_reads_treat_a_whitespace_only_version_as_omitted():
     from cvebeacon.managed_inventory import read_inventory
     from cvebeacon.web_inventory import read_contract
 
     data = json.dumps([{"asset_id": "a", "vendor": "v", "product": "p",
                         "version": "\t", "client": "Acme"}]).encode("utf-8")
     for reader in (read_contract, read_inventory):
-        with pytest.raises(InventoryValidationError,
-                           match="version cannot be normalized: contains a control character"):
-            reader(data)
+        assert [asset.version for asset in reader(data)] == [""]
+
+
+@pytest.mark.parametrize("row, expected", [
+    ({"asset_id": "a", "vendor": "Acme", "product": "widget", "version": "1\x7f.0"},
+     "1\x7f.0"),
+    ({"asset_id": "a", "vendor": "Acme", "product": "widget", "version": "\t",
+      "purl": "pkg:pypi/widget@1.2"}, "1.2"),
+])
+def test_legacy_versions_load_from_managed_history_and_web_snapshots(row, expected):
+    # read_inventory reads saved managed versions; read_contract is the Web
+    # snapshot import boundary. Both use the same row validation as configured
+    # inventory files.
+    from cvebeacon.managed_inventory import read_inventory
+    from cvebeacon.web_inventory import read_contract
+
+    data = json.dumps([{**row, "client": "Acme"}]).encode("utf-8")
+    for reader in (read_contract, read_inventory):
+        assert [asset.version for asset in reader(data)] == [expected]
 
 
 def test_duplicate_ids_are_case_insensitive(tmp_path):
