@@ -533,7 +533,16 @@ def _audit_row(config: AppConfig, event: str, actor: str, payload: dict,
 
 def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
                 acknowledged: bool = False, now: datetime | None = None,
-                disclosure_version: str | None = None) -> dict | None:
+                disclosure_version: str | None = None,
+                permission: str = "manage_web_assets") -> dict | None:
+    """Turn host lookups on or off for one client.
+
+    ``permission`` is the one rechecked for ``actor`` when the row is written.
+    Turning lookups on always needs ``manage_web_assets``; client delete turns
+    them off with ``manage_inventory``.
+    """
+    if enabled and permission != "manage_web_assets":
+        raise ConfigurationError("turning host lookups on needs manage_web_assets")
     lock = None
     if enabled:
         # The lock is first so every check, the generation read or creation,
@@ -589,7 +598,7 @@ def set_enabled(config: AppConfig, client: str, enabled: bool, *, actor: str,
         )
         return users.set_exposure_consent(
             key, client, enabled, actor=actor, at=stamp, disclosure_version=version,
-            generation=generation or "",
+            generation=generation or "", permission=permission,
         )
     finally:
         if lock is not None:

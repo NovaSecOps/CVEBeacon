@@ -631,6 +631,7 @@ def create_blueprint(config):
         try:
             shodan_internetdb.set_enabled(
                 config, profile["name"], False, actor=g.user.username,
+                permission="manage_inventory",
             )
         except (CVEBeaconError, OSError, ValueError):
             return render_detail(

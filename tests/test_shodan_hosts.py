@@ -2267,6 +2267,42 @@ def test_deleting_a_client_turns_off_host_lookups(on_app, monkeypatch):
     assert calls == [] and fake.requests == []
 
 
+def test_deleting_needs_only_the_client_delete_permissions(on_app):
+    config, users, app, _ = on_app
+    admin = app.test_client()
+    login(admin, "admin")
+    key = make_client_profile(admin, name="Acme")
+    enable(config, "Acme")
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role(
+        "inventory-only", {"view", "manage_inventory"}, authorization=proof,
+    )
+    users.add(
+        "remover", password=PASSWORD, role="inventory-only", authorization=proof,
+    )
+    remover = app.test_client()
+    login(remover, "remover")
+    detail = f"/watch/clients/{key}"
+    response = remover.post(f"{detail}/delete", data={
+        "csrf": csrf(remover, detail), "confirm_name": "Acme",
+    })
+    assert response.status_code == 303
+    assert not (config.inventory_directory / f"{key}.client").exists()
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    disabled = [
+        entry for entry in users.audit_entries()
+        if entry.action.startswith("shodan_exposure_disable:")
+    ]
+    assert len(disabled) == 1 and disabled[0].actor == "remover"
+    # The delete permission only turns lookups off, never on.
+    with pytest.raises(ConfigurationError):
+        shodan_internetdb.set_enabled(
+            config, "Acme", True, actor="admin", acknowledged=True,
+            permission="manage_inventory",
+        )
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+
+
 def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
     config, _, _, client = on_app
     key = make_client_profile(client, name="Acme")
