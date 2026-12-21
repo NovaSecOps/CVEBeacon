@@ -1169,3 +1169,24 @@ def test_sync_records_last_source_status(tmp_path):
     assert metadata["sync_nvd_at"] == SYNC_NOW.isoformat()
     assert metadata["sync_nvd_requests"] == "0"
     assert metadata["last_sync_failures"] == ""
+
+
+def test_head_on_statement_route_is_the_page_not_a_download(watch, monkeypatch):
+    _, _, _, _, client = watch
+    login(client, "ops")
+    path = "/watch/cve/CVE-2026-0001/statement"
+    page = client.get(path)
+    assert page.status_code == 200
+    calls = []
+    original = dashboard_watch.write_statement
+
+    def record(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(dashboard_watch, "write_statement", record)
+    response = client.head(path, data={"template": "builtin"})
+    assert response.status_code == page.status_code
+    assert calls == []
+    assert "Content-Disposition" not in response.headers
+    assert response.content_type.startswith("text/html")

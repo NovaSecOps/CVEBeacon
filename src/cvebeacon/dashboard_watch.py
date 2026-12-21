@@ -813,7 +813,7 @@ def _statement_page(identifier: str, *, error: str | None = None, status: int = 
 def statement(cve_id):
     config, store = _state()
     identifier = _cve_from_path(cve_id)
-    if request.method == "GET":
+    if request.method != "POST":
         return _statement_page(identifier)
     if store.view(identifier, catalogs=config.watch.sources) is None:
         abort(404)
