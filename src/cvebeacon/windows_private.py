@@ -108,6 +108,19 @@ def validate_handle(handle, *, owner_only=True):
         _free(descriptor)
 
 
+def validate_readable_path(path: Path) -> None:
+    """Check effective read access and the owner-only ACL without reading data."""
+    # READ_CONTROL | FILE_READ_DATA (FILE_LIST_DIRECTORY for directories).
+    # OPEN_EXISTING with OPEN_REPARSE_POINT and BACKUP_SEMANTICS.
+    handle = _create(str(path), 0x20001, 7, None, 3, 0x02200000, None)
+    if handle == c.c_void_p(-1).value:
+        raise StateError("operation storage must be readable")
+    try:
+        validate_handle(handle)
+    finally:
+        _close(handle)
+
+
 def open_file(path, *, create=False, exclusive=False, readonly=False,
               owner_only=True, share_delete=False):
     import msvcrt
