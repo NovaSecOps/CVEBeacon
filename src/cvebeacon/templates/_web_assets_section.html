@@ -32,6 +32,9 @@
 {% endif %}
 </div>
 </details>
+{% if section.page == 'overview' and exposure_url %}
+<a class="btn btn-secondary btn-small" href="{{ exposure_url }}">Host exposure</a>
+{% endif %}
 {% if section.primary_action == 'run' %}
 <form class="page-action-form" method="post" action="{{ url_for('web.run_job') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="web-detect">

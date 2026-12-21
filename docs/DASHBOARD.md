@@ -453,6 +453,105 @@ audit entries. If a result path is a directory, move that directory out of
 Normal scans preserve the client label in assets and
 in **Affected clients** alert lines.
 
+#### Host exposure (Shodan InternetDB)
+
+Shodan InternetDB host exposure lookups are optional and use two independent
+switches, both off by default:
+
+1. The operator switch `sources.shodan_internetdb_enabled` under
+   **Configuration → Sources** (`edit_sources`).
+2. A per-client opt-in on the client's **Host exposure** page, linked from the
+   client page at `/watch/clients/<key>` only while the operator switch is on,
+   the client has an allowlist, and the account can view web assets. Enabling
+   requires `manage_web_assets`, a CSRF token and a checkbox acknowledging the
+   disclosure; the submitted disclosure version must match the one shown.
+
+Before enabling, the page shows exactly what is sent:
+
+> The public IP addresses of this client's allowlisted web hosts are sent to
+> internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and
+> inventory are never sent. Shodan returns open ports, product CPEs, tags and CVE
+> IDs it has recorded for each IP. Check Shodan's terms of use for your use case.
+
+The hosts come only from the client's saved web-assets allowlist, and only when
+their `authorized_by`, `authorized_at` and optional `expires_at` attestation is
+currently valid. DNS resolution is local and bounded, at most 32 hosts and 64
+public addresses per run, with at most four addresses per host. Only public
+unicast addresses are sent; private, loopback, link-local, multicast, reserved,
+carrier-grade NAT, documentation and unique-local ranges are refused. Scoped
+IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms, site-local
+space and 6to4 addresses embedding a nonpublic IPv4 address are refused too.
+
+Shodan data can be weeks old and is not verified. Only public addresses of
+allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
+hosting show the provider's servers, not yours.
+
+Successful and no-data results are cached for 24 hours per address (failed
+addresses are retried on the next run) through the existing bounded HTTP client,
+using `GET https://internetdb.shodan.io/<ip>` with a fixed generic `CVEBeacon`
+User-Agent, no cookies and no extra headers. Request starts are paced to at most
+one per second across addresses and retries. Each request uses the shared HTTP
+client's normal connect and read timeouts and is retried at most once; a run has
+no separate deadline. With up to 64 addresses at one request per second, a full
+run usually takes about a minute or more.
+Responses must be uncompressed, are size-limited and are strictly validated.
+Shodan documents `200` and `422` responses; a `404` is treated locally as
+"no data".
+
+Run the lookup with **Run lookup now**, or let it run after a successful
+`web-detect` web run for clients that opted in. **Run lookup now** starts a
+dashboard background job and returns at once; the Operations job history shows
+its log and exit code. The Host exposure page shows **Lookup running** while the
+job is queued or running and the stored result with its time afterwards. One
+lookup per client can be active; a second dashboard request for the same client
+is refused until its job finishes, and command-line runs share the same storage
+lock. The same command can be run directly:
+
+```console
+cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
+```
+
+Normal inventory scans do not run host lookups. The live operator switch and the
+account-store consent are re-read before every DNS lookup and every HTTP attempt,
+including retries. If either is turned off, or the disclosure version changes,
+the run stops before the next request with status `cancelled` and the result
+code `switched-off` (shown as "stopped: switched off"). If the operator switch
+is off, the per-client control is hidden, stored results remain visible with
+their last-run time and no DNS resolution or Shodan request is made.
+
+Consent is stored in the dashboard account database together with its audit
+row, in one transaction; the cached results file cannot grant or change it. A
+consent for an older disclosure version is inactive and can be enabled again
+after reviewing the current disclosure. A backup restore writes a new restore
+generation before it changes anything, so every consent given before the
+restore is inactive afterwards, even if the backup or its automatic rollback
+restores the old consent row. The Host exposure page says when a restore reset
+consent; review the disclosure and enable the client again. The feature is
+unavailable when the account store is missing.
+
+Results are informational only and are labelled "Reported by Shodan InternetDB;
+unverified". They never create inventory rows, findings or alerts. CVE IDs link
+to the local CVE detail page when that CVE exists in the watch database. The
+latest result per client is stored in `<data>/web-exposure/<client-key>.json`
+with owner-only permissions, separate from the `web-assets/` allowlists. The
+reader validates the whole file; malformed content is shown as "stored results
+unreadable" and does not block a fresh permitted run. The `web-exposure/`
+directory and files keep the same owner-only requirements as the allowlist.
+
+The chained audit records `shodan_exposure_enable`, `shodan_exposure_disable`,
+a run-start row before any egress, and a completion row. Run rows identify the
+client by its opaque web key rather than its label, and keep the machine host
+column. They also contain the actor and time, the acknowledged disclosure
+version, and the number of hosts, resolved addresses, addresses actually
+queried, cached results, stored results and errors with fixed error codes. The
+queried count is the number of addresses queried, not hosts or requests. They
+never contain IP addresses or hostnames. A run also stops with status
+`cancelled` if the account-store path, the state path or the allowlist revision
+changes, or if the host's attestation expires. If the run-start audit row cannot
+be written, no DNS or HTTP request is made. Shodan's InternetDB data is free for
+non-commercial use and updated about once a week; review
+[Shodan's terms of use](https://www.shodan.io/terms) for your use case.
+
 ### Technology report
 
 Open **Technology report** from the **Report** tab in Web assets or from the

@@ -90,6 +90,15 @@ _SCHEMA = (
         user_id INTEGER PRIMARY KEY,
         role TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS cb_exposure_consent (
+        client_key TEXT PRIMARY KEY,
+        client TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+        actor TEXT NOT NULL,
+        at TEXT NOT NULL,
+        disclosure_version TEXT NOT NULL,
+        generation TEXT NOT NULL
+    )""",
 )
 
 
@@ -231,6 +240,46 @@ def audit_name(value: object) -> str:
     if not USERNAME_PATTERN.fullmatch(text):
         return "(invalid name)"
     return text
+
+
+def append_audit_row(
+    db: sqlite3.Connection,
+    action: str,
+    username: str,
+    at: str,
+    account: str | None = None,
+    host: str | None = None,
+    actor: str | None = None,
+) -> int:
+    """Insert one chained audit row into an already-open database."""
+    account = account or os_account()
+    host = host or host_name()
+    cursor = db.execute(
+        "INSERT INTO cb_user_audit("
+        "action,username,actor,at,os_account,host,chain) "
+        "VALUES (?,?,?,?,?,?,'')",
+        (action, username, actor, at, account, host),
+    )
+    row_id = int(cursor.lastrowid)
+    previous = db.execute(
+        "SELECT chain FROM cb_user_audit WHERE id<? ORDER BY id DESC LIMIT 1",
+        (row_id,),
+    ).fetchone()
+    values = {
+        "id": row_id,
+        "action": action,
+        "username": username,
+        "at": at,
+        "os_account": account,
+        "host": host,
+    }
+    if actor is not None:
+        values["actor"] = actor
+    db.execute(
+        "UPDATE cb_user_audit SET chain=? WHERE id=?",
+        (chain_hash(previous["chain"] if previous else "", values), row_id),
+    )
+    return row_id
 
 
 # Closing any raw descriptor of a database can drop every POSIX record lock
@@ -662,6 +711,7 @@ class UserStore:
             self._migrate_email_keys(db)
             self._migrate_audit_actor(db)
             self._migrate_credential_version(db)
+            self._migrate_exposure_consent_generation(db)
             self._migrate_roles(db)
             self._ensure_store_id(db)
             db.commit()
@@ -765,6 +815,20 @@ class UserStore:
             db.execute("ALTER TABLE cb_user_audit ADD COLUMN actor TEXT")
 
     @staticmethod
+    def _migrate_exposure_consent_generation(db: sqlite3.Connection) -> None:
+        columns = {
+            row["name"]
+            for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
+        }
+        if "generation" not in columns:
+            # Consent rows written before restore generations existed cannot
+            # name the generation they were given under, so they stay NULL and
+            # read as no consent.
+            db.execute(
+                "ALTER TABLE cb_exposure_consent ADD COLUMN generation TEXT"
+            )
+
+    @staticmethod
     def _user(row) -> User:
         return User(
             int(row["id"]),
@@ -861,6 +925,118 @@ class UserStore:
                 return db.execute("SELECT 1 FROM cb_user LIMIT 1").fetchone() is not None
         except (OSError, sqlite3.Error) as exc:
             raise StateError("account store unavailable") from exc
+
+    def exposure_consent(self, client_key: str) -> dict | None:
+        """Return the stored host-exposure consent row for one web-assets key.
+
+        Consent lives in the account store, never in the cached results file.
+        """
+        if not isinstance(client_key, str) or not client_key:
+            raise ConfigurationError("a web-assets key is required")
+        if not self.dashboard_accounts():
+            raise ConfigurationError(
+                "host exposure requires the dashboard account store"
+            )
+        with closing(self._connect(create=False)) as db:
+            columns = {
+                str(row["name"])
+                for row in db.execute("PRAGMA table_info(cb_exposure_consent)")
+            }
+            if "generation" not in columns:
+                # A restored store from before restore generations cannot prove
+                # current consent.
+                return None
+            row = db.execute(
+                "SELECT client_key,client,enabled,actor,at,disclosure_version,"
+                "generation FROM cb_exposure_consent WHERE client_key=?",
+                (client_key,),
+            ).fetchone()
+        if row is None or row["generation"] is None:
+            return None
+        return {
+            "client_key": str(row["client_key"]),
+            "client": str(row["client"]),
+            "enabled": bool(row["enabled"]),
+            "actor": str(row["actor"]),
+            "at": str(row["at"]),
+            "disclosure_version": str(row["disclosure_version"]),
+            "generation": str(row["generation"]),
+        }
+
+    def set_exposure_consent(
+        self,
+        client_key: str,
+        client: str,
+        enabled: bool,
+        *,
+        actor: str,
+        at: str,
+        disclosure_version: str,
+        generation: str,
+        permission: str = "manage_web_assets",
+    ) -> dict:
+        """Write one consent row and its audit row in a single transaction.
+
+        The acting account and its permission are rechecked inside the same
+        transaction, so a role change racing the request cannot take effect.
+        The restore generation is recorded with the consent it belongs to.
+        """
+        if not isinstance(client_key, str) or not client_key:
+            raise ConfigurationError("a web-assets key is required")
+        if not isinstance(client, str) or not client.strip():
+            raise ConfigurationError("a client label is required")
+        if type(enabled) is not bool:
+            raise ConfigurationError("consent state must be true or false")
+        if not isinstance(generation, str) or len(generation) > 64:
+            raise ConfigurationError("a restore generation is required")
+        if permission not in PERMISSIONS:
+            raise ConfigurationError("unknown permission")
+        if not self.dashboard_accounts():
+            raise ConfigurationError(
+                "host exposure requires the dashboard account store"
+            )
+        stamp = str(at)
+        record = {
+            "client_key": client_key,
+            "client": client.strip(),
+            "enabled": enabled,
+            "actor": str(actor),
+            "at": stamp,
+            "disclosure_version": str(disclosure_version),
+            "generation": generation,
+        }
+        with self.transaction() as db:
+            row = self._find_username(db, actor)
+            if row is None:
+                raise ConfigurationError("the acting account was not found")
+            user = self._user(row)
+            if user.disabled or permission not in self.permissions_in(db, user):
+                raise ConfigurationError("permission required")
+            db.execute(
+                "INSERT INTO cb_exposure_consent"
+                "(client_key,client,enabled,actor,at,disclosure_version,generation) "
+                "VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(client_key) DO UPDATE SET "
+                "client=excluded.client,enabled=excluded.enabled,"
+                "actor=excluded.actor,at=excluded.at,"
+                "disclosure_version=excluded.disclosure_version,"
+                "generation=excluded.generation",
+                (client_key, record["client"], int(enabled), record["actor"],
+                 stamp, record["disclosure_version"], generation),
+            )
+            payload = json.dumps(
+                {
+                    "client": record["client"],
+                    "key": client_key,
+                    "at": stamp,
+                    "disclosure": record["disclosure_version"],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            event = "shodan_exposure_enable" if enabled else "shodan_exposure_disable"
+            self._append_audit(db, f"{event}:{payload}", str(actor), stamp, actor=str(actor))
+        return record
 
     def users(self) -> tuple[User, ...]:
         self.initialize()
@@ -1521,34 +1697,9 @@ class UserStore:
         host: str | None = None,
         actor: str | None = None,
     ) -> int:
-        account = account or os_account()
-        host = host or host_name()
-        cursor = db.execute(
-            "INSERT INTO cb_user_audit("
-            "action,username,actor,at,os_account,host,chain) "
-            "VALUES (?,?,?,?,?,?,'')",
-            (action, username, actor, at, account, host),
+        return append_audit_row(
+            db, action, username, at, account=account, host=host, actor=actor,
         )
-        row_id = int(cursor.lastrowid)
-        previous = db.execute(
-            "SELECT chain FROM cb_user_audit WHERE id<? ORDER BY id DESC LIMIT 1",
-            (row_id,),
-        ).fetchone()
-        values = {
-            "id": row_id,
-            "action": action,
-            "username": username,
-            "at": at,
-            "os_account": account,
-            "host": host,
-        }
-        if actor is not None:
-            values["actor"] = actor
-        db.execute(
-            "UPDATE cb_user_audit SET chain=? WHERE id=?",
-            (chain_hash(previous["chain"] if previous else "", values), row_id),
-        )
-        return row_id
 
     def latest_inventory_upload(self, client_key: str, client: str) -> tuple[str, str] | None:
         """Read the actor and time of the last inventory change for this client."""

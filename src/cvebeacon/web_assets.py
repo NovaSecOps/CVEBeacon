@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -24,6 +25,7 @@ COMPANION_NOTICE = "Web detection requires the optional Extensions package. Inst
 RUN_TIMEOUT = 60 * 60.0
 RUN_TIMEOUT_REASON = "detection stopped at the run time limit"
 CHILD_STOP_GRACE = 10
+LOG = logging.getLogger("cvebeacon")
 
 
 def companion_available():
@@ -212,4 +214,14 @@ def run_detection(config, client, *, plan=False):
     if not plan and code == 0:
         output.with_name(output.name + ".removed").unlink(missing_ok=True)
         web_inventory_sync.detection_finished(config, document["client"], run_id)
+        # Shodan host exposure is a separate opt-in; its failure never changes
+        # the detection result. Both switches are checked before any DNS or HTTP.
+        if config.sources.shodan_internetdb_enabled:
+            from . import shodan_internetdb
+            try:
+                shodan_internetdb.scheduled_run(config, document["client"])
+            except Exception:
+                # An optional lookup must never change the already-determined
+                # detection result, its output or the process exit status.
+                LOG.warning("Skipped the scheduled Shodan exposure lookup after web detection")
     return code

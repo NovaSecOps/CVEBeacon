@@ -188,8 +188,10 @@ the storage cannot be read or the page is not available, ask an administrator.
 To delete a client, open the client page and use **Delete client**. Type the
 client name to confirm. The client's managed inventory files move to a private
 archive under `inventories/.archive/`; web assets data and scan history are
-kept. Client delete needs storage with hard-link support, which normal local
-file systems have. Deletion needs `view` and `manage_inventory`. An
+kept. Deleting a client also turns off its host exposure lookups; turn them on
+again from the client's exposure page if needed. Client delete needs storage
+with hard-link support, which normal local file systems have. Deletion needs
+`view` and `manage_inventory`. An
 administrator can list archives with `cvebeacon inventory archives` and restore
 one with `cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
 existing file or a client with the same key. An interrupted delete or restore
@@ -199,6 +201,72 @@ blocks further writes for that client until its archive is restored with
 or invalid. Remove a complete archive by hand only after checking that it is
 not needed; inspect an invalid folder before removing it. Backups do not
 include the `inventories/` directory, so copy it separately with the state data.
+
+### Optional Shodan host exposure
+
+Host exposure lookups are off by default and need two explicit switches. The
+operator enables `sources.shodan_internetdb_enabled` under
+**Configuration → Sources**. Then, on a client's **Host exposure** page (linked
+from the client page while the operator switch is on and the client has an
+allowlist), a user with `manage_web_assets` can enable lookups for that client
+after ticking the disclosure acknowledgement for the displayed disclosure
+version.
+
+The disclosure states that the public IP addresses of the client's allowlisted
+web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
+locally; client names and inventory are never sent. Shodan returns open ports,
+product CPEs, tags and CVE IDs it has recorded for each IP. Check
+[Shodan's terms of use](https://www.shodan.io/terms) for your use case.
+
+Lookups use only the client's currently attested web allowlist and send only
+public unicast addresses. Private, loopback, link-local, multicast, reserved,
+carrier-grade NAT, documentation and unique-local addresses are refused, as are
+scoped IPv6 literals, Teredo, NAT64, IPv4-mapped and IPv4-compatible forms,
+site-local space and 6to4 addresses embedding a nonpublic IPv4 address. A run
+checks at most 32 hosts and 64 addresses, with at most four addresses per host,
+retries each address at most once, starts at most one request per second, and
+caches each address for 24 hours.
+Each request uses the normal HTTP client connect and read timeouts; there is no
+separate run deadline. With up to 64 addresses at one request per second, a full
+run usually takes about a minute or more.
+
+Shodan data can be weeks old and is not verified. Only public addresses of
+allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
+hosting show the provider's servers, not yours.
+
+**Run lookup now** starts a background job and returns at once; the page shows
+**Lookup running** while it is queued or running and the stored result with its
+time afterwards. Only one lookup per client can be active. The same lookup can
+be started from the command line with:
+
+```console
+cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
+```
+
+It can also run after a successful web detection run for clients that opted in.
+Normal inventory scans do not run host lookups.
+
+Consent is stored in the dashboard account database, in the same transaction as
+its audit row; the cached results file cannot grant consent. The operator switch
+and consent are re-read before every DNS lookup and every HTTP attempt, including
+retries. A backup restore resets consent by writing a new restore generation
+before it changes anything; a missing generation file grants no consent, and
+consent given before a restore stays inactive even
+if the restore fails or rolls back, and the page asks you to review the
+disclosure and consent again. Turning either off, or changing the
+disclosure version, stops the run
+before the next request with status `cancelled` (shown as "stopped: switched
+off"). Turning the operator switch off hides the per-client control, stops
+scheduled lookups even if clients remain opted in, and leaves the stored results
+and last-run time visible. Shodan documents `200` and `422` responses; a `404`
+is treated locally as "no data". The results page shows open ports, CPEs, tags
+and CVE IDs labelled "Reported by Shodan InternetDB; unverified". The results
+are informational: they never create inventory rows, findings or alerts.
+Enabling, disabling and each run are recorded in the chained audit log with the
+client, actor, time, disclosure version and counts, including the number of
+addresses actually queried, never with IP addresses or hostnames. A run-start
+row is written before any DNS or HTTP request; if it cannot be written, nothing
+is sent. Malformed stored results are shown as unreadable.
 
 ## 5. First scan
 

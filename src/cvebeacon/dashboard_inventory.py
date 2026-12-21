@@ -16,14 +16,14 @@ import unicodedata
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
-from . import web_assets
+from . import shodan_internetdb, web_assets
 from .client_archive import (
     ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
 )
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
-from .errors import ConfigurationError, InventoryValidationError, StateError
+from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
 from .inventory_preview import FIELDS, FIELD_LABELS, preview_upload
 from .inventory_journal import recover, stage_change, sync_directory
@@ -338,6 +338,11 @@ def create_blueprint(config):
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             web_asset_count=web_asset_count,
+            web_key=web_assets.client_key(profile["name"]),
+            exposure_link=bool(
+                shodan_internetdb.live_global_enabled(config)
+                and g.accounts and "view" in g.permissions and web_asset_count
+            ),
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
             scan_schedule=schedule_scan_state(config) if count is not None else None,
@@ -564,7 +569,7 @@ def create_blueprint(config):
     @requires(MANAGE)
     def add():
         _changes_allowed(config)
-        if request.method == "GET":
+        if request.method != "POST":
             return render_template("client_add.html")
         profile = {
             "name": request.form.get("name", ""),
@@ -622,6 +627,17 @@ def create_blueprint(config):
         if typed != profile["name"]:
             return render_detail(
                 key, profile, error="Type the client name exactly to delete it.", status=400,
+            )
+        try:
+            shodan_internetdb.set_enabled(
+                config, profile["name"], False, actor=g.user.username,
+                permission="manage_inventory",
+            )
+        except (CVEBeaconError, OSError, ValueError):
+            return render_detail(
+                key, profile,
+                error="The client could not be deleted. Check storage and retry.",
+                status=503,
             )
         try:
             archived = delete_client(

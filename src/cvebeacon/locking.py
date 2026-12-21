@@ -90,7 +90,7 @@ def run_lock_path(config) -> Path:
 def operation_lock_paths(config, operation: str) -> tuple[Path, ...]:
     """Select the stores written by an operation in canonical path order."""
     paths = set()
-    if operation in {"scan", "web-detect", "web-plan", "web-assets", "client-inventory"} or (operation == "run" and config.effective_inventory is not None):
+    if operation in {"scan", "web-detect", "web-plan", "web-assets", "client-inventory", "web-exposure-lookup"} or (operation == "run" and config.effective_inventory is not None):
         paths.add(Path(config.database_path).resolve().parent / LOCK_NAME)
     if (operation == "run" and config.watch.enabled) or operation.startswith("watch-"):
         paths.add(run_lock_path(config))
@@ -112,6 +112,8 @@ class OperationLock:
             label = "watch notify"
         elif operation == "web-plan":
             label = "web-detect --plan"
+        elif operation == "web-exposure-lookup":
+            label = "web exposure-lookup"
         elif operation in {"backup-create", "backup-verify", "backup-restore",
                             "backup-prune", "backup-download"}:
             label = operation.replace("-", " ")
@@ -238,15 +240,18 @@ class RunLock:
     different inode. Metadata is written only while the lock is held.
     """
 
-    def __init__(self, path: str | Path, *, command: str | None = None):
+    def __init__(self, path: str | Path, *, command: str | None = None,
+                 owner_only: bool = False):
         self.path = Path(path)
+        self._owner_only = owner_only
         self._owner_path: Path | None = None
         self._owner_identity: tuple[int, int] | None = None
         self._owner_descriptor: int | None = None
         self._temporary_identity: tuple[int, int] | None = None
         self._temporary_descriptor: int | None = None
         # Only fixed labels may enter the record, never user arguments.
-        labels = {"scan", "run", "web-detect", "web-detect --plan", "web-assets", "client-inventory"}
+        labels = {"scan", "run", "web-detect", "web-detect --plan", "web-assets",
+                  "web exposure-lookup", "client-inventory"}
         labels.update(f"watch {name}" for name in ("sync", "run", "evaluate", "notify", "report", "unreport"))
         labels.update({"backup create", "backup verify", "backup restore",
                        "backup prune", "backup download"})
@@ -509,7 +514,7 @@ class RunLock:
     def _open(self, *, create: bool = True) -> int:
         try:
             if create:
-                private_directory(self.path.parent)
+                private_directory(self.path.parent, owner_only=self._owner_only)
             else:
                 for parent in (self.path.parent, *self.path.parent.parents):
                     details = parent.lstat()
@@ -517,7 +522,8 @@ class RunLock:
                         raise CVEBeaconError("operation storage directory must not be a link")
             # Windows byte-range probes require a writable descriptor, but
             # never create or write files while observing dashboard state.
-            return private_file(self.path, create=create, readonly=not create and os.name != "nt", owner_only=False)
+            return private_file(self.path, create=create, readonly=not create and os.name != "nt",
+                                owner_only=self._owner_only)
         except FileNotFoundError:
             if not create:
                 raise

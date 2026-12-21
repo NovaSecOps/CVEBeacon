@@ -122,9 +122,15 @@ def _parser() -> argparse.ArgumentParser:
     for update_parser in (apply_update, update_sub.add_parser("adopt"), update_sub.add_parser("recover")):
         update_parser.add_argument("--policy", default="/etc/cvebeacon/update.toml")
     commands.add_parser("source-status", help="show source health from the most recent scan")
-    web = commands.add_parser("web-detect", help="observe a saved client web allowlist")
-    web.add_argument("client")
-    web.add_argument("--plan", action="store_true", help="show requests without sending them")
+    web_detect = commands.add_parser("web-detect", help="observe a saved client web allowlist")
+    web_detect.add_argument("client")
+    web_detect.add_argument("--plan", action="store_true", help="show requests without sending them")
+    web = commands.add_parser("web", help="manage saved web assets and host exposure")
+    web_sub = web.add_subparsers(dest="web_command", required=True)
+    exposure = web_sub.add_parser(
+        "exposure-lookup", help="run one opt-in Shodan InternetDB host lookup")
+    exposure.add_argument("--client", required=True, metavar="LABEL")
+    exposure.add_argument("--actor", help="account to record in the audit log")
     serve = commands.add_parser("serve", help="serve the monitoring dashboard")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8787)
@@ -1358,6 +1364,8 @@ def _lock_required(args: argparse.Namespace) -> bool:
     """Commands that change monitoring, delivery or report state."""
     if args.command in {"scan", "run", "web-detect"}:
         return True
+    if args.command == "web":
+        return getattr(args, "web_command", None) == "exposure-lookup"
     if args.command != "watch":
         return False
     if args.watch_command in {"sync", "refresh", "run", "evaluate", "report", "unreport"}:
@@ -1431,6 +1439,7 @@ def run(args: argparse.Namespace) -> int:
             for part in (
                 args.command,
                 getattr(args, "watch_command", None),
+                getattr(args, "web_command", None),
             )
             if part
         )
@@ -1441,6 +1450,20 @@ def run(args: argparse.Namespace) -> int:
             # so its manager can preserve the original queued wait budget.
             return DASHBOARD_LOCK_CONFLICT_EXIT if dashboard_job_id() is not None else 2
     try:
+        if args.command == "web":
+            from .shodan_internetdb import run_lookup
+            from .web_assets import client_label
+            summary = run_lookup(
+                config, client_label(args.client), actor=args.actor or "cli",
+            )
+            print(
+                f"{summary.client}: {summary.status}; {summary.hosts} host(s), "
+                f"{summary.addresses} address(es), {summary.queried} queried, "
+                f"{summary.cached} cached, {summary.errors} error(s)"
+            )
+            if summary.status == "cancelled":
+                return 1
+            return 4 if summary.status == "partial" else 0
         if args.command == "web-detect":
             from .web_assets import run_detection
             return run_detection(config, args.client, plan=args.plan)

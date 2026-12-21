@@ -150,6 +150,7 @@ class SourceConfig:
     vulncheck_api_key_env: str = "VULNCHECK_API_TOKEN"
     vulncheck_api_key_file: Path | None = None
     shodan_cvedb_enabled: bool = False
+    shodan_internetdb_enabled: bool = False
     nvd_api_key_env: str = "NVD_API_KEY"
     nvd_api_key_file: Path | None = None
     minimum_request_interval: float = 6.0
@@ -625,6 +626,9 @@ def load_config(
             shodan_cvedb_enabled=_boolean(
                 source_data, "shodan_cvedb_enabled", False,
                 "sources.shodan_cvedb_enabled"),
+            shodan_internetdb_enabled=_boolean(
+                source_data, "shodan_internetdb_enabled", False,
+                "sources.shodan_internetdb_enabled"),
             nvd_api_key_env=nvd_api_key_env.strip(),
             nvd_api_key_file=nvd_api_key_file,
             minimum_request_interval=_positive_number(

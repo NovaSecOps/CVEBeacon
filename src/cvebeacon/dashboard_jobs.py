@@ -61,11 +61,13 @@ RUN_OPERATIONS = (
 RETRY_OPERATIONS = ("watch-retry-failed", "watch-retry-ambiguous")
 FULL_HISTORY_OPERATIONS = frozenset({"watch-sync", "watch-run", "run"})
 WATCH_OPERATIONS = frozenset(RUN_OPERATIONS[1:-1]) | frozenset(RETRY_OPERATIONS) | {"notify-test", "watch-refresh"}
+EXPOSURE_LOOKUP_OPERATION = "web-exposure-lookup"
 
 OPERATION_LABELS = {
     "scan": "Scan inventory",
     "web-detect": "Detect client web technologies",
     "web-plan": "Show planned web requests",
+    EXPOSURE_LOOKUP_OPERATION: "Run Shodan host lookup",
     "watch-sync": "Synchronise watch data",
     "watch-refresh": "Fetch or refresh a CVE",
     "watch-evaluate": "Evaluate every stored CVE",
@@ -515,6 +517,7 @@ def build_command(
     include_secrets: bool = False,
     created_by: str | None = None,
     cve_id: str | None = None,
+    actor: str | None = None,
 ) -> list[str]:
     """Build the CLI child command without a shell or any secret value."""
     if operation not in OPERATION_LABELS:
@@ -555,6 +558,13 @@ def build_command(
         if label.startswith("-"):
             return [*base, "web-detect", *plan, "--", label]
         return [*base, "web-detect", label, *plan]
+    if operation == EXPOSURE_LOOKUP_OPERATION:
+        from .web_assets import client_label
+        label = client_label(client)
+        args = [*base, "web", "exposure-lookup", f"--client={label}"]
+        if actor:
+            args.append(f"--actor={actor}")
+        return args
     if operation == "scan":
         return [*base, "scan"]
     if operation == "watch-refresh":
@@ -596,6 +606,10 @@ def _windows_console_available() -> bool:
 
 class JobQueueFull(CVEBeaconError):
     """The bounded set of pending jobs is full."""
+
+
+class JobConflict(CVEBeaconError):
+    """A submission conflicts with a job that is already active."""
 
 
 class _JobStorageTransition:
@@ -765,6 +779,7 @@ class JobManager(_JobLane):
         started_by: str,
         argv: list[str],
         audit: bool = True,
+        conflict: Callable[[tuple[Job, ...]], str | None] | None = None,
     ) -> Job:
         if operation not in OPERATION_LABELS:
             raise ConfigurationError("unknown operation")
@@ -774,8 +789,13 @@ class JobManager(_JobLane):
             if self._reserved:
                 raise ConfigurationError(
                     "a configuration change is in progress; try again")
-            if len(self.store.active()) >= MAX_PENDING_JOBS:
+            active = self.store.active()
+            if len(active) >= MAX_PENDING_JOBS:
                 raise JobQueueFull("the job queue is full; wait for a job to finish")
+            if conflict is not None:
+                message = conflict(active)
+                if message:
+                    raise JobConflict(message)
             job = self.store.create(operation, started_by, argv)
             try:
                 if audit:
