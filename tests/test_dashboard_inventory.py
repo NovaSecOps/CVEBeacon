@@ -1473,3 +1473,27 @@ def test_client_inventory_page_keeps_its_previous_sections(deployment):
     assert page.status_code == 200
     assert "Inventory rows" not in page.text
     assert "All inventory" in page.text
+
+
+def test_head_on_client_add_changes_nothing(deployment):
+    config, users, _, browser = deployment
+    page = browser.get(ADD)
+    assert page.status_code == 200
+    directory = config.inventory_directory
+    before_files = (
+        sorted(path.name for path in directory.iterdir()) if directory.exists() else []
+    )
+    before_audit = users.audit_entries()
+    response = browser.head(ADD, data={
+        "name": "Head client",
+        "notes": "private-notes-marker",
+        "contact": "private-contact@example.test",
+    })
+    assert response.status_code == page.status_code
+    assert not (directory / f"{client_key('Head client')}.client").exists()
+    after_files = (
+        sorted(path.name for path in directory.iterdir()) if directory.exists() else []
+    )
+    assert after_files == before_files
+    assert users.audit_entries() == before_audit
+    assert "Head client" not in browser.get("/watch/clients").text

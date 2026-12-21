@@ -569,7 +569,7 @@ def create_blueprint(config):
     @requires(MANAGE)
     def add():
         _changes_allowed(config)
-        if request.method == "GET":
+        if request.method != "POST":
             return render_template("client_add.html")
         profile = {
             "name": request.form.get("name", ""),
