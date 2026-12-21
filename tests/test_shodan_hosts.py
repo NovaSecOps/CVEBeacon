@@ -1978,8 +1978,11 @@ def test_results_write_failure_still_records_completion(on_app):
     directory.mkdir(mode=0o700, exist_ok=True)
     os.chmod(directory, 0o500)
     fake = FakeHttp()
-    summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=fake, resolver=lambda host: (PUBLIC,))
+    try:
+        summary = shodan_internetdb.run_lookup(
+            config, "Acme", http=fake, resolver=lambda host: (PUBLIC,))
+    finally:
+        os.chmod(directory, 0o700)
     assert fake.requests == [PUBLIC]
     assert summary.status == "partial"
     assert not shodan_internetdb.state_path(config, "Acme").exists()
