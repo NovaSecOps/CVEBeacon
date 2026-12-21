@@ -1143,3 +1143,24 @@ def test_failed_preview_file_is_retried_when_reference_discovery_was_incomplete(
     bad_backup.unlink()
     app.extensions["dashboard_config"].cleanup()
     assert not _temporary_secret_files(config)
+
+
+def test_head_with_confirm_body_does_not_save_the_channel(wizard):
+    config, users, _, client = wizard
+    login(client)
+    response = post_preview(client, "smtp", **required_values("smtp", name="mail"))
+    assert response.status_code == 200
+    confirm = form_values(response.text, "confirm")
+    assert confirm["action"] == "confirm"
+    confirm.pop("csrf")
+    before = config.config_path.read_bytes()
+    before_audit = users.audit_entries()
+    url = "/config/channels/new/smtp"
+    page = client.get(url)
+    assert page.status_code == 200
+    head = client.head(url, data=confirm)
+    assert head.status_code == page.status_code
+    assert config.config_path.read_bytes() == before
+    assert users.audit_entries() == before_audit
+    document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+    assert "mail" not in document.get("watch", {}).get("channels", {})

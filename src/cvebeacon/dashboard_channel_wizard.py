@@ -581,7 +581,7 @@ def register_channel_wizard(blueprint, editor) -> None:
             controls = {control["key"]: control for control in groups[-1]["controls"]}
             existing = set(get_table(document, "watch.channels"))
             read_only = editor.read_only()
-            if request.method == "GET":
+            if request.method != "POST":
                 return _render_form(item, version, index=index, read_only=read_only)
             if read_only:
                 return _render_form(item, version, index=index, error=READ_ONLY_ERROR,
