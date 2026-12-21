@@ -1,5 +1,6 @@
 """Inventory sync uses saved observations and publishes reversible client changes."""
 
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -10,8 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import update_state, web_assets, web_inventory_sync as sync
-from cvebeacon.config import WebConfig, load_config
+from cvebeacon import client_archive, inventory_journal, update_state, web_assets, web_inventory_sync as sync
+from cvebeacon.config import InventoryConfig, WebConfig, load_config
 from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
 from cvebeacon.managed_inventory import client_key, versions
@@ -1304,3 +1305,281 @@ def test_successful_detection_can_retry_inventory_publication_on_get(blank, monk
     page(client)
     assert attempts == [True, True]
     assert len(users.audit_entries()) == count
+
+
+@contextmanager
+def locked(config):
+    lock = OperationLock(config, "client-inventory")
+    assert lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def complete(config, number, products=(), **kwargs):
+    with locked(config):
+        run_id = f"{number:032x}"
+        sync.detection_started(config, "Acme", run_id)
+        run(config, number, products, **kwargs)
+        sync.detection_finished(config, "Acme", run_id)
+
+
+def reconcile(config):
+    with locked(config):
+        sync.reconcile_locked(config, "Acme")
+
+
+def auto_events(users):
+    return [entry for entry in users.audit_entries()
+            if entry.actor == "system (inventory sync)" and '"mode":"web-sync-auto"' in entry.action]
+
+
+@pytest.mark.parametrize("failure", ["none", "before-audit", "after-audit"])
+def test_confirmed_publication_survives_restart_once(blank, monkeypatch, failure):
+    config, users, _ = setup(blank, "auto")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    publish = sync._publish
+    attempts = []
+
+    def publish_once(*args, **kwargs):
+        attempts.append(True)
+        if failure == "before-audit" and len(attempts) == 1:
+            raise OSError("publication interrupted")
+        return publish(*args, **kwargs)
+
+    def interrupt_current(target, data):
+        if target == path:
+            raise OSError("journal replay interrupted")
+        web_assets.replace_bytes(target, data)
+
+    monkeypatch.setattr(sync, "_publish", publish_once)
+    with monkeypatch.context() as patch:
+        if failure == "after-audit":
+            patch.setattr(inventory_journal, "replace_bytes", interrupt_current)
+        complete(config, 1, [product("sample", "1")])
+    assert path.exists() == (failure == "none")
+    assert inventory_journal.pending_exists(path.parent) == (failure == "after-audit")
+    assert len(auto_events(users)) == (0 if failure == "before-audit" else 1)
+    restarted = load_config(config.config_path)
+    reconcile(restarted)
+    assert managed_rows(restarted) == [row("sample", "1")]
+    assert not inventory_journal.pending_exists(path.parent)
+    state = sync.state_path(config, "Acme")
+    before = read_bytes(state)
+    reconcile(restarted)
+    assert read_bytes(state) == before
+    assert len(attempts) == (2 if failure == "before-audit" else 1)
+    assert len(auto_events(users)) == 1 and not users.verify_audit()
+
+
+@pytest.mark.parametrize("change", [
+    "archive", "legacy", "foreign", "invalid", "review", "allowlist", "inventory",
+    "interrupted", "newer", "off", "disabled", "profile", "state", "inspect-off", "inspect-review",
+])
+def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
+    config, users, _ = setup(blank, "auto")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    state = sync.state_path(config, "Acme")
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+    allowlist, output = web_assets.paths(config, "Acme")
+    item = product("sample", "1")
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, [item])
+    assert not inventory.exists()
+    saved = json.loads(read_bytes(state))
+    if change == "archive":
+        client_archive.delete_client(config, inventory.stem, "Acme", users=users, actor="admin")
+        assert not state.exists() and output.with_name(output.name + ".review.json").exists()
+    elif change == "legacy":
+        saved.pop("binding", None)
+        saved["confirmed"] = f"{1:032x}"
+        web_assets.replace_bytes(state, sync._encoded(saved))
+    elif change == "foreign":
+        saved["client"] = web_assets.client_key("Other")
+        web_assets.replace_bytes(state, sync._encoded(saved))
+    elif change == "invalid":
+        web_assets.replace_bytes(state, b"{}")
+    elif change == "review":
+        run(config, 1, [product("sample", "9")])
+    elif change == "allowlist":
+        web_assets.replace_bytes(allowlist, read_bytes(allowlist) + b"\n")
+    elif change == "inventory":
+        write_managed(config, [row("manual", "2")])
+    elif change == "profile":
+        web_assets.replace_bytes(inventory.with_suffix(".client"), b'{"name":"ACME","notes":"","contact":""}')
+    elif change == "state":
+        saved["applied"] = not saved["applied"]
+        web_assets.replace_bytes(state, sync._encoded(saved))
+    elif change == "interrupted":
+        with locked(config):
+            sync.detection_started(config, "Acme", f"{2:032x}")
+    elif change == "newer":
+        run(config, 2, [item])
+    elif change == "off":
+        web_assets.replace_bytes(sync.mode_path(allowlist), b'{"mode":"off"}')
+    elif change.startswith("inspect-"):
+        setting = {"mode": change.removeprefix("inspect-")}
+        web_assets.replace_bytes(sync.mode_path(allowlist), json.dumps(setting).encode("ascii"))
+        sync.inspect(config, "Acme")
+        web_assets.replace_bytes(sync.mode_path(allowlist), b'{"mode":"auto"}')
+        assert not json.loads(read_bytes(state))["binding"]
+    elif change == "disabled":
+        config = replace(config, managed_inventory=False)
+    before = read_bytes(state) if state.exists() else None
+    if change in {"foreign", "invalid"}:
+        with pytest.raises(ConfigurationError, match=re.escape(sync.STATE_WARNING)):
+            reconcile(config)
+    else:
+        reconcile(config)
+    assert (read_bytes(state) if state.exists() else None) == before
+    assert inventory.exists() == (change == "inventory")
+    if inventory.exists():
+        assert managed_rows(config) == [row("manual", "2")]
+    assert not auto_events(users)
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_confirmed_completion_excludes_configured_input_before_read(blank, monkeypatch, alias):
+    config, users, _ = setup(blank, "auto")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    original = row("original", "1")
+    write_managed(config, [original])
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    if alias:
+        path = path.parent / ".." / path.parent.name / path.name
+    configured = replace(config, inventory=InventoryConfig(path=path))
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_current", lambda path: pytest.fail("read configured inventory"))
+        complete(configured, 1, [product("sample", "1")])
+    assert not json.loads(read_bytes(sync.state_path(config, "Acme")))["binding"]
+    reconcile(config)
+    assert managed_rows(config) == [original] and not auto_events(users)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Creating symbolic links can require privileges on Windows")
+def test_confirmed_retry_refuses_dangling_state_link(blank):
+    config, users, _ = setup(blank, "auto")
+    path = sync.state_path(config, "Acme")
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.symlink_to(path.with_suffix(".missing"))
+    with pytest.raises(ConfigurationError, match=re.escape(sync.STATE_WARNING)):
+        reconcile(config)
+    assert path.is_symlink() and not auto_events(users)
+
+
+@pytest.mark.parametrize("change", ["review", "inventory"])
+def test_confirmed_decision_discards_unrelated_authority(blank, monkeypatch, change):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+    complete(config, 2)
+    fields = selection(page(client), product("missing", "1"))
+    if change == "review":
+        assert post(client, "mode", mode="review", auto_remove="on").status_code == 303
+    else:
+        write_managed(config, [old, row("manual", "2")])
+    assert post(client, "keep-removal", **fields).status_code == 303
+    state = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert state["entries"][old.asset_id[:-2]]["decision"] == "keep-removal"
+    assert not state["binding"] and not auto_events(users)
+
+
+def test_confirmed_run_requires_completion_metadata(blank, monkeypatch):
+    config, users, _ = setup(blank, "auto")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    with locked(config):
+        run_id = f"{1:032x}"
+        sync.detection_started(config, "Acme", run_id)
+        run(config, 1, [product("sample", "1")])
+        _, output = web_assets.paths(config, "Acme")
+        review = output.with_name(output.name + ".review.json")
+        detail = json.loads(read_bytes(review))
+        del detail["run"]["ended_at"]
+        web_assets.replace_bytes(review, json.dumps(detail).encode("utf-8"))
+        sync.detection_finished(config, "Acme", run_id)
+    assert not auto_events(users)
+    reconcile(config)
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+
+
+@pytest.mark.parametrize("change", ["due", "edited", "inspect", "unconfirmed", "migrated"])
+def test_confirmed_removal_rechecks_streak_grace_keep_and_inventory(blank, monkeypatch, change):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    missing, kept = row("missing", "1"), row("kept", "1")
+    write_managed(config, [missing, kept])
+    state = sync.state_path(config, "Acme")
+    complete(config, 1)
+    reconcile(config)
+    assert json.loads(read_bytes(state))["entries"][missing.asset_id[:-2]]["misses"] == 1
+    if change == "inspect":
+        run(config, 2)
+        sync.inspect(config, "Acme")
+    else:
+        complete(config, 2, [product("new", "1")])
+        assert len(auto_events(users)) == 1
+    if change == "unconfirmed":
+        with locked(config):
+            sync.detection_started(config, "Acme", f"{3:032x}")
+            run(config, 3)
+            sync.detection_finished(config, "Acme", f"{2:032x}")
+    elif change == "edited":
+        write_managed(config, [replace(missing, version="9"), kept])
+    elif change == "migrated":
+        state.rename(state.parent / f"{client_key('Acme')}.web-sync")
+        current = sync.inspect(config, "Acme")
+        assert current.proposals[missing.asset_id[:-2]].since == NOW and state.exists()
+    elif change == "due":
+        assert post(client, "keep-removal", **selection(page(client), product("kept", "1"))).status_code == 303
+    before = managed_rows(config)
+    count = len(auto_events(users))
+    now += timedelta(days=30)
+    reconcile(replace(config, web=replace(config.web, removal_grace_days=31)))
+    assert managed_rows(config) == before
+    reconcile(config)
+    reconcile(config)
+    assert managed_rows(config) == ([kept, row("new", "1")] if change == "due" else before)
+    assert len(auto_events(users)) == count + (change == "due")
+    if change == "due":
+        fields = selection(page(client), product("kept", "1"))
+        assert post(client, "reconsider", **fields).status_code == 303
+        reconcile(config)
+        assert managed_rows(config) == [row("new", "1")]
+        assert len(auto_events(users)) == count + 2
+
+
+def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, users, client = setup(snapshots_on, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    assert save(client, path="/about").status_code == 303
+    old = row("sample", "1")
+    other = product("sample", "1", site=PATH_SITE)
+    write_managed(config, [old])
+    _, output = web_assets.paths(config, "Acme")
+    write_snapshot(output, [{"asset_id": other["asset_id"], "vendor": "sample", "product": "sample",
+                             "version": "1", "system_id": HOST, "client": "Acme"}],
+                   source_id="test-web", collector="web-detect", observed_at=NOW.isoformat())
+    for number in (1, 2):
+        complete(config, number, [other], sites={BASE_SITE: True, PATH_SITE: True})
+    snapshot = read_bytes(output)
+    output.unlink()
+    now += timedelta(days=30)
+    reconcile(config)
+    assert managed_rows(config) == [old] and not auto_events(users)
+    web_assets.replace_bytes(output, snapshot)
+    reconcile(config)
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    assert len(auto_events(users)) == 1
