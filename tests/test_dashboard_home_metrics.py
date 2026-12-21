@@ -88,6 +88,15 @@ def home_secondary(page):
     return page[wrapper_start:end]
 
 
+def home_severity(page):
+    marker = 'id="home-severity-chart-card"'
+    if marker not in page:
+        return ""
+    start = page.rfind("<section", 0, page.index(marker))
+    end = page.find("</section>", page.index(marker)) + len("</section>")
+    return page[start:end]
+
+
 def inventory_categories(page):
     start = page.find("Inventory categories")
     if start < 0:
@@ -103,18 +112,88 @@ def _record_one_affected(config):
     )
 
 
-def test_kev_counts_include_a_missing_cve_id_like_main(tmp_path):
+def test_kev_counts_ignore_missing_cve_ids_and_deduplicate_matching_ids(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    (tmp_path / "inventory.csv").write_text(
+        "asset_id,vendor,product,version\na,Acme,Widget,1\nb,Acme,Widget,1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    first = Asset("a", "Acme", "Widget", "1")
+    second = Asset("b", "Acme", "Widget", "1")
+    outside = Asset("outside", "Acme", "Widget", "1")
+
+    def kev_finding(asset, identifier, advisory_id=""):
+        vulnerability = Vulnerability(
+            identifier, advisory_id=advisory_id, summary="Synthetic finding",
+            cisa_kev=True, eu_kev=True, vulncheck_kev=True,
+        )
+        return Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence")
+
+    StateStore(config.database_path).record_scan([
+        QueryResult(first, (
+            kev_finding(first, "CVE-2026-1001"),
+            kev_finding(first, None, "ADV-2026-1003"),
+            kev_finding(first, "", "ADV-2026-1004"),
+            kev_finding(first, "   ", "ADV-2026-1005"),
+        ), ()),
+        QueryResult(second, (
+            kev_finding(second, "CVE-2026-1001"),
+            kev_finding(second, "CVE-2026-1002"),
+        ), ()),
+        QueryResult(outside, (kev_finding(outside, "CVE-2026-9999"),), ()),
+    ])
+    page = client.get("/").text
+    secondary = home_secondary(page)
+    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">2</strong>'
+                f'<span class="home-secondary-label">{title}</span>') in secondary
+    assert ('<span class="stat-value">6</span>'
+            '<span class="stat-label">Affected findings</span>') in home_kpis(page)
+
+
+def test_kev_counts_stay_zero_for_null_only_findings(tmp_path):
     config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
     (tmp_path / "vulncheck.key").write_text(
         "test-token\n", encoding="utf-8", newline="\n",
     )
     asset = Asset("a", "Acme", "Widget", "1")
     vulnerabilities = (
-        Vulnerability("CVE-2026-1001", summary="Synthetic finding",
+        Vulnerability(None, advisory_id="ADV-2026-2001", summary="Synthetic finding",
+                      cvss_score=9.0, cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability("", advisory_id="ADV-2026-2002", summary="Synthetic finding",
+                      cvss_score=4.0, cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+        Vulnerability("   ", advisory_id="ADV-2026-2003", summary="Synthetic finding",
+                      cvss_score=7.0, cisa_kev=True, eu_kev=True, vulncheck_kev=True),
+    )
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset,
+        tuple(Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence")
+              for vulnerability in vulnerabilities),
+        (),
+    )])
+    page = client.get("/").text
+    secondary = home_secondary(page)
+    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">0</strong>'
+                f'<span class="home-secondary-label">{title}</span>') in secondary
+    assert ('<span class="stat-value">3</span>'
+            '<span class="stat-label">Affected findings</span>') in home_kpis(page)
+
+
+def test_kev_counts_when_vulncheck_is_off_ignore_missing_cve_ids(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    assert config.vulncheck_active() is False
+    asset = Asset("a", "Acme", "Widget", "1")
+    vulnerabilities = (
+        Vulnerability("CVE-2026-3001", summary="Synthetic finding",
                       cisa_kev=True, eu_kev=True, vulncheck_kev=True),
-        Vulnerability("CVE-2026-1002", summary="Synthetic finding",
+        Vulnerability("CVE-2026-3002", summary="Synthetic finding",
                       cisa_kev=True, eu_kev=True, vulncheck_kev=True),
-        Vulnerability(None, advisory_id="ADV-2026-1003", summary="Synthetic finding",
+        Vulnerability(None, advisory_id="ADV-2026-3003", summary="Synthetic finding",
                       cisa_kev=True, eu_kev=True, vulncheck_kev=True),
     )
     StateStore(config.database_path).record_scan([QueryResult(
@@ -124,9 +203,52 @@ def test_kev_counts_include_a_missing_cve_id_like_main(tmp_path):
         (),
     )])
     secondary = home_secondary(client.get("/").text)
-    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
-        assert (f'<strong class="home-secondary-value">3</strong>'
+    assert "VulnCheck KEV CVEs" not in secondary
+    for title in ("CISA KEV CVEs", "EU KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">2</strong>'
                 f'<span class="home-secondary-label">{title}</span>') in secondary
+
+
+def test_kev_fix_preserves_affected_severity_and_needs_review_without_cve_ids(tmp_path):
+    config, _, client = make_home(tmp_path, vulncheck_key_file="vulncheck.key")
+    (tmp_path / "vulncheck.key").write_text(
+        "test-token\n", encoding="utf-8", newline="\n",
+    )
+    asset = Asset("a", "Acme", "Widget", "1")
+    findings = (
+        Finding(asset, Vulnerability(
+            "CVE-2026-4001", summary="Synthetic finding", cvss_score=9.0,
+            cisa_kev=True, eu_kev=True, vulncheck_kev=True,
+        ), A.AFFECTED, "high", "Synthetic evidence"),
+        Finding(asset, Vulnerability(
+            None, advisory_id="ADV-2026-4002", summary="Synthetic finding", cvss_score=4.0,
+            cisa_kev=True, eu_kev=True, vulncheck_kev=True,
+        ), A.AFFECTED, "high", "Synthetic evidence"),
+        Finding(asset, Vulnerability(
+            "   ", advisory_id="ADV-2026-4003", summary="Synthetic finding", cvss_score=7.5,
+            cisa_kev=True, eu_kev=True, vulncheck_kev=True,
+        ), A.AFFECTED, "high", "Synthetic evidence"),
+        Finding(asset, Vulnerability(
+            None, advisory_id="ADV-2026-4004", summary="Synthetic finding", cvss_score=8.0,
+            cisa_kev=True, eu_kev=True, vulncheck_kev=True,
+        ), A.NEEDS_REVIEW, "high", "Synthetic evidence"),
+    )
+    StateStore(config.database_path).record_scan([QueryResult(asset, findings, ())])
+    page = client.get("/").text
+    kpis = home_kpis(page)
+    assert ('<span class="stat-value">3</span>'
+            '<span class="stat-label">Affected findings</span>') in kpis
+    assert ('<span class="stat-value">1</span>'
+            '<span class="stat-label">Needs review</span>') in kpis
+    secondary = home_secondary(page)
+    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+        assert (f'<strong class="home-secondary-value">1</strong>'
+                f'<span class="home-secondary-label">{title}</span>') in secondary
+    severity = home_severity(page)
+    for band in ("Critical", "High", "Medium"):
+        assert f'<th scope="row">{band}</th><td class="num">1</td>' in severity
+    for band in ("Low", "None", "Unknown score"):
+        assert f'<th scope="row">{band}</th><td class="num">0</td>' in severity
 
 
 def _write_web_snapshot(directory, *, partial=False):
