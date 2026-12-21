@@ -249,6 +249,7 @@ def test_fenced_reference_units_do_not_latch_a_start_limit():
 
 
 def test_storage_preflight_probes_service_writes_and_existing_locks(tmp_path):
+    write_config(tmp_path, inventory=False)
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path, tmp_path / "config.toml", tmp_path, "service")
     native.service_access = lambda *args: None
@@ -263,6 +264,7 @@ def test_storage_preflight_probes_service_writes_and_existing_locks(tmp_path):
 
 @pytest.mark.parametrize("blocked", ["data", "config-lock", "run-lock"])
 def test_storage_preflight_refuses_unwritable_data_or_locks(tmp_path, blocked):
+    write_config(tmp_path, inventory=False)
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path / "prefix", tmp_path / "config.toml", tmp_path, "service")
     native.service_access = lambda *args: None

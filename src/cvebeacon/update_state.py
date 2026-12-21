@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+from .client_archive import ARCHIVE_DIRECTORY
 from .config import UPDATE_STATUS_DIR, load_config
 from .errors import CVEBeaconError
 from .inventory_journal import recover, remove_file
@@ -36,7 +37,15 @@ from .web_inventory import read_bytes
 
 
 MAX_MANAGED_FILES = 20_000
+MAX_ENTRIES = 20_000
 BACKUP_BUSY_WAIT_SECONDS = 30.0
+
+
+def _archive_root(config):
+    try:
+        return (config.inventory_directory / ARCHIVE_DIRECTORY).resolve()
+    except (OSError, RuntimeError):
+        return config.inventory_directory / ARCHIVE_DIRECTORY
 
 
 class BackupDatabaseBusy(SnapshotError):
@@ -146,9 +155,26 @@ def databases(config, data, *, validate_known=True):
             return False
         return True
 
+    archive_path = config.inventory_directory / ARCHIVE_DIRECTORY
+    archive = None if archive_path.is_symlink() else _archive_root(config)
     count = 0
     for parent, directories, files in os.walk(data, followlinks=False):
-        if Path(parent) == data and UPDATE_STATUS_DIR in directories:
+        here = Path(parent)
+        # A deleted client's archive is not live state. Leave it out of the
+        # entry limit and never probe it for a database header. A symlink is
+        # never pruned here, so the discovery check below still rejects it.
+        kept = []
+        for name in directories:
+            candidate = here / name
+            if archive is not None and not candidate.is_symlink():
+                try:
+                    if candidate.resolve() == archive:
+                        continue
+                except (OSError, RuntimeError):
+                    pass
+            kept.append(name)
+        directories[:] = kept
+        if here == data and UPDATE_STATUS_DIR in directories:
             advisory = data / UPDATE_STATUS_DIR
             if not advisory.is_symlink():
                 try:
@@ -170,7 +196,7 @@ def databases(config, data, *, validate_known=True):
         directories[:] = kept
         for name in directories + files:
             count += 1
-            if count > 20000:
+            if count > MAX_ENTRIES:
                 raise SnapshotError("data directory exceeds the update snapshot entry limit")
             if (Path(parent) / name).is_symlink():
                 raise SnapshotError("data directory must not contain symbolic links")
@@ -355,9 +381,22 @@ def restore_config(path, data, source):
         temporary.unlink(missing_ok=True)
 
 
+def _reject_archive_targets(config, data, manifest):
+    archive = _archive_root(config)
+    for row in manifest["databases"]:
+        try:
+            target = (Path(data) / row["path"]).resolve()
+            archived = target == archive or target.is_relative_to(archive)
+        except (OSError, RuntimeError):
+            raise SnapshotError("restore target must not be inside the client archive") from None
+        if archived:
+            raise SnapshotError("restore target must not be inside the client archive")
+
+
 def restore(config, data, source):
     source = Path(source)
     manifest = _manifest(source, data)
+    _reject_archive_targets(config, data, manifest)
     if digest(source / "config.toml") != manifest["config_sha256"]:
         raise SnapshotError("config snapshot checksum mismatch")
     managed = _managed_entries(config, source, manifest)
@@ -400,6 +439,7 @@ def restore(config, data, source):
 
 def verify_restore(config, data, source):
     manifest = _manifest(Path(source), data)
+    _reject_archive_targets(config, data, manifest)
     if digest(config.config_path) != manifest["config_sha256"]:
         raise SnapshotError("restored config does not match its snapshot")
     expected = set()

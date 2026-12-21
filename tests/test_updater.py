@@ -19,8 +19,10 @@ from cvebeacon.config import HttpConfig, UpdateConfig, load_config
 from cvebeacon.errors import CVEBeaconError
 from cvebeacon.http import HttpClient
 from cvebeacon.locking import RunInProgress, RunLock
+from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
+from cvebeacon.web_assets import client_key
 from watch_support import write_config
 
 
@@ -236,6 +238,9 @@ class FakeNative:
         return self.versions
 
     def preflight(self, venv):
+        self.unfinished_client_archive()
+
+    def unfinished_client_archive(self):
         pass
 
     def service_access(self, venv):
@@ -586,6 +591,140 @@ def test_update_snapshot_and_restore_cover_databases_in_backup_looking_folders(
     update_state.restore(config, tmp_path, snapshot)
     assert value(live) == "live"
     update_state.verify_restore(config, tmp_path, snapshot)
+
+
+def test_update_discovery_never_opens_or_counts_the_client_archive(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    archive = config.inventory_directory / ".archive" / (
+        "a" * 64 + "-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    with sqlite3.connect(archive / "archived.db") as db:
+        db.execute("CREATE TABLE archived(value)")
+    for index in range(20):
+        (archive / f"filler-{index}").write_bytes(b"not a database")
+    (archive / "link").symlink_to(tmp_path / "outside")
+    monkeypatch.setattr(update_state, "MAX_ENTRIES", 10)
+
+    found = update_state.databases(config, tmp_path)
+
+    assert (archive / "archived.db").resolve() not in found
+    assert all(not path.is_relative_to(archive.resolve()) for path in found)
+
+
+def _client_archive(config, name="Example client", *, complete=False):
+    key = client_key(name)
+    folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
+    private_directory(folder, owner_only=True)
+    manifest = {
+        "version": 1, "client_key": key, "client": name,
+        "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
+        "files": [f"{key}.json", f"{key}.client"],
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
+    (folder / f"{key}.json").write_bytes(b"ARCHIVED")
+    if complete:
+        (folder / f"{key}.client").write_bytes(b"ARCHIVED")
+    return folder
+
+
+def _inventory_tree(config):
+    directory = config.inventory_directory
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in sorted(directory.rglob("*")) if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_update_restore_never_refuses_an_archive_and_leaves_it_untouched(tmp_path, complete):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    folder = _client_archive(config, complete=complete)
+    before = _inventory_tree(config)
+
+    update_state.restore(config, tmp_path, snapshot)
+    update_state.verify_restore(config, tmp_path, snapshot)
+
+    assert _inventory_tree(config) == before
+    assert folder.exists()
+
+
+def test_end_to_end_rollback_completes_with_no_client_archive(transaction):
+    updater, native, config = transaction
+    native.failure = "migrate"
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+    assert updater.current().name == "0.1.0"
+    assert value(config.watch.database) == "old"
+    assert not (config.inventory_directory / ".archive").exists()
+
+
+def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snapshot(
+        transaction, monkeypatch):
+    updater, native, config = transaction
+    key = client_key("Example client")
+    name = f"{key}-20260101T120000000000Z"
+    message = (f"A delete or restore of this client is unfinished: {name}. Run "
+               f"`cvebeacon inventory restore-client {name}` first.")
+    checks = []
+
+    def check():
+        checks.append(True)
+        if len(checks) > 1:
+            raise u.UpdateError(message, reason_code="preflight-unfinished-client-archive")
+
+    native.unfinished_client_archive = check
+    private_directory(config.inventory_directory, owner_only=True)
+    (config.inventory_directory / f"{key}.json").write_bytes(b"LIVE")
+    before_config = config.config_path.read_bytes()
+    before_inventory = _inventory_tree(config)
+    phases = []
+    checkpoint = updater._checkpoint
+
+    def record_checkpoint(phase, **fields):
+        phases.append(phase)
+        return checkpoint(phase, **fields)
+
+    monkeypatch.setattr(updater, "_checkpoint", record_checkpoint)
+
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+
+    assert len(checks) == 2
+    assert "snapshot" not in phases
+    assert "backup" not in native.calls and "install" not in native.calls
+    assert updater.current().name == "0.1.0"
+    assert config.config_path.read_bytes() == before_config
+    assert _inventory_tree(config) == before_inventory
+    assert value(config.watch.database) == "old"
+    assert native.calls == ["probe", "stop", "stop", "freeze", "start", "doctor", "probe", "start"]
+    result = json.loads((updater.policy.prefix / "update-result.json").read_text(encoding="utf-8"))
+    assert result["result"] == "rolled-back"
+    assert result["reason"] == "preflight-unfinished-client-archive"
+
+
+def test_update_restore_refuses_a_snapshot_database_inside_the_client_archive(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).initialize()
+    WatchStore(config.watch.database).initialize()
+    snapshot = tmp_path.parent / (tmp_path.name + "-update-snapshot")
+    snapshot.mkdir()
+    update_state.backup(config, tmp_path, snapshot)
+    value = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
+    row = next(item for item in value["databases"] if item["exists"])
+    row["path"] = ("inventories/.archive/" + "a" * 64
+                   + "-20260101T120000000000Z/state.db")
+    (snapshot / "manifest.json").write_text(json.dumps(value), encoding="utf-8")
+
+    with pytest.raises(update_state.SnapshotError, match="client archive"):
+        update_state.restore(config, tmp_path, snapshot)
+    assert not (tmp_path / row["path"]).exists()
 
 
 def test_configured_databases_inside_a_backup_named_folder_are_still_validated(tmp_path):

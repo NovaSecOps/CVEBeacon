@@ -62,6 +62,11 @@ regard to ASCII case, and rejected:
   `.inventory-pending-profile`, `.inventory-pending-archive` and
   `.inventory-pending-sync`
 
+The `inventories/.archive/` directory holds client deletion archives. Managed
+storage ignores it, and it is not part of the managed inventory or its reserved
+file names. Remove an archive folder by hand only after checking that its client
+does not need restoring.
+
 Before upgrading, check `[inventory].path`. If it points to one of those names
 in the managed folder:
 

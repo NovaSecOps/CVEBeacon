@@ -228,6 +228,46 @@ def test_inventory_path_inside_managed_storage_with_an_unmanaged_name_is_accepte
     assert config.inventory.path == (managed / name).resolve()
 
 
+def test_inventory_path_inside_the_client_archive_is_rejected(tmp_path):
+    archive = (tmp_path / "state" / "inventories" / ".archive"
+               / f"{'a' * 64}-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    archived = archive / "archived-inventory.json"
+    archived.write_bytes(b"[]\n")
+    path = tmp_path / "config.toml"
+    path.write_text(
+        BASE.replace(
+            'path = "inventory.csv"',
+            f'path = "state/inventories/.archive/{archive.name}/archived-inventory.json"',
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_config(path)
+
+    message = str(caught.value)
+    assert "client archive" in message
+    assert str(archived.resolve()) in message
+    assert archived.read_bytes() == b"[]\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need POSIX semantics")
+def test_inventory_symlink_into_the_client_archive_is_rejected(tmp_path):
+    archive = (tmp_path / "state" / "inventories" / ".archive"
+               / f"{'a' * 64}-20260101T120000000000Z")
+    archive.mkdir(parents=True)
+    archived = archive / "archived-inventory.json"
+    archived.write_bytes(b"[]\n")
+    (tmp_path / "inventory.csv").symlink_to(archived)
+    path = tmp_path / "config.toml"
+    path.write_text(BASE, encoding="utf-8")
+
+    with pytest.raises(ConfigurationError, match="client archive"):
+        load_config(path)
+    assert archived.read_bytes() == b"[]\n"
+
+
 def test_inventory_path_outside_managed_storage_is_accepted(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(BASE, encoding="utf-8")

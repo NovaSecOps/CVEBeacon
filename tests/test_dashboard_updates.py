@@ -42,6 +42,8 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
     ("reason", "expected"),
     [
         ("preflight-crontab-unreadable", "The crontab could not be read inside the update service."),
+        ("preflight-unfinished-client-archive",
+         "An unfinished client delete or restore must be finished with"),
         ("backup-database-busy", "A database stayed busy while the update backup was being created."),
     ],
 )
@@ -56,6 +58,10 @@ def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(upda
     page = client.get("/updates/")
     assert expected in page.text
     assert "Run <code>cvebeacon update apply</code> as an administrator to see details" in page.text
+
+
+def test_every_update_reason_code_has_plain_language_text():
+    assert updater.REASON_CODES <= set(dashboard_update.UPDATE_REASON_TEXT)
 
 
 def test_admin_request_only_queues_version_and_audits(updates):

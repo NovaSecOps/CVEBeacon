@@ -472,6 +472,7 @@ def clients():
         limit=limit,
         offset=(page - 1) * limit,
     )
+    from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
     managed = {}
     if config.managed_inventory and page == 1:
@@ -479,11 +480,13 @@ def clients():
             client_key(item["name"]): item
             for item in profiles(config.inventory_directory, config.watch.users_database)
         }
+    deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
         scan=scan,
         clients=summaries,
         managed_clients=managed,
+        deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
         managed_enabled=config.managed_inventory,
         client_links={client.name: client_key(client.name) for client in summaries},
         page=page,

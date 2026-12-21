@@ -373,6 +373,10 @@ def _publish_locked(
         raise ConfigurationError("That saved version cannot be used. Choose another version or upload the file again.")
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
+    if not is_unassigned:
+        from .client_archive import require_no_unfinished_archive
+
+        require_no_unfinished_archive(directory, path.stem)
 
     recover(directory, users.path)
     private_directory(directory, owner_only=True)
