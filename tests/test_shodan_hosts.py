@@ -24,6 +24,7 @@ from cvebeacon.errors import ConfigurationError, SourceError, StateError
 from cvebeacon.launching import child_environment
 from cvebeacon.managed_inventory import client_key as managed_client_key
 from cvebeacon.passwords import hash_password_value
+from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard_accounts import PASSWORD, csrf, login, submit
@@ -198,13 +199,14 @@ def write_state_document(config, document, client="Acme"):
 
 
 def write_raw_state(config, data: bytes, client="Acme"):
+    """Write raw bytes through the product's private writer.
+
+    Only the content is bad; the folder and file are owner-only on every
+    platform, as the product writes them.
+    """
     path = shodan_internetdb.state_path(config, client)
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(path.parent, 0o700)
-    path.write_bytes(data)
-    if os.name == "posix":
-        os.chmod(path, 0o600)
+    private_directory(path.parent, owner_only=True)
+    web_assets.replace_bytes(path, data)
 
 
 @pytest.fixture
@@ -1891,15 +1893,23 @@ def test_attestation_expiry_during_retry_backoff_cancels(tmp_path):
     )
     enable(config)
     requests = []
+    # A fake clock keeps this independent of how fast the host runs: the
+    # first attempt starts before the expiry and takes 80 ms, so the retry
+    # check after it sees the attestation expired.
+    ticks = [0.0]
+
+    def advance(seconds):
+        ticks[0] += seconds
 
     def handler(request):
         requests.append(request)
-        time.sleep(0.08)
+        advance(0.08)
         return httpx.Response(500, headers={"Retry-After": "0"})
 
     http = mock_http(handler, backoff_seconds=0.0)
     summary = shodan_internetdb.run_lookup(
-        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), now=now)
+        config, "Acme", http=http, resolver=lambda host: (PUBLIC,), now=now,
+        monotonic=lambda: ticks[0], sleep=advance)
     assert summary.status == "cancelled"
     assert len(requests) == 1
 
