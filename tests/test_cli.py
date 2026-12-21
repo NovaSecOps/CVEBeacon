@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+import cvebeacon
 from cvebeacon import cli
 from cvebeacon.models import Applicability, Asset, QueryResult
 import pytest
@@ -157,3 +163,55 @@ def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tm
         "--config", str(config_path), "schedule", "timer-control", "enable", "--data-dir", str(tmp_path),
     ]) == 0
     assert called == [("enable", {"config_path": str(config_path), "data_directory": str(tmp_path)})]
+
+
+def test_cli_package_version_matches_project_version():
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert cvebeacon.__version__ == project["project"]["version"]
+
+
+def test_version_option_prints_version_without_config_state_or_logging(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        cli, "load_config", lambda *args, **kwargs: pytest.fail("version loaded configuration")
+    )
+    monkeypatch.setattr(
+        cli.logging, "basicConfig", lambda *args, **kwargs: pytest.fail("version configured logging")
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"cvebeacon {cvebeacon.__version__}\n"
+    assert captured.err == ""
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_version_option_real_entry_point_without_config(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "cvebeacon", "--version"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert result.stdout == f"cvebeacon {cvebeacon.__version__}\n"
+    assert result.stderr == ""
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "arguments,command,version",
+    [
+        (["query", "--version", "1.2.3"], "query", "1.2.3"),
+        (["update", "apply", "--version", "1.2.3"], "update", "1.2.3"),
+    ],
+)
+def test_subcommand_version_options_remain_value_arguments(arguments, command, version):
+    args = cli._parser().parse_args(arguments)
+    assert args.command == command
+    assert args.version == version
