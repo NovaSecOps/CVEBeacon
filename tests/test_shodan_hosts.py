@@ -2156,3 +2156,51 @@ def state_dump(config):
     store.initialize()
     with closing(store._connect()) as db:
         return list(db.iterdump())
+
+
+def test_head_on_exposure_page_is_read_only_for_admin(on_app, monkeypatch):
+    config, users, app, client = on_app
+    make_client_profile(client, name="Acme")
+    url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    page = client.get(url)
+    assert page.status_code == 200
+    response = client.head(url, data={
+        "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION,
+    })
+    assert response.status_code == page.status_code
+    assert consent(config) is None
+    assert not any(
+        entry.action.startswith("shodan_exposure_")
+        for entry in users.audit_entries()
+    )
+    enable(config)
+    response = client.head(url, data={"action": "run"})
+    assert response.status_code == page.status_code
+    assert list(manager.store.active()) == []
+    response = client.head(url, data={"action": "disable"})
+    assert response.status_code == page.status_code
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_head_on_exposure_page_is_read_only_for_viewer(on_app, monkeypatch):
+    config, _, app, client = on_app
+    make_client_profile(client, name="Acme")
+    enable(config)
+    url = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    viewer = app.test_client()
+    login(viewer, "reader")
+    page = viewer.get(url)
+    assert page.status_code == 200
+    response = viewer.head(url, data={"action": "run"})
+    assert response.status_code == page.status_code
+    assert list(manager.store.active()) == []
+    response = viewer.head(url, data={
+        "action": "enable", "acknowledge": "yes",
+        "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION,
+    })
+    assert response.status_code == page.status_code

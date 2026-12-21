@@ -211,7 +211,7 @@ def create_blueprint(config):
         client = client_for(key)
         error = None
         notice = RESULT_MESSAGES.get(_text(request.args, "result", limit=20))
-        if request.method == "GET":
+        if request.method != "POST":
             return render(client, key=key, notice=notice)
         action = _text(request.form, "action", required=True)
         try:
