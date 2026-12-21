@@ -56,15 +56,24 @@ class ManagedSources:
     present_roots: tuple[str, ...]
     files: tuple[ManagedFile, ...]
     excluded: int
+    state_chain: tuple[tuple[int, int], ...] | None
+    directories: tuple[tuple[str, tuple[int, int]], ...]
+
+
+def _absolute(path: Path) -> Path:
+    path = Path(path).absolute()
+    if ".." in path.parts or (os.name == "posix" and path.anchor != "/"):
+        raise ManagedSourceError("ambiguous managed storage location")
+    return path
 
 
 def _configured_paths(config: AppConfig) -> set[str]:
     # Loaded configuration already has absolute paths. Never resolve a reference
     # here, including when its target is absent or outside the state directory.
-    parent = config.database_path.absolute().parent
+    parent = _absolute(config.database_path).parent
     for directory in (config.output_dir, config.backup.directory):
         if directory is not None:
-            target = Path(os.path.abspath(directory).casefold())
+            target = Path(str(_absolute(directory)).casefold())
             if any(target.is_relative_to(Path(str(parent).casefold()) / role)
                    for role in (INVENTORIES, ASSETS, WEB)):
                 raise ManagedSourceError("configured directories overlap managed storage")
@@ -74,7 +83,7 @@ def _configured_paths(config: AppConfig) -> set[str]:
              config.sources.nvd_api_key_file, config.sources.vulncheck_api_key_file]
     paths.extend(option.file for channel in config.watch.channels
                  for option in channel.options.values() if isinstance(option, SecretRef))
-    return {os.path.abspath(path).casefold() for path in paths if path is not None}
+    return {str(_absolute(path)).casefold() for path in paths if path is not None}
 
 
 def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None:
@@ -92,22 +101,23 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
         validate_readable_path(path)
 
 
-def _state_exists(parent: Path) -> bool:
+def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
     # Check from the volume down so lstat never traverses an unchecked ancestor.
-    if ".." in parent.parts:
-        raise ManagedSourceError("ambiguous managed storage location")
+    parent = _absolute(parent)
+    chain = []
     for path in (*reversed(parent.parents), parent):
         try:
             info = path.lstat()
         except FileNotFoundError:
-            return False
+            return None
         if not stat.S_ISDIR(info.st_mode) or client_archive._reparse(info):
             raise ManagedSourceError("unsafe managed storage location")
         if os.name == "posix":
             sticky_ancestor = path != parent and info.st_mode & stat.S_ISVTX
             if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not sticky_ancestor):
                 raise ManagedSourceError("untrusted managed storage location")
-    return True
+        chain.append((info.st_dev, info.st_ino))
+    return tuple(chain)
 
 
 def _limit(role: str, name: str) -> int | None:
@@ -143,6 +153,8 @@ def _limit(role: str, name: str) -> int | None:
 class _Selection:
     def __init__(self, config: AppConfig):
         self.reserved = _configured_paths(config)
+        self.parent = config.database_path.absolute().parent
+        self.directories = {}
         self.roots: list[str] = []
         self.files: list[ManagedFile] = []
         self.identities: set[tuple[int, int]] = set()
@@ -156,6 +168,8 @@ class _Selection:
         if not info.st_ino or identity in self.identities:
             raise ManagedSourceError("ambiguous managed source identity")
         self.identities.add(identity)
+        if directory:
+            self.directories[path.relative_to(self.parent).as_posix()] = identity
 
     def entries(self, directory: Path, info: os.stat_result) -> Iterator[tuple[Path, os.stat_result]]:
         self.check(directory, info, directory=True)
@@ -166,6 +180,10 @@ class _Selection:
                     raise ManagedSourceError("managed storage exceeds entry limit")
                 path = directory / entry.name
                 yield path, path.lstat()
+        current = directory.lstat()
+        _check_private(directory, current, directory=True)
+        if not os.path.samestat(info, current):
+            raise ManagedSourceError("managed directory changed during inspection")
 
     def add(self, path: Path, info: os.stat_result, role: str, limit: int,
             archive: str | None = None) -> None:
@@ -231,13 +249,24 @@ class _Selection:
 def enumerate_sources(config: AppConfig) -> ManagedSources:
     """List existing roots and eligible files, without recovering or creating state."""
     try:
-        parent = config.database_path.absolute().parent
+        parent = _absolute(config.database_path).parent
         selected = _Selection(config)
-        if _state_exists(parent):
+        chain = _directory_chain(parent)
+        if chain is not None:
             for role in (INVENTORIES, ASSETS, WEB):
                 selected.root(parent / role, role)
         selected.files.sort(key=lambda item: item.relative_path.as_posix())
-        return ManagedSources(tuple(selected.roots), tuple(selected.files), selected.excluded)
+        if _directory_chain(parent) != chain:
+            raise ManagedSourceError("managed storage changed during inspection")
+        directories = tuple(sorted(selected.directories.items()))
+        for name, identity in directories:
+            directory = parent / name
+            info = directory.lstat()
+            _check_private(directory, info, directory=True)
+            if (info.st_dev, info.st_ino) != identity:
+                raise ManagedSourceError("managed directory changed during inspection")
+        return ManagedSources(tuple(selected.roots), tuple(selected.files), selected.excluded,
+                              chain, directories)
     except ManagedSourceError:
         raise
     except (OSError, ValueError, CVEBeaconError):
