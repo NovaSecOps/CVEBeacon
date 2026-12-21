@@ -23,7 +23,7 @@ from .client_archive import (
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
-from .errors import ConfigurationError, InventoryValidationError, StateError
+from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
 from .inventory_preview import FIELDS, FIELD_LABELS, preview_upload
 from .inventory_journal import recover, stage_change, sync_directory
@@ -627,6 +627,16 @@ def create_blueprint(config):
         if typed != profile["name"]:
             return render_detail(
                 key, profile, error="Type the client name exactly to delete it.", status=400,
+            )
+        try:
+            shodan_internetdb.set_enabled(
+                config, profile["name"], False, actor=g.user.username,
+            )
+        except (CVEBeaconError, OSError, ValueError):
+            return render_detail(
+                key, profile,
+                error="The client could not be deleted. Check storage and retry.",
+                status=503,
             )
         try:
             archived = delete_client(

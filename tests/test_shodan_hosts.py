@@ -2204,3 +2204,114 @@ def test_head_on_exposure_page_is_read_only_for_viewer(on_app, monkeypatch):
         "disclosure_version": shodan_internetdb.DISCLOSURE_VERSION,
     })
     assert response.status_code == page.status_code
+
+
+def test_deleting_a_client_turns_off_host_lookups(on_app, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    from cvebeacon import cli
+    from cvebeacon.client_archive import restore_client
+
+    config, users, app, client = on_app
+    key = make_client_profile(client, name="Acme")
+    enable(config, "Acme")
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role(
+        "client-remover",
+        {"view", "manage_inventory", "manage_web_assets"},
+        authorization=proof,
+    )
+    users.add(
+        "remover", password=PASSWORD, role="client-remover", authorization=proof,
+    )
+    remover = app.test_client()
+    login(remover, "remover")
+    detail = f"/watch/clients/{key}"
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+    response = remover.post(f"{detail}/delete", data={
+        "csrf": csrf(remover, detail), "confirm_name": "Acme",
+    })
+    assert response.status_code == 303
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    row = consent(config)
+    assert row is not None and row["enabled"] is False
+    disabled = [
+        entry for entry in users.audit_entries()
+        if entry.action.startswith("shodan_exposure_disable:")
+    ]
+    assert len(disabled) == 1
+    assert disabled[0].username == "remover" and disabled[0].actor == "remover"
+
+    calls = []
+    monkeypatch.setattr(
+        shodan_internetdb, "resolve_addresses",
+        lambda *args, **kwargs: calls.append("dns") or (PUBLIC,),
+    )
+    fake = FakeHttp()
+    monkeypatch.setattr(
+        shodan_internetdb, "HttpClient",
+        lambda *args, **kwargs: calls.append("http") or fake,
+    )
+    assert shodan_internetdb.scheduled_run(config, "Acme") is None
+    assert cli.main([
+        "--config", str(config.config_path), "web", "exposure-lookup",
+        "--client=Acme", "--actor=remover",
+    ]) == 2
+    assert calls == [] and fake.requests == []
+
+    archive = parse_qs(urlsplit(response.headers["Location"]).query)["deleted"][0]
+    restore_client(config, archive, users=users, actor="admin")
+    assert shodan_internetdb.is_enabled(config, "Acme") is False
+    assert consent(config)["enabled"] is False
+    assert shodan_internetdb.scheduled_run(config, "Acme") is None
+    assert calls == [] and fake.requests == []
+
+
+def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
+    config, _, _, client = on_app
+    key = make_client_profile(client, name="Acme")
+    enable(config, "Acme")
+    detail = f"/watch/clients/{key}"
+    response = client.post(f"{detail}/delete", data={
+        "csrf": csrf(client, detail), "confirm_name": "Acme",
+    })
+    assert response.status_code == 303
+    assert not (config.inventory_directory / f"{key}.client").exists()
+    assert make_client_profile(client, name="ACME") == key
+    assert (config.inventory_directory / f"{key}.client").exists()
+    assert shodan_internetdb.is_enabled(config, "ACME") is False
+    row = consent(config)
+    assert row is not None and row["enabled"] is False
+
+
+def test_failed_host_lookup_disable_refuses_the_delete(on_app, monkeypatch):
+    config, _, _, client = on_app
+    key = make_client_profile(client, name="Acme")
+    enable(config, "Acme")
+    detail = f"/watch/clients/{key}"
+    path = config.inventory_directory / f"{key}.client"
+    assert path.exists()
+
+    def fail(*args, **kwargs):
+        raise StateError("consent store unavailable")
+
+    monkeypatch.setattr(shodan_internetdb, "set_enabled", fail)
+    response = client.post(f"{detail}/delete", data={
+        "csrf": csrf(client, detail), "confirm_name": "Acme",
+    })
+    assert response.status_code == 503
+    assert "The client could not be deleted. Check storage and retry." in response.text
+    assert path.exists()
+    assert not (config.inventory_directory / ".archive").exists()
+    assert shodan_internetdb.is_enabled(config, "Acme") is True
+
+
+def test_user_guide_says_deleting_a_client_turns_off_host_lookups():
+    guide = (
+        Path(__file__).resolve().parents[1] / "docs" / "USER_GUIDE.md"
+    ).read_text(encoding="utf-8")
+    flat = " ".join(guide.split())
+    assert (
+        "Deleting a client also turns off its host exposure lookups; turn them "
+        "on again from the client's exposure page if needed."
+    ) in flat
