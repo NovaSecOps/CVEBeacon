@@ -1,12 +1,87 @@
 # Upgrading CVEBeacon
 
-Configuration files remain valid except for the reserved inventory path and the
-optional `[sources]` values described below; correct those before upgrading. The
-optional `[update]` section defaults to disabled and the optional `[backup]`
-section uses owner-only local defaults. Database migrations run locally and
-preserve existing records. Back up before upgrading with
-`cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
-older executable against newer schemas.
+Configuration files remain valid except for the settings described in each
+section below; correct those before upgrading. The optional `[update]` section
+defaults to disabled and the optional `[backup]` section uses owner-only local
+defaults. Database changes run locally and preserve existing records. If you
+upgrade from 0.2.x, follow both the 0.3.x and 0.2.x sections below. Back up
+before upgrading with `cvebeacon backup create`; see
+[backup and restore](BACKUP.md). A backup does not include managed inventories,
+Web assets data, archived clients or `web-exposure/`; copy them separately as
+listed there. Do not run an older executable against newer state; each section
+below states what an older release can and cannot read.
+
+## Upgrading from 0.3.x to 0.4.0
+
+No state or watch database migration is needed: their schemas are unchanged
+from 0.3.0. Opening an existing account database creates an empty
+`cb_exposure_consent` table and keeps existing accounts, roles and audit
+records. This happens when `migrate`, `doctor`, an account command or the
+dashboard opens the account store; no separate step is required.
+
+Existing configuration files stay valid, with two exceptions. A configured
+`[inventory].path` that resolves inside `inventories/.archive/` is rejected by
+0.4.0; move that file out of the archive and update `[inventory].path` before
+upgrading. The optional `[sources]` key `shodan_internetdb_enabled` must be true
+or false. 0.3.0 ignored this key, so remove it or correct its value if a
+0.3.0 configuration file already contains a non-boolean value; it defaults to
+false when absent.
+
+Install the core, extensions and automation packages at the same version. The
+companion packages now require `cvebeacon>=0.4.0,<0.5`, and Automation also
+requires `cvebeacon-extensions>=0.4.0,<0.5`. The native updater installs every
+previously installed package at the release version automatically.
+
+Back up first. A 0.4.0 backup contains the databases and the configuration
+file only; it does not contain managed inventories, Web assets data, archived
+clients or `web-exposure/`. Copy the configured inventory file, the whole
+`inventories/` directory (including hidden `.archive/` and Web sync state),
+`web-inventory/`, `web-assets/`, `web-fingerprints/`, any allowlist CA bundle
+stored outside them, and `web-exposure/` results if you want to keep them, as
+listed in [backup and restore](BACKUP.md). Keep a verified copy outside the data
+directory.
+
+Automatic inventory changes need one new detection per client after upgrading.
+Saved 0.3.0 Web sync state has no binding to the current settings and saved
+detection, so the dashboard records old results but does not apply them
+automatically. Run detection again for each client that uses automatic
+inventory changes.
+
+To roll back to 0.3.0 later, stop every writer and restore the matching state,
+watch and account databases, the configuration file, the configured inventory
+file, and the matching `inventories/`, `web-assets/` and `web-inventory/` copies
+from the same point in time. Move the live data folders aside rather than
+overlaying them, as in the 0.2.x section below.
+
+A 0.3.0 executable accepts the other data written by 0.4.0:
+
+- `sources.shodan_internetdb_enabled` in `[sources]` is ignored by 0.3.0; it
+  does not reject the key.
+- The extra account table `cb_exposure_consent` and its rows are ignored; 0.3.0
+  account commands and audit verification continue to work.
+- A `web-exposure/` folder and its files are ignored; `doctor`, `migrate`,
+  `inventory validate` and `backup create` succeed and leave the folder intact.
+- A client archive in `inventories/.archive/` is ignored. Archived clients are
+  not visible as live inventory to 0.3.0, and 0.3.0 cannot restore them; use
+  `cvebeacon inventory restore-client ARCHIVE` with 0.4.0 before rolling back if
+  the client should be live.
+- An unfinished inventory change is completed by the next 0.3.0 run that loads
+  the inventory, for example `cvebeacon inventory validate`; the journal marker
+  is removed and the staged inventory is published.
+- Saved results of a detection run by 0.4.0 Extensions are readable by 0.3.0
+  and can be inspected and saved in its older state format.
+
+Web sync state is the exception. 0.4.0 adds a `binding` field to
+`inventories/<client-key>.<web-client-key>.web-sync`, including when it is
+empty; 0.3.0 rejects the whole file with
+`Web inventory sync state could not be read. No sync changes were made.` (the
+`web-detect` command reports the generic
+`Web inventory sync could not finish. Check storage and try again.` and exits
+2). Before running 0.3.0, move the affected `*.web-sync` state files aside or
+restore their pre-upgrade copies. Moving them aside works: 0.3.0 starts from
+empty sync state, reads saved detection results, and writes a state file in its
+own format; keep the moved files if you later upgrade again, because old Keep
+and Ignore decisions and miss counts are lost while they are out of place.
 
 ## Upgrading from 0.2.x to 0.3.0
 
@@ -286,7 +361,8 @@ fi
    Record all paths and ownership.
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
-   assets data. Also copy the configured inventory file from `[inventory].path`,
+   assets data, archived clients or `web-exposure/`. Also copy the configured
+   inventory file from `[inventory].path`,
    the private `inventories/` directory beside the monitoring database, the
    `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
    allowlists and Web assets settings. Keep their owner-only permissions and

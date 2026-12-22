@@ -526,9 +526,17 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     upgrading = flat("UPGRADING.md")
     backup = flat("BACKUP.md")
     assert "Upgrading from 0.2.x to 0.3.0" in upgrading
+    assert "Upgrading from 0.3.x to 0.4.0" in upgrading
     assert "the state and watch schemas are unchanged from 0.2.x" in upgrading
     assert "cvebeacon>=0.3.0,<0.4" in upgrading
+    assert "cvebeacon>=0.4.0,<0.5" in upgrading
+    assert "cvebeacon-extensions>=0.4.0,<0.5" in upgrading
+    assert "cb_exposure_consent" in upgrading
+    assert "shodan_internetdb_enabled" in upgrading
+    assert "one new detection per client" in upgrading
+    assert "Web inventory sync state could not be read. No sync changes were made." in upgrading
     assert "it does not contain inventory or Web assets data" in upgrading
+    assert "`web-exposure/`" in upgrading
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
         "0.2.9 never creates that file; 0.3.0 reads it as the No client inventory",
@@ -552,31 +560,67 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "any Web allowlist CA bundle file that is stored outside the copied folders",
         "Restore writes to the database paths recorded in the backup",
         "Restore with the configuration that names those same paths",
+        "The `web-exposure/` directory holds informational host-exposure results",
+        "It does not need to be copied for a complete backup",
+        "do not copy or restore `restore-generation`",
     ):
         assert sentence in backup
 
 
-def test_release_notes_include_the_030_operator_notes():
+def test_release_notes_include_the_040_operator_notes():
     notes = (Path(__file__).resolve().parents[1] / ".github/release-notes.md").read_text(
         encoding="utf-8"
     )
-    assert "## What's new in 0.3.0" in notes
+    assert "## What's new in 0.4.0" in notes
     for lead in (
-        "Inventory first; a client is optional.",
-        "Web assets section.",
-        "Optional sources.",
-        "Findings page redesign.",
-        "Configuration editor.",
-        "Home.",
-        "Reliability.",
+        "Delete client archives.",
+        "Optional host exposure per client.",
+        "Read-only Web assets views and automatic changes.",
+        "Only CVEBeacon detections count for automatic removal.",
+        "Technology report views and exports are read-only.",
+        "Streaming XLSX reports.",
+        "Credential-shaped inventory headings are hidden.",
+        "Home known-exploited counts.",
+        "Core version command.",
         "Version pairing.",
     ):
         assert f"- **{lead}**" in notes
-    assert "No database migration." in notes
-    assert "Automation also requires the matching Extensions package" in notes
-    assert "docs/UPGRADING.md#upgrading-from-02x-to-030" in notes
-    assert "docs/BACKUP.md" in notes
-    assert "**Upgrading from 0.2.x to 0.3.0.**" in notes
+    for phrase in (
+        "inventories/.archive/",
+        "cvebeacon inventory restore-client ARCHIVE",
+        "Shodan InternetDB",
+        "off by default",
+        "public IP addresses resolved locally",
+        "internetdb.shodan.io",
+        "client names and inventory are never sent",
+        "never changes inventory",
+        "detection finishes",
+        "while the dashboard is running",
+        "Turning Auto off wins",
+        "Only complete detections started and finished through CVEBeacon",
+        "standalone detector run",
+        "Technology report views and exports are read-only",
+        "100,000 findings",
+        "370 s",
+        "108 s",
+        "5.5 GiB",
+        "1.0 GiB",
+        "column headings",
+        "credentials or private links",
+        "hidden in Settings",
+        "known-exploited counts skip findings without a CVE number",
+        "`cvebeacon --version`",
+        ">=0.4.0,<0.5",
+        "Automation also requires the matching Extensions package",
+        "cb_exposure_consent",
+        "does not include managed inventories, Web assets data, archived clients or `web-exposure/`",
+        "docs/BACKUP.md",
+        "docs/UPGRADING.md#upgrading-from-03x-to-040",
+        "**Upgrading from 0.3.x to 0.4.0.**",
+        "**Upgrading from 0.2.x to 0.3.0.**",
+        "one new detection per client",
+    ):
+        assert phrase in notes
     rendered = (notes.replace("{{VERSION}}", "9.9.9")
                 .replace("{{DATE}}", "2026-01-01")
                 .replace("{{IMAGE_DIGEST}}", "sha256:0"))

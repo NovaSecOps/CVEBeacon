@@ -1400,7 +1400,7 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert "dashboard-managed inventory files are not included" in visible
     assert "copy the private inventory directory separately" in visible
     assert "hidden archived clients inside it" in visible
-    assert "web assets also need separate copies" in visible
+    assert "web assets also need separate copies, as do host-exposure results" in visible
     assert visible.count("verify checks only the files in the manifest") == 1
     assert visible.count("restore does not include managed inventory files") == 1
     assert visible.index("how long backups are kept") < visible.index(
@@ -1409,6 +1409,7 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert "dashboard restore keeps the live account database and job-history database" in visible
     assert "command-line restore with the service stopped" in visible
     assert "only the databases recorded as present in the backup" in visible
+    assert "restore does not include managed inventory files, archived clients, web assets or host-exposure results" in visible
     assert "host-exposure consent stays inactive after any restore" in visible
     assert "failed restore after the restore generation is written" in visible
     assert "only if you choose" in visible
@@ -1446,3 +1447,6 @@ def test_backup_docs_cover_separate_copies_and_export_scope():
     assert "only if you choose" in lowered and "enable a client again" in lowered
     assert lowered.count("verify checks only the files in the manifest") == 1
     assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    assert "`web-exposure/`" in lowered
+    assert "does not need to be copied for a complete backup" in lowered
+    assert "do not copy or restore `restore-generation`" in lowered

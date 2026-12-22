@@ -39,9 +39,9 @@ databases, even after `backup.directory` changes.
 
 A backup contains only the databases, the configuration file and, when selected,
 referenced secret files. It does not contain managed inventory files, archived
-clients or Web assets data. For a complete copy, pause all writes while taking
-the backup and copying the files. Copy these alongside a backup taken at the
-same point in time, keeping their owner-only permissions.
+clients, Web assets data or host-exposure results. For a complete copy, pause
+all writes while taking the backup and copying the files. Copy these alongside
+a backup taken at the same point in time, keeping their owner-only permissions.
 
 - the configured inventory file named by `[inventory].path`;
 - the `inventories/` directory beside the state database;
@@ -51,6 +51,13 @@ same point in time, keeping their owner-only permissions.
 - the `web-fingerprints/` directory beside the state database, if you use local
   Wappalyzer-format fingerprints;
 - any Web allowlist CA bundle file that is stored outside the copied folders.
+
+The `web-exposure/` directory holds informational host-exposure results and the
+restore generation, not monitoring or inventory data. It does not need to be
+copied for a complete backup and scans, findings and alerts do not use it. If
+you want to keep the stored results and last-run times, copy only its
+`<client-key>.json` files; do not copy or restore `restore-generation` or
+`consent.lock` (see the restore note below).
 
 Copy the whole `inventories/` directory, including hidden entries. It holds the
 hidden `.archive/` directory of completed client deletion archives, inventory
@@ -195,11 +202,12 @@ names the safety backup for manual recovery.
 As its first step under the shared lock, before verification, validation,
 staging or publication, restore writes a new host-exposure restore generation
 in the data directory. That private file is not part of any backup, so a
-restore or rollback cannot bring an older generation back. Every host-exposure
-consent recorded before the restore is inactive afterwards, including one
-restored from the backup or from the safety rollback, and it stays inactive if
-the restore fails. Review the disclosure and enable the client again only if
-you choose to.
+restore or rollback cannot bring an older generation back. Do not restore a
+separately copied `web-exposure/restore-generation` file over it. Every
+host-exposure consent recorded before the restore is inactive afterwards,
+including one restored from the backup or from the safety rollback, and it
+stays inactive if the restore fails. Review the disclosure and enable the
+client again only if you choose to.
 
 Absent records are not destructive: if the backup recorded a database or secret
 as absent and live data now exists at that path, restore leaves it in place and
