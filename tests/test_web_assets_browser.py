@@ -721,10 +721,9 @@ def test_findings_filter_disclosure_toggles_on_desktop_and_starts_closed_mobile(
     assert desktop["formHeight"] == 0
     assert desktop["open"] is True
     assert desktop["openFormHeight"] > 0
-    assert desktop["position"] == "sticky"
+    assert desktop["position"] == "static"
     assert desktop["scrollY"] > 0
-    assert desktop["stickyTop"] == float(desktop["cssTop"].removesuffix("px"))
-    assert desktop["stickyTop"] == 56
+    assert desktop["stickyTop"] < 0
 
     mobile = report(dump_dom(
         render_page(tmp_path, client, {"applicability": "affected"},
@@ -983,3 +982,21 @@ def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
     dom = dump_dom(other, width=1400, height=900)
     assert "Next steps" in dom
     assert "Changes since the last scan" not in dom
+
+
+def test_expanded_findings_filters_scroll_away_from_focused_rows(tmp_path, setup):
+    config, store, client = setup
+    store.record_scan([finding_result(key, "Acme", "Widget", f"CVE-2026-000{i}")
+                       for i, key in enumerate(("a", "b"), 1)])
+    harness = finish_script("""
+      const panel = document.querySelector('.findings-filter-panel');
+      panel.open = true;
+      const second = document.querySelectorAll('.finding-asset-collapse summary')[1];
+      second.focus();
+      second.scrollIntoView({block:'center'});
+      finish({position:getComputedStyle(panel).position,
+              clear:panel.getBoundingClientRect().bottom <= second.getBoundingClientRect().top});
+    """)
+    url = render_page(tmp_path, client, {}, harness, path="/findings")
+    for width in (1280, 391, 360):
+        assert report(dump_dom(url, width=width, height=800)) == {"position": "static", "clear": True}

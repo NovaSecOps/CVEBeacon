@@ -1190,3 +1190,83 @@ def test_head_on_statement_route_is_the_page_not_a_download(watch, monkeypatch):
     assert calls == []
     assert "Content-Disposition" not in response.headers
     assert response.content_type.startswith("text/html")
+
+
+def test_alert_delivery_states_are_independent_of_report_marks(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    event = store.events(cve="CVE-2026-0001")[0]
+
+    def cell():
+        text = client.get("/watch/events?cve=CVE-2026-0001").text
+        assert "Reported by seed" in text
+        return text.split('data-label="Delivery">')[1].split("</td>")[0]
+
+    for status, attempts, label in [
+        ("pending", 0, "Waiting"), ("sending", 1, "Waiting"), ("failed", 1, "Failed"),
+        ("failed", 10, "Gave up"), ("ambiguous", 1, "Unsure"), ("sent", 1, "Sent"),
+    ]:
+        with store.transaction() as db:
+            db.execute("UPDATE watch_delivery SET status=?, attempts=? WHERE event_id=?",
+                       (status, attempts, event.id))
+        assert label in cell()
+    with store.transaction() as db:
+        db.execute("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
+                   (event.id, "mail", "failed", NOW.isoformat()))
+    assert "1 of 2 failed" in cell() and "1 of 2 sent" in cell()
+    with store.transaction() as db:
+        db.execute("DELETE FROM watch_delivery WHERE event_id=?", (event.id,))
+    assert "No deliveries recorded." in cell() and "Sent" not in cell()
+    with store.transaction() as db:
+        db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
+                       [(event.id, str(i), "sent", NOW.isoformat()) for i in range(21)])
+    assert "Additional channel deliveries are not shown." in cell() and "Sent" not in cell()
+
+
+def test_alerts_batch_only_visible_rows_and_fold_scores(watch, monkeypatch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    monkeypatch.setattr(dashboard_watch, "EVENT_PAGE_SIZE", 1)
+    visible = store.events()[1]
+    scores = (CVSSEntry("nvd", "nvd", "2.0", 8.5),
+              CVSSEntry("cna", "Example", "3.1", 7.0),
+              CVSSEntry("nvd", "nvd", "4.0", 9.6, "CVSS:4.0/AV:N"))
+    store.upsert_nvd([record(visible.cve_id, cvss=scores)], catalogs=("nvd", "euvd", "epss"))
+    original = WatchStore.event_deliveries
+    calls = []
+
+    def spy(self, event_ids, **kwargs):
+        calls.append(tuple(event_ids))
+        return original(self, calls[-1], **kwargs)
+
+    monkeypatch.setattr(WatchStore, "event_deliveries", spy)
+    page = client.get("/watch/events?rule=all&pending=yes&page=2").text
+    assert calls == [(visible.id,)]
+    assert 'class="table-dense review-table alert-table" role="table"' in page
+    labels = re.findall(r'data-label="([^"]+)"', page)
+    assert labels[:5] == ["CVE", "Rule", "Delivery", "Reported", "Time"]
+    assert len(labels) == 10
+    scores = page.split('data-label="CVSS scores">')[1].split("</td>")[0]
+    assert "<summary>9.6 v4.0" in scores
+    for value in ("8.5 v2.0", "7 v3.1", "CVSS:4.0/AV:N"):
+        assert scores.index("</summary>") < scores.index(value) < scores.index("</details>")
+    assert 'href="/watch/events?page=3&amp;rule=all' in page
+
+
+def test_alert_filter_chips_preserve_other_fields_and_reset_page(watch):
+    from html import unescape
+    from urllib.parse import parse_qs, urlparse
+
+    _, _, _, _, client = watch
+    login(client, "reader")
+    filters = {"rule": "all", "kind": "match", "initial": "yes", "pending": "yes",
+               "since": "2026-11-01", "until": "2026-11-03", "cve": "CVE-2026-0001"}
+    page = client.get("/watch/events", query_string={**filters, "page": 2}).text
+    assert '<details class="disclosure">' in page
+    assert 'aria-label="Active filters"' in page
+    chips = re.findall(r'<a class="filter-chip" href="([^"]+)"', page)
+    assert len(chips) == len(filters) + 1 and chips[-1] == "/watch/events"
+    remaining = [dict((k, v[0]) for k, v in parse_qs(urlparse(unescape(url)).query).items())
+                 for url in chips[:-1]]
+    for key in filters:
+        assert {k: v for k, v in filters.items() if k != key} in remaining

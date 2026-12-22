@@ -214,9 +214,9 @@ def test_valid_empty_severity_chart_keeps_six_zero_bands_and_explains_empty(tmp_
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
-        ("no_inventory", "Add inventory to see these numbers."),
+        ("no_inventory", "No inventory is set up yet."),
         ("unreadable", "Could not check."),
-        ("no_scan", "No scan recorded."),
+        ("no_scan", "No scan results recorded"),
     ],
 )
 def test_uncheckable_severity_chart_reuses_inventory_states_without_bars_or_zero(
@@ -230,14 +230,17 @@ def test_uncheckable_severity_chart_reuses_inventory_states_without_bars_or_zero
     if state == "unreadable":
         (tmp_path / "inventory.csv").write_text("not a valid inventory\n", encoding="utf-8", newline="\n")
 
-    chart = chart_fragment(client.get("/").text)
-    assert chart
-    assert expected in chart
+    page = client.get("/").text
+    chart = chart_fragment(page)
+    if state == "unreadable":
+        assert expected in chart
+    else:
+        assert page.count(expected) == 1 and not chart
     assert "<rect" not in chart
     assert not re.search(r">\s*0\s*</(?:text|td|span)>|\bCount:? 0\b", chart)
 
 
-def test_stale_chart_keeps_counts_and_carries_the_home_stale_cue(tmp_path):
+def test_stale_chart_leaves_the_warning_at_the_top_and_shows_no_current_counts(tmp_path):
     config, client = make_home(tmp_path)
     asset = Asset("a", "Acme", "Widget", "1")
     record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0200", 8.0)])])
@@ -248,8 +251,9 @@ def test_stale_chart_keeps_counts_and_carries_the_home_stale_cue(tmp_path):
     assert chart
     parser = ChartMarkup()
     parser.feed(chart)
-    assert parser.bar_values == ["0", "1", "0", "0", "0", "0"]
-    assert "Stale scan data" in chart
+    assert parser.bar_values == [] and "Current severity counts are not known." in chart
+    assert "Stale scan data" not in chart
+    assert client.get("/").text.count("Stale scan data") == 1
 
 
 def test_readable_partial_web_snapshot_counts_findings_in_the_chart(tmp_path):
@@ -897,8 +901,8 @@ def test_coverage_chart_leaves_a_visible_gap_for_a_week_without_a_run(tmp_path):
 
 
 def test_coverage_chart_empty_window_says_no_scan_in_the_last_twelve_weeks(tmp_path):
-    _, client = make_home(tmp_path)
-
+    config, client = make_home(tmp_path)
+    insert_run(config.database_path, run_id="older", completed_at=(utc_now() - timedelta(weeks=13)).isoformat())
     chart = coverage_chart_fragment(client.get("/").text)
 
     assert "No scan recorded in the last 12 weeks." in chart
@@ -943,9 +947,10 @@ def test_coverage_chart_inventory_read_error_says_could_not_check(tmp_path):
 def test_coverage_chart_without_inventory_uses_the_home_inventory_state(tmp_path):
     _, client = make_home(tmp_path, inventory=False, watch_enabled=True)
 
-    chart = coverage_chart_fragment(client.get("/").text)
-
-    assert "Add inventory to see these numbers." in chart
+    page = client.get("/").text
+    chart = coverage_chart_fragment(page)
+    assert page.count("No inventory is set up yet.") == 1
+    assert not chart
     assert "<svg" not in chart
     assert "home-chart-point-value" not in chart
 

@@ -644,7 +644,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "coverage": url_for("assets"),
             "inventory": url_for("client_inventory.index"),
             "alerts": url_for("watch.events"),
-            "scan": url_for("overview") + "#scan-activity",
         }
 
         def build():

@@ -8,6 +8,7 @@ set of queries or a second identity system.
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from datetime import date
 from io import BytesIO, StringIO
@@ -59,7 +60,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -368,6 +369,25 @@ def overview():
     )
 
 
+def _delivery_summary(bundle: EventDeliveries) -> str:
+    if bundle.truncated:
+        return "Unsure. Additional channel deliveries are not shown."
+    if not bundle.rows:
+        return "No deliveries recorded."
+    labels = {"pending": "Waiting", "sending": "Waiting", "sent": "Sent", "failed": "Failed"}
+    counts = Counter(
+        "Gave up" if row.status == "failed" and row.attempts >= DELIVERY_MAX_ATTEMPTS
+        else labels.get(row.status, "Unsure")
+        for row in bundle.rows
+    )
+    if len(counts) == 1:
+        return next(iter(counts))
+    return " · ".join(
+        f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
+        for label in ("Failed", "Gave up", "Unsure", "Waiting", "Sent") if counts[label]
+    )
+
+
 @bp.get("/events")
 @requires("view")
 def events():
@@ -445,9 +465,17 @@ def events():
     )
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
-    marks = store.reported_marks({row.cve_id for row in rows})
+    with store.read() as db:
+        deliveries = store.event_deliveries((row.id for row in rows), db=db)
+        marks = store.reported_marks({row.cve_id for row in rows}, db=db)
+    active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
+        delivery={row.id: _delivery_summary(deliveries.get(row.id, EventDeliveries())) for row in rows},
+        remove_urls={
+            key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
+            for key in active
+        },
         rows=rows,
         marks=marks,
         filters=filters,

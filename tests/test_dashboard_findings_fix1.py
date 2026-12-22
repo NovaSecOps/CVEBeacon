@@ -128,7 +128,7 @@ def test_mixed_observations_keep_current_header_and_per_row_history(setup):
 
 def stat_value(text, label):
     match = re.search(
-        r'<a class="stat[^"]*" href="[^"]*"><span class="stat-value">(\d+)</span>'
+        r'<(?:a class="stat[^"]*" href="[^"]*"|div class="stat[^"]*")><span class="stat-value">(\d+)</span>'
         r'<span class="stat-label">' + re.escape(label) + "</span>",
         text,
     )
@@ -228,9 +228,35 @@ def test_findings_asset_sections_collapse_and_show_last_observed_once(setup):
 
     text = client.get("/findings").text
     assert text.count('<details class="finding-asset-collapse" open>') == 2
-    assert text.count("<summary>Findings (1)</summary>") == 2
+    assert text.count(">Findings (1)</summary>") == 2
+    assert text.count('<summary aria-label="Findings (1) for ') == 2
     assert text.count(">Last observed</th>") == 2
     rows = [part.split("</tr>", 1)[0]
             for part in text.split('<tr class="finding-row"')[1:]]
     assert len(rows) == 2
     assert all(">Last observed " not in row for row in rows)
+
+
+def test_filtered_counts_do_not_link_to_replacement_filters(setup):
+    config, store, client = setup
+    write_inventory(config, ["a,Acme,Widget,1,", "b,Acme,Gadget,1,"])
+    add_finding(store, Asset("a", "Acme", "Widget", "1"), "CVE-2026-0001", cisa_kev=False)
+    add_finding(store, Asset("b", "Acme", "Gadget", "1"), "CVE-2026-0002",
+                applicability=A.NEEDS_REVIEW, cisa_kev=True)
+    text = client.get("/findings?applicability=affected&cisa=no").text
+    assert "Findings matching all active filters" in text
+    assert 'href="/findings?applicability=needs_review&amp;cisa=no"><span class="stat-value">' not in text
+    assert 'href="/findings?applicability=affected&amp;cisa=yes"><span class="stat-value">' not in text
+    assert "Switch to Needs review" in text and "Switch to CISA KEV" in text
+
+
+def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setup):
+    config, store, client = setup
+    write_inventory(config, ["a,Acme,Widget,1,", "b,Acme,Gadget,1,"])
+    add_finding(store, Asset("b", "Acme", "Gadget", "1"), "CVE-2026-0099")
+    page = client.get("/findings").text
+    link = "Review 1 asset with unknown coverage"
+    assert page.count(link) == 1
+    assert page.index(link) < page.index("Latest known findings")
+    assert 'aria-label="Evidence and assessment for b · CVE-2026-0099"' in page
+    assert 'aria-label="Findings (1) for b"' in page

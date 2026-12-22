@@ -431,6 +431,7 @@ a.stat:hover { border-color: var(--accent); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
 .stat-warning { border-left: 4px solid var(--warning-text); }
 .stat-success { border-left: 4px solid var(--success-text); }
+.home-kpis .stat:only-child { grid-column: 1 / -1; }
 .home-kpis .stat-value, .home-kpis .stat-help { overflow-wrap: anywhere; }
 .home-secondary-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: var(--space-3);
@@ -982,6 +983,13 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 }
 .sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
+.alert-table th, .alert-table td { padding-inline: var(--space-2); }
+.alert-table details { margin: 0; }
+.alert-table .badge { white-space: normal; max-width: 100%; }
+.alert-table summary { cursor: pointer; min-height: 44px; }
+.alert-table .cvss-score-list { padding-left: 1em; }
+main:has(.findings-filter-panel) :focus { scroll-margin-block: 9rem var(--space-2); }
+
 /* Review entries stack as labelled rows on narrow screens, so the table never
    needs horizontal scrolling. Every cell stays visible, and explicit ARIA roles
    in the markup keep the table structure when the display rules change. */
@@ -1031,6 +1039,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (min-width: 901px) {
   .filter-panel { position: sticky; top: var(--topbar-height); z-index: 20; }
+  .findings-filter-panel[open] { position: static; }
 }
 
 /* --------------------------------------------- 5. Legacy classes (still used) */

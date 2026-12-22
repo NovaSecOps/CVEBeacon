@@ -36,8 +36,8 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ### Set up from the dashboard
 
-If you use the dashboard, start on **Home** and follow its **Getting started**
-checklist. It guides you through turning on watch data and completing the first
+On **Home**, follow the next step to the **Getting started** checklist
+at the bottom of the page. It guides you through turning on watch data and completing the first
 sync, setting up and testing an alert channel, choosing a rule, adding an
 inventory, installing a schedule, and making a backup. Inventory comes before
 client setup, and its client assignment is optional. The list reflects recorded
@@ -375,6 +375,18 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 
 ## 10. Degraded sources and diagnostics
 
+On **Home**, check the last successful scan and the latest attempt first.
+A missing, old, unfinished or failed scan leaves current counts **Not known**.
+In **Findings**, the totals include every page matching your filters. Use
+**Switch to** to change a filter. The coverage links above the list count
+assets with unresolved coverage separately from findings.
+
+**Notification delivery** separates scan alerts from CVE watch alerts by
+channel. Open **Alerts** to see how many channels sent each alert and whether
+any failed. A report mark records a separate action. Open the CVE for channel
+details or expand its highest score to compare versions and vectors. Select a
+filter chip to remove it.
+
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
@@ -476,7 +488,7 @@ contribute no flags. Confirm the installed version to narrow the results.
 
 Later alerts cover new or materially changed findings and any outstanding
 delivery work. Other review reasons keep individual lines. The dashboard’s
-**Recent changes** and **Recent notification deliveries** link each summary
+**Recent changes** and **Recent scan deliveries** link each summary
 to matching **Findings**. Each list examines up to 2,000 recent events or
 deliveries and displays up to 20 lines. At the limit, “at least” means the
 count covers only the records examined. **History** retains every event
