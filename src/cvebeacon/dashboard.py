@@ -294,6 +294,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.before_request
     def protect_request():
+        if request.method in {"GET", "HEAD", "OPTIONS"} and request.blueprint == "tech_report":
+            g.read_only_storage = True
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             from .update_transaction import ensure_ready
             try:
