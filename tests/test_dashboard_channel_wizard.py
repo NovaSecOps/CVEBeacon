@@ -122,6 +122,13 @@ def post_preview(client, kind, **values):
     return client.post(f"/config/channels/new/{kind}", data=data)
 
 
+def review_diff(response):
+    assert response.status_code == 200, response.text
+    match = re.search(r"<pre>(.*?)</pre>", html.unescape(response.text), re.S)
+    assert match is not None, response.text
+    return match.group(1)
+
+
 def required_values(kind, name="alerts", index=0):
     """Valid form values for one wizard type, keyed by posted field name."""
     item = WIZARD_TYPES_BY_KIND[kind]
@@ -355,6 +362,58 @@ def test_preview_keeps_the_secret_out_of_the_page(wizard):
     assert pending.lockout is False
     assert pending.staged
     assert pending.staged[0].read_text(encoding="utf-8") == SECRET_VALUES["slack"]
+
+
+def test_wizard_review_escapes_line_separators_in_context_and_added_lines(tmp_path):
+    config = make_config(tmp_path, channels='''
+[watch.channels.existing]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["alerts@example.com"]
+username = "old\u0085user"
+''')
+    make_accounts(config)
+    app = dashboard.create_app(config)
+    client = app.test_client()
+    login(client)
+    values = required_values("smtp", name="added", index=1)
+    values["g1_username"] = "new\u2028user"
+
+    response = post_preview(client, "smtp", **values)
+
+    diff = review_diff(response)
+    assert ' "username" = "old\\u0085user"' in diff
+    assert '+"username" = "new\\u2028user"' in diff
+    assert "\u0085" not in diff and "\u2028" not in diff
+    confirm = form_values(response.text, "confirm")
+    assert client.post("/config/channels/new/smtp", data=confirm).status_code == 303
+    saved = tomllib.loads(config.config_path.read_text(encoding="utf-8"))["watch"]["channels"]
+    assert saved["existing"]["username"] == "old\u0085user"
+    assert saved["added"]["username"] == "new\u2028user"
+
+
+def test_wizard_review_keeps_redaction_with_escaped_separator(tmp_path):
+    endpoint = "https://example.invalid/wizard-legacy-secret"
+    config = make_config(tmp_path, channels=f'''
+[watch.channels.legacy]
+type = "webhook"
+url = "{endpoint}"
+''')
+    make_accounts(config)
+    app = dashboard.create_app(config)
+    client = app.test_client()
+    login(client)
+    values = required_values("smtp", name="added", index=1)
+    values["g1_username"] = "new\u2029user"
+
+    response = post_preview(client, "smtp", **values)
+
+    diff = review_diff(response)
+    assert ' "url" = "[redacted]"' in diff
+    assert '+"username" = "new\\u2029user"' in diff
+    assert "\u2029" not in diff
+    assert endpoint not in diff and endpoint not in response.text
 
 
 def test_confirm_saves_the_channel_and_the_secret(wizard):

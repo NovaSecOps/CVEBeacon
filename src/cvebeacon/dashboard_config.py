@@ -218,6 +218,26 @@ def dumps(document):
     return "\n".join(lines)
 
 
+_DIFF_ESCAPES = str.maketrans({
+    "\u0085": "\\u0085",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+})
+
+
+def _serialized_lines(document):
+    """Split serializer output only at the LF boundaries it generates."""
+    lines = dumps(document).split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _diff_lines(document):
+    """Serialize diff lines with line separators shown as visible escapes."""
+    return [line.translate(_DIFF_ESCAPES) for line in _serialized_lines(document)]
+
+
 def defaults(cls, **overrides):
     result = {}
     for field in fields(cls):
@@ -1815,8 +1835,8 @@ class Editor:
                 if self.current_version() != version:
                     abort(409, "Configuration changed; reload the form")
                 changed = sum(1 for line in difflib.ndiff(
-                    dumps(old).splitlines() if old is not None else [],
-                    dumps(pending.document).splitlines())
+                    _serialized_lines(old) if old is not None else [],
+                    _serialized_lines(pending.document))
                               if line.startswith(("+ ", "- ")))
                 new_references = {value for value in secret_references(pending.document).values()
                                   if isinstance(value, str)}
@@ -3829,8 +3849,8 @@ def register_config(app, config, *, host):
                     if editor.pending_review(preview, section, ("full", None)) is None:
                         abort(400)
                     diff = "\n".join(difflib.unified_diff(
-                        dumps(diff_projection(document, section)).splitlines(),
-                        dumps(diff_projection(candidate, section)).splitlines(),
+                        _diff_lines(diff_projection(document, section)),
+                        _diff_lines(diff_projection(candidate, section)),
                         fromfile="current", tofile="proposed", lineterm=""))
                     if (section == "inventory"
                             and inventory_heading_change_hidden(document, candidate)):
@@ -3977,8 +3997,8 @@ def register_config(app, config, *, host):
                 if editor.pending_review(preview, "rollback", ("full", None)) is None:
                     abort(400)
                 if not current_invalid:
-                    diff = "\n".join(difflib.unified_diff(dumps(redacted(document)).splitlines(),
-                                                         dumps(redacted(candidate)).splitlines(),
+                    diff = "\n".join(difflib.unified_diff(_diff_lines(redacted(document)),
+                                                         _diff_lines(redacted(candidate)),
                                                          fromfile="current", tofile="backup", lineterm=""))
                 else:
                     diff = ""

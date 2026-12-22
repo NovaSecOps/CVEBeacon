@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import scheduling
+from . import __version__, scheduling
 from .config import AppConfig, ConfigurationError, InventoryConfig, load_config
 from .clients import (
     affected_clients,
@@ -55,6 +55,7 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(prog="cvebeacon", description="Conservative vulnerability monitoring for component inventories")
+    parser.add_argument("--version", action="version", version=f"cvebeacon {__version__}")
     parser.add_argument("--config", default="cvebeacon.toml", help="path to TOML configuration")
     parser.add_argument("--verbose", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)

@@ -9,18 +9,17 @@ import unicodedata
 
 from flask import Blueprint, abort, g, render_template, request, send_file, url_for
 
-from . import web_assets
+from . import clients, managed_inventory, web_assets
 from .dashboard import requires
-from .dashboard_web import _canonical_client
 from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
 from .tech_report import (
     CONFIDENCE_CHOICES, EXPLOITATION, FIELDS, PAGE_CVES_PER_ROW, PAGE_ROWS, PRESETS, SEVERITIES,
-    InvalidReportFilters, _arg, build_report,
+    InvalidReportFilters, _arg, build_report, managed_inventory_pending,
 )
 from .web_assets import (
-    client_key, client_label, companion_available, read_directories,
+    client_key, client_label, companion_available, read_directories, read_paths,
 )
 from .web_inventory import decode_json, read_bytes
 from .web_inventory_actions import STATUS_BADGES, STATUS_LABELS
@@ -158,6 +157,38 @@ def _managed_client(config, client):
         return key, (config.inventory_directory / f"{key}.client").is_file()
     except (CVEBeaconError, OSError, ValueError):
         return "", False
+
+
+def _matching_profile(config, key):
+    """Read only the existing profile for key, without listing other clients."""
+    if not config.managed_inventory:
+        return None
+    directory = config.inventory_directory
+    try:
+        if directory.is_symlink() or not directory.exists():
+            return None
+        path = directory / f"{key}.client"
+        if not (path.exists() or path.is_symlink()):
+            return None
+        return managed_inventory.read_profile(directory, key)["name"]
+    except (CVEBeaconError, OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _report_client(config, value):
+    """Resolve one report label without replaying journals or listing other clients."""
+    try:
+        existing, _ = read_paths(config, value)
+        if existing.exists() or existing.is_symlink():
+            return value
+    except (CVEBeaconError, OSError, ValueError):
+        pass
+    name = managed_inventory.normalized_client(value)
+    candidate = _matching_profile(config, inventory_client_key(name))
+    if candidate is not None:
+        return candidate
+    scanned = clients.client_name(config.database_path, name)
+    return managed_inventory.normalized_client(scanned) if scanned is not None else name
 
 
 def _site_groups(rows, *, open_site="", printable=False):
@@ -343,8 +374,21 @@ def _export_args(report):
 def create_blueprint(config):
     blueprint = Blueprint("tech_report", __name__, url_prefix="/web-assets/report")
 
+    class ReportPending(Exception):
+        pass
+
+    def unavailable():
+        message = (
+            "The report cannot be read while a managed inventory change is pending. "
+            "Try this page or export again when the change finishes."
+        )
+        return render_template("error.html", code=503, message=message), 503, {
+            "Retry-After": "1",
+        }
+
     @blueprint.before_request
     def check_query_size():
+        g.read_only_storage = True
         if len(request.query_string) > MAX_QUERY_BYTES:
             return "Report query string exceeds 8 KiB.", 414
 
@@ -360,13 +404,22 @@ def create_blueprint(config):
     def report(*, export=False):
         label = required_option("client", 256)
         try:
-            client = _canonical_client(config, client_label(label))
+            canonical = client_label(label)
+        except (CVEBeaconError, OSError, ValueError):
+            abort(400)
+        if managed_inventory_pending(config):
+            raise ReportPending
+        try:
+            client = _report_client(config, canonical)
         except (CVEBeaconError, OSError, ValueError):
             abort(400)
         try:
-            return build_report(config, client, request.args, export=export)
+            result = build_report(config, client, request.args, export=export)
         except InvalidReportFilters:
             abort(400)
+        if managed_inventory_pending(config):
+            raise ReportPending
+        return result
 
     @blueprint.get("")
     @requires("view")
@@ -378,7 +431,10 @@ def create_blueprint(config):
                 inventory_clients=clients, available=companion_available(),
                 notice=web_assets.COMPANION_NOTICE, marked=None, withdrawn=None,
             )
-        result = report()
+        try:
+            result = report()
+        except ReportPending:
+            return unavailable()
         args = _export_args(result)
         windows = [(days, f"Last {days} days") for days in PRESETS] + [
             ("all", "All time"), ("days", "Custom last N days"), ("range", "Custom date range"),
@@ -407,7 +463,7 @@ def create_blueprint(config):
         print_url = url_for("tech_report.index", print=1, filters=1, **args)
         read_only = bool(getattr(g, "accounts", False)) and "manage_web_assets" not in (
             getattr(g, "permissions", None) or ())
-        clients = _saved_clients(config)
+        clients = [] if printable else _saved_clients(config)
         client_key, has_client_inventory = _managed_client(config, result["client"])
         return render_template(
             "tech_report.html", report=result, export_args=args, windows=windows, fields=FIELDS,
@@ -433,7 +489,10 @@ def create_blueprint(config):
         kind = required_option("format", 4)
         if kind not in MIMETYPES:
             abort(400)
-        result = report(export=True)
+        try:
+            result = report(export=True)
+        except ReportPending:
+            return unavailable()
         vulncheck = config.vulncheck_active()
         payload = {
             "csv": lambda value: _csv(value, vulncheck),

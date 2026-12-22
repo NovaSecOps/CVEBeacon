@@ -2,11 +2,13 @@
 
 The pages are rendered by the Flask test app, with the stylesheet and scripts
 inlined the same way as the screenshot fixture, then loaded from a local file.
-These tests skip when no Chromium-family browser is installed.
+These tests skip when no Chromium-family browser is installed, unless the
+lane requires them to fail with CVEBEACON_REQUIRE_BROWSER=1.
 """
 import html
 import json
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -22,6 +24,7 @@ from test_dashboard_accounts import accounts, csrf  # noqa: F401
 from test_dashboard_web import save, web  # noqa: F401
 
 BROWSERS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "msedge")
+REQUIRE_BROWSER_ENV = "CVEBEACON_REQUIRE_BROWSER"
 
 
 def browser_path():
@@ -29,7 +32,32 @@ def browser_path():
         found = shutil.which(name)
         if found:
             return found
+    if os.environ.get(REQUIRE_BROWSER_ENV) == "1":
+        pytest.fail("no Chromium-family browser is installed; this lane requires browser layout tests")
     pytest.skip("no Chromium-family browser is installed")
+
+
+def test_browser_discovery_still_skips_locally_when_unavailable(monkeypatch):
+    monkeypatch.delenv(REQUIRE_BROWSER_ENV, raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(pytest.skip.Exception, match="no Chromium-family browser is installed"):
+        browser_path()
+
+
+def test_browser_discovery_fails_clearly_when_required_but_unavailable(monkeypatch):
+    monkeypatch.setenv(REQUIRE_BROWSER_ENV, "1")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(BaseException) as error:
+        browser_path()
+    assert isinstance(error.value, pytest.fail.Exception), (
+        f"required browser discovery must fail rather than skip: {error.value!r}")
+    assert "no Chromium-family browser is installed" in str(error.value)
+
+
+def test_browser_discovery_returns_available_browser_when_required(monkeypatch):
+    monkeypatch.setenv(REQUIRE_BROWSER_ENV, "1")
+    monkeypatch.setattr(shutil, "which", lambda name: "chromium-from-path" if name == "chromium" else None)
+    assert browser_path() == "chromium-from-path"
 
 
 def seed(config, products, reviews=()):

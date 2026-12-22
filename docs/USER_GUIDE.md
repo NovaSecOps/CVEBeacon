@@ -28,6 +28,8 @@ python3 -m venv .venv
 .venv/bin/cvebeacon --help
 ```
 
+Show the installed Core version with `cvebeacon --version`.
+
 A platform-specific standalone executable needs no separate Python installation. Keep the executable, configuration, and inventory in operator-controlled locations. Windows and Linux executables must be built on their respective operating systems; see [packaging](PACKAGING.md).
 
 ## 3. Initial configuration
