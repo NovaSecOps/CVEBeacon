@@ -137,7 +137,7 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
                     state = None
                 if state and state["binding"]:
                     previous_state = read_bytes(state_file)
-                    web_assets.replace_bytes(state_file, _encoded({**state, "binding": ""}))
+                    _revoke_binding(state_file, state)
     except BaseException:
         if changed:
             write(old.mode_override, old.removal_override)
@@ -162,7 +162,11 @@ def _inventory_path(config, client):
 
 
 def _empty_state(client):
-    return {"client": web_assets.client_key(client), "run": "", "blocked": "",
+    return _initial_state(web_assets.client_key(client))
+
+
+def _initial_state(web_key):
+    return {"client": web_key, "run": "", "blocked": "",
             "detecting": False, "confirmed": "", "binding": "", "applied": False, "entries": {}, "summary": None}
 
 
@@ -171,8 +175,9 @@ def _empty_entry(site, identity=None):
             "decision": "", "signature": ""}
 
 
-def _read_state(path, client, *, legacy=False):
-    initial = _empty_state(client)
+def _read_state(path, client=None, *, legacy=False):
+    web_key = web_assets.client_key(client) if client is not None else path.stem.rsplit(".", 1)[-1]
+    initial = _initial_state(web_key)
     try:
         state = decode_json(read_bytes(path), max_items=MAX_CONTRACT_ROWS * 10 + 32)
         if legacy and isinstance(state, dict) and _matches(_DIGEST, state.get("client")):
@@ -234,16 +239,25 @@ def _read_state(path, client, *, legacy=False):
         raise ConfigurationError(STATE_WARNING) from None
 
 
+def _revoke_binding(path, state):
+    state["binding"] = ""
+    if state["confirmed"]:
+        state["confirmed_at"] = _now().isoformat()
+    web_assets.replace_bytes(path, _encoded(state))
+
+
 def clear_restored_binding(path):
     """Revoke a restored run without needing the original allowlist label."""
     try:
-        state = decode_json(read_bytes(path), max_items=MAX_CONTRACT_ROWS * 10 + 32)
-    except ValueError:
-        # Unparseable state cannot authorize a retry. Preserve it for recovery.
+        state = _read_state(path)
+        if not state or not state["binding"]:
+            return
+        # A sync session must be able to encode the original state before applying it.
+        _encoded(state)
+    except ConfigurationError:
+        # Rejected state cannot authorize a retry. Preserve it for recovery.
         return
-    if (isinstance(state, dict) and isinstance(state.get("entries"), dict)
-            and _matches(_DIGEST, state.get("binding"))):
-        web_assets.replace_bytes(path, _encoded({**state, "binding": ""}))
+    _revoke_binding(path, state)
 
 
 def _load_state(path, client):
@@ -270,7 +284,6 @@ class Observation:
     products: dict
     failed: bool
     revision: str
-    ended_at: datetime | None
 
     @property
     def complete(self):
@@ -288,8 +301,7 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
         metadata = run and run.get("inventory_sync")
         if metadata is None or (run and run.get("review_truncated")):
             return None
-        ended_at = _timestamp(run.get("ended_at")) if require_completion else None
-        if require_completion and ended_at < _timestamp(run.get("started_at")):
+        if require_completion and _timestamp(run.get("ended_at")) < _timestamp(run.get("started_at")):
             raise ValueError
         if isinstance(metadata, dict) and ("schema" not in metadata
                                           or type(metadata["schema"]) is int and metadata["schema"] == 1):
@@ -344,7 +356,7 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
                 raise ValueError
             item["in_inventory"] = item["inventory"]
             by_id[identity] = item
-        return Observation(metadata["id"], metadata["previous"], sites, by_id, failed, _revision(data), ended_at)
+        return Observation(metadata["id"], metadata["previous"], sites, by_id, failed, _revision(data))
     except FileNotFoundError:
         return None
     except (CVEBeaconError, OSError, ValueError, KeyError):
@@ -851,10 +863,7 @@ def session(config, client, *, confirmed_only=False):
     before = _encoded(state)
     observation = None
     if not state["detecting"]:
-        # Older pending manual confirmations have only the saved run's end time.
-        use_run_end = bool(state["confirmed"] and not state["binding"] and "confirmed_at" not in state
-                           and settings.mode != "auto")
-        observation = _observation(output, client, revision, document["assets"], require_completion=use_run_end)
+        observation = _observation(output, client, revision, document["assets"])
     now = _now()
     proposals = {}
     web_rows = _web_rows(assets)
@@ -870,7 +879,7 @@ def session(config, client, *, confirmed_only=False):
         return None
     if observation is not None:
         confirmed_at = state.pop("confirmed_at", None)
-        flag_time = _timestamp(confirmed_at) if confirmed_at else observation.ended_at or now
+        flag_time = _timestamp(confirmed_at) if confirmed_at else now
         _advance(state, observation, client, web_rows, flag_time)
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
         if settings.mode in {"review", "auto"}:

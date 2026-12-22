@@ -185,7 +185,8 @@ class JobStore:
             expected = os.fstat(descriptor)
             try:
                 if readonly:
-                    connection = sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)
+                    # Permit SQLite to recover a hot journal without creating a missing database.
+                    connection = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, timeout=30)
                 else:
                     connection = sqlite3.connect(self.path, timeout=30)
                 actual = self.path.lstat()
@@ -199,6 +200,7 @@ class JobStore:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA temp_store = MEMORY")
             if readonly:
+                connection.execute("PRAGMA query_only = ON")
                 return connection
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS dashboard_job ("
@@ -236,6 +238,7 @@ class JobStore:
             argv = tuple(json.loads(row["argv"] or "[]"))
         except (TypeError, ValueError):
             argv = ()
+        keys = row.keys()
         return Job(
             int(row["id"]),
             str(row["operation"]),
@@ -249,8 +252,8 @@ class JobStore:
             str(row["log_path"]),
             row["message"],
             argv,
-            row["audit_pending"],
-            row["cancelled_by"],
+            row["audit_pending"] if "audit_pending" in keys else None,
+            row["cancelled_by"] if "cancelled_by" in keys else None,
         )
 
     def initialize(self) -> None:
@@ -311,7 +314,13 @@ class JobStore:
     def _rows(self, sql: str, values: Iterable = ()) -> list[sqlite3.Row]:
         try:
             with closing(self._connect(readonly=True)) as db:
-                return list(db.execute(sql, tuple(values)).fetchall())
+                try:
+                    return list(db.execute(sql, tuple(values)).fetchall())
+                except sqlite3.OperationalError:
+                    # A zero-byte database has no tables until the first write.
+                    if db.execute("PRAGMA page_count").fetchone()[0] == 0:
+                        return []
+                    raise
         except (OSError, sqlite3.Error, StateError) as exc:
             raise JobHistoryUnavailable("Job history is unavailable.") from exc
 
@@ -811,8 +820,7 @@ class JobManager(_JobLane):
             if self._reserved:
                 raise ConfigurationError(
                     "a configuration change is in progress; try again")
-            if not self.store.path.exists():
-                self.store.initialize()
+            self.store.initialize()
             active = self.store.active()
             if len(active) >= MAX_PENDING_JOBS:
                 raise JobQueueFull("the job queue is full; wait for a job to finish")
@@ -841,6 +849,8 @@ class JobManager(_JobLane):
     def cancel(self, job_id: int, *, actor: str | None = None) -> bool:
         try:
             with self._condition:
+                if self.store.path.exists():
+                    self.store.initialize()
                 job = self.store.get(job_id)
                 if job is None or not job.active:
                     return False

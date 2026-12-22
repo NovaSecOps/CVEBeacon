@@ -319,7 +319,7 @@ def test_unsaved_flag_keeps_its_deadline_and_decision(blank, monkeypatch, mode, 
         assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
 
 
-def test_older_pending_manual_flag_uses_the_saved_run_end(blank, monkeypatch):
+def test_older_pending_manual_flag_uses_parent_time_until_next_detection(blank, monkeypatch):
     config, _, client = setup(blank)
     now = NOW + timedelta(days=3)
     monkeypatch.setattr(sync, "_now", lambda: now)
@@ -331,10 +331,79 @@ def test_older_pending_manual_flag_uses_the_saved_run_end(blank, monkeypatch):
     pending["confirmed"] = f"{2:032x}"
     web_assets.replace_bytes(path, sync._encoded(pending))
     item = product("missing", "1")
+    assert sync.inspect(config, "Acme").proposals[item["asset_id"]].since == now
+    _, output = web_assets.paths(config, "Acme")
+    review = output.with_name(output.name + ".review.json")
+    detail = json.loads(read_bytes(review))
+    detail["run"]["ended_at"] = "9999-12-31T00:00:00+00:00"
+    web_assets.replace_bytes(review, json.dumps(detail).encode("utf-8"))
+    assert sync.inspect(config, "Acme").proposals[item["asset_id"]].since == now
+    assert json.loads(read_bytes(path)) == pending
+    complete(config, 3)
+    complete(config, 4)
     fields = selection(page(client), item)
     now += timedelta(days=1)
     assert post(client, "keep-removal", **fields).status_code == 303
-    assert sync.inspect(config, "Acme").proposals[item["asset_id"]].since == NOW + timedelta(hours=2)
+    assert sync.inspect(config, "Acme").proposals[item["asset_id"]].since == now - timedelta(days=1)
+
+
+def pending_auto(config, monkeypatch, products=()):
+    write_managed(config, [row("missing", "1")])
+    complete(config, 1)
+
+    def fail_save(self):
+        raise OSError("observation write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync.Session, "save_observations", fail_save)
+        complete(config, 2, products)
+    state = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert state["confirmed"] == f"{2:032x}" and state["binding"] and "confirmed_at" not in state
+
+
+def test_pending_auto_switched_to_review_preserves_full_grace(blank, monkeypatch):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW + timedelta(days=31)
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    extra = product("extra", "1")
+    pending_auto(config, monkeypatch, [extra])
+    now += timedelta(days=1)
+    revoked = now
+    assert post(client, "mode", mode="review", auto_remove="on").status_code == 303
+    now += timedelta(seconds=1)
+    assert post(client, "ignore", **selection(page(client), extra)).status_code == 303
+    now += timedelta(minutes=1)
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    complete(config, 3)
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    assert path.exists() and not auto_events(users)
+    assert sync.inspect(config, "Acme").proposals[product("missing", "1")["asset_id"]].since == revoked
+    now = revoked + timedelta(days=30, seconds=-1)
+    reconcile(config)
+    assert managed_rows(config) == [row("missing", "1")] and not auto_events(users)
+    now += timedelta(seconds=1)
+    reconcile(config)
+    assert not path.exists() and len(auto_events(users)) == 1
+
+
+@pytest.mark.parametrize("action", ["keep-removal", "remove"])
+def test_restored_pending_auto_decision(blank, monkeypatch, action):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    pending_auto(config, monkeypatch)
+    archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    now += timedelta(days=31)
+    client_archive.restore_client(config, archive, users=users, actor="admin")
+    item = product("missing", "1")
+    fields = selection(page(client), item)
+    now += timedelta(seconds=1)
+    assert post(client, action, **fields).status_code == 303
+    if action == "keep-removal":
+        saved = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+        assert saved.kept and saved.since == now - timedelta(seconds=1)
+    else:
+        assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
 
 
 def test_auto_retry_never_backdates_new_flags_to_the_detector_clock(blank, monkeypatch):
@@ -1546,6 +1615,56 @@ def test_web_reads_check_canonical_inputs_once(blank, monkeypatch, target):
     response = client.get("/web-assets/" + route, query_string={"client": "Ａcme"})
     assert response.status_code == 503 and "not available" in response.text
     assert calls == ["Acme"]
+
+
+def test_restore_preserves_state_too_large_to_encode(blank, monkeypatch):
+    config, users, _ = setup(blank, "auto")
+    write_managed(config, [row("missing", "1")])
+    path = sync.state_path(config, "Acme")
+    state = dict(sync._empty_state("Acme"), binding="a" * 64)
+    item = product("missing", "1")
+    state["entries"][item["asset_id"]] = sync._empty_entry(item["site_id"], ["é" * 100, "sample"])
+    data = json.dumps(state, ensure_ascii=False).encode("utf-8")
+    web_assets.replace_bytes(path, data)
+    monkeypatch.setattr(sync, "MAX_BYTES", len(data))
+    with pytest.raises(ConfigurationError, match="storage limit"):
+        sync.inspect(config, "Acme")
+    archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    client_archive.restore_client(config, archive, users=users, actor="admin")
+    assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("damage", [
+    "entries", "oversized", "contradictory", "wrong-client", "malformed",
+    pytest.param("permissions", marks=pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")),
+])
+def test_restore_preserves_rejected_sync_state(blank, damage):
+    config, users, _ = setup(blank, "auto")
+    write_managed(config, [row("missing", "1")])
+    path = sync.state_path(config, "Acme")
+    state = dict(sync._empty_state("Acme"), confirmed="1" * 32, binding="a" * 64)
+    if damage == "entries":
+        state["entries"] = {str(i): 0 for i in range(sync.MAX_CONTRACT_ROWS + 1)}
+    elif damage == "contradictory":
+        state["confirmed_at"] = NOW.isoformat()
+    elif damage == "wrong-client":
+        state["client"] = web_assets.client_key("Other")
+    elif damage == "malformed":
+        state["entries"] = {"invalid": {}}
+    data = json.dumps(state).encode("ascii")
+    if damage == "oversized":
+        data = data.ljust(sync.MAX_BYTES + 1)
+    web_assets.replace_bytes(path, data)
+    if damage == "permissions":
+        path.chmod(0o644)
+    with pytest.raises(ConfigurationError):
+        sync._read_state(path, "Acme")
+    archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    client_archive.restore_client(config, archive, users=users, actor="admin")
+    assert path.read_bytes() == data
+    assert not client_archive.unfinished_archives(config.inventory_directory)
+    with pytest.raises(ConfigurationError):
+        sync._read_state(path, "Acme")
 
 
 @pytest.mark.parametrize("interrupt", [None, "write", "sync"])

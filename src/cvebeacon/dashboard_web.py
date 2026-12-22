@@ -939,11 +939,12 @@ def create_web_blueprint(config):
                             reason_counts = [(reason, _REASON_LABELS[reason], counts[reason])
                                              for reason in _REASON_LABELS if reason in counts]
                     products, reviews = products[:1000], reviews[:1000]
-                last_job = next((job for job in manager().store.recent(200)
-                                 if job.operation in {"web-detect", "web-plan"}
-                                 and "web-detect" in job.argv
-                                 and (job.argv[job.argv.index("web-detect") + 1:][:1] == (client,)
-                                      or (client.startswith("-") and job.argv[-2:] == ("--", client)))), None)
+                if page == "detection":
+                    last_job = next((job for job in manager().store.recent(200)
+                                     if job.operation in {"web-detect", "web-plan"}
+                                     and "web-detect" in job.argv
+                                     and (job.argv[job.argv.index("web-detect") + 1:][:1] == (client,)
+                                          or (client.startswith("-") and job.argv[-2:] == ("--", client)))), None)
         except JobHistoryUnavailable:
             history_unavailable = True
         except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
