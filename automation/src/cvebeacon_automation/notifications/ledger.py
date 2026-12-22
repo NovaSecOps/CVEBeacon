@@ -128,19 +128,24 @@ def enforce_replay_scope(connection, bound, timestamp):
             AND attempts=0 AND state='pending'""", (bound.replay_scope, bound.channel.id, bound.destination))
 
 
-def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event"):
+def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event", *, members=()):
     if purpose not in {"event", "operational", "test"}:
         raise AutomationError("invalid_notification_purpose")
-    if connection.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] + len(parts) > MAX_ROWS:
+    keys = members or (event_key,)
+    if connection.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] + len(keys) * len(parts) > MAX_ROWS:
         raise AutomationError("notification_ledger_capacity")
     with connection:
         for index, text in enumerate(parts):
             transaction = "cveb-" + digest((event_key + ":" + bound.channel.id + ":" + bound.destination + ":" + str(index)).encode("ascii"))
-            connection.execute("""INSERT OR IGNORE INTO deliveries
+            # A summary keeps the original per-event keys for replay detection.
+            # The shared part transaction is the unit of transmission and retry.
+            if members:
+                transaction = "group-" + transaction
+            connection.executemany("""INSERT OR IGNORE INTO deliveries
                 (event_key,channel,destination,provider,purpose,part,text,transaction_id,replay_scope,state,updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
-                (event_key, bound.channel.id, bound.destination, bound.channel.provider, purpose, index, text, transaction,
-                 bound.replay_scope, timestamp))
+                ((key, bound.channel.id, bound.destination, bound.channel.provider, purpose, index, text, transaction,
+                  bound.replay_scope, timestamp) for key in keys))
         if cursor:
             connection.execute("UPDATE destinations SET cursor_id=?,cursor_run=? WHERE channel=? AND destination=?",
                                (cursor[0], cursor[1], bound.channel.id, bound.destination))
@@ -163,7 +168,7 @@ def due(connection, bound, timestamp, event_key=None, purpose=None):
         AND NOT EXISTS (SELECT 1 FROM deliveries AS older WHERE older.event_key=deliveries.event_key
            AND older.channel=deliveries.channel AND older.destination=deliveries.destination
            AND older.part<deliveries.part AND older.state!='accepted')
-        ORDER BY updated_at,rowid LIMIT 1""",
+        ORDER BY transaction_id LIKE 'group-%',updated_at,rowid LIMIT 1""",
         (bound.channel.id, bound.destination, timestamp, event_key, event_key, purpose, purpose)).fetchone()
 
 
@@ -180,8 +185,9 @@ def next_due(connection, bound, event_key=None, purpose=None):
 
 def claim(connection, row, timestamp):
     with connection:
-        connection.execute("UPDATE deliveries SET state='sending',attempts=attempts+1,updated_at=? WHERE rowid=?",
-                           (timestamp, row["rowid"]))
+        connection.execute("""UPDATE deliveries SET state='sending',attempts=attempts+1,updated_at=?
+            WHERE channel=? AND destination=? AND transaction_id=? AND state IN ('pending','retryable')""",
+            (timestamp, row["channel"], row["destination"], row["transaction_id"]))
 
 
 def finish(connection, bound, row, outcome, timestamp, jitter):
@@ -193,8 +199,9 @@ def finish(connection, bound, row, outcome, timestamp, jitter):
             state, error = "ambiguous" if bound.channel.provider == "matrix" else "permanent", "attempts_exhausted"
     # A rate-limit delay is never down-clamped to the configured backoff cap.
     with connection:
-        connection.execute("UPDATE deliveries SET state=?,error=?,next_retry=?,updated_at=? WHERE rowid=?",
-                           (state, error, timestamp + delay, timestamp, row["rowid"]))
+        connection.execute("""UPDATE deliveries SET state=?,error=?,next_retry=?,updated_at=?
+            WHERE channel=? AND destination=? AND transaction_id=? AND state='sending'""",
+            (state, error, timestamp + delay, timestamp, row["channel"], row["destination"], row["transaction_id"]))
         connection.execute("UPDATE destinations SET next_send=? WHERE channel=? AND destination=?",
                            (timestamp + max(bound.channel.interval, delay), bound.channel.id, bound.destination))
         if outcome.provider_wide or bound.channel.provider in {"telegram", "slack"}:

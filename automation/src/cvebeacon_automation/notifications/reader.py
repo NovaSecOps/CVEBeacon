@@ -59,7 +59,7 @@ def _label(value, maximum=160):
     return text[:maximum] or "unknown"
 
 
-def render_event(row, client_impacts=None) -> tuple[str, str]:
+def decode_event(row) -> tuple[str, dict]:
     try:
         run = str(uuid.UUID(row["run_id"]))
         if run != row["run_id"] or type(row["event_id"]) is not int or row["event_id"] <= 0:
@@ -72,6 +72,19 @@ def render_event(row, client_impacts=None) -> tuple[str, str]:
         applicability = payload.get("applicability")
         if applicability not in {"affected", "not_affected", "needs_review", "coverage_unknown"}:
             raise ValueError()
+        return digest((run + ":" + str(row["event_id"])).encode("ascii")), payload
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        raise AutomationError("invalid_core_event") from None
+
+
+def render_event(row, client_impacts=None) -> tuple[str, str]:
+    key, payload = decode_event(row)
+    return key, event_text(row, payload, client_impacts)
+
+
+def event_text(row, payload, client_impacts):
+    try:
+        applicability = payload["applicability"]
         vulnerability, asset = payload["vulnerability"], payload["asset"]
         score = vulnerability.get("cvss_score")
         cvss = str(score) if type(score) in (int, float) and 0 <= score <= 10 and math.isfinite(score) else "unknown"
@@ -91,7 +104,7 @@ def render_event(row, client_impacts=None) -> tuple[str, str]:
         clients = format_affected_clients(safe_clients, limit=10)
         if clients:
             text += "\n" + clients
-        return digest((run + ":" + str(row["event_id"])).encode("ascii")), text
+        return text
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         raise AutomationError("invalid_core_event") from None
 

@@ -554,3 +554,61 @@ def test_non_loopback_binding_warns_about_access_control(setup, monkeypatch, cap
     monkeypatch.setattr(waitress, "create_server", lambda *args, **kwargs: Server())
     dashboard.serve(setup[0], host="0.0.0.0", allow_unauthenticated_remote=True)
     assert "no built-in authentication" in caplog.text
+
+
+def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
+    from html import unescape
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    _, store, client = setup
+    asset = Asset("b", "Acme", "Widget", client="North & South")
+    reviews = tuple(Finding(asset, Vulnerability(
+        f"CVE-2026-{i:04d}", cisa_kev=i == 1, vulncheck_kev=i == 2, shodan_cvedb_kev=i == 3,
+    ), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON) for i in range(1, 31))
+    other = replace(reviews[0], vulnerability=Vulnerability("CVE-2026-7000"), reason="conflict")
+    hidden = replace(other, vulnerability=Vulnerability("CVE-2026-8000"), reason=CVEDB_ONLY_REASON)
+    unassigned = replace(asset, asset_id="c", client="")
+    _, ids = store.record_scan([result(), QueryResult(asset, (other, hidden, *reviews), ()),
+        QueryResult(unassigned, (replace(reviews[0], asset=unassigned),), ())], channels=("teams",))
+    store.mark_delivery("teams", ids, accepted=True)
+    home = client.get("/").text
+    assert home.count("30 possible CVEs, 1 known exploited") == 2
+    assert home.count("CVE-2026-1234") == 2 and home.count("CVE-2026-7000") == 2
+    assert "CVE-2026-8000" not in home and "North &amp; South" in home
+    assert home.index("CVE-2026-1234") < home.index("30 possible CVEs")
+    links = re.findall(r'href="([^"]+)">[^<]*30 possible CVEs', home)
+    assert len(links) == 2 and links[0] == links[1]
+    page = client.get(unescape(links[0]))
+    assert page.status_code == 200 and "30 matching findings in 1 asset" in page.text
+    assert "CVE-2026-7000" not in page.text and "CVE-2026-1234" not in page.text
+    assert len(store.history()) == 34
+    assert store.dashboard_snapshot()["delivery_counts"][0]["count"] == 34
+
+
+def test_recent_product_groups_do_not_displace_a_confirmed_change(setup):
+    _, store, client = setup
+    store.record_scan([result()], channels=("teams",))
+    results = []
+    for index in range(21):
+        asset = Asset(f"b{index}", "Acme", f"Other-{index}")
+        review = Finding(asset, Vulnerability("CVE-2026-5678"), A.NEEDS_REVIEW, "limited",
+                         VERSION_UNKNOWN_REASON)
+        results.append(QueryResult(asset, (review,), ()))
+    store.record_scan(results, channels=("teams",))
+    home = client.get("/").text
+    assert home.count("CVE-2026-1234") == 2
+    assert home.index("CVE-2026-1234") < home.index("possible CVE")
+
+
+def test_version_link_retains_matching_coverage_warnings(setup):
+    config, store, client = setup
+    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\nb,Acme,Other,\n",
+                                     encoding="utf-8", newline="\n")
+    asset = Asset("a", "Acme", "Widget")
+    review = Finding(asset, Vulnerability("CVE-2026-5678"), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+    store.record_scan([QueryResult(asset, (review,), (), A.NEEDS_REVIEW, VERSION_UNKNOWN_REASON)])
+    link = re.search(r'href="([^"]+)">[^<]*1 possible CVE', client.get("/").text)
+    assert link
+    page = client.get(link[1])
+    assert "1 asset has unresolved coverage" in page.text
+    assert "Review 1 asset with coverage needing review" in page.text

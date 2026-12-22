@@ -94,7 +94,8 @@ def main(argv=None):
                         code = 0 if not result.get("unhealthy", False) else 5
                     else:
                         from cvebeacon.config import load_config as load_core
-                        result = service.dispatch(config, load_core(config.core_config).database_path)
+                        core = load_core(config.core_config)
+                        result = service.dispatch(config, core.database_path, core)
                         code = 0 if not result["unhealthy"] else 5
                 print(json.dumps(result, sort_keys=True, indent=2))
                 return code

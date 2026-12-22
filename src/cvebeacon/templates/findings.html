@@ -13,6 +13,7 @@
 <details class="filter-panel findings-filter-panel" data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form method="get" class="filter-bar" action="{{ url_for('findings') }}" role="search" aria-label="Filter findings">
+{% if filters.review_event %}<input type="hidden" name="review_event" value="{{ filters.review_event }}">{% endif %}
 <div class="filter-fields">
 {% for key, label in [('q','Search all fields'),('asset','Asset ID'),('vendor','Vendor'),('product','Product'),('version','Version'),('category','Category'),('system_id','System'),('ecosystem','Ecosystem'),('purl','PURL (software package)'),('advisory','Advisory or alias'),('cve','CVE alias'),('cvss','Minimum severity score (CVSS 0-10)')] %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><input id="f-{{ key }}" name="{{ key }}" value="{{ filters[key] }}" maxlength="256"></div>{% endfor %}
 <div class="field"><label for="f-applicability">Applies to this asset?</label><select id="f-applicability" name="applicability">{% for value, label in [('', 'All'), ('affected', 'Affected'), ('not_affected', 'Not affected'), ('needs_review', 'Needs review'), ('coverage_unknown', 'Coverage unknown')] %}<option value="{{ value }}" {% if filters.applicability == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>

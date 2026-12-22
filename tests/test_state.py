@@ -125,3 +125,59 @@ def test_failed_transaction_does_not_commit_partial_run(tmp_path, monkeypatch):
     finally: monkeypatch.setattr(Finding, "to_dict", original)
     with store._connect() as db:
         assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+
+
+def test_recent_alerts_decode_at_most_two_thousand_per_list(tmp_path, monkeypatch):
+    from cvebeacon import state
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget")
+    findings = tuple(Finding(asset, Vulnerability(f"CVE-2025-{i:04d}", eu_kev=i == 2100),
+                             Applicability.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+                     for i in range(1, 2101))
+    store.record_scan([QueryResult(asset, findings, ())], channels=("teams",))
+    decode = state.json.loads
+    recent = state._recent_alerts
+    counts = []
+
+    def counted(rows, **kwargs):
+        counts.append(0)
+
+        def loads(value):
+            counts[-1] += 1
+            return decode(value)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(state.json, "loads", loads)
+            return recent(rows, **kwargs)
+
+    monkeypatch.setattr(state, "_recent_alerts", counted)
+    data = store.dashboard_snapshot()
+    assert counts == [2000, 2000]
+    for name in ("events", "deliveries"):
+        assert len(data[name]) == 1
+        assert "at least 2,000 possible CVEs" in data[name][0]["summary"]
+        assert "CVE-2025-2100" in data[name][0]["summary"]
+
+
+def test_recent_alerts_prioritize_exploitation_before_display_cap(tmp_path):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget")
+    first = Finding(asset, Vulnerability("CVE-2025-0001", eu_kev=True), Applicability.AFFECTED, "high", "exact")
+    second = replace(first, vulnerability=Vulnerability("CVE-2025-0002", cvss_score=10))
+    other = replace(first, applicability=Applicability.NEEDS_REVIEW, reason="conflict",
+                    vulnerability=Vulnerability("CVE-2025-0003"))
+    groups = []
+    for i in range(22):
+        product = replace(asset, asset_id=f"p{i}", product=f"Product-{i:02d}")
+        groups.append(result(replace(other, asset=product, reason=VERSION_UNKNOWN_REASON,
+                                     vulnerability=Vulnerability("CVE-2025-0004", cisa_kev=i == 0))))
+    store.record_scan([*groups, QueryResult(asset, (first, second, other), ())], channels=("teams",))
+    data = store.dashboard_snapshot()
+    for name in ("events", "deliveries"):
+        rows = data[name]
+        assert [row["cve_id"] for row in rows[:2]] == ["CVE-2025-0001", "CVE-2025-0002"]
+        assert "Product-00" in rows[2]["summary"] and "at least" not in rows[2]["summary"]

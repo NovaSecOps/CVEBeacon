@@ -131,7 +131,7 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 state["failures"].append("core_scan_coverage_warning" if code == 4 else "core_scan_failure")
             if config.notifications:
                 from .notifications.service import dispatch
-                result = dispatch(config, core.database_path)
+                result = dispatch(config, core.database_path, core)
                 state["notifications"] = result
                 if result["unhealthy"]:
                     state["failures"].append("notification_failure")

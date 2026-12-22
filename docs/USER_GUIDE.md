@@ -420,9 +420,44 @@ cvebeacon notify test --channel email
 
 Graph HTTP 202 means Microsoft accepted the request for processing; it is not proof of final recipient delivery.
 
-Enable both channel tables to send one consolidated alert independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
+Enable both channel tables to send scan alerts independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
 
-Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database. Large notifications summarize the first 50 Teams items or 100 email items and direct the operator to history for the remaining changes.
+Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database.
+
+A scan sends at most five messages per channel. A Teams card holds up to
+50 lines and an email up to 100. Long labels may be shortened and messages
+may split earlier to fit. Confirmed findings come first, with known exploited
+vulnerabilities ahead of the rest and higher CVSS scores first within each
+set. Product summaries follow, starting with those that include known
+exploitation. Other findings needing review come last.
+
+When the backlog exceeds five messages, the fifth makes room for up to 20
+product summaries and one other review item. It lists separate counts for
+omitted confirmed and review events. Acceptance of that message also clears
+the events counted as omitted. If a message fails, the next scan retries
+the failed and unsent events. Open **History** for individual details.
+
+### Products without a version
+
+When a missing version is the only reason for review, each product and client
+gets one summary line. Unassigned assets appear under **No client**. A
+summary might read
+
+> No client · Acme / Widget, no version: 1,234 possible CVEs, 12 known exploited · CVE-2026-0005, CVE-2026-0004, CVE-2026-0003
+
+The counts cover distinct IDs across the product’s assets. Up to three examples
+appear, with known exploited vulnerabilities first and higher CVSS scores
+first within each set. The known exploited count includes every match in the
+group, even when its ID is outside the examples. Disabled optional sources
+contribute no flags. Confirm the installed version to narrow the results.
+
+Later alerts cover new or materially changed findings and any outstanding
+delivery work. Other review reasons keep individual lines. The dashboard’s
+**Recent changes** and **Recent notification deliveries** link each summary
+to matching **Findings**. Each list examines up to 2,000 recent events or
+deliveries and displays up to 20 lines. At the limit, “at least” means the
+count covers only the records examined. **History** retains every event
+and delivery totals still count events. Watch rules and single-CVE statements are independent.
 
 ## 13. Automatic scheduling
 

@@ -58,7 +58,7 @@ Each table accepts its provider fields above and these optional common fields:
 | `enabled` | `true` | Boolean |
 | `timeout_seconds` | 15 | Integer 1–30 per HTTP request |
 | `max_attempts` | 5 | Integer 1–10 per part |
-| `batch_size` | 64 | Integer 1–256 events prepared and sends attempted per channel/run |
+| `batch_size` | 64 | Integer 1–256 individual alerts, up to the same number of product summaries, and at most this many sends per channel/run |
 | `max_parts` | 8 | Integer 1–16 parts per logical message |
 | `min_interval_seconds` | Telegram 3; others 1 | Integer 1–86400; Telegram requires at least 3 |
 | `retry_base_seconds` | 30 | Integer 1–3600 |
@@ -99,7 +99,15 @@ it does not drain queued vulnerability alerts or older tests. `notify run` reads
 Core database selected by the Core configuration. It does not collect inventory or
 invoke a scan. The complete `run` pipeline dispatches after its Core scan boundary.
 
-The compact alert contains the asset ID, bounded product/version labels, advisory
+Confirmed scan findings are prepared first. [Products without a version](USER_GUIDE.md#products-without-a-version)
+get one line per product and client when the version alone requires review.
+Each summary includes the distinct advisory count, the known exploited count
+and up to three examples. Each member keeps its own delivery record and shares
+the outcome of the summary. Status counts can therefore exceed send attempts.
+A channel reads at most 10,000 events per preparation pass in bounded pages.
+A larger backlog can produce another summary for the same product on a later pass.
+
+The individual alert contains the asset ID, bounded product/version labels, advisory
 ID, material event type, applicability, CVSS score, CISA/EU KEV flags (and VulnCheck KEV when the source is on) and, when
 the latest successful Core scan records matching clients, an affected-clients
 line. Unknown

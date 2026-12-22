@@ -20,6 +20,7 @@ from threading import Lock
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
+from .alert_groups import VersionSummary, version_group, version_product
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
@@ -486,6 +487,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         now = now or datetime.now(timezone.utc)
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
+            include_vulncheck=vulncheck_on,
+            include_recent=home,
             include_coverage_weeks=home,
             now=now,
         )
@@ -703,10 +706,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return inventory_required("Findings")
         data = snapshot()
         vulncheck_on = data["vulncheck_on"]
-        filter_keys = ["q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        filter_keys = ["review_event", "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
+        review_key = None
+        if anchor := filters["review_event"]:
+            if not re.fullmatch(r"[1-9][0-9]{0,18}", anchor) or int(anchor) > 2**63 - 1:
+                abort(400)
+            event = store.history_event(int(anchor))
+            if not event or (review_key := version_group(event["finding"])) is None:
+                abort(404)
+            summary = VersionSummary.from_asset(event["finding"]["asset"])
+            review_label = f"{summary.product} · {summary.client or 'No client'}"
         view = _text(request.args, "view")
         if view not in {"", "coverage"}:
             abort(400)
@@ -732,6 +744,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         def matches(row, values):
             finding = row["finding"]
+            if review_key is not None and version_group(finding) != review_key:
+                return False
             asset, vuln = finding["asset"], finding["vulnerability"]
             identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
             fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
@@ -755,6 +769,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         rows = [row for row in data["findings"] if matches(row, filters)]
         rows.sort(key=_finding_sort_key)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
+            (review_key is None or version_product(row["asset"]) == review_key) and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
             all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
@@ -794,7 +809,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
 
         filter_labels = {
-            "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
             "version": "Version", "category": "Category", "system_id": "System",
             "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
             "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
@@ -813,6 +828,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not value:
                 continue
             shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            if key == "review_event":
+                shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
             filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
                                  "url": findings_url(**changes)})
