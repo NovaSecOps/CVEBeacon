@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from enum import StrEnum
 from typing import Any
@@ -145,7 +145,7 @@ class Finding:
             "vulnerability": vulnerability,
             "applicability": self.applicability.value,
             "evidence": tuple(
-                {**_shallow(item), "retrieved_at": item.retrieved_at.isoformat()}
+                {**asdict(item), "retrieved_at": item.retrieved_at.isoformat()}
                 for item in self.evidence
             ),
         }

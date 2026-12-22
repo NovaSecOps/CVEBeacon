@@ -4,6 +4,7 @@ from dataclasses import asdict as std_asdict
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from contextlib import closing
+import json
 import sqlite3
 
 import cvebeacon.models as models
@@ -210,10 +211,11 @@ def test_finding_to_dict_matches_asdict_for_all_field_types(monkeypatch):
     }]
     assert result_dict["coverage"] == "coverage_unknown"
 
-    def fail_asdict(*args, **kwargs):
-        raise AssertionError("asdict must not be used")
+    def evidence_only(value):
+        assert isinstance(value, Evidence), "copy only what a caller could change"
+        return std_asdict(value)
 
-    monkeypatch.setattr(models, "asdict", fail_asdict, raising=False)
+    monkeypatch.setattr(models, "asdict", evidence_only)
     assert finding.to_dict() == expected
     assert minimal.to_dict() == minimal_expected
     assert result.to_dict() == result_dict
@@ -341,7 +343,7 @@ def test_record_scan_batches_run_scoped_rows_with_executemany(tmp_path, monkeypa
             datetime(2026, 1, 1, tzinfo=timezone.utc), "ok",
         )
         results.append(QueryResult(asset, (item,), (health,)))
-    store.record_scan(results, channels=("teams",))
+    run_id, _ = store.record_scan(results, channels=("teams",))
     connection = wrappers[-1]
     batched = "\n".join(connection.executemany_calls)
     for table in (
@@ -353,3 +355,45 @@ def test_record_scan_batches_run_scoped_rows_with_executemany(tmp_path, monkeypa
             sql.lstrip().upper().startswith(f"INSERT INTO {table.upper()}")
             for sql in connection.executed
         )
+    with closing(sqlite3.connect(tmp_path / "state.db")) as db:
+        for table in ("scan_assets", "scan_asset_clients", "source_health",
+                      "scan_findings", "scan_finding_details"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id=?", (run_id,)).fetchone()[0] == 3
+        payload = db.execute("SELECT payload_json FROM scan_finding_details WHERE asset_id='batch-asset-1'").fetchone()[0]
+    assert json.loads(payload)["vulnerability"]["cve_id"] == "CVE-2026-7001"
+
+
+def test_alias_lookup_does_not_read_unrelated_aliases(tmp_path):
+    """Count SQLite's work: it must not grow with the other aliases of the asset."""
+    work = []
+    for others in (0, 4000):
+        store = StateStore(tmp_path / f"state-{others}.db")
+        store.initialize()
+        with store.transaction() as db:
+            db.executemany("INSERT INTO advisory_aliases VALUES('asset',?,?)",
+                           ((f"CVE-2020-{n}", f"GHSA-{n}") for n in range(others)))
+        steps = []
+        original = StateStore._connect
+
+        def counted(self):
+            connection = original(self)
+            connection.set_progress_handler(lambda: steps.append(1) and None, 100)
+            return connection
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(StateStore, "_connect", counted)
+            asset = Asset("asset", "Acme", "Widget", "1")
+            store.record_scan([QueryResult(asset, tuple(
+                Finding(asset, Vulnerability(f"CVE-2026-{n:04}"), Applicability.AFFECTED, "high", "reason")
+                for n in range(50)
+            ), ())])
+        work.append(len(steps))
+    assert work[1] < work[0] * 2
+
+
+def test_changing_a_result_dictionary_leaves_the_evidence_alone():
+    item = finding()
+    evidence = replace(item.evidence[0], details={"affected": [{"name": "widget"}]})
+    item = replace(item, evidence=(evidence,))
+    item.to_dict()["evidence"][0]["details"]["affected"][0]["name"] = "other"
+    assert item.evidence[0].details == {"affected": [{"name": "widget"}]}
