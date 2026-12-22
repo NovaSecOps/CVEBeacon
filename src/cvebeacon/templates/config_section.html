@@ -32,8 +32,8 @@
 {% import '_event_labels.html' as event_text %}
 {#- One configuration control. Also used by the rule builder hook so a text
     rule can keep the ordinary textarea. -#}
-{% macro config_control(field, index) %}{% set field_label = field_labels.get(field.identity, field.key | replace('_', ' ') | capitalize) %}{% set invalid = field_error_control is defined and field_error_control == field.id %}{% set described = 'control-' ~ field.id ~ '-help' %}{% if field.default %}{% set described = 'control-' ~ field.id ~ '-default ' ~ described %}{% endif %}{% if invalid %}{% set described = described ~ ' control-' ~ field.id ~ '-error' %}{% endif %}<div class="field"><label for="control-{{ field.id }}">{{ field_label }} <small class="muted">{{ field.key }}</small> {% if field.required %}<strong>required</strong>{% elif field.requirement %}<strong>{{ field.requirement }}</strong>{% else %}<small>optional</small>{% endif %}</label>
-{% if field.kind == 'boolean' %}<input type="hidden" name="{{ field.id }}" value="{{ field.value }}"><input id="control-{{ field.id }}" type="checkbox" data-boolean="{{ field.id }}" {% if field.checked %}checked{% endif %} {% if field.readonly or read_only %}disabled{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="{{ described }}"{% endif %}>
+{% macro config_control(field, index) %}{% set field_label = field_labels.get(field.identity, field.key | replace('_', ' ') | capitalize) %}{% set invalid = field_error_control is defined and field_error_control == field.id %}{% set described = 'control-' ~ field.id ~ '-help' %}{% if field.default %}{% set described = 'control-' ~ field.id ~ '-default ' ~ described %}{% endif %}{% if invalid %}{% set described = described ~ ' control-' ~ field.id ~ '-error' %}{% endif %}<div class="field{% if field.kind == 'boolean' %} field-boolean{% endif %}"><label for="control-{{ field.id }}">{{ field_label }} <small class="muted">{{ field.key }}</small> {% if field.required %}<strong>required</strong>{% elif field.requirement %}<strong>{{ field.requirement }}</strong>{% else %}<small>optional</small>{% endif %}</label>
+{% if field.kind == 'boolean' %}<input type="hidden" name="{{ field.id }}" value="{{ field.value }}"><input id="control-{{ field.id }}" type="checkbox" name="{{ field.id }}_on" value="yes" {% if field.checked %}checked{% endif %} {% if field.readonly or read_only %}disabled{% endif %} aria-describedby="{{ described }}"{% if invalid %} aria-invalid="true"{% endif %}>
 {% elif field.kind == 'enum' %}{% if field.readonly or read_only %}<input type="hidden" name="{{ field.id }}" value="{{ field.value }}">{% endif %}<select name="{{ field.id }}" id="control-{{ field.id }}" {% if field.readonly or read_only %}disabled{% endif %}{% if invalid %} aria-invalid="true" aria-describedby="{{ described }}"{% endif %}>
 <option value="" {% if field.value == '' %}selected{% endif %}>Default: {{ field.default }}</option>
 {% for choice in field.choices %}<option value="{{ choice }}" {% if field.value|string|trim|lower == choice|string|lower %}selected{% endif %}>{{ choice }}</option>{% endfor %}
@@ -102,7 +102,7 @@
 </fieldset>
 </div>{% endmacro %}
 {% block title %}{{ info[0] }} configuration · CVEBeacon{% endblock %}
-{% block head %}<script src="{{ url_for('static', filename='config.js') }}" defer></script>{% if section == 'rules' %}<script src="{{ url_for('static', filename='rule_builder.js') }}" defer></script>{% endif %}{% endblock %}
+{% block head %}{% if section == 'rules' %}<script src="{{ url_for('static', filename='rule_builder.js') }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 {% call page_header(info[0], info[1], eyebrow='Configuration') %}
   {{ link_button('All configuration sections', url_for('config_editor.index'), kind='secondary') }}
@@ -116,8 +116,15 @@
 {% include "config_confirm.html" %}
 {% else %}
 
-{% call card('Before you change anything', 'Leave a field empty to use the default. Lists use square brackets, for example ["email"].') %}
-<p>A short note under each field explains it.</p>
+{% call explain('How to edit and save settings') %}
+<p>Leave a field empty to use the default. Lists use square brackets, for example ["email"].</p>
+<p>All settings are checked before you can confirm them. Monitoring and scan settings apply from the next run.</p>
+{% if section == 'notifications' %}<p>These settings use the <code>[notifications.teams]</code> and <code>[notifications.email]</code> tables in the configuration file. Secret values are read from environment variables.</p>
+{% elif section == 'channels' %}<p>Watch alert channels use <code>[watch.channels.*]</code> tables in the configuration file. Scan-report notifications use <code>[notifications.teams]</code> and <code>[notifications.email]</code>.</p>{% endif %}
+<p>Saving rewrites the configuration file, so comments and hand-made formatting are lost. A timestamped backup is kept first.</p>
+<p>Saving reloads the dashboard. Other running commands keep their old settings until they are restarted.</p>
+{% endcall %}
+{% if section in ['dashboard', 'reporting'] %}{% call callout('warning', 'Everyone will need to sign in again') %}<p>Changes here end every session, including yours.</p>{% endcall %}{% endif %}
 {% if section == 'sources' %}
 {% call callout('info', 'Current source state') %}
 <p>VulnCheck KEV: <strong>{{ source_states.vulncheck }}</strong>. {% if source_states.vulncheck == 'off: no token' %}VulnCheck needs an API token; get a free community token at vulncheck.com and set it here or in {{ source_states.vulncheck_env }}.{% elif source_states.vulncheck == 'off: disabled' %}VulnCheck is disabled in this configuration.{% else %}VulnCheck KEV is on.{% endif %}</p>
@@ -125,15 +132,8 @@
 <p>Check Shodan's and VulnCheck's terms of use for your use case.</p>
 {% endcall %}
 {% endif %}
-<p>All settings are checked before you can confirm them. Monitoring and scan settings apply from the next run.</p>
-{% if section == 'notifications' %}{% call callout('info', 'Scan-report notifications') %}<p><strong>Scan-report notifications (legacy).</strong> They send scan findings by email or chat. Watch alerts use separate <a href="{{ url_for('config_editor.channels') }}">watch alert channels</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>These settings use the <code>[notifications.teams]</code> and <code>[notifications.email]</code> tables in the configuration file. Secret values are read from environment variables.</p>{% endcall %}{% endif %}
-{% if section == 'channels' %}{% call callout('info', 'Watch alert settings') %}<p><strong>Watch alert channels.</strong> They decide where watch alerts go. Scan reports use the older <a href="{{ url_for('config_editor.notifications') }}">scan-report notifications</a>.</p>{% endcall %}{% call explain('Technical details') %}<p>Watch alert channels use <code>[watch.channels.*]</code> tables in the configuration file. Scan-report notifications use <code>[notifications.teams]</code> and <code>[notifications.email]</code>; their secret values are read from environment variables.</p>{% endcall %}{% endif %}
-<ul class="muted">
-  <li>Saving rewrites the configuration file, so comments and hand-made formatting are lost. A timestamped backup is kept first.</li>
-  <li>Saving reloads the dashboard. Changes to dashboard, sign-in or client-reporting settings end every session, so everyone signs in again. Other changes keep sessions signed in.</li>
-  <li>Other running commands keep their old settings until they are restarted.</li>
-</ul>
-{% endcall %}
+{% if section == 'notifications' %}{% call callout('info', 'Scan-report notifications') %}<p><strong>Scan-report notifications (legacy).</strong> They send scan findings by email or chat. Watch alerts use separate <a href="{{ url_for('config_editor.channels') }}">watch alert channels</a>.</p>{% endcall %}{% endif %}
+{% if section == 'channels' %}{% call callout('info', 'Watch alert settings') %}<p><strong>Watch alert channels.</strong> They decide where watch alerts go. Scan reports use the older <a href="{{ url_for('config_editor.notifications') }}">scan-report notifications</a>.</p>{% endcall %}{% endif %}
 
 {% if section == 'channels' %}{% call card('Add a channel', 'Choose the kind of channel first. The form then shows only the fields that channel needs.') %}
 <p>Choosing a type reloads the form. Each channel lists its known fields. Leave the last row's name blank to skip it.</p>
@@ -142,13 +142,18 @@
 {% endcall %}{% endif %}
 
 <form method="post" class="stack configuration-form"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="preview"><input type="hidden" name="version" value="{{ version }}"><input type="hidden" name="row_count" value="{{ groups|length }}">
-{% if section in ['watch', 'inventory', 'backup'] and not read_only %}<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Validate and preview</button>{% endif %}
+<input type="hidden" name="checkboxes" value="1">
+{% if not read_only and groups|map(attribute='controls')|map('length')|sum > 3 %}<div class="form-actions">{{ button("Validate and preview") }}</div>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
-{% call card(group_title) %}
+{% set new_rule = section == 'rules' and not group.data %}
+{% if new_rule and index %}<details class="new-rule"{% if request.method == 'POST' %} open{% endif %}><summary>Add a rule</summary>{% endif %}
+{% call card('New rule (optional)' if new_rule else group_title) %}
+{% if new_rule %}<p class="help">Leave the name blank to skip this rule. The choices below are defaults for a new rule.</p>{% endif %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}
-{% if section in ['rules','channels','product-mappings'] %}<div class="field field-check"><input id="remove-{{ index }}" type="checkbox" name="remove{{ index }}" value="yes" {% if group.removed %}checked{% endif %} {% if read_only %}disabled{% endif %}><label for="remove-{{ index }}">Remove this row</label></div>{% endif %}
+{% if section in ['rules','channels','product-mappings'] and not new_rule %}<div class="field field-check"><input id="remove-{{ index }}" type="checkbox" name="remove{{ index }}" value="yes" {% if group.removed %}checked{% endif %} {% if read_only %}disabled{% endif %}><label for="remove-{{ index }}">Remove this row</label></div>{% endif %}
 {% for field in group.controls %}{% if section == 'rules' and field.key in ['condition', 'channels', 'events', 'cvss_providers'] %}{% include '_rule_builder.html' %}{% elif field.structured is defined %}{{ structured_control(field, index) }}{% else %}{{ config_control(field, index) }}{% endif %}{% endfor %}
 {% endcall %}
+{% if new_rule and index %}</details>{% endif %}
 {% endfor %}{% if not read_only %}<div class="form-actions">{{ button("Validate and preview") }}</div>{% endif %}</form>
 {% endif %}
 {% endblock %}

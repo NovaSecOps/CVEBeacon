@@ -31,7 +31,8 @@ def controls(page, action):
     data = {}
     for tag in re.findall(r"<input\b[^>]*>", source):
         attributes = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
-        if attributes.get("type") != "checkbox":
+        checkbox = attributes.get("type") == "checkbox"
+        if not checkbox or re.search(r"\bchecked\b", tag) and not re.search(r"\bdisabled\b", tag):
             data[attributes["name"]] = html.unescape(attributes.get("value", ""))
     for name, text in re.findall(r'<textarea name="([^"]+)"[^>]*>(.*?)</textarea>', source, re.S):
         data[name] = html.unescape(text)
@@ -97,12 +98,13 @@ def smoke(directory):
                  g0_from="alerts@example.invalid", g0_to='["soc@example.invalid"]',
                  g0_username="alerts", g0_password_file_new=SECRET)
             config = load_config(path)
+            assert config.watch.channels[0].enabled
             assert config.watch.channels[0].secret("password").file.read_text() == SECRET
             save("rules", g0_name="critical", b0_join="any",
                  b0_cvss_min_use="include", b0_cvss_min_value="9.0",
                  b0_channels="soc", b0_events="match", g0_p_nvd="nvd")
             rule = load_config(path).watch.rules[0]
-            assert rule.name == "critical"
+            assert rule.name == "critical" and rule.enabled
             assert rule.condition.contains_leaf("cvss_min", 9.0)
             assert rule.channels == ("soc",)
             assert rule.events == ("match",)

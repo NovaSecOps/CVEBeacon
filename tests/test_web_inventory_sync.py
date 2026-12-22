@@ -184,9 +184,10 @@ def test_inventory_settings_form_shows_sync_options(blank):
     assert 'name="g1_inventory_sync"' in response.text
     assert 'name="g1_removal_grace_days"' in response.text
     assert 'name="g1_inventory_auto_remove"' in response.text
+    assert 'name="g1_inventory_auto_remove_on"' in response.text
     assert 'min="0"' in response.text and 'max="365"' in response.text
     reviewed = preview(blank[3], "inventory", g1_inventory_sync="review", g1_removal_grace_days="365",
-                       g1_inventory_auto_remove="true")
+                       g1_inventory_auto_remove_on="yes")
     assert reviewed.status_code == 200, reviewed.text
     assert confirm(blank[3], reviewed, "inventory").status_code == 303
     assert load_config(blank[0].config_path).web == WebConfig("review", 365, True)
@@ -199,7 +200,7 @@ def test_global_sync_changes_require_inventory_management(blank):
     users.add("settingsonly", password=PASSWORD, role="settings-only")
     client = app.test_client()
     login(client, "settingsonly")
-    reviewed = preview(client, "inventory", g1_inventory_sync="auto", g1_inventory_auto_remove="true")
+    reviewed = preview(client, "inventory", g1_inventory_sync="auto", g1_inventory_auto_remove_on="yes")
     assert reviewed.status_code == 200
     assert confirm(client, reviewed, "inventory").status_code == 403
     assert load_config(config.config_path).web == WebConfig()

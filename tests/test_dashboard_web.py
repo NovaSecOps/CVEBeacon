@@ -480,7 +480,7 @@ def test_nonadmin_can_enable_snapshot_boolean(web):
     login(client)
     page = client.get("/config/inventory")
     assert 'name="g0_web_snapshots"' in page.text
-    response = preview(client, "inventory", g0_web_snapshots="true")
+    response = preview(client, "inventory", g0_web_snapshots_on="yes")
     assert confirm(client, response, "inventory").status_code == 303
     from cvebeacon.config import load_config
     assert load_config(config.config_path).inventory.web_snapshots
