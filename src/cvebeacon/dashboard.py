@@ -882,7 +882,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         coverage_review = coverage_counts.get("needs_review", 0)
         return render_template(
             "findings.html", data=data, rows=page_rows, total_findings=len(rows),
-            filters=filters, summary=summary,
+            filters=filters, summary=summary, current_url=findings_url(),
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
             asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),

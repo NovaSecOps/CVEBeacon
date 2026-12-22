@@ -160,6 +160,7 @@ def register_watch(app, config: AppConfig) -> None:
     }
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["watch_identity"] = identity_label
+    app.jinja_env.globals["delivery_label"] = _delivery_label
     app.register_blueprint(bp)
 
 
@@ -289,7 +290,7 @@ def _cve_context(
         event_rows=[
             {
                 "event": row,
-                "deliveries": deliveries.get(row.id, EventDeliveries()),
+                "deliveries": deliveries[row.id],
             }
             for row in events
         ],
@@ -369,22 +370,30 @@ def overview():
     )
 
 
+_DELIVERY_LABELS = {
+    "failed": "Failed", "given_up": "Gave up", "ambiguous": "Unsure",
+    "sending": "Sending", "pending": "Waiting", "sent": "Sent",
+    "accepted": "Accepted by the service",
+}
+
+
+def _delivery_label(status: str, attempts: int = 0) -> str:
+    if status == "failed" and attempts >= DELIVERY_MAX_ATTEMPTS:
+        status = "given_up"
+    return _DELIVERY_LABELS.get(status, "Unsure")
+
+
 def _delivery_summary(bundle: EventDeliveries) -> str:
     if bundle.truncated:
         return "Unsure. Additional channel deliveries are not shown."
     if not bundle.rows:
         return "No deliveries recorded."
-    labels = {"pending": "Waiting", "sending": "Waiting", "sent": "Sent", "failed": "Failed"}
-    counts = Counter(
-        "Gave up" if row.status == "failed" and row.attempts >= DELIVERY_MAX_ATTEMPTS
-        else labels.get(row.status, "Unsure")
-        for row in bundle.rows
-    )
+    counts = Counter(_delivery_label(row.status, row.attempts) for row in bundle.rows)
     if len(counts) == 1:
         return next(iter(counts))
     return " · ".join(
         f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
-        for label in ("Failed", "Gave up", "Unsure", "Waiting", "Sent") if counts[label]
+        for label in _DELIVERY_LABELS.values() if counts[label]
     )
 
 
@@ -472,7 +481,7 @@ def events():
     active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
-        delivery={row.id: _delivery_summary(deliveries.get(row.id, EventDeliveries())) for row in rows},
+        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
             for key in active

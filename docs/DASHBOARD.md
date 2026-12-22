@@ -70,7 +70,8 @@ destination.
 ## Home
 
 Home starts with the last successful full scan, its age and the latest attempt.
-Before the first scan, follow the link to **Operations**. In watch-only mode,
+Before the first scan, **Run a scan** opens **Operations** if you have an
+account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
 
 **Affected findings** and **Needs review** count findings whose asset
@@ -93,7 +94,9 @@ no match was recorded for the current inventory. It cannot prove full coverage.
 **Recent changes** and **Notification delivery** follow the counts. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure links to recent deliveries when that channel's failure is in the
-list. Watch totals open **Alerts**. Report and withdrawal notices are excluded.
+list. Scan totals count individual findings even when a recent row groups
+several together. Watch totals open **Alerts** and count only deliveries
+linked to alerts. Report and withdrawal notices are excluded.
 **Watch deliveries needing attention** counts each waiting, sending, failed,
 abandoned or uncertain delivery once. **Gave up** means retries have stopped.
 Service acceptance does not confirm that a person received the message.
@@ -107,7 +110,8 @@ current findings, not a history or trend. A valid inventory with no affected
 findings says **No affected findings recorded for this inventory.** The chart
 uses the same inventory, scan, and stale-data states as the first three cards;
 it does not show bars or zero counts when the data cannot be checked. Bars from
-an old or failed scan say that they may be incomplete.
+an old, failed or incomplete scan keep positive counts. Each band that would
+show zero says **Not known** in the chart and its table.
 
 Next to it, or below it on small screens, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
@@ -134,7 +138,7 @@ asset page.
 
 ## Views and investigation
 
-- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** covers queued and in-progress deliveries. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. The **Queued delivery** filter checks only for waiting channels. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open a CVE for channel details on its 50 most recent alerts. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matching observations across all pages. The KEV tile counts CISA matches. When a filter would replace another, **Switch to** changes the view without promising the current count. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. Above the results, a coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
@@ -704,7 +708,7 @@ change scan or delivery state.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.
 - **Events:** filter by rule, kind, initial flag, date range, exact CVE, client
-  and pending delivery. The client filter matches CVEs currently affecting that
+  and queued delivery. The client filter matches CVEs currently affecting that
   client in the latest successful inventory scan. Results are ordered newest
   first and limited to 50 per page. Client choices are capped at 1,000 with an
   explicit notice; select other clients through the paginated Clients page.

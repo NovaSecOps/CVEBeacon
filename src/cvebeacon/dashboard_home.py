@@ -213,8 +213,8 @@ def _watch_delivery_counts(store) -> list[dict] | None:
         rows = db.execute(
             "SELECT d.channel, CASE WHEN d.status='failed' AND d.attempts >= ? "
             "THEN 'given_up' ELSE d.status END AS state, COUNT(*) AS count "
-            "FROM watch_delivery d LEFT JOIN watch_event e ON e.id=d.event_id "
-            "WHERE e.kind IS NULL OR e.kind NOT IN (?, ?) GROUP BY d.channel, state",
+            "FROM watch_delivery d JOIN watch_event e ON e.id=d.event_id "
+            "WHERE e.kind NOT IN (?, ?) GROUP BY d.channel, state",
             (DELIVERY_MAX_ATTEMPTS, *NOTICE_KINDS),
         )
         return sorted((dict(row) for row in rows), key=_delivery_order)
@@ -277,7 +277,7 @@ def _severity_chart(data: dict, inventory_state: str) -> dict:
             "label": label,
             "value": value,
             "css_class": css_class,
-            "cells": [label, value],
+            "cells": [label, "Not known" if inventory_state == "uncertain" and not value else value],
         })
     if not any(row["value"] for row in chart["rows"]):
         chart["empty_message"] = "No affected findings recorded for this inventory."

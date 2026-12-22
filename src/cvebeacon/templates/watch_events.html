@@ -6,7 +6,7 @@
 {{ url_for('watch.events', page=number, rule=filters.rule, kind=filters.kind, initial=filters.initial, since=filters.since, until=filters.until, cve=filters.cve, pending=filters.pending, client=filters.client) }}
 {%- endmacro %}
 {% block content %}
-{{ page_header('Alerts', 'Open a CVE for channel details and reporting history.') }}
+{{ page_header('Alerts', 'Open a CVE for recent channel details and reporting history.') }}
 <p class="help">Alerts exclude report and unreport notices. First seen is when this instance stored the CVE. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
 
 <details class="disclosure">
@@ -20,11 +20,11 @@
     {{ field('CVE', 'cve', value=filters.cve, maxlength=32, placeholder='CVE-2026-1234') }}
     {{ field('From date', 'since', type='date', value=filters.since) }}
     {{ field('To date', 'until', type='date', value=filters.until) }}
-    {% for name, label in [('initial','From the first check'),('pending','Pending delivery')] %}
+    {% for name, label in [('initial','From the first check'),('pending','Queued delivery')] %}
     <div class="field"><label for="event-{{ name }}">{{ label }}</label><select id="event-{{ name }}" name="{{ name }}"><option value="">Any</option><option value="yes" {% if filters[name] == 'yes' %}selected{% endif %}>Yes</option><option value="no" {% if filters[name] == 'no' %}selected{% endif %}>No</option></select></div>
     {% endfor %}
   </div>
-  <p class="help">Raised during the first check after installation, not by a later change. Pending delivery means the alert is queued and not sent yet.</p>
+  <p class="help">Raised during the first check after installation, not by a later change. Waiting means queued. Sending is already in progress and does not count as queued.</p>
   <div class="form-actions">{{ button('Apply filters') }} {{ link_button('Clear filters', url_for('watch.events'), kind='secondary') }}</div>
 </form>
 </details>
@@ -38,7 +38,7 @@
 <li><a class="filter-chip" href="{{ url }}">
 {% if key == 'kind' %}Type: {{ event_kind(filters.kind) }}
 {% elif key == 'initial' %}{{ 'from the first check only' if filters.initial == 'yes' else 'not from the first check' }}
-{% elif key == 'pending' %}{{ 'with pending delivery' if filters.pending == 'yes' else 'with no pending delivery' }}
+{% elif key == 'pending' %}{{ 'with queued delivery' if filters.pending == 'yes' else 'with no queued delivery' }}
 {% else %}{{ {'rule':'Rule', 'client':'Client', 'since':'From', 'until':'Through', 'cve':'CVE'}[key] }}: {{ filters[key] }}
 {% endif %}<span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>
 {% endfor %}

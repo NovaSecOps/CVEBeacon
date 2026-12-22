@@ -422,7 +422,9 @@ def test_home_marks_stale_inventory_counts_with_age_and_warning(tmp_path):
 
 def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     config, _, client = make_home(tmp_path)
-    asset = Asset("a", "Acme", "Widget", "1")
+    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\n",
+                                     encoding="utf-8", newline="\n")
+    asset = Asset("a", "Acme", "Widget")
     result = QueryResult(asset, (finding(asset, "CVE-2026-2222", A.AFFECTED),
                                  finding(asset, "CVE-2026-2223", A.NEEDS_REVIEW)), (),
                          coverage=A.NEEDS_REVIEW, coverage_reason="Version not known")
@@ -432,6 +434,7 @@ def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
     assert '<span class="stat-value">1</span><span class="stat-label">Needs review</span>' in kpis
     assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
+    assert home_severity(page).count(">Not known<") == 10
     assert page.count("coverage was incomplete") == 1
 
 
@@ -458,6 +461,11 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
     store.initialize()
     with store.transaction() as db:
         db.executemany(
+            "INSERT INTO watch_event(id,rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+            "VALUES(?, 'all', 'CVE-2026-1111', 'match', '[]', ?, 0, ?)",
+            [(i, str(i), utc_now().isoformat()) for i in range(1, 6)],
+        )
+        db.executemany(
             "INSERT INTO watch_delivery(event_id,channel,status,attempts,updated_at) VALUES(?,?,?,?,?)",
             [
                 (1, "email", "pending", 0, "2026-11-01T00:00:00+00:00"),
@@ -465,6 +473,8 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
                 (3, "email", "sent", 1, "2026-11-01T00:00:00+00:00"),
                 (4, "email", "failed", 99, "2026-11-01T00:00:00+00:00"),
                 (5, "email", "ambiguous", 1, "2026-11-01T00:00:00+00:00"),
+                (10, "loose", "sent", 1, "2026-11-01T00:00:00+00:00"),
+                (11, "loose", "failed", 1, "2026-11-01T00:00:00+00:00"),
             ],
         )
     page = client.get("/").text
@@ -472,7 +482,7 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
     assert '<span class="stat-value">4</span><span class="stat-label">Watch deliveries needing attention' in kpis
     for label in ("Waiting", "Sending", "Gave up", "Unsure", "Sent"):
         assert f"email · {label}: 1" in page
-    assert "email · Failed: 1" not in page
+    assert "email · Failed: 1" not in page and "loose" not in page
     assert "Accepted by the service does not confirm that a person received it." in page
     assert "Accepted by the service" not in kpis
 
@@ -809,10 +819,18 @@ def test_home_first_scan_has_one_action_and_no_repeated_scan_prompts(tmp_path):
     page = client.get("/").text
     intro = page.split("<h1>Home</h1>")[1].split('class="callout-body"')[1].split("</div>")[0]
     assert intro.count("<a ") == 1
-    assert 'href="/operations/"' in intro
+    assert 'href="/operations/">View operations</a>' in intro
     assert page.count("No scan results recorded") == 1
     assert "No scan recorded" not in page
     assert "No source observations recorded" not in page
+
+
+def test_empty_managed_inventory_omits_empty_delivery_card(tmp_path):
+    config, _, _ = make_home(tmp_path, inventory=False, watch_enabled=True)
+    config = replace(config, managed_inventory_explicit=True, watch=replace(config.watch, enabled=False))
+    page = dashboard.create_app(config).test_client().get("/")
+    assert page.status_code == 200 and "No inventory is set up yet" in page.text
+    assert "Notification delivery" not in page.text
 
 
 @pytest.mark.parametrize("reason", ["old", "failed", "both"])

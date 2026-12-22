@@ -13,7 +13,7 @@
 {% call stat_grid() %}
 {% for item in summary %}
 {% if active_filter_count and not item.value %}
-{% set switch %}<a href="{{ item.url }}">Switch to {{ 'CISA KEV' if item.label == 'KEV' else item.label }}</a>{% endset %}
+{% set switch %}{% if item.url == current_url %}{{ item.help }}{% else %}<a href="{{ item.url }}">Switch to {{ 'CISA KEV' if item.label == 'KEV' else item.label }}</a>{% endif %}{% endset %}
 {{ stat(item.value, item.label, switch, item.tone) }}
 {% else %}
 {{ stat(item.value, item.label, item.help, item.tone, item.url) }}

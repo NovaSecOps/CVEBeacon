@@ -376,17 +376,20 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
-After an old, unfinished or failed scan, Home shows a warning and the last known
-counts. A count that would be zero says **Not known**.
+After an old, unfinished, incomplete or failed scan, Home shows a warning and
+the last known counts. A scan count that would be zero says **Not known**,
+including in the severity breakdown.
 In **Findings**, the totals include every page matching your filters. Use
 **Switch to** to change a filter. The coverage links above the list count
 assets with unresolved coverage separately from findings.
 
 **Notification delivery** separates scan alerts from CVE watch alerts by
-channel. Open **Alerts** to see how many channels sent each alert and whether
-any failed. A report mark records a separate action. Open the CVE for channel
-details or expand its highest score to compare versions and vectors. Select a
-filter chip to remove it.
+channel. Scan totals count findings, including those grouped into one row.
+Open **Alerts** to see each alert's delivery status. Mixed outcomes show
+channel counts. **Waiting** means queued and **Sending** means delivery is
+underway. A report mark records a separate action. Open the CVE for recent
+channel details or expand its highest score to compare versions and vectors.
+Select a filter chip to remove it.
 
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 

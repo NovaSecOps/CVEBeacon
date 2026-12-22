@@ -77,7 +77,7 @@
 {% set value_x = 124 + bar_width + 8 %}
 <text class="home-chart-category" x="10" y="{{ row_y + 15 }}">{{ row.label }}</text>
 <rect class="home-chart-bar {{ row.css_class }}" x="124" y="{{ row_y }}" width="{{ bar_width }}" height="18" rx="3" />
-<text class="home-chart-bar-value" x="{{ value_x }}" y="{{ row_y + 14 }}">{{ row.value }}</text>
+<text class="home-chart-bar-value" x="{{ value_x }}" y="{{ row_y + 14 }}">{{ row.cells[1] }}</text>
 {% endfor %}
 <line class="home-chart-axis" x1="124" y1="238" x2="324" y2="238" />
 <text class="home-chart-axis-label" x="224" y="292" text-anchor="middle">{{ chart.value_label }}</text>
