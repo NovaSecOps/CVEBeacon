@@ -1501,13 +1501,7 @@ def run(args: argparse.Namespace) -> int:
             return _run_all(config, yes=args.yes)
         if args.command == "migrate" or (args.command == "doctor" and config.effective_inventory is None and args.allow_watch_only):
             from .update_state import migrate
-            from .updater import disk_full
-            try:
-                migrate(config)
-            except (CVEBeaconError, OSError, sqlite3.Error) as exc:
-                if disk_full(exc):
-                    raise CVEBeaconError("disk or quota full") from None
-                raise
+            migrate(config)
             print(json.dumps({"configuration": "ok", "state": "ok", "watch": "ok"}))
             return 0
         if args.command == "doctor" and config.effective_inventory is None:
@@ -1560,6 +1554,12 @@ def run(args: argparse.Namespace) -> int:
             return _run_scan(config, report=args.report)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
+    except (CVEBeaconError, OSError, sqlite3.Error) as exc:
+        if args.command in ("migrate", "doctor") and os.environ.get("CVEBEACON_UPDATE_CHILD") == "1":
+            from .updater import disk_full
+            if disk_full(exc):
+                return 74
+        raise
     finally:
         if lock is not None:
             lock.release()

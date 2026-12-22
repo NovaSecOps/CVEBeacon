@@ -45,7 +45,7 @@ def test_recovery_leaves_running_dashboard_alone_if_writers_have_not_quiesced(tr
         assert "freeze" not in native.calls
         assert journal.read_bytes() == initial
         assert u.read_status(config)["last_update"]["recovery_reason"] == (
-            "quiesce-failed" if obstacle == "monitor" else "run-busy")
+            "quiesce-failed" if obstacle == "monitor" else "lock-failed")
     finally:
         lock.release()
 
@@ -621,10 +621,10 @@ def test_space_refuses_before_download_on_each_volume(transaction, signed, monke
     # Each charge fits alone on the shared volume, but their sum does not.
     def volume(path):
         if role == "shared":
-            return 1, 200 * MIB
+            return 1, 200 * MIB, 4096
         name = {prefix / "backups": "snapshots", prefix / "releases": "releases",
                 updater.policy.data: "data"}.get(path, "temporary files")
-        return name, (101 if role == name else 5000) * MIB
+        return name, (101 if role == name else 5000) * MIB, 4096
 
     monkeypatch.setattr(u, "_volume", volume, raising=False)
     message = _refused_early(updater, native, config, "space-low", requested=True)
@@ -648,7 +648,7 @@ def test_new_wal_after_verification_refuses_snapshot_before_journal(transaction,
         return wheels
 
     def volume(path):
-        return (2, 300 * MIB) if path == backups else (1, 10_000 * MIB)
+        return (2, 300 * MIB, 4096) if path == backups else (1, 10_000 * MIB, 4096)
 
     stat = Path.stat
 
@@ -722,7 +722,7 @@ def test_busy_updater_has_safe_manual_and_request_advice(transaction):
     ("migrate", "command"), ("switch", "switch"), ("start", "start"), ("doctor", "command"),
     ("probe", "probe"), ("finalize-timers", "start"), ("finalize-archive", "_archive"),
 ])
-def test_disk_full_phase_and_transaction_outcome(transaction, monkeypatch, phase, method):
+def test_disk_full_phase_and_transaction_outcome(transaction, monkeypatch, phase, method, caplog):
     updater, native, config = transaction
     owner = (updater.releases if method in {"check", "verify"} else u if method == "switch"
              else updater if method == "_archive" else native)
@@ -747,21 +747,29 @@ def test_disk_full_phase_and_transaction_outcome(transaction, monkeypatch, phase
     if committed:
         message = updater.apply("0.1.1")["warning"]
     else:
-        with pytest.raises(u.UpdateError) as caught:
+        with pytest.raises((OSError, u.UpdateError)) as caught:
             updater.apply("0.1.1", _requested=True)
-        message = str(caught.value)
-    assert raised and "disk" in message.lower() and "full" in message and "Free" in message
+        if phase in {"preflight", "check", "verify"}:
+            assert isinstance(caught.value, OSError) and caught.value.errno == errno.ENOSPC
+            message = caplog.text
+        else:
+            assert isinstance(caught.value, u.UpdateError)
+            message = str(caught.value)
+    assert raised and caplog.text.count("The disk or quota was full. Free space first.") == 1
     status = u.read_status(config)
     entry = status["last_update"]
-    assert entry["finalization_reason" if committed else "reason"] == "disk-full-" + phase
-    assert PRIVATE not in json.dumps([status, _audit(updater)]) + message
+    assert entry["finalization_reason" if committed else "reason"] == u.REASON_STEPS[phase]
+    assert entry["disk_full"] is True
+    assert PRIVATE not in json.dumps([status, _audit(updater)]) + message + caplog.text
     assert value(config.watch.database) == ("new" if committed else "old")
     assert updater.current().name == ("0.1.1" if committed else "0.1.0")
     assert bool(u.read_record(updater.policy.prefix)) == committed
     if committed:
         assert "recover" in message and entry["result"] == "updated"
     else:
-        assert "previous release" in message.lower()
+        assert status["last_request"]["disk_full"] is True and status["last_request"]["result"] == "refused"
+        if phase not in {"preflight", "check", "verify"}:
+            assert message == "update failed; previous release and state restored"
         assert entry["result"] == ("refused" if phase in {"preflight", "check", "verify"} else "rolled-back")
 
 
@@ -776,21 +784,26 @@ def test_disk_full_restoring_keeps_both_reasons_and_fence(transaction, monkeypat
         original(python, action, *args)
 
     monkeypatch.setattr(native, "state", state)
-    with pytest.raises(u.UpdateError, match="full.*Free.*update recover"):
+    with pytest.raises(u.UpdateError, match="update recovery remains incomplete; writers are blocked until recovery succeeds"):
         updater.apply("0.1.1")
     entry = u.read_status(config)["last_update"]
-    assert entry["reason"] == "migrate-failed" and entry["recovery_reason"] == "disk-full-recovery"
+    assert entry["reason"] == "migrate-failed" and entry["recovery_reason"] == "recovery-incomplete"
+    assert entry["disk_full"] is True
     assert entry["result"] == "rollback-failed" and u.read_record(updater.policy.prefix)
     assert value(config.watch.database) == "new"
+    monkeypatch.setattr(native, "state", original)
+    assert updater.recover()["result"] == "rolled-back"
+    assert value(config.watch.database) == "old" and not u.read_record(updater.policy.prefix)
+    assert "disk_full" not in u.read_status(config)["last_update"]
 
 
 @pytest.mark.parametrize("worker", ["pip", "helper", "copy", "migration"])
 def test_disk_full_crosses_process_boundary_without_stderr(tmp_path, monkeypatch, worker):
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path, tmp_path / "config", tmp_path, "service")
-    stderr = (b"[Errno 28] No space left on device" if worker == "pip" else b"database or disk is full")
-    result = subprocess.CompletedProcess([], 74 if worker in {"copy", "helper"} else 1, b"",
-                                         b"" if worker in {"copy", "helper"} else stderr + PRIVATE.encode())
+    stderr = b"note\nERROR: Could not install packages due to an OSError: [Errno 28] No space left on device"
+    result = subprocess.CompletedProcess([], 74 if worker in {"copy", "helper", "migration"} else 1, b"",
+                                         stderr + PRIVATE.encode() if worker == "pip" else b"")
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: result)
     with pytest.raises((OSError, u.UpdateError)) as caught:
         if worker == "copy":
@@ -800,8 +813,8 @@ def test_disk_full_crosses_process_boundary_without_stderr(tmp_path, monkeypatch
         elif worker == "migration":
             native.command(tmp_path, "migrate")
         else:
-            native.run(["pip", "install"])
-    assert caught.value.errno == errno.ENOSPC and PRIVATE not in str(caught.value)
+            native.run(["python", "-I", "-m", "pip", "--isolated", "install"])
+    assert u.disk_full(caught.value) and PRIVATE not in str(caught.value)
 
 
 def test_update_check_reports_actual_retained_counts(transaction, capsys):
@@ -832,7 +845,7 @@ def test_snapshot_margin_accounts_for_managed_files_and_config(transaction, monk
         return info
 
     monkeypatch.setattr(Path, "stat", fake_size)
-    monkeypatch.setattr(u, "_volume", lambda path: (2, 3300 * MIB) if path == backups else (1, 20000 * MIB),
+    monkeypatch.setattr(u, "_volume", lambda path: (2, 3300 * MIB, 4096) if path == backups else (1, 20000 * MIB, 4096),
                         raising=False)
     _refused_early(updater, native, config, "space-low")
     expected = 3008 * MIB + config.config_path.stat().st_size + sum(
@@ -863,19 +876,29 @@ def test_worker_and_helper_return_private_full_exit(transaction, monkeypatch, ac
     assert caught.value.code == 74
 
 
-def test_wrapped_sqlite_full_migration_reports_safe_marker(transaction, monkeypatch, capsys):
+@pytest.mark.parametrize("command,inventory", [("migrate", False), ("doctor", False), ("doctor", True)])
+@pytest.mark.parametrize("full", [True, False])
+def test_wrapped_sqlite_failure_in_update_child(transaction, monkeypatch, capsys, command, inventory, full):
     from cvebeacon import cli
-    _, _, config = transaction
+    from watch_support import write_config
+    updater, _, config = transaction
+    if inventory:
+        config = write_config(updater.policy.data, inventory=True)
 
     def migrate(config):
         error = sqlite3.OperationalError(PRIVATE)
-        error.sqlite_errorcode = sqlite3.SQLITE_FULL
-        raise u.CVEBeaconError("private diagnostic") from error
+        error.sqlite_errorcode = sqlite3.SQLITE_FULL if full else sqlite3.SQLITE_BUSY
+        raise u.CVEBeaconError("migration failed") from error
 
     monkeypatch.setattr(update_state, "migrate", migrate)
-    assert cli.main(["--config", str(config.config_path), "migrate"]) == 2
-    output = capsys.readouterr().err
-    assert "disk or quota full" in output and "private diagnostic" not in output
+    args = ["--config", str(config.config_path), command]
+    if command == "doctor":
+        args += ["--allow-watch-only", "--local-state"]
+    assert cli.main(args) == 2
+    assert PRIVATE not in capsys.readouterr().err
+    monkeypatch.setenv("CVEBEACON_UPDATE_CHILD", "1")
+    assert cli.main(args) == (74 if full else 2)
+    assert capsys.readouterr().err == ("" if full else "error: migration failed\n")
 
 
 def test_full_disk_after_completed_replacement_preserves_commit(transaction, monkeypatch):
@@ -893,8 +916,9 @@ def test_full_disk_after_completed_replacement_preserves_commit(transaction, mon
     result = updater.apply("0.1.1")
     assert result["result"] == "updated" and "restore" not in native.calls
     assert value(config.watch.database) == "new" and not u.read_record(updater.policy.prefix)
-    assert "full" in result["warning"] and "commit" in result["warning"]
-    assert u.read_status(config)["last_update"]["reason"] == "disk-full-commit"
+    assert "warning" not in result
+    entry = u.read_status(config)["last_update"]
+    assert "reason" not in entry and entry["disk_full"] is True
 
 
 def test_full_disk_during_request_claim_suspends_watcher_with_specific_reason(transaction, monkeypatch):
@@ -917,7 +941,8 @@ def test_full_disk_during_request_claim_suspends_watcher_with_specific_reason(tr
                            config=str(config.config_path), policy="unused")
     assert u.cli(args) == 0
     assert request.exists() and not native.calls and stopped == [["systemctl", "stop", "cvebeacon-update.path"]]
-    assert u.read_status(config)["last_request"]["reason"] == "disk-full-request"
+    entry = u.read_status(config)["last_request"]
+    assert entry["reason"] == "request-claim-failed" and entry["disk_full"] is True
     assert PRIVATE not in json.dumps(_audit(updater))
 
 
@@ -931,9 +956,9 @@ def test_disk_full_in_native_probe_survives_retry_boundary(tmp_path, monkeypatch
     clock = [0]
     monkeypatch.setattr(u.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(u.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
-    with pytest.raises(OSError) as exc:
+    with pytest.raises(u.UpdateError) as exc:
         native.probe("0.1.1")
-    assert exc.value.errno == errno.ENOSPC
+    assert clock[0] == 120 and exc.value.reason_code == "probe-unhealthy" and u.disk_full(exc.value)
 
 
 def test_full_disk_before_commit_identifies_journal_phase_and_restores_state(transaction, monkeypatch):
@@ -945,10 +970,11 @@ def test_full_disk_before_commit_identifies_journal_phase_and_restores_state(tra
         original(path, data, **kwargs)
 
     monkeypatch.setattr(u, "atomic_json", before_write)
-    with pytest.raises(u.UpdateError, match="full during commit"):
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
         updater.apply("0.1.1")
     assert updater.current().name == "0.1.0" and value(config.watch.database) == "old"
-    assert u.read_status(config)["last_update"]["reason"] == "disk-full-commit"
+    entry = u.read_status(config)["last_update"]
+    assert entry["reason"] == "probe-unhealthy" and entry["disk_full"] is True
 
 
 def test_full_disk_during_staging_cleanup_keeps_new_release(transaction, monkeypatch):
@@ -961,8 +987,9 @@ def test_full_disk_during_staging_cleanup_keeps_new_release(transaction, monkeyp
 
     monkeypatch.setattr(u.tempfile.TemporaryDirectory, "cleanup", full)
     result = updater.apply("0.1.1")
-    assert result["result"] == "updated" and "full during cleanup" in result["warning"]
-    assert u.read_status(config)["last_update"]["finalization_reason"] == "disk-full-finalize-cleanup"
+    assert result["result"] == "updated" and result["warning"] == "update committed; temporary-file cleanup needs administrator review"
+    entry = u.read_status(config)["last_update"]
+    assert entry["finalization_reason"] == "finalize-cleanup-failed" and entry["disk_full"] is True
     assert value(config.watch.database) == "new" and not u.read_record(updater.policy.prefix)
 
 
@@ -978,6 +1005,8 @@ def _server_sizes(updater, config, signed, monkeypatch, *, database_mib=5, downl
 
     def stat(path, **kwargs):
         info = original(path, **kwargs)
+        if path == installed:
+            return os.stat_result(info, {"st_blocks": sizes[path] // 512})
         return os.stat_result((*info[:6], sizes[path], *info[7:])) if path in sizes else info
 
     monkeypatch.setattr(Path, "stat", stat)
@@ -989,7 +1018,7 @@ def test_small_server_counts_real_download_only_once(transaction, signed, monkey
     _server_sizes(updater, config, signed, monkeypatch, download_mib=download)
     calls = signed[-1]
     free = [needed - 1]
-    monkeypatch.setattr(u, "_volume", lambda path: (1, (free[0] - (download if len(calls) > 1 else 0)) * MIB))
+    monkeypatch.setattr(u, "_volume", lambda path: (1, (free[0] - (download if len(calls) > 1 else 0)) * MIB, 4096))
     _refused_early(updater, native, config, "space-low")
     assert u.read_status(config)["last_update"]["needed_mib"] == needed < 500
     assert len(calls) == 1
@@ -1002,7 +1031,7 @@ def test_small_server_counts_real_download_only_once(transaction, signed, monkey
 def test_four_gib_database_still_refused_early(transaction, signed, monkeypatch):
     updater, native, config = transaction
     _server_sizes(updater, config, signed, monkeypatch, database_mib=4096)
-    monkeypatch.setattr(u, "_volume", lambda path: (1, 12000 * MIB))
+    monkeypatch.setattr(u, "_volume", lambda path: (1, 12000 * MIB, 4096))
     _refused_early(updater, native, config, "space-low")
     assert len(signed[-1]) == 1
     assert u.read_status(config)["last_update"]["needed_mib"] == 13645
@@ -1018,7 +1047,7 @@ def test_unusable_asset_size_skips_download_estimate_but_rechecks(transaction, s
     else:
         asset["size"] = bad
     calls = signed[-1]
-    monkeypatch.setattr(u, "_volume", lambda path: (1, (212 if len(calls) == 1 else 211) * MIB))
+    monkeypatch.setattr(u, "_volume", lambda path: (1, (212 if len(calls) == 1 else 211) * MIB, 4096))
     _refused_early(updater, native, config, "space-low")
     assert len(calls) == 1 + len(signed[1])
     assert u.read_status(config)["last_update"]["needed_mib"] == 212
@@ -1034,7 +1063,7 @@ def test_wheel_expansion_can_exceed_installed_environment(transaction, signed, m
         return wheels
 
     monkeypatch.setattr(updater.releases, "verify", verify)
-    monkeypatch.setattr(u, "_volume", lambda path: (1, 250 * MIB))
+    monkeypatch.setattr(u, "_volume", lambda path: (1, 250 * MIB, 4096))
     _refused_early(updater, native, config, "space-low")
     assert len(signed[-1]) == 1 + len(signed[1])
     assert u.read_status(config)["last_update"]["needed_mib"] == 276
@@ -1056,7 +1085,7 @@ def test_unneeded_directory_cannot_block_install(transaction, signed, monkeypatc
     def volume(path):
         if location == "unused temporary directory" and path in (Path("/tmp"), Path("/var/tmp")):
             raise PermissionError(PRIVATE)
-        return 1, 10000 * MIB
+        return 1, 10000 * MIB, 4096
 
     monkeypatch.setattr(os, "scandir", scandir)
     monkeypatch.setattr(u, "_volume", volume)
@@ -1073,6 +1102,7 @@ def test_installer_and_sqlite_scratch_use_budgeted_locations(tmp_path):
     assert len(environments) == 3 and all(env.get("TMPDIR") == str(staging) for env in environments)
     native.command(tmp_path, "migrate")
     assert environments[-1]["SQLITE_TMPDIR"] == str(native.policy.data)
+    assert environments[-1]["CVEBEACON_UPDATE_CHILD"] == "1"
 
 
 def test_foreign_wheels_are_verified_but_not_counted_as_installed(transaction, signed, monkeypatch):
@@ -1093,7 +1123,7 @@ def test_foreign_wheels_are_verified_but_not_counted_as_installed(transaction, s
         return (*wheels, foreign)
 
     monkeypatch.setattr(updater.releases, "verify", verify)
-    monkeypatch.setattr(u, "_volume", lambda path: (1, 232 * MIB))
+    monkeypatch.setattr(u, "_volume", lambda path: (1, 232 * MIB, 4096))
     assert updater.apply("0.1.1")["result"] == "updated"
 
 
@@ -1104,3 +1134,282 @@ def test_oversized_manifest_metadata_omits_download_estimate(signed, name, limit
         asset["size"] = limit + 1 if asset["name"] == name else len(files[asset["name"]])
     assert remote.check("0.1.0").download_bytes == 0
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("command,stderr,code", [
+    (["systemctl", "show"], b'Invalid argument: "/example/No space left on device/label"', 1),
+    (["systemctl", "show"], b"ERROR: [Errno 28] No space left on device", 74),
+    (["python", "-I", "-m", "pip", "--isolated", "install"], b"warning: ERROR: [Errno 28] No space left on device", 1),
+    (["python", "-I", "-m", "pip", "--isolated", "install"], b"ERROR: Invalid path /No space left on device/", 1),
+    (["cvebeacon", "migrate"], b"database or disk is full", 2),
+])
+def test_unrelated_child_diagnostics_are_not_disk_errors(monkeypatch, command, stderr, code):
+    native = object.__new__(u.Native)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(command, code, b"", stderr))
+    with pytest.raises(u.UpdateError) as caught:
+        native.run(command)
+    assert not u.disk_full(caught.value) and stderr.decode() not in str(caught.value)
+
+
+def test_transient_disk_error_during_recovery_retries_and_clears(transaction, monkeypatch):
+    updater, native, config = transaction
+    updater._begin("0.1.0", "0.1.1", updater.policy.units)
+    probe = object.__new__(u.Native)
+    probe.policy = updater.policy
+    calls = []
+
+    def pid(**kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise OSError(errno.ENOSPC, PRIVATE)
+        return 123
+
+    probe.dashboard_pid = pid
+    probe.listener_sockets = lambda pid: {42}
+    probe.process_start = lambda pid: 1
+    monkeypatch.setattr(u, "_health_response", lambda *a: dict(status="ok", version="0.1.0", pid=123))
+    clock = [0]
+    monkeypatch.setattr(u, "time", SimpleNamespace(monotonic=lambda: clock[0],
+                                                    sleep=lambda delay: clock.__setitem__(0, clock[0] + delay)))
+    native.probe = probe.probe
+    assert updater.recover()["result"] == "rolled-back"
+    assert len(calls) == 3 and native.calls[-1] == "start" and not u.read_record(updater.policy.prefix)
+    assert "disk_full" not in u.read_status(config)["last_update"]
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EIO])
+def test_first_journal_failure_retains_quiesce_reason(transaction, monkeypatch, code):
+    updater, native, config = transaction
+    replace_file = os.rename
+
+    def replace_before_journal(source, target, **kwargs):
+        if Path(target).name == u.JOURNAL:
+            raise OSError(code, PRIVATE)
+        return replace_file(source, target, **kwargs)
+
+    monkeypatch.setattr(os, "rename", replace_before_journal)
+    with pytest.raises(OSError) as exc:
+        updater.apply("0.1.1", _requested=True)
+    assert exc.value.errno == code and "stop" not in native.calls and not u.read_record(updater.policy.prefix)
+    assert updater.record is None
+    for key in ("last_request", "last_update"):
+        entry = u.read_status(config)[key]
+        assert entry["reason"] == "quiesce-failed" and entry["result"] == "refused"
+        assert entry.get("disk_full", False) is (code != errno.EIO)
+    assert _audit(updater)[-1]["reason"] == "quiesce-failed"
+
+
+def test_failed_install_same_version_names_existing_directory(transaction):
+    updater, native, config = transaction
+    install = native.install
+
+    def partial(*args, **kwargs):
+        install(*args, **kwargs)
+        raise OSError(errno.ENOSPC, PRIVATE)
+
+    native.install = partial
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+    assert u.read_status(config)["last_update"]["releases"] == 2
+    native.calls.clear()
+    message = _refused_early(updater, native, config, "release-exists")
+    assert "already exists" in message and "recover" in message and "inspect" in message
+    assert "disk_full" not in u.read_status(config)["last_update"]
+
+
+def test_migration_full_and_archive_failure_retain_both_diagnostics(transaction, monkeypatch):
+    updater, native, config = transaction
+
+    def command(release, command):
+        if command == "migrate":
+            raise OSError(errno.ENOSPC, PRIVATE)
+
+    def archive():
+        raise OSError(errno.EIO, PRIVATE)
+
+    native.command = command
+    monkeypatch.setattr(updater, "_archive", archive)
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+    entry = u.read_status(config)["last_update"]
+    assert entry["reason"] == "migrate-failed" and entry["disk_full"] is True
+    assert entry["finalization_reason"] == "finalize-archive-failed"
+    assert entry["warning"] == "update committed; run update recover to finish finalization"
+    assert u.read_record(updater.policy.prefix)["result"] == "rolled-back"
+
+
+def test_staging_removal_failure_after_doctor_error(transaction, monkeypatch):
+    updater, native, config = transaction
+    native.failure = "doctor"
+    rmdir = os.rmdir
+
+    def fail_staging(path, **kw):
+        if Path(path).name.startswith(".verified-"):
+            raise OSError(errno.ENOSPC, PRIVATE)
+        return rmdir(path, **kw)
+
+    monkeypatch.setattr(os, "rmdir", fail_staging)
+    with pytest.raises(u.UpdateError, match="previous release and state restored"):
+        updater.apply("0.1.1")
+    entry = u.read_status(config)["last_update"]
+    assert entry["reason"] == "doctor-failed" and entry["disk_full"] is True
+    assert entry["result"] == "rolled-back" and value(config.watch.database) == "old"
+
+
+def test_volume_uses_available_blocks_and_existing_parent(tmp_path, monkeypatch):
+    def volume(path):
+        assert path == tmp_path
+        return SimpleNamespace(f_bavail=3, f_bfree=42, f_frsize=65536, f_bsize=4096)
+
+    monkeypatch.setattr(os, "statvfs", volume)
+    assert u._volume(tmp_path / "missing" / "child") == (tmp_path.stat().st_dev, 3 * 65536, 65536)
+
+
+@pytest.mark.parametrize("vanish", [1, 2])
+def test_vanishing_wal_repeats_discovery_once(transaction, monkeypatch, vanish):
+    updater, native, config = transaction
+    wal = Path(str(config.watch.database) + "-wal")
+    stat = Path.stat
+    calls = []
+    discover = update_state.databases
+
+    def listing(*args):
+        calls.append(True)
+        if len(calls) <= vanish:
+            wal.touch()
+        return discover(*args)
+
+    def disappear(path, **kwargs):
+        if path == wal and kwargs.get("follow_symlinks", True):
+            path.unlink(missing_ok=True)
+        return stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", disappear)
+    monkeypatch.setattr(update_state, "databases", listing)
+    if vanish == 2:
+        _refused_early(updater, native, config, "space-unknown")
+    else:
+        assert not u._space(updater.policy, updater.current())
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kind", ["managed", "other databases", "rounding"])
+def test_peak_replacement_and_snapshot_allocation(transaction, monkeypatch, kind):
+    updater, _, config = transaction
+    p = updater.policy
+    backup = p.prefix / "backups"
+    unit = 65536 if kind == "rounding" else 4096
+    free = {"managed": 300, "other databases": 600, "rounding": 5000}[kind]
+    def volume(path):
+        if path == backup:
+            return 2, (200 if kind == "rounding" else 5000) * MIB, unit
+        return (1, free * MIB, 4096) if path in (p.data, config.inventory_directory) else (3, 5000 * MIB, 4096)
+
+    monkeypatch.setattr(u, "_volume", volume)
+    stat = Path.stat
+    if kind == "other databases":
+        paths = {p.data / "extra.sqlite3", p.data / "extra2.sqlite3"}
+        (p.data / "extra2.sqlite3").write_bytes(b"SQLite format 3\x00")
+        size = 256 * MIB
+    else:
+        paths = {config.inventory_directory / str(i) for i in range(16384 if kind == "rounding" else 512)}
+        size = 1 if kind == "rounding" else MIB
+        monkeypatch.setattr(update_state, "_managed_files", lambda config: paths)
+
+    def sized(path, **kw):
+        if path in paths:
+            return SimpleNamespace(st_size=size) if not path.name.endswith("sqlite3") else os.stat_result(
+                (*stat(path, **kw)[:6], size, *stat(path, **kw)[7:]))
+        return stat(path, **kw)
+
+    monkeypatch.setattr(Path, "stat", sized)
+    result = u._space(p, updater.current())
+    if kind == "rounding":
+        assert result["storage"] == "snapshots" and result["needed_mib"] > 1100
+    else:
+        assert result == {}
+        free = 100
+        expected = 102 if kind == "managed" else 357
+        assert u._space(p, updater.current()) == dict(storage="data", needed_mib=expected, free_mib=100)
+
+
+def test_sparse_and_linked_installed_files_count_allocations_once(transaction, monkeypatch):
+    updater, _, config = transaction
+    old = updater.current()
+    installed = old / ".venv" / "installed"
+    installed.touch()
+    duplicate = installed.with_name("duplicate")
+    duplicate.hardlink_to(installed)
+    stat = Path.stat
+
+    def sparse(path, **kw):
+        info = stat(path, **kw)
+        if path in (installed, duplicate):
+            return os.stat_result((*info[:6], 2048 * MIB, *info[7:]), {"st_blocks": 80 * MIB // 512})
+        return info
+
+    monkeypatch.setattr(Path, "stat", sparse)
+    monkeypatch.setattr(u, "_volume", lambda path: (1, 150 * MIB, 4096) if path.name == "releases" else (2, 5000 * MIB, 4096))
+    assert u._space(updater.policy, old)["needed_mib"] == 200
+
+
+def test_largest_compatible_wheel_per_package(transaction, monkeypatch):
+    updater, _, config = transaction
+    p = updater.policy
+    names = ("some_pkg-1.0-py3-none-any.whl", "Some_Pkg-2.0-py3-none-any.whl")
+    for name in names:
+        with u.zipfile.ZipFile(p.prefix / name, "w") as archive:
+            archive.writestr("payload", b"data")
+    monkeypatch.setattr(u.zipfile.ZipFile, "infolist", lambda archive: [
+        SimpleNamespace(file_size=(200 if "2.0" in archive.filename else 180) * MIB)])
+    monkeypatch.setattr(u, "_volume", lambda path: (1, 300 * MIB, 4096) if path.name == "releases" else (2, 5000 * MIB, 4096))
+    assert u._space(p, updater.current(), artifacts=p.prefix, wheels=names)["needed_mib"] == 350
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_artifact_subtotal_excludes_checksum_allowance(signed, over):
+    remote, _, row, _, calls = signed
+    row["assets"] = [dict(name=name, size=100) for name in ("SHA256SUMS", "SHA256SUMS.sig")]
+    row["assets"] += [dict(name=f"asset{i}", size=u.MAX_ARTIFACT) for i in range(4)]
+    if over:
+        row["assets"].append(dict(name="extra", size=over))
+    assert remote.check("0.1.0").download_bytes == (0 if over else u.MAX_TOTAL + 200)
+    assert len(calls) == 1
+
+def test_service_available_space_wins_on_shared_device(transaction, monkeypatch):
+    from contextlib import contextmanager
+    updater, _, config = transaction
+    service = []
+
+    @contextmanager
+    def credentials(policy):
+        service.append(True)
+        try:
+            yield
+        finally:
+            service.pop()
+
+    def statvfs(path):
+        return SimpleNamespace(f_bavail=1 if service else 1000000, f_bfree=2000000, f_frsize=4096)
+
+    monkeypatch.setattr(u, "_service_credentials", credentials)
+    monkeypatch.setattr(os, "statvfs", statvfs)
+    assert u._space(updater.policy, updater.current())["free_mib"] == 0
+
+
+def test_manual_cli_disk_hint_preserves_safe_error(transaction, monkeypatch, caplog):
+    updater, native, config = transaction
+    monkeypatch.setattr(u, "unsupported_reason", lambda: None)
+    monkeypatch.setattr(u.Policy, "read", lambda path: updater.policy)
+    monkeypatch.setattr(u, "Updater", lambda policy: updater)
+
+    def fail(venv):
+        raise OSError(errno.ENOSPC, PRIVATE)
+
+    native.preflight = fail
+    args = SimpleNamespace(update_command="apply", from_request=False, version="0.1.1", policy="unused")
+    with pytest.raises(u.UpdateError, match="update operation failed safely"):
+        u.cli(args)
+    assert caplog.text.count("The disk or quota was full. Free space first.") == 1
+    assert u.read_status(config)["last_update"]["reason"] == "preflight-failed"
+    assert PRIVATE not in caplog.text

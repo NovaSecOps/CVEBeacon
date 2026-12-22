@@ -282,24 +282,24 @@ def test_recovery_uses_fixed_guidance_and_contains_out_of_range_dates(updates, b
 @pytest.mark.parametrize("role", ["viewer", "admin"])
 @pytest.mark.parametrize("reason,expected", [
     ("update-busy", "Another update"), ("config-busy", "configuration change"), ("run-busy", "scan"),
-    ("space-low", "876 MiB"), ("space-unknown", "estimate"), ("disk-full-migrate", "previous release"),
+    ("space-low", "876 MiB"), ("space-unknown", "estimate"), ("migrate-failed", "state migration"), ("release-exists", "already exists"),
     ("old-private-code", "could not complete"), (None, "could not complete"),
 ])
 def test_safe_update_guidance_and_counts(updates, role, reason, expected):
     config, _, client = updates
-    entry = {"result": "rolled-back" if reason == "disk-full-migrate" else "refused",
+    entry = {"result": "rolled-back" if reason == "migrate-failed" else "refused",
              "reason": reason, "storage": "snapshots", "needed_mib": 876, "free_mib": 123,
-             "snapshots": 3, "releases": 4, "error": "/private/path private-user raw error"}
+             "disk_full": reason == "migrate-failed", "snapshots": 3, "releases": 4, "error": "/private/path private-user raw error"}
     updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
     login(client, role)
     page = client.get("/updates/").text
-    assert expected in page and "Snapshots kept: 3" in page and "Installed releases: 4" in page
+    assert expected in page and "Snapshots kept: 3" in page and "Release directories: 4" in page
     assert ("Administrator actions" in page) == (role == "admin")
     assert all(secret not in page for secret in ("/private/path", "private-user", "raw error", "old-private-code"))
     if reason == "space-low":
         assert "snapshots" in page and "123 MiB" in page
-    if reason == "disk-full-migrate":
-        assert "full" in page and "migration" in page and "Free" in page
+    if reason == "migrate-failed":
+        assert page.count("The disk or quota was full. Free space first.") == 1
 
 
 def test_update_space_fields_cannot_supply_display_text(updates):
@@ -331,19 +331,70 @@ def test_uncertain_publication_tells_admin_to_check_before_retry(updates, monkey
 @pytest.mark.parametrize("result", ["rolled-back", "updated"])
 def test_full_finalization_never_recommends_another_apply(updates, result):
     config, _, client = updates
-    entry = {"result": result, "finalization_reason": "disk-full-finalize-archive"}
+    entry = {"result": result, "finalization_reason": "finalize-archive-failed", "disk_full": True}
     updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
     login(client, "viewer")
     page = client.get("/updates/").text
-    assert "full during archiving" in page and "update recover" in page
+    assert "could not archive" in page and page.count("update recover") == 1 and "Free space first." in page
     assert "then retry" not in page and "update apply" not in page and "could not complete" not in page
 
 
 def test_finalization_after_failed_migration_guides_recovery_only(updates):
     config, _, client = updates
-    entry = {"result": "rolled-back", "reason": "migrate-failed", "finalization_reason": "disk-full-finalize-timers"}
+    entry = {"result": "rolled-back", "reason": "migrate-failed", "finalization_reason": "finalize-timers-failed", "disk_full": True}
     updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
     login(client, "viewer")
     page = client.get("/updates/").text
-    assert "timer restart" in page and "previous release is running again" in page
+    assert "restart the timers" in page and "state migration" in page and "Free space first." in page
     assert "update recover" in page and "update apply" not in page
+
+
+@pytest.mark.parametrize("entry", [
+    {"result": "refused; administrator review required", "reason": "private-code"},
+    {"result": "updated", "finalization_reason": "private-code", "warning": "private text"},
+    {"result": "updated", "recovery_reason": "private-code"},
+])
+def test_unrecognized_failure_is_visible_without_details(updates, entry):
+    config, _, client = updates
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "could not complete" in page and "private-code" not in page and "private text" not in page
+
+
+@pytest.mark.parametrize("need,free", [(0, 0), (1, 9999), (3, 3), (True, 0)])
+def test_inconsistent_shortage_uses_plain_advice(updates, need, free):
+    config, _, client = updates
+    entry = dict(result="refused", reason="space-low", storage="data", needed_mib=need, free_mib=free, disk_full=1)
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_request": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "Free space on" in page and "MiB" not in page and "Free space first." not in page
+
+
+@pytest.mark.parametrize("request_only", [True, False])
+def test_disk_hint_preserves_followup_guidance(updates, request_only):
+    config, _, client = updates
+    status = {"last_request": dict(result="refused", reason="migrate-failed", disk_full=True)}
+    if not request_only:
+        status["last_update"] = dict(result="rollback-failed", reason="migrate-failed",
+                                     recovery_reason="probe-unhealthy", disk_full=True)
+    updater.atomic_json(config.config_path.parent / updater.STATUS, status)
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert page.count("The disk or quota was full. Free space first.") == 1
+    if request_only:
+        assert "state migration" in page
+    else:
+        assert "health check" in page and "writes remain blocked" in page and page.count("update recover") == 1
+
+
+def test_unknown_finalization_still_shows_legacy_warning(updates):
+    config, _, client = updates
+    entry = dict(result="rolled-back", reason="migrate-failed", finalization_reason="unknown", disk_full=True,
+                 warning="update committed; run update recover to finish finalization")
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "finalization still needs to finish" in page and "update recover" in page and "Free space first." in page
+    assert "update apply" not in page and "state migration" in page

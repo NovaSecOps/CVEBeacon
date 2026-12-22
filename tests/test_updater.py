@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import zipfile
 
 import httpx
@@ -489,15 +490,22 @@ def test_invalid_request_is_consumed_once(transaction):
 def test_update_waits_for_run_lock_without_killing_the_holder(transaction, monkeypatch):
     updater, native, config = transaction
     lock = RunLock(config.watch.database.parent / u.LOCK_NAME)
-    assert lock.acquire()
+    stop = native.stop
+
+    def hold_after_check(units):
+        stop(units)
+        assert lock.acquire()
+
+    monkeypatch.setattr(native, "stop", hold_after_check)
     slept = []
+
     def release(seconds):
         slept.append(seconds)
-        assert "backup" not in native.calls
+        assert native.calls[-1] == "stop" and "backup" not in native.calls
         lock.release()
-    monkeypatch.setattr(u.time, "sleep", release)
+    monkeypatch.setattr(u, "time", SimpleNamespace(monotonic=time.monotonic, sleep=release))
     updater.apply("0.1.1")
-    assert slept
+    assert slept == [0.1]
 
 
 def test_concurrent_update_is_refused_without_replacing_the_journal(transaction):
@@ -955,15 +963,24 @@ def test_retention_refuses_a_redirected_backup_root(transaction, tmp_path, monke
 def test_dashboard_children_are_not_stopped_before_run_locks(transaction, monkeypatch):
     updater, native, config = transaction
     held = RunLock(config.watch.database.parent / u.LOCK_NAME)
-    assert held.acquire()
+    stop = native.stop
+
+    def hold_after_check(units):
+        stop(units)
+        assert held.acquire()
+
+    monkeypatch.setattr(native, "stop", hold_after_check)
+    waits = []
+
     def finish_sync(seconds):
-        assert "freeze" not in native.calls
+        waits.append(seconds)
+        assert native.calls[-1] == "stop" and "freeze" not in native.calls
         held.release()
-    monkeypatch.setattr(u.time, "sleep", finish_sync)
+    monkeypatch.setattr(u, "time", SimpleNamespace(monotonic=time.monotonic, sleep=finish_sync))
     def freeze(units):
         probe = RunLock(config.watch.database.parent / u.LOCK_NAME)
         assert not probe.acquire()
         native.calls.append("freeze")
     native.freeze = freeze
     updater.apply("0.1.1")
-    assert "freeze" in native.calls
+    assert waits == [0.1] and "freeze" in native.calls

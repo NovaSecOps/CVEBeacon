@@ -564,39 +564,30 @@ path unit. PathExists is checked again after a triggered service exits.
 
 ### Space needed for a native update
 
-**The installed version runs the updater.** Check space yourself when upgrading
-from an older updater. The new checks protect the **next** update. They run
-before downloading artifacts and again after verification, before recording
-the transaction or stopping services. Recovery and up-to-date installs skip them.
+**The installed version runs the updater.** Check space manually for this
+upgrade. Starting with the next update, it checks before download and again
+after verification, before writing the journal or stopping services.
+Recovery skips both checks.
 
-| Storage | Additional space to allow |
+| Storage | Additional space |
 | --- | --- |
-| Temporary files | 2 MiB for installer scratch in staging, plus advertised download bytes on the first check only. Missing or invalid sizes omit the download estimate. |
-| Releases | The larger of the installed environment and unpacked compatible wheels, plus 25%. Wheel sizes become available after verification. |
-| Snapshots | Databases, write-ahead logs (WAL), managed inventory, configuration and 8 MiB for the manifest. |
-| Data | Twice the local databases and WAL for migration and rollback, plus managed files and configuration. |
+| Temporary files | 2 MiB for staging, plus advertised downloads on the first check if sizes are valid. |
+| Releases | 125% of the larger of allocated environment space and unpacked compatible wheels (largest per package). |
+| Snapshots | All databases with full write-ahead logs (WAL), managed files and config, rounded up per copy to whole blocks, plus 8 MiB. |
+| Data | Twice the migrated databases, the largest other database (both include WAL), the largest managed file and config. |
 
-Add **100 MiB or 10% of the total, whichever is larger**, once per file system.
-On one disk, a 20 MiB download, 69 MiB environment and 5 MiB database with
-little other data need about **232 MiB** free. If verification downloads
-60 MiB, allow **272 MiB**. Quotas and concurrent writes can still exhaust space.
-
-Updates and `cvebeacon update check` (under `last_update`) show the last
-published counts of snapshots with manifests and installed releases including
-the current one. Snapshot retention is unchanged. Releases are never pruned.
+Add **100 MiB or 10%, whichever is larger**, once per file system. A 20 MiB
+download, 69 MiB environment and 5 MiB database on one disk need about
+**232 MiB** free. Updates and `cvebeacon update check` show the last counts
+of snapshots with manifests and release directories with environments,
+including partial installations. Retention is unchanged.
 
 ### When an update is refused
 
-The Updates page shows a plain-language reason. The updater records its fixed
-reason code in update status and `update-audit.jsonl`; raw subprocess output is
-withheld. An administrator can run `cvebeacon update apply` to see safe command
-details. If recovery is incomplete, run `cvebeacon update recover` before
-retrying an update.
-
-If publication of a dashboard request fails, the request might already have
-reached the updater. Check Updates and the service log before submitting it
-again. If both status and audit storage fail, look in the update service log
-for the reason code. Older or unknown reasons can appear as a generic failure.
+If a disk or quota filled, free space first. Follow the original error and
+run `cvebeacon update recover` for unfinished recovery. Unknown reasons get
+generic guidance. Check the service log if status and audit writes failed.
+An unconfirmed request may already be queued. Check Updates before retrying.
 
 **"The release check failed" on 0.2.6 and older.** Those versions refuse a
 release list larger than 512 KiB. GitHub lists every artifact of each release, so
@@ -619,7 +610,7 @@ update, the Updates page works again.
 | `update-busy` | Another updater holds the update lock. Wait for it to finish and check its result before retrying. |
 | `config-busy` | A configuration change holds the editor lock. Let it finish and retry. |
 | `run-busy` | A scan or another writer holds a run lock. Check Operations and retry when it finishes. |
-| `disk-full-<phase>` | The disk or quota filled during the named phase. Free space or increase the quota. A refusal leaves the previous version in place. A verified rollback means it is running again. If recovery is incomplete, free space and run `cvebeacon update recover` before retrying. A committed update with unfinished timer restart or archival needs recovery to finish finalization. |
+| `release-exists` | This version’s directory exists. Run `cvebeacon update recover`, then inspect it. Remove only a confirmed failed staging directory. |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-failed` | An access or storage preflight check failed. |
