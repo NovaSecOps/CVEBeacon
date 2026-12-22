@@ -720,11 +720,11 @@ change scan or delivery state.
   Each row shows all available CVSS scores with versions and providers, the
   published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
-- **Clients:** every client label in the latest successful inventory scan with
-  its asset count and the CVEs currently affecting it, 50 clients per page. A
-  `review` badge marks findings stored as needs-review; advisory identifiers
-  without a CVE are shown without a CVE link. Client names are internal and
-  never sent to public sources.
+- **Clients** lists 50 scanned clients per page. The first page also shows
+  profiles absent from the latest successful scan. **Currently affected**
+  counts confirmed advisories and **Needs review** counts those awaiting
+  confirmation. Expand **Show findings** to see identifiers. Advisory
+  identifiers without a CVE have no CVE link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication and first-seen dates, the clients affected in the latest
@@ -768,7 +768,8 @@ inventories appear under their client name. The **No client** row opens its own
 inventory page with the download, restore and remove actions. The configured
 file remains read-only here and is managed through its configuration settings.
 Web asset results are listed as a source and are included in scans when
-`web_snapshots` is enabled.
+`web_snapshots` is enabled. **Saved** shows the last save or file modification
+time when available. **Browse assets** opens the searchable inventory.
 
 Choose **Add inventory** to upload a CSV, Excel (.xlsx), JSON or YAML file up
 to 32 MiB, or paste CSV, JSON or YAML rows up to 100 KB. For Excel, the 32 MiB
@@ -786,21 +787,23 @@ client or enter a new name when you want the whole inventory grouped with that
 client; adding assets never requires a client profile. **Add these assets to
 the current inventory** is selected by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
-inventory** for an assigned list only when the file is complete. Review the
-preview before **Save inventory**. The **No client** detail page lists its saved
-rows and version history; a client's detail page shows its asset count, latest
-findings and version history, but not the row table. On either page you can
+inventory** for an assigned list only when the file is complete. Check the
+replacement totals at the top and beside **Save inventory**. Both show how
+many assets would be added, changed or removed across all pages.
+The **No client** detail page lists its saved rows and version history.
+On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
 inventory. Restoring needs a usable saved version and readable storage; if the
 storage cannot be read, ask an administrator. The no-client inventory lives
 alongside client-assigned files in the private `inventories/` directory.
 
 Clients remains the place to manage client profiles and view their combined
-findings. Each client page shows the asset count, the last inventory change and
-who made it, findings from the latest successful scan, and its assigned
-inventory. Client pages retain their client-specific upload form. The Inventory
-page also lists these managed lists. The **No client** inventory is not shown
-as a client profile.
+findings. Follow the counts on the client page to the relevant findings or
+assets. The summary also shows when the inventory changed, who changed it
+when known, the last successful scan and the scan schedule. **Update inventory**
+opens automatically for a first upload or after an upload error. Contact and
+notes follow it, with removal and deletion at the bottom. **No client** has
+no client profile.
 Assets without a client are still scanned, reported and eligible for alert
 rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
@@ -826,7 +829,7 @@ Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
-should also be able to choose **Run a scan now**. When an inventory is
+should also be able to choose **Run a scan now for all clients**. When an inventory is
 readable, its detail page shows whether the installed native schedule includes
 scans; the Inventory index does not. Changing the schedule requires
 `manage_schedule`. The **Both** command appears only on the **Install or

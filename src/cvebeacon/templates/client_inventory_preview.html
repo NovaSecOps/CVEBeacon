@@ -2,11 +2,28 @@
 {% set nav_active = 'client_inventory.index' if general else 'watch.clients' %}
 {% from 'ui.html' import badge, button, card, callout, empty_state, link_button, page_header, steps, table_wrap, term %}
 {% block title %}Preview inventory · CVEBeacon{% endblock %}
+{% macro replacement_summary() %}
+{% if counts %}
+<p class="replacement-summary"><strong>If you replace this inventory</strong> · {{ counts[0] }} added, {{ counts[1] }} changed, {{ counts[2] }} removed.</p>
+{% elif preview.assets and not preview.errors %}
+<p class="replacement-summary">Replacement counts unavailable. Check the current inventory before replacing it.</p>
+{% endif %}
+{% endmacro %}
 {% block content %}
 {% call page_header('Preview inventory for ' ~ target_name, 'Match the columns, check the rows and choose how to save these assets.', title_class='inventory-preview-title') %}
 {{ link_button(back_label, back_url, kind='secondary') }}
 {% endcall %}
 {{ steps(['Choose a file', 'Review and save'], current=2) }}
+{{ replacement_summary() }}
+{% if preview.missing_columns %}
+{% call callout('warning', 'Match the required columns') %}
+{% for field in preview.missing_columns %}
+<p>{{ fields[field] }} is missing. <a href="#column-{{ field }}">Match the {{ fields[field] }} column</a> or upload a corrected file.</p>
+{% endfor %}
+{% endcall %}
+{% elif preview.assets and not preview.errors %}
+<p><a href="#save-options">Go to save options</a></p>
+{% endif %}
 {% call callout('info', 'Nothing is saved yet') %}<p>Changing the column matching or moving between pages only updates this preview. Nothing is stored until you choose Save inventory.</p>{% endcall %}
 {% if error %}{% call callout('danger', 'Inventory could not be saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 
@@ -45,21 +62,26 @@
   <div class="form-actions">{{ button('Check column mapping', kind='secondary', name='action', value='preview') }}</div>
 
   <h3>Row validation</h3>
-  <p>{{ preview.assets|length }} ready to import · {{ preview.warnings }} warnings · {{ preview.errors }} errors.</p>
+  <p>{{ preview.assets|length }} ready to import · {{ preview.warnings }} warnings · {{ preview.errors }} error{{ '' if preview.errors == 1 else 's' }}.</p>
   {% if preview.first_error %}
   {% call callout('warning', 'Fix the highlighted rows before saving') %}
   <p>First error at row {{ preview.first_error[0] }} on page {{ preview.first_error[1] }}.</p>
   {% endcall %}
   {% endif %}
+  {% if preview.missing_columns %}<p>Rows that need a missing column are not listed here. They are checked after you match it.</p>{% endif %}
   {% if preview.validation %}
   {% call table_wrap('Inventory row validation') %}
   <table>
     <thead><tr><th scope="col" class="num">Row</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
-    <tbody>{% for number, status, message in preview.validation %}
+    <tbody>
+    {% for number, status, message in preview.validation %}
     <tr><th scope="row" class="num">{{ number }}</th><td>{{ badge(status, {'OK': 'success', 'Warning': 'warning', 'Error': 'danger'}.get(status, 'neutral')) }}</td><td>{{ message }}</td></tr>
     {% endfor %}</tbody>
   </table>
   {% endcall %}
+  {% elif not preview.missing_columns %}
+  {{ empty_state('No rows to review', 'No rows were found. Add at least one asset to the file and upload it again.') }}
+  {% endif %}
   {% if preview.pages > 1 %}
   <div class="pagination" role="group" aria-label="Pages of inventory rows">
     {% if preview.page > 1 %}{{ button('Previous rows', kind='secondary', name='action', value='previous') }}{% endif %}
@@ -72,16 +94,14 @@
     {{ button('Go', kind='secondary', name='action', value='jump') }}
   </div>
   {% endif %}
-  {% else %}
-  {{ empty_state('No rows to review', 'No rows were found. Add at least one asset to the file and upload it again.') }}
-  {% endif %}
 
-  <fieldset class="stack">
+  <fieldset class="stack" id="save-options">
     <legend>How should we save these assets?</legend>
     <label for="mode-add"><input id="mode-add" type="radio" name="mode" value="add"{% if mode == 'add' %} checked{% endif %}> Add these assets to the current inventory</label>
     <label for="mode-replace"><input id="mode-replace" type="radio" name="mode" value="replace"{% if mode == 'replace' %} checked{% endif %}> {% if is_unassigned %}Replace this inventory.{% else %}Replace this client's inventory.{% endif %} Assets not in this file are removed.</label>
     <p class="help">Adding keeps the current assets and appends these rows. Choose Replace only when you want the file to become the full inventory.</p>
   </fieldset>
+  {{ replacement_summary() }}
   <div class="form-actions">
     {% if not preview.assets or preview.errors %}
     <button class="btn" type="submit" name="action" value="save" disabled>Save inventory</button>

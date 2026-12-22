@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'watch_macros.html' import stamp %}
-{% from 'ui.html' import page_header, card, callout, empty_state, table_wrap, badge, pagination, term %}
+{% from 'ui.html' import page_header, card, callout, empty_state, pagination %}
 {% block title %}Clients · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_add = managed_enabled and accounts and 'manage_inventory' in permissions %}
@@ -36,15 +36,13 @@
 {% endif %}
 
 {% if managed_clients %}
-{% call card('Clients added in the dashboard', 'Open a client to manage their inventory and see their findings.') %}
-{% call table_wrap('Clients added in the dashboard') %}
-<table>
-  <thead><tr><th scope="col">Client</th></tr></thead>
-  <tbody>{% for key, profile in managed_clients.items() %}
-    <tr><td><a href="{{ url_for('client_inventory.detail', key=key) }}">{{ profile.name }}</a><br><a href="{{ url_for('web.index', client=profile.name) }}">Web assets</a></td></tr>
-  {% endfor %}</tbody>
-</table>
-{% endcall %}
+{% call card('Clients without scan results') %}
+{% for key, profile in managed_clients.items() %}
+<article class="client-row">
+  <h3><a href="{{ url_for('client_inventory.detail', key=key) }}">{{ profile.name }}</a></h3>
+  <a href="{{ url_for('web.index', client=profile.name) }}">Web assets</a>
+</article>
+{% endfor %}
 {% endcall %}
 {% endif %}
 
@@ -52,27 +50,32 @@
 <p class="muted">Latest successful inventory scan completed {{ stamp(scan.completed_at) }}. {{ total }} client{{ '' if total == 1 else 's' }}.</p>
 {% if clients %}
 {% call card('Clients in the latest scan') %}
-{% call callout('info', 'How clients appear here') %}
-<p>Client names come from uploaded software lists or from the client column of an {{ term('inventory', 'the list of software you run') }}. Findings reflect the latest successful scan.</p>
-{% endcall %}
-{% call table_wrap('Clients and their currently affected CVEs') %}
-<table>
-  <thead><tr><th scope="col">Client</th><th scope="col" class="num">Assets</th><th scope="col">Currently affected CVEs</th><th scope="col">Activity</th></tr></thead>
-  <tbody>{% for client in clients %}
-  <tr>
-    <td><a href="{{ url_for('client_inventory.detail', key=client_links[client.name], name=client.name) }}">{{ client.name }}</a><br><a href="{{ url_for('web.index', client=client.name) }}">Web assets</a></td>
-    <td class="num">{{ client.assets }}</td>
-    <td>{% for finding in client.findings %}
-      {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id) }}">{{ finding.cve_id }}</a>{% else %}<span class="break">{{ finding.cve_id }}</span>{% endif %}
-      {% if finding.status == 'needs_review' %}{{ badge('Needs review', 'warning') }}{% endif %}
-      {% if not loop.last %} · {% endif %}
-    {% else %}<span class="muted">None</span>{% endfor %}
-    {% if client.omitted_findings %}<span class="muted">and {{ client.omitted_findings }} more</span>{% endif %}</td>
-    <td><a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a></td>
-  </tr>
-  {% endfor %}</tbody>
-</table>
-{% endcall %}
+{% for client in clients %}
+{% set detail = url_for('client_inventory.detail', key=client_links[client.name], name=client.name) %}
+<article class="client-row">
+  <div>
+    <h3><a href="{{ detail }}">{{ client.name }}</a></h3>
+    <span class="muted">{{ client.assets }} asset{{ '' if client.assets == 1 else 's' }} scanned</span>
+  </div>
+  {% for status, label, anchor, count in [('affected', 'Currently affected', 'affected', client.affected), ('needs_review', 'Needs review', 'needs-review', client.needs_review)] %}
+  <div>
+    <strong>{{ label }} · <a href="{{ detail }}#{{ anchor }}">{{ count }}</a></strong>
+    {% set items = client.findings|selectattr('status', 'equalto', status)|list %}
+    {% if items %}
+    <details><summary>Show findings<span class="visually-hidden"> for {{ client.name }} · {{ label }}</span></summary>
+    {% for finding in items %}
+    {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id) }}">{{ finding.cve_id }}</a>{% else %}{{ finding.cve_id }}{% endif %}
+    {% if not loop.last %} · {% endif %}
+    {% endfor %}
+    </details>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <div><a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a><br>
+    <a href="{{ url_for('web.index', client=client.name) }}">Web assets</a></div>
+  {% if client.omitted_findings %}<p class="muted">{{ client.findings|length }} findings shown and {{ client.omitted_findings }} more.</p>{% endif %}
+</article>
+{% endfor %}
 {% endcall %}
 {% elif total %}
 {{ empty_state('No clients on this page', 'Go to the previous page to see more clients.') }}
