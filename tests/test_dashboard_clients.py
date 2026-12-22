@@ -379,6 +379,51 @@ def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
     assert '<option value="   "' not in events.text
 
 
+@pytest.fixture(params=[False, True], ids=["blank", "mixed"])
+def space_clients(tmp_path, request):
+    config, _, _, _, client = seeded(tmp_path)
+    cve = "CVE-2026-0001"
+    blank = Asset("blank", "Acme", "Widget", "1")
+    assets = [blank]
+    if request.param:
+        assets.append(replace(blank, asset_id="named", client="Example"))
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (Finding(asset, Vulnerability(cve), Applicability.AFFECTED,
+                                    "high", "test"),), ())
+        for asset in assets
+    ])
+    # Reproduce older snapshots regardless of how new scans store the label.
+    with sqlite3.connect(config.database_path) as db:
+        db.execute("UPDATE scan_asset_clients SET client='   ', client_key='   ' WHERE asset_id='blank'")
+    login(client, "ops")
+    return config.database_path, client, cve, request.param
+
+
+def test_stored_spaces_count_as_unassigned_in_explorer(space_clients):
+    _, client, cve, _ = space_clients
+    explorer = client.get("/watch/cves?unassigned=yes")
+    assert explorer.status_code == 200
+    assert cve in explorer.text
+
+
+def test_stored_spaces_count_as_unassigned_in_impacts(space_clients):
+    database, _, cve, mixed = space_clients
+    named, unassigned = clients_module.affected_clients_and_unassigned(database, (cve,))
+    assert [item.name for item in named.get(cve, ())] == (["Example"] if mixed else [])
+    assert unassigned[cve] == clients_module.UnassignedAssetImpacts(affected=1)
+
+
+def test_stored_spaces_count_as_unassigned_in_statements(space_clients):
+    _, client, cve, mixed = space_clients
+    path = f"/watch/cve/{cve}/statement"
+    template = BytesIO(b"Clients [${affected_clients}] Unassigned [${unassigned_assets}]")
+    response = client.post(path, data={"csrf": csrf(client, path), "template": "upload",
+                                      "template_file": (template, "custom.md")})
+    assert response.status_code == 200
+    expected = "Example" if mixed else "not available"
+    assert response.text.strip() == f"Clients [{expected}] Unassigned [1 affected]"
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("detail", [False, True])
 def test_clients_follow_cvedb_setting_for_an_existing_scan(tmp_path, enabled, detail):

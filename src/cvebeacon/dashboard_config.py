@@ -657,17 +657,9 @@ def _channel_loader_field(error, document):
         marker = f"watch channel {name!r} "
         if not message.startswith(marker):
             continue
-        detail = message[len(marker):]
-        kind = str(row.get("type", "")).casefold()
-        keys = {
-            "smtp": {"port"},
-            "telegram": {"chat_id"},
-            "matrix": {"homeserver"},
-            "webhook": {"url"},
-        }.get(kind, set())
-        for key in keys:
-            if detail.startswith(key + " "):
-                return name, key
+        field = re.match(r"([a-z_]+)(?:\[\d+\])? ", message[len(marker):])
+        if field:
+            return name, field[1]
     return None
 
 
@@ -3507,12 +3499,16 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if set(form) - expected or any(len(form.getlist(key)) != 1 for key in form):
             abort(400)
         for group, row in zip(groups, rows):
-            active = row is not None and (section not in {"rules", "channels", "product-mappings"}
-                                         or row.get("vendor" if section == "product-mappings" else "name"))
-            if active:
-                for control in group["controls"]:
-                    if control["required"] and not row.get(control["key"]):
-                        raise FieldValidationError(control, "required")
+            if row is None or section in {"rules", "channels"} and not row.get("name"):
+                continue
+            if section == "product-mappings" and not row:
+                continue
+            for control in group["controls"]:
+                submitted = row.get(control["key"])
+                if section == "product-mappings" and submitted:
+                    submitted = submitted.strip()
+                if control["required"] and not submitted:
+                    raise FieldValidationError(control, "required")
         if section == "notifications":
             for group, row in zip(groups, rows):
                 if group["prefix"] == ("notifications", "email") and row is not None and row.get("enabled"):
@@ -3656,6 +3652,28 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
 
 
 _CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
+_MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
+
+
+def _mapping_resets(groups, form):
+    """Reject whole rows, including both sides of a duplicate vendor/product."""
+    seen = {}
+    resets = set()
+    for index, group in enumerate(groups):
+        if form.get(f"remove{index}") == "yes":
+            continue
+        controls = group["controls"]
+        row = {c["key"]: form.get(c["id"], "") for c in controls}
+        if not any(row.values()):
+            continue
+        if not all(retainable_form_value(c, row[c["key"]], "product-mappings") for c in controls):
+            resets.add(index)
+            continue
+        key = (row["vendor"].strip().casefold(), row["product"].strip().casefold())
+        if key in seen:
+            resets.update((seen[key], index))
+        seen[key] = index
+    return resets
 
 
 def retainable_form_value(control, submitted, section):
@@ -3663,12 +3681,15 @@ def retainable_form_value(control, submitted, section):
     key, spec = control["key"], control["spec"]
     if control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file")):
         return False
-    if section == "product-mappings" and key == "cpe":
-        from .applicability import wildcard_cpe_version
-        try:
-            wildcard_cpe_version(submitted.strip())
-        except ValueError:
+    if section == "product-mappings":
+        if not submitted.strip() or _MAPPING_CREDENTIAL.search(submitted):
             return False
+        if key == "cpe":
+            from .applicability import wildcard_cpe_version
+            try:
+                wildcard_cpe_version(submitted.strip())
+            except ValueError:
+                return False
     if spec.kind == "boolean":
         return submitted in {"", "true", "false"}
     if spec.kind == "enum":
@@ -3867,7 +3888,6 @@ def register_config(app, config, *, host):
         structured_draft = None
         structured_values = {}
         field_error_control = None
-        invalid_mapping_row = None
         preset_definition = None
         posted = None
         preset_form = None
@@ -4025,10 +4045,6 @@ def register_config(app, config, *, host):
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
             field_key = getattr(exc, "field_key", None)
-            if section == "product-mappings":
-                mapping_error = re.fullmatch(r"product_mappings\[(\d+)\]\.cpe", field_key or "")
-                if mapping_error:
-                    invalid_mapping_row = int(mapping_error[1])
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
@@ -4053,8 +4069,17 @@ def register_config(app, config, *, host):
             if retained_form is not None:
                 from .watch.rules import NAME_PATTERN
             form = retained_form if retained_form is not None else preset_form or posted or request.form
+            if section == "product-mappings":
+                resets = _mapping_resets(groups, form)
+                if len(resets) > 1:
+                    error = f"{len(resets)} mapping rows were reset. {error}"
             for index, group in enumerate(groups):
                 group["removed"] = form.get(f"remove{index}") == "yes"
+                if section == "product-mappings":
+                    if index not in resets and not group["removed"]:
+                        for control in group["controls"]:
+                            control["value"] = form.get(control["id"], "")
+                    continue
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
                         draft = structured_draft[control["id"]]
@@ -4066,10 +4091,6 @@ def register_config(app, config, *, host):
                         # Rule actions keep valid labels without redisplaying unvalidated ones.
                         retained = submitted if not submitted.strip() or NAME_PATTERN.fullmatch(submitted.strip()) else None
                     else:
-                        if section == "product-mappings" and (
-                            invalid_mapping_row is None or index == invalid_mapping_row
-                        ):
-                            continue
                         retained = retained_form_value(control, submitted, section)
                     if retained is None:
                         continue

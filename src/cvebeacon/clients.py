@@ -172,7 +172,7 @@ def _impact_rows(
         ") AS rn"
         " FROM scan_findings sf JOIN scan_asset_clients sac"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
-        " WHERE sf.run_id = ? AND sac.client_key <> ''"
+        " WHERE sf.run_id = ? AND TRIM(sac.client_key) <> ''"
         " AND sf.applicability IN ('affected','needs_review')"
         " AND sf.identifier IN (" + marks + ")"
         " GROUP BY sf.identifier, sac.client_key"
@@ -193,7 +193,7 @@ def _unassigned_impact_rows(
     """Count client-less assets with indexed, per-CVE grouping."""
     clauses = [
         "sf.run_id = ?",
-        "sac.client_key = ''",
+        "TRIM(sac.client_key) = ''",
         "sf.applicability IN ('affected','needs_review')",
     ]
     parameters: list[object] = [run_id]

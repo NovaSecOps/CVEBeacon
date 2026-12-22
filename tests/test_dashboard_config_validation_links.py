@@ -701,6 +701,82 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
     assert retained["g0_cpe"] == valid_cpe
 
 
+def _mapping(number):
+    return {"vendor": f"Vendor{number}", "product": f"Product{number}",
+            "cpe": f"cpe:2.3:a:v{number}:p{number}:1:*:*:*:*:*:*:*"}
+
+
+@pytest.mark.parametrize("changes, reset", [
+    ({"g1_cpe": "bad", "g2_cpe": "also-bad"}, {1, 2}),
+    ({"g1_cpe": ""}, {1}),
+    ({"g1_product": ""}, {1}),
+    ({"g1_product": "   "}, {1}),
+    ({"g1_vendor": ""}, {1}),
+    ({"g1_vendor": " vendor12 ", "g1_product": "PRODUCT12"}, {1, 2}),
+    ({"g5_product": ""}, {5}),
+    ({"g5_vendor": ""}, {5}),
+])
+def test_mapping_retry_saves_only_whole_rows(accounts, changes, reset):
+    stored = [_mapping(i) for i in range(5)]
+    path = _write_config(accounts, dc.dumps({"product_mappings": stored}))
+    client = accounts[-1]
+    login(client, "admin")
+    url = "/config/product-mappings"
+    edited = [_mapping(i + 10) for i in range(6)]
+    fields = {f"g{i}_{key}": value for i, row in enumerate(edited) for key, value in row.items()}
+    fields.update(g4_vendor="Vendor10", g4_product="Product10")
+    response = _post(client, "product-mappings", client.get(url).text,
+                     {**fields, **changes, "remove4": "yes"})
+    assert response.status_code == 400
+    retry = _form_data(response.text)
+    assert retry["remove4"] == "yes"
+    # Re-enter just the first rejected row, leaving all other rows as rendered.
+    first = min(reset)
+    preview = _post(client, "product-mappings", response.text,
+                    {f"g{first}_{key}": value for key, value in edited[first].items()})
+    assert preview.status_code == 200
+    confirmed = client.post(url, data=MultiDict(_form_pairs(preview.text, action="confirm")))
+    assert confirmed.status_code == 303
+    saved = tomllib.loads(path.read_text(encoding="utf-8"))["product_mappings"]
+    assert saved == [stored[i] if i in reset and i != first else edited[i]
+                     for i in (0, 1, 2, 3, 5)]
+    for i in reset:
+        expected = stored[i] if i < len(stored) else dict.fromkeys(edited[i], "")
+        assert {key: retry[f"g{i}_{key}"] for key in expected} == expected
+
+
+@pytest.mark.parametrize("marker", [
+    "alerts@example.com", "Bearer SYNTHETIC-DEMO", "basic SYNTHETIC-DEMO",
+    "Authorization: Custom example", "https://example.com", "PLACEHOLDER=fixture",
+])
+def test_mapping_refusal_discards_the_whole_sensitive_row(accounts, marker):
+    stored = _mapping(0)
+    _write_config(accounts, dc.dumps({"product_mappings": [stored]}))
+    client = accounts[-1]
+    login(client, "admin")
+    page = client.get("/config/product-mappings")
+    response = _post(client, "product-mappings", page.text, {
+        "g0_vendor": marker, "g0_product": "Edited", "g0_cpe": _mapping(1)["cpe"],
+        "g1_vendor": "New", "g1_product": "Other", "g1_cpe": "bad",
+    })
+    _assert_linked_error(response, "g1_cpe")
+    assert marker not in response.text
+    retry = _form_data(response.text)
+    assert {key: retry[f"g0_{key}"] for key in stored} == stored
+    assert all(retry[f"g1_{key}"] == "" for key in stored)
+
+
+def test_multiple_mapping_resets_are_announced(accounts):
+    _write_config(accounts, dc.dumps({"product_mappings": [_mapping(0), _mapping(1)]}))
+    client = accounts[-1]
+    login(client, "admin")
+    page = client.get("/config/product-mappings")
+    response = _post(client, "product-mappings", page.text,
+                     {"g0_cpe": "bad", "g1_cpe": "also-bad"})
+    _assert_linked_error(response, "g0_cpe")
+    assert "2 mapping rows were reset." in _summary_text(response.text)
+
+
 def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts):
     _write_config(accounts)
     _, _, _, client = accounts

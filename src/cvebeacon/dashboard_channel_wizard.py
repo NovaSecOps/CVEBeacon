@@ -478,10 +478,10 @@ def _loader_field_error(item: WizardType, index: int, name: str, exc: Configurat
     if getattr(exc, "channel_name", None) != name:
         return None
     key = getattr(exc, "field_key", None)
-    if item.kind == "webhook" and key == "url":
-        key = "url_file"
+    if key in {"url", "webhook_url"}:
+        key += "_file"
     field = next((value for value in item.fields if value.key == key), None)
-    if field is None:
+    if field is None or field.control == "secret" and not _manage_secrets():
         return None
     return _field_name(index, field), f"{field.label} is not valid. Check the value and try again."
 
