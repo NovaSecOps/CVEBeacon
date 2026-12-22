@@ -96,6 +96,22 @@ path = "inventory.csv"</pre>
 {% endfor %}
 {% endmacro %}
 
+{% macro health_summary_table(rows) %}
+{% call table_wrap('Source observations') %}
+<table>
+<thead><tr><th>Source</th><th>Last check result</th><th>Assets</th><th>Oldest check</th><th>Newest check</th></tr></thead>
+<tbody>
+{% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}<tr>
+<td>{{ row.source }}</td>
+<td>{{ badge(status_label, variant) }}</td>
+<td class="num">{{ row.count }}</td>
+<td>{{ watch_stamp(row.oldest) if row.oldest else 'Not recorded' }}</td>
+<td>{{ watch_stamp(row.newest) if row.newest else 'Not recorded' }}</td>
+</tr>{% else %}<tr><td colspan="5">No source observations recorded. Availability is unknown.</td></tr>{% endfor %}
+</tbody></table>
+{% endcall %}
+{% endmacro %}
+
 {% macro health_table(rows) %}
 {% call table_wrap('Source observations') %}
 <table>

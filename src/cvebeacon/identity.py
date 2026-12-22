@@ -83,6 +83,8 @@ def name_key(ecosystem: str, value: str) -> str:
 
 
 MAX_CLIENT_LENGTH = 120
+_CONTROL_31 = re.compile(r"[\x00-\x1f]")
+_CLIENT_ASCII_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def validate_client_name(value: object) -> str:
@@ -93,7 +95,12 @@ def validate_client_name(value: object) -> str:
         raise ValueError(
             f"client must be at most {MAX_CLIENT_LENGTH} characters"
         )
-    if any(
+    if value.isascii():
+        if _CLIENT_ASCII_CONTROL.search(value):
+            raise ValueError(
+                "client must be text without control or format characters"
+            )
+    elif any(
         unicodedata.category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
         for character in value
     ):
@@ -106,7 +113,7 @@ def validate_client_name(value: object) -> str:
 def normalize_asset(asset: Asset) -> Asset:
     for name in asset.__dataclass_fields__:
         value = getattr(asset, name)
-        if not isinstance(value, str) or any(ord(char) < 32 for char in value):
+        if not isinstance(value, str) or (value and _CONTROL_31.search(value)):
             raise ValueError(f"{name} must be text without control characters")
     validate_client_name(asset.client)
     if not asset.asset_id:
