@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -2243,10 +2244,12 @@ def test_auto_detection_accepts_settings_files_the_editor_refuses(blank, monkeyp
             def __getattr__(self, name):
                 return getattr(os, name)
 
-            def geteuid(self):
-                return os.geteuid() + 1
+            def fstat(self, fd):
+                fields = list(os.fstat(fd))
+                fields[4] = os.geteuid() + 1
+                return os.stat_result(fields, {})
 
-        monkeypatch.setattr(dashboard_config, "os", OSProxy())
+        monkeypatch.setattr(sync, "os", OSProxy())
     elif change == "group-writable":
         config.config_path.chmod(0o664)
     elif change == "hard-linked":
@@ -2580,7 +2583,8 @@ def test_every_web_page_leaves_an_interrupted_change_alone(blank, monkeypatch, s
     before = inventory_tree(config)
     exposure = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
     targets = [f"/web-assets{suffix}?client=Acme" for suffix in
-               ("", "/sites", "/detection", "/products", "/changes", "/overview", "/report")]
+               ("", "/sites", "/detection", "/products", "/changes", "/overview", "/report",
+                "/import-template")]
     targets += ["/web-assets/report", "/web-assets/report/export?client=Acme&format=json",
                 "/web-assets/report/export?client=Other&format=json", exposure,
                 "/web-assets/" + "0" * 64 + "/exposure"]
@@ -2600,3 +2604,45 @@ def test_exposure_page_does_not_create_web_storage(blank):
     for method in ("GET", "HEAD"):
         assert client.open("/web-assets/" + "0" * 64 + "/exposure", method=method).status_code == 404
     assert {name for name in ("web-assets", "web-inventory") if (root / name).exists()} == present
+
+
+def test_exposure_page_does_not_write_the_account_database(blank):
+    config, users, _, client = blank
+    proof = users.authenticate("admin", PASSWORD)
+    users.edit_user("webonly", role="viewer", disabled=False, email="viewer@example.test", authorization=proof)
+    assert save(client).status_code == 303
+    before = config.watch.users_database.read_bytes()
+    for method in ("GET", "HEAD"):
+        target = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+        assert client.open(target, method=method).status_code == 200
+        assert config.watch.users_database.read_bytes() == before
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
+def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, monkeypatch):
+    from cvebeacon import managed_inventory
+
+    config, users, _ = global_auto(blank)
+    path = config.config_path
+    original = managed_inventory.sync_directory
+    swapped = []
+
+    def swap(directory):
+        original(directory)
+        if not swapped:
+            path.rename(path.with_name("saved.toml"))
+            os.mkfifo(path, 0o600)
+            swapped.append(True)
+
+    monkeypatch.setattr(managed_inventory, "sync_directory", swap)
+    worker = threading.Thread(target=complete, args=(config, 1, [product("sample", "1")]), daemon=True)
+    worker.start()
+    worker.join(20)
+    if worker.is_alive():
+        # Release the reader so a failure cannot leave the account database locked.
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(20)
+        pytest.fail("the settings check waited on a pipe")
+    assert swapped and not auto_events(users)
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    assert not inventory_journal.pending_exists(config.inventory_directory)

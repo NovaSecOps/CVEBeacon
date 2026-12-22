@@ -8,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 
 from . import web_assets
 from . import web_inventory_actions as actions
@@ -335,9 +336,15 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
 def _config_revision(config):
     # Include file identity and edit time, so restoring the same settings after
     # a mode change does not restore permission to publish an older detection.
-    # Accept every file load_config accepts. The settings editor is stricter.
-    with config.config_path.open("rb") as handle:
+    # Large and linked files are fine here. The settings editor is stricter.
+    # Never wait on a pipe: this also runs inside the account transaction.
+    def opener(path, flags):
+        return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+    with open(config.config_path, "rb", opener=opener) as handle:
         info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError("The configuration is not a regular file")
         content = hashlib.sha256(handle.read()).hexdigest()
     return f"{content}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
