@@ -7,9 +7,11 @@ from .backup import (
     BackupError,
     build_archive,
     list_backups,
+    preview,
     prune,
     summary,
 )
+from .backup_restore import warning as restore_warning
 from .dashboard_jobs import JobQueueFull
 from .dashboard_ops import _text, require_accounts, requires
 from .errors import ConfigurationError
@@ -33,10 +35,14 @@ def create_blueprint(config):
     blueprint = Blueprint("backups", __name__, url_prefix="/backups")
 
     def _render(error: str | None = None, status: int = 200):
+        g.read_only_storage = True
         try:
             backups = list_backups(config)
             stats = summary(config)
+            previews = {item.id: preview(config, item.id, dashboard=True)
+                        for item in backups if item.valid and _can_admin()}
         except BackupError as exc:
+            previews = {}
             backups, stats, error = [], {"count": 0, "last": None, "last_id": None, "total_size": 0}, error or str(exc)
         try:
             active = _manager().store.active()
@@ -44,7 +50,7 @@ def create_blueprint(config):
             active = ()
         return render_template(
             "backups.html",
-            backups=backups,
+            backups=backups, previews=previews, restore_warning=restore_warning(config),
             stats=stats,
             error=error,
             active=active,
@@ -64,7 +70,7 @@ def create_blueprint(config):
         detail = backup_id or "new"
         if operation == "backup-create" and include_secrets:
             detail += ":secrets"
-        if operation == "backup-create" and not include_managed:
+        if not include_managed:
             detail += ":omit-managed"
         _record(action, detail)
         try:
@@ -120,6 +126,7 @@ def create_blueprint(config):
             abort(400)
         return _submit(
             "backup-restore", backup_id=backup_id,
+            include_managed=_text(request.form, "omit_managed", limit=8) != "yes",
             action="backup_restore_requested",
         )
 

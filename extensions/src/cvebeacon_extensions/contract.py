@@ -293,6 +293,8 @@ def output_lock(path: Path):
                 or (details.st_dev, details.st_ino) != (current.st_dev, current.st_ino)):
             raise ExtensionError(_LOCKED_OUTPUT)
         handle.seek(0)
+        if path.parent.name.casefold() == "web-inventory" and os.path.lexists(path.parent.parent / ".restore-pending"):
+            raise ExtensionError("A restore is in progress or unfinished. Retry after restore.")
         owner = handle.read(64)
         if owner != _UNLOCKED_OWNER:
             if not re.fullmatch(rb"[0-9]{1,10}\n?", owner):

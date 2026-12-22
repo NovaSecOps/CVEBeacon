@@ -3,6 +3,7 @@
 {% block title %}Backups · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Backups', 'Keep restorable copies of the CVEBeacon data files and configuration so you can recover after a failure.') }}
+{% if restore_warning %}{% call callout('warning', 'Interrupted restore') %}<p>{{ restore_warning }}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'The backup action was not completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% call card('Status', 'How many backups are kept and when the last one was taken.') %}
 <dl><dt>Retained backups</dt><dd>{{ stats.count }}</dd><dt>Last backup</dt><dd>{{ watch_stamp(stats.last) or 'Never' }}</dd>{% if can_admin %}<dt>Retention</dt><dd>{{ retention_days }} day(s), keeping at least {{ keep_min }}</dd>{% endif %}</dl>
@@ -39,7 +40,7 @@
 {% if active %}{% call callout('warning', 'A backup job is running') %}<p>A job is queued or running; wait for it to finish before restoring.</p>{% endcall %}{% endif %}
 <h2>Retained backups</h2>
 {% if backups %}
-<p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup only. Restores leave live managed files in place. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
+<p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
 {% call table_wrap('Retained backups') %}
 <table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>Database versions</th><th>State</th><th>Actions</th></tr></thead><tbody>
 {% for backup in backups %}
@@ -56,8 +57,10 @@
 {% if backup.valid %}
 <form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary') }}</form>
 <form method="post" action="{{ url_for('backups.download_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Download', kind='secondary') }}</form>
-<form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}"><label>Type {{ backup.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="24"></label>{{ button('Restore', kind='danger') }}</form>
-<p class="muted">Restore checks every recorded checksum, keeps a safety backup first, and is refused while another task is running. Restore leaves live managed files in place and replaces any password and key files included in the backup.</p>
+<form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}"><p>{{ previews[backup.id] }}</p>
+{% if backup.managed == 'included' %}<label><input type="checkbox" name="omit_managed" value="yes"> Skip managed files and keep current clients active</label>{% endif %}
+<label>Type {{ backup.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="24"></label>{{ button('Restore', kind='danger') }}</form>
+<p class="muted">Restore checks the selected files and saves a safety backup first. If only managed data is damaged, select Skip managed files to restore the rest.</p>
 {% endif %}
 </td>
 </tr>

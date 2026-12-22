@@ -205,6 +205,19 @@ not needed; inspect an invalid folder before removing it. Backups include the
 managed `inventories/` directory by default; use `backup create --no-managed` or
 the dashboard checkbox to leave it out.
 
+### Restoring a backup
+
+On **Backups**, check the date, included keys and list of clients that will
+become inactive, then type the backup identifier to confirm. Like
+`cvebeacon backup restore ID`, this replaces included managed folders. Select
+**Skip managed files** or use `--no-managed` to restore only databases,
+configuration and included keys. Dashboard restores preserve accounts and job
+history. Review warnings and the safety identifier in the job detail. The old
+folders remain in `restore-kept/<safety ID>/` beside the state database until
+you remove them by hand. Check your inventory and run a complete Web detection
+to resume automatic changes. If a restore did not finish, run the displayed
+restore command again. See [Backup and restore](BACKUP.md) for recovery steps.
+
 ### Optional Shodan host exposure
 
 Host exposure lookups are off by default and need two explicit switches. The

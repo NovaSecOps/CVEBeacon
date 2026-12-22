@@ -1733,3 +1733,23 @@ def test_failed_run_refreshes_metadata_and_retains_previous_snapshot(tmp_path):
     assert detail["run"]["saved_snapshot_generated_at"] == NOW.isoformat()
     assert detail["products"] == [] and detail["reviews"][0]["reason"] == "blocked"
     assert (output.read_bytes(), manifest_path(output).read_bytes()) == before
+
+
+def test_detection_refuses_replaced_output_directory(tmp_path):
+    path = write_allowlist(tmp_path, [asset()])
+    directory = tmp_path / "web-inventory"
+    directory.mkdir()
+    output = directory / "snapshot.json"
+
+    class Swap(Resolver):
+        def resolve(self, hostname, port):
+            if not self.calls:
+                directory.rename(tmp_path / "kept")
+                directory.mkdir()
+            return super().resolve(hostname, port)
+
+    with pytest.raises(ExtensionError, match="folder changed"):
+        detect_web(path, output, client="acme", source_id="acme-web", resolver=Swap(),
+                   transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+                   now=lambda: NOW, host_interval=0, max_workers=1)
+    assert not list(directory.glob("*.json"))

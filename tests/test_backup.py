@@ -572,7 +572,11 @@ shodan_internetdb_enabled = {str(enabled).lower()}
     created = backup.create(config_a)
     config_b = write_config_for("data_b", False)
     assert shodan_internetdb.restore_generation(config_b) is None
-    backup.restore(config_b, created.id)
+    with pytest.raises(backup.BackupError, match="folder layout.*--no-managed"):
+        backup.restore(config_b, created.id)
+    assert load_config(path).database_path == config_b.database_path
+    assert shodan_internetdb.restore_generation(config_a) == before
+    backup.restore(config_b, created.id, include_managed=False)
     live = load_config(path)
     after = shodan_internetdb.restore_generation(live)
     assert after and after != before
@@ -1436,10 +1440,10 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert "if managed data cannot be captured, the backup still saves the databases and configuration" in visible
     assert "records that managed data is missing and reports a failure" in visible
     assert visible.count("verify checks every file in the manifest, including managed data, not separate copies") == 1
-    assert visible.count("restores leave live managed files in place") >= 1
+    assert "restore also replaces managed files by default when included" in visible
     assert visible.index("how long backups are kept") < visible.index(
         "restores replace the databases, the configuration and any password and key files "
-        "included in the backup only") < visible.index(
+        "included in the backup.") < visible.index(
         created.id.casefold())
     assert "dashboard restore keeps the live account database and job-history database" in visible
     assert "command-line restore with the service stopped" in visible

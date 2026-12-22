@@ -207,10 +207,12 @@ def test_restore_safety_copy_does_not_publish_pending_change(tmp_path):
     before = _bytes(current, part, marker)
     result = backup.restore(config, earlier_backup.id)
     assert result["restored"] == earlier_backup.id
-    assert result["managed"] == "left in place"
+    assert result["managed"] == "restored"
     assert result.get("safety_managed") == "failed"
     assert "inventory change is unfinished" in (result.get("safety_reason") or "")
-    assert _bytes(current, part, marker) == before
+    kept = tmp_path / result["kept"] / "inventories"
+    assert _bytes(*(kept / path.name for path in (current, part, marker))) == before
+    assert not any(path.exists() for path in (current, part, marker))
     assert values(config.database_path) == ["state original"]
     safety = next(item for item in backup.list_backups(config) if item.id == result["safety"])
     assert safety.valid and safety.managed == "failed"
@@ -232,11 +234,16 @@ def test_restore_with_missing_account_database_keeps_pending_change(tmp_path):
     result = backup.restore(config, earlier_backup.id)
     assert result["restored"] == earlier_backup.id
     assert result.get("safety_managed") == "failed"
-    assert _bytes(current, part, marker) == before
+    kept = tmp_path / result["kept"] / "inventories"
+    assert _bytes(*(kept / path.name for path in (current, part, marker))) == before
+    assert not any(path.exists() for path in (current, part, marker))
     again = backup.create(config)
-    assert again.managed == "failed"
-    assert _bytes(current, part, marker) == before
-    assert backup.list_backups(config)[0].managed == "failed"
+    assert again.managed == "included"
+    kept = tmp_path / result["kept"] / "inventories"
+    assert _bytes(*(kept / path.name for path in (current, part, marker))) == before
+    assert not any(path.exists() for path in (current, part, marker))
+    assert backup.list_backups(config)[0].managed == "included"
+    assert UserStore(config.watch.users_database).dashboard_accounts()
 
 
 def test_blob_fsync_failure_keeps_saved_database_backup(tmp_path, monkeypatch, capsys):

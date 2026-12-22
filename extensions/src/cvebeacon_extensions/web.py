@@ -25,6 +25,7 @@ import inspect
 from itertools import islice
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import random
@@ -3095,6 +3096,7 @@ def detect_web(path: Path, output: Path, *, client: str, source_id: str,
     if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id)):
         raise ExtensionError("invalid detection run ID")
     output = Path(output)
+    original_folder = output.parent.stat() if output.parent.name.casefold() == "web-inventory" and not plan else None
     destinations = {output.resolve(), Path(str(output) + ".manifest.json").resolve(),
                     _review_path(output).resolve(), Path(str(output) + ".lock").resolve()}
     if Path(path).resolve() in destinations:
@@ -3190,6 +3192,8 @@ def detect_web(path: Path, output: Path, *, client: str, source_id: str,
     else:
         status = "partial" if omissions else "success"
     with output_lock(output):
+        if original_folder and not os.path.samestat(original_folder, output.parent.stat()):
+            raise ExtensionError("The output folder changed. Run detection again.")
         sites = {}
         for result in results:
             endpoint = result.asset.endpoint

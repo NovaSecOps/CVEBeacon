@@ -668,7 +668,7 @@ def test_prune_handles_mixed_v1_and_v2_backups(tmp_path):
     assert [item.id for item in backup.list_backups(config)] == [second.id]
 
 
-def test_restore_of_v2_backup_leaves_live_managed_data_untouched(tmp_path):
+def test_restore_of_v2_backup_replaces_managed_data_and_keeps_old_files(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     populate_managed(config)
@@ -687,12 +687,15 @@ def test_restore_of_v2_backup_leaves_live_managed_data_untouched(tmp_path):
 
     result = backup.restore(config, created.id)
     assert result["restored"] == created.id
-    assert result["managed"] == "left in place"
+    assert result["managed"] == "restored"
+    kept = state / result["kept"] / "inventories"
+    assert (kept / CURRENT).read_bytes() == b"newer live managed bytes"
+    assert (kept / extra_name).read_bytes() == b"live only"
     assert result["databases"] == 2
     assert values(config.database_path) == ["state original"]
     assert config.config_path.read_bytes() == original_config
-    assert live_current.read_bytes() == b"newer live managed bytes"
-    assert live_extra.read_bytes() == b"live only"
+    assert live_current.read_bytes() == b"live current after archive"
+    assert not live_extra.exists()
     safety = next(item for item in backup.list_backups(config) if item.id == result["safety"])
     assert safety.managed == "included"
     safety_data = manifest(safety)
@@ -704,8 +707,8 @@ def test_restore_of_v2_backup_leaves_live_managed_data_untouched(tmp_path):
 
     assert cli.main(["--config", str(config.config_path), "backup",
                      "restore", created.id, "--yes"]) == 0
-    assert live_current.read_bytes() == b"newer live managed bytes"
-    assert live_extra.read_bytes() == b"live only"
+    assert live_current.read_bytes() == b"live current after archive"
+    assert not live_extra.exists()
 
 
 def test_restore_continues_when_safety_managed_capture_fails(tmp_path, monkeypatch):
@@ -725,7 +728,8 @@ def test_restore_continues_when_safety_managed_capture_fails(tmp_path, monkeypat
         side_effect=backup_managed.ManagedSourceError("managed data changed during backup")))
     result = backup.restore(config, created.id)
     assert values(config.database_path) == ["state original"]
-    assert live_current.read_bytes() == b"live managed stays"
+    assert live_current.read_bytes() == b"live current after archive"
+    assert (tmp_path / result["kept"] / "inventories" / CURRENT).read_bytes() == b"live managed stays"
     safety = next(item for item in backup.list_backups(config) if item.id == result["safety"])
     assert safety.managed == "failed"
     assert manifest(safety)["managed"]["status"] == "failed"
@@ -820,7 +824,7 @@ def test_backups_page_describes_managed_data_and_restore_scope(tmp_path):
     assert "web assets data" in visible
     assert "archived clients" in visible
     assert "client data" in visible and "larger" in visible
-    assert "leave live managed files in place" in visible
+    assert "skip managed files" in visible and "restore-kept" in visible
     assert "restore generation" not in visible
     assert "<th>Managed data</th>" in page.text
     assert "Included" in page.text

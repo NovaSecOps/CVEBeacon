@@ -16,8 +16,10 @@ default, so they hold client data and are larger. Leaving managed data out with
 format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
 expired, so keep a verified copy elsewhere before going back to an older
 version. A version 2 backup can be verified, listed, downloaded and pruned by
-this version; restore still restores databases and configuration and leaves
-live managed files in place. Check that a backup shows managed data `included`;
+this version. Restore now replaces included managed folders by default. Use
+`backup restore ID --no-managed` to skip them. Check the private copies in
+`restore-kept/<safety ID>/` before removing them manually. Automatic changes
+wait for a new complete detection. Check that a backup shows managed data `included`;
 format 2 alone does not prove it.
 
 ## Upgrading from 0.2.x to 0.3.0

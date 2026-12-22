@@ -111,8 +111,9 @@ def _parser() -> argparse.ArgumentParser:
     backup_sub.add_parser("list", help="list retained backups")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")
     backup_verify.add_argument("backup_id")
-    backup_restore = backup_sub.add_parser("restore", help="replace state and configuration from a backup")
+    backup_restore = backup_sub.add_parser("restore", help="restore databases, configuration, included keys and managed files")
     backup_restore.add_argument("backup_id")
+    backup_restore.add_argument("--no-managed", action="store_true", help="restore only databases, configuration and included keys")
     backup_restore.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     backup_sub.add_parser("prune", help="apply backup retention while keeping the minimum")
     update = commands.add_parser("update", help="check or apply signed GitHub releases")
@@ -1421,17 +1422,23 @@ def run(args: argparse.Namespace) -> int:
         and getattr(args, "export_command", None) == "stix"
     )
     state_only = stix_export or (
+        args.command == "backup" and args.backup_command in {"restore", "list"}
+    ) or (
         args.command == "inventory"
         and getattr(args, "inventory_command", None) in {"archives", "restore-client"}
     )
     try:
         config = load_config(args.config)
     except ConfigurationError:
-        if not state_only:
+        if not state_only and args.command not in {"doctor", "serve"}:
             raise
-        # A state-only configuration is enough to read scan state or recover a
-        # client archive; neither needs an inventory path.
         config = load_config(args.config, allow_state_only=True)
+    if args.command in {"doctor", "serve"}:
+        from .backup_restore import warning as restore_warning
+        if warning := restore_warning(config):
+            print(warning, file=sys.stderr)
+        if not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+            raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
     if args.command == "run":

@@ -554,7 +554,10 @@ def build_command(
         if not isinstance(backup_id, str) or not backup_id:
             raise ConfigurationError("choose a retained backup")
         action = "restore" if operation == "backup-restore" else "verify"
-        return [*base, "backup", action, backup_id, *(["--yes"] if operation == "backup-restore" else [])]
+        flags = ["--yes"] if operation == "backup-restore" else []
+        if flags and not include_managed:
+            flags.append("--no-managed")
+        return [*base, "backup", action, backup_id, *flags]
     if operation in {"web-detect", "web-plan"}:
         from .web_assets import client_label, require_companion
         require_companion()
@@ -1137,6 +1140,10 @@ class JobManager(_JobLane):
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)
+        if job.operation == "backup-restore":
+            details = [line for line in self.store.log_tail(job).splitlines()
+                       if line.startswith(("restored ", "Managed files ", "warning:", "error:", "restore failed"))]
+            message = " ".join(filter(None, [message, *details])) or None
         self.store.finish(
             job.id, status, exit_code=code, message=message, audit_action=audit_action
         )
