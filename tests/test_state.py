@@ -146,6 +146,7 @@ def test_recent_alerts_decode_at_most_two_thousand_per_list(tmp_path, monkeypatc
 
         def loads(value):
             counts[-1] += 1
+            assert '"evidence"' not in value and '"summary"' not in value
             return decode(value)
 
         with monkeypatch.context() as patch:
@@ -181,3 +182,42 @@ def test_recent_alerts_prioritize_exploitation_before_display_cap(tmp_path):
         rows = data[name]
         assert [row["cve_id"] for row in rows[:2]] == ["CVE-2025-0001", "CVE-2025-0002"]
         assert "Product-00" in rows[2]["summary"] and "at least" not in rows[2]["summary"]
+
+
+def test_hidden_events_do_not_use_recent_slots_or_count_as_waiting(tmp_path, monkeypatch):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", 1)
+    store = StateStore(tmp_path / "state.db")
+    visible = finding()
+    hidden = tuple(replace(visible, vulnerability=Vulnerability(f"CVE-2026-{i}"),
+                           applicability=Applicability.NEEDS_REVIEW, reason=CVEDB_ONLY_REASON)
+                   for i in range(2000, 2003))
+    _, ids = store.record_scan([QueryResult(visible.asset, (visible, *hidden), ())], channels=("teams",))
+    store.mark_delivery("teams", [ids[2]], accepted=False)
+    store.mark_delivery("teams", [ids[3]], accepted=True)
+    data = store.dashboard_snapshot(include_cvedb_only=False)
+    for name in ("events", "deliveries"):
+        assert [row["event_id"] for row in data[name]] == ids[:1]
+    assert {row["state"]: row["count"] for row in data["delivery_counts"]} == {"pending": 1, "accepted": 1}
+    assert {row["state"]: row["count"] for row in store.dashboard_snapshot()["delivery_counts"]} == {
+        "pending": 2, "failed": 1, "accepted": 1,
+    }
+
+
+@pytest.mark.parametrize("limit", [2, 3])
+def test_recent_lower_bound_only_for_a_run_split_by_the_limit(tmp_path, monkeypatch, limit):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", limit)
+    store = StateStore(tmp_path / "state.db")
+    for name, count in (("Older", 2), ("Newest", 1)):
+        asset = Asset(name, "Acme", name)
+        reviews = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i:04d}"), Applicability.NEEDS_REVIEW,
+                                "limited", VERSION_UNKNOWN_REASON) for i in range(count))
+        store.record_scan([QueryResult(asset, reviews, ())], channels=("teams",))
+    data = store.dashboard_snapshot()
+    for name in ("events", "deliveries"):
+        newest, older = data[name]
+        assert "Newest, no version: 1 possible CVE" in newest["summary"]
+        assert ("at least" in older["summary"]) == (limit == 2)

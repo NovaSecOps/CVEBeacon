@@ -12,6 +12,7 @@ from .config import AppConfig
 from .errors import ConfigurationError, NotificationError, SourceError
 from .http import HttpClient
 from .optional_sources import is_cvedb_only
+from .watch.messages import _teams_client as escape_teams
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,16 +93,21 @@ def _size(line: str) -> int:
     return len(json.dumps(line, ensure_ascii=False).encode("utf-8"))
 
 
-def _line(item: Alert | Omitted) -> str:
+def _line(item: Alert | Omitted, *, teams: bool) -> str:
     if isinstance(item, Omitted):
         count = len(item.event_ids)
         return (f"- {count} additional change(s) omitted from this message "
-                f"({item.confirmed} confirmed, {count - item.confirmed} needs review); "
+                f"({item.confirmed} confirmed, {count - item.confirmed} other); "
                 "use history or export for the complete set.")
+    escape = escape_teams if teams else str
     if isinstance(item, GroupedAlert):
-        line = "- " + item.summary.text()
-        # Even 20 long multilingual summaries must fit on the last card.
-        return line if _size(line) <= SUMMARY_BUDGET else "- " + item.summary.text(compact=True)
+        line = "- " + escape(item.summary.text())
+        if _size(line) > SUMMARY_BUDGET:
+            line = "- " + escape(item.summary.text(label_limit=36))
+        # Five labels can expand to six bytes per character as HTML entities.
+        if _size(line) > SUMMARY_BUDGET:
+            line = "- " + escape(item.summary.text(label_limit=22))
+        return line
     priority = []
     if item.cisa_kev: priority.append("CISA KEV")
     if item.eu_kev: priority.append("EU KEV")
@@ -109,23 +115,26 @@ def _line(item: Alert | Omitted) -> str:
     score = f" CVSS {item.cvss_score:g}" if item.cvss_score is not None else ""
     suffix = f" [{', '.join(priority)}]" if priority else ""
 
-    # Five labels at 160 Unicode characters each stay below 3,500 bytes
-    # including the fixed fields. Keep the advisory separate from asset text.
+    # Keep each of the five labels within 640 bytes after Teams escaping.
+    def label(value):
+        text = escape(display_label(value, 160))
+        return escape(display_label(value, 106)) if teams and _size(text) > 642 else text
+
     labels = ", ".join(
-        f"{key}={display_label(value, 160)}"
+        f"{key}={label(value)}"
         for key in ("category", "system_id", "ecosystem") if (value := getattr(item, key))
     )
     if labels:
         suffix += f" ({labels})"
-    return (f"- {display_label(item.asset_id, 160)}: {display_label(item.cve_id, 160)} — "
-            f"{item.event_type}, {item.applicability}{score}{suffix}")
+    return (f"- {label(item.asset_id)}: {label(item.cve_id)} — "
+            f"{escape(item.event_type)}, {escape(item.applicability)}{score}{suffix}")
 
 
 def _count(items: Iterable[Alert | Omitted]) -> int:
     return sum(len(item.event_ids) for item in items)
 
 
-def _last_batch(items: list[Alert], limit: int, budget: int) -> list[Alert | Omitted]:
+def _last_batch(items: list[Alert], limit: int, budget: int, *, teams: bool = False) -> list[Alert | Omitted]:
     # Reserve both lines and bytes. Emit the selected lines in priority order.
     reserved = set()
     for index, item in enumerate(items):
@@ -136,7 +145,7 @@ def _last_batch(items: list[Alert], limit: int, budget: int) -> list[Alert | Omi
             if len(reserved) < limit - 1:
                 reserved.add(index)
             break
-    budget -= sum(_size(_line(items[index])) for index in reserved)
+    budget -= sum(_size(_line(items[index], teams=teams)) for index in reserved)
     slots = limit - len(reserved)
     batch, omitted = [], Omitted(0, [])
     for index, item in enumerate(items):
@@ -144,13 +153,14 @@ def _last_batch(items: list[Alert], limit: int, budget: int) -> list[Alert | Omi
             batch.append(item)
             continue
         if slots:
-            size = _size(_line(item))
+            size = _size(_line(item, teams=teams))
             if size <= budget:
                 batch.append(item)
                 slots -= 1
                 budget -= size
                 continue
         if isinstance(item, AlertItem) and item.applicability == "affected":
+            slots = 0
             omitted.confirmed += 1
         omitted.event_ids.extend(item.event_ids)
     if omitted.event_ids:
@@ -158,12 +168,12 @@ def _last_batch(items: list[Alert], limit: int, budget: int) -> list[Alert | Omi
     return batch
 
 
-def render_text(items: Iterable[Alert | Omitted], *, max_items: int = 100) -> str:
+def render_text(items: Iterable[Alert | Omitted], *, max_items: int = 100, teams: bool = False) -> str:
     values = list(items)
     if len(values) > max_items and not isinstance(values[-1], Omitted):
-        values = _last_batch(values, max_items, TEAMS_BUDGET if max_items == 50 else EMAIL_BUDGET)
+        values = _last_batch(values, max_items, TEAMS_BUDGET if max_items == 50 else EMAIL_BUDGET, teams=teams)
     lines = [f"CVEBeacon detected {_count(values)} material vulnerability change(s)."]
-    lines.extend(_line(item) for item in values)
+    lines.extend(_line(item, teams=teams) for item in values)
     return "\n".join(lines)
 
 
@@ -177,14 +187,14 @@ def message_batches(items: Iterable[Alert], channel: str):
         size = 0
         batch = []
         for item in remaining[:limit]:
-            size += _size(_line(item))
+            size += _size(_line(item, teams=channel == "teams"))
             if size > budget:
                 break
             batch.append(item)
         yield batch
         remaining = remaining[len(batch):]
     if remaining:
-        yield _last_batch(remaining, limit, budget)
+        yield _last_batch(remaining, limit, budget, teams=channel == "teams")
 
 
 class TeamsNotifier:
@@ -203,7 +213,7 @@ class TeamsNotifier:
                     "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                     "type": "AdaptiveCard", "version": "1.4",
                     "body": [{"type": "TextBlock", "weight": "Bolder", "text": "CVEBeacon alert"},
-                             {"type": "TextBlock", "wrap": True, "text": render_text(items, max_items=50)}],
+                             {"type": "TextBlock", "wrap": True, "text": render_text(items, max_items=50, teams=True)}],
                 },
             }],
         }

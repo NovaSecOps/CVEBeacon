@@ -100,44 +100,55 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
     resume = None
     individual, groups = [], {}
     remaining = 10_000
-    while remaining and len(individual) < channel.batch_size:
-        rows = event_batch(reader, *position, min(remaining, 256 if groups else channel.batch_size))
-        if not rows:
-            break
-        for row in rows:
-            key, payload = decode_event(row)
-            previous = position
-            position = (row["event_id"], row["run_id"])
-            remaining -= 1
-            if not cvedb and is_cvedb_only(payload):
-                continue
-            if connection.execute("""SELECT 1 FROM deliveries WHERE event_key=? AND channel=?
-                    AND destination=? LIMIT 1""", (key, channel.id, target.destination)).fetchone():
-                continue
-            group = version_group(payload)
-            if group is not None:
-                if group not in groups and len(groups) >= channel.batch_size:
-                    # Keep looking for individual alerts without advancing the
-                    # durable cursor past the first deferred product.
-                    resume = resume or previous
+    failure = None
+    try:
+        while remaining and len(individual) < channel.batch_size:
+            rows = event_batch(reader, *position, min(remaining, 256 if groups else channel.batch_size))
+            if not rows:
+                break
+            for row in rows:
+                key, payload = decode_event(row)
+                previous = position
+                position = (row["event_id"], row["run_id"])
+                remaining -= 1
+                if not cvedb and is_cvedb_only(payload):
                     continue
-                if group not in groups:
-                    groups[group] = (VersionSummary.from_asset(payload["asset"]), [])
-                summary, members = groups[group]
-                summary.add(row["cve_id"], payload["vulnerability"], vulncheck=vulncheck, cvedb=cvedb)
-                members.append(key)
-            else:
-                clients = affected_clients_on_connection(reader, (row["cve_id"],))
-                text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
-                individual.append((payload["applicability"] != "affected", key, text))
-                if len(individual) == channel.batch_size:
-                    break
+                if connection.execute("""SELECT 1 FROM deliveries WHERE event_key=? AND channel=?
+                        AND destination=? LIMIT 1""", (key, channel.id, target.destination)).fetchone():
+                    continue
+                group = version_group(payload)
+                if group is not None:
+                    if group not in groups and len(groups) >= channel.batch_size:
+                        # Keep looking for individual alerts without advancing the
+                        # durable cursor past the first deferred product.
+                        resume = resume or previous
+                        continue
+                    if group not in groups:
+                        groups[group] = (VersionSummary.from_asset(payload["asset"]), [])
+                    summary, members = groups[group]
+                    vuln = payload["vulnerability"]
+                    summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
+                    members.append(key)
+                else:
+                    clients = affected_clients_on_connection(reader, (row["cve_id"],))
+                    text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
+                    individual.append((payload["applicability"] != "affected", key, text))
+                    if len(individual) == channel.batch_size:
+                        break
+    except (ValueError, TypeError) as exc:
+        # Keep the valid prefix, but never move the cursor beyond a damaged event.
+        failure = exc
 
-    for _, key, text in sorted(individual, key=lambda item: item[0]):
-        prepare(connection, target, key, split_message(text, channel), _timestamp(clock))
-    for summary, members in groups.values():
+    for other, key, text in sorted(individual, key=lambda item: item[0]):
+        prepare(connection, target, key, split_message(text, channel), _timestamp(clock), other=other)
+    for summary, members in sorted(groups.values(), key=lambda pair: not pair[0].exploited):
+        if not members:
+            continue
         key = digest("".join(members).encode("ascii"))
-        prepare(connection, target, key, split_message(summary.text(), channel), _timestamp(clock), members=members)
+        prepare(connection, target, key, split_message(summary.text(), channel), _timestamp(clock),
+                members=members, exploited=bool(summary.exploited))
+    if failure:
+        raise failure
     # Advance only after every message is durable. A restart during preparation
     # excludes already prepared event keys, including every member of a group.
     with connection:
@@ -184,9 +195,12 @@ def _deliver(config, *, core_db=None, core_config=None, messages=(), selected=No
                             for event_key, text in messages:
                                 prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
                                         purpose="test" if selected is not None else "operational")
-                            prepared.append(target)
                         except (AutomationError, OSError, ValueError, TypeError):
                             errors[target.channel.id] = "event_preparation_failed"
+                            if reader is None:
+                                continue
+                        # Durable event messages remain due even if a later group failed.
+                        prepared.append(target)
             except (AutomationError, OSError, ValueError, TypeError):
                 # The shared read snapshot is an integrity gate for every alert channel.
                 errors.update((target.channel.id, "event_preparation_failed") for target in targets)

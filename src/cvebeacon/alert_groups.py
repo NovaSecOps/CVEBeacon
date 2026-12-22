@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 import unicodedata
 
 from .applicability import VERSION_UNKNOWN_REASON, known_version
+from .identity import parse_purl, purl_string
+from .sources.nvd import split_cpe23
 
 
 def version_group(finding: dict) -> tuple[str, ...] | None:
@@ -17,14 +19,25 @@ def version_group(finding: dict) -> tuple[str, ...] | None:
 def version_product(asset: dict) -> tuple[str, ...] | None:
     """Match the same product and client in alerts, findings and coverage."""
     if any(not isinstance(asset.get(name, ""), str)
-           for name in ("client", "vendor", "product", "version", "ecosystem")):
+           for name in ("client", "vendor", "product", "version", "ecosystem", "purl", "cpe", "repository")):
         raise ValueError("Invalid version review identity")
     if known_version(asset.get("version", "")) or asset.get("commit") or not asset.get("product"):
         return None
     product = asset["product"]
     ecosystem = asset.get("ecosystem", "")
-    return (asset.get("client", "").casefold(), asset.get("vendor", "").casefold(),
-            ecosystem, product if ecosystem or asset.get("purl") else product.casefold())
+    purl = asset.get("purl", "")
+    if "@" in purl:
+        purl = purl_string(parse_purl(purl)._replace(version=None))
+    cpe = asset.get("cpe", "")
+    if cpe:
+        fields = split_cpe23(cpe, keep_escapes=True)
+        if len(fields) != 11:
+            raise ValueError("Invalid version review CPE")
+        # Keep every component except version and update.
+        cpe = ":".join(fields[:3] + fields[5:])
+    return (asset.get("client", "").strip().casefold(), asset.get("vendor", "").casefold(),
+            ecosystem, product if ecosystem or purl or cpe else product.casefold(),
+            purl, cpe, asset.get("repository", ""))
 
 
 def risk(vuln: dict, *, vulncheck: bool, cvedb: bool) -> tuple[bool, float]:
@@ -53,20 +66,26 @@ class VersionSummary:
     @classmethod
     def from_asset(cls, asset: dict) -> VersionSummary:
         qualifier = asset.get("ecosystem") or asset.get("vendor")
+        if not qualifier and asset.get("purl"):
+            qualifier = asset["purl"].removeprefix("pkg:").partition("/")[0]
         # Leave space for the client and three examples even on short channels.
         product = display_label(asset["product"], 120)
         if qualifier:
             product = f"{display_label(qualifier, 40)} / {product}"
-        return cls(product, display_label(asset.get("client", ""), 120))
+        if asset.get("cpe"):
+            edition = split_cpe23(asset["cpe"])[5]
+            if edition not in ("*", "-"):
+                product += f" ({display_label(edition, 40)})"
+        return cls(product, display_label(asset.get("client", "").strip(), 120))
 
     def add(self, identifier: str, vuln: dict, *, vulncheck: bool = False, cvedb: bool = False) -> None:
         cve = vuln.get("cve_id") or identifier
-        if not isinstance(cve, str) or not cve:
-            raise ValueError("Invalid version review identifier")
         # Prefer the stored advisory identity to an oversized alias. Only
         # shorten the displayed example, never the key used for counting.
-        if len(cve) > 1024:
+        if isinstance(cve, str) and len(cve) > 1024:
             cve = identifier
+        if not isinstance(cve, str) or not cve:
+            raise ValueError("Invalid version review identifier")
         kev, score = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
         previous_kev, previous_score = self.priorities.get(cve, (False, -1))
         self.priorities[cve] = (kev or previous_kev, max(score, previous_score))
@@ -75,7 +94,7 @@ class VersionSummary:
     def exploited(self) -> int:
         return sum(kev for kev, _ in self.priorities.values())
 
-    def text(self, *, at_least: bool = False, compact: bool = False) -> str:
+    def text(self, *, at_least: bool = False, label_limit: int | None = None) -> str:
         count = len(self.priorities)
         prefix = "at least " if at_least else ""
         top = sorted(self.priorities, key=lambda key: (
@@ -84,8 +103,9 @@ class VersionSummary:
         kind = "CVE" if all(key.startswith("CVE-") for key in self.priorities) else "advisory"
         if count != 1:
             kind = "CVEs" if kind == "CVE" else "advisories"
-        name = display_label(self.client, 36) if compact else self.client
-        product = display_label(self.product, 36) if compact else self.product
+        name = display_label(self.client, label_limit) if label_limit else self.client
+        product = display_label(self.product, label_limit) if label_limit else self.product
         client = f"Client {name}" if name else "No client"
         return (f"{client} · {product}, no version: {prefix}{count:,} possible {kind}, "
-                f"{prefix}{self.exploited:,} known exploited · " + ", ".join(display_label(key, 32) for key in top))
+                f"{prefix}{self.exploited:,} known exploited · "
+                + ", ".join(display_label(key, min(32, label_limit or 32)) for key in top))

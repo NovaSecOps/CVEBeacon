@@ -274,7 +274,7 @@ def test_five_messages_reserve_groups_and_acknowledge_omissions_only_on_success(
     assert last.count("no version") == 20
     assert last.index(", affected") < last.index("Product-20") < last.index("Product-00") < last.index("CVE-2024-")
     shown = sum(text.count(", affected") for text in calls)
-    assert f"{5000 - shown} confirmed" in last and "4 needs review" in last
+    assert f"{5000 - shown} confirmed" in last and "4 other" in last
     assert "omitted from this message" in last
     pending = store.pending_events(channel)
     assert len(pending) == len(ids) - 4 * limit
@@ -338,7 +338,7 @@ def test_confirmed_backlog_stops_at_five_and_keeps_all_event_ids():
     assert [i for part in parts for item in part for i in item.event_ids] == list(range(1, 5001))
     text = render_text(parts[-1], max_items=50)
     assert text.count("CVE-2026-0001") == 50
-    assert "4750 confirmed" in text and "0 needs review" in text
+    assert "4750 confirmed" in text and "0 other" in text
 
 
 def test_last_card_reservation_fits_long_unicode_summaries_and_review():
@@ -375,3 +375,114 @@ def test_long_advisory_labels_remain_distinct_in_a_summary(tmp_path):
     text = render_text(alert_items(store.pending_events("teams")))
     assert "2 possible advisories" in text and "…" in text
     assert len(text.encode("utf-8")) < 1000
+
+
+def test_teams_escapes_all_labels_and_keeps_plain_text_for_email():
+    import json
+    from dataclasses import replace
+    from cvebeacon.alert_groups import VersionSummary
+    from cvebeacon.notifications import GroupedAlert
+
+    summary = VersionSummary.from_asset({"vendor": "<vendor>", "product": "**app**", "client": "[client](link)"})
+    summary.add("<adv>", {})
+    items = [replace(ITEM, asset_id="[asset](link)", category="**cat**", system_id="<at>",
+                     ecosystem="a&b", cve_id="<id>"), GroupedAlert(summary, [2])]
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(202)
+
+    http = HttpClient(HttpConfig(), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    TeamsNotifier(http, "https://example.com/test").send(items)
+    text = requests[0]["attachments"][0]["content"]["body"][1]["text"]
+    for label in (r"\[asset\](link)", r"\*\*cat\*\*", "&lt;at&gt;", "a&amp;b", "&lt;id&gt;",
+                  "&lt;vendor&gt;", r"\*\*app\*\*", r"\[client\](link)", "&lt;adv&gt;"):
+        assert label in text
+    assert "[asset](link): <id>" in render_text(items)
+    assert "[client](link) · <vendor> / **app**" in render_text(items)
+
+
+def test_teams_budget_includes_escaped_values_in_reserved_lines():
+    from dataclasses import replace
+    from cvebeacon.alert_groups import VersionSummary
+    from cvebeacon.notifications import GroupedAlert, message_batches
+
+    huge = '"' * 160
+    item = replace(ITEM, asset_id=huge, cve_id=huge, category=huge, system_id=huge, ecosystem=huge)
+    items = [replace(item, event_id=i) for i in range(100)]
+    for i in range(20):
+        summary = VersionSummary(huge, huge)
+        for j in range(3):
+            summary.add(huge + str(j), {})
+        items.append(GroupedAlert(summary, [100 + i]))
+    items.append(replace(item, event_id=120, applicability="needs_review"))
+    requests = []
+
+    def handler(request):
+        requests.append(request.content)
+        return httpx.Response(202)
+
+    http = HttpClient(HttpConfig(), client=httpx.Client(transport=httpx.MockTransport(handler)))
+    notifier = TeamsNotifier(http, "https://example.com/test")
+    for part in message_batches(items, "teams"):
+        notifier.send(part)
+    assert len(requests) == 5 and max(map(len, requests)) <= 24_000
+    assert requests[-1].count(b"no version") == 20 and b", affected" in requests[-1]
+    assert b"needs\\\\_review" in requests[-1] and b"&quot;" in requests[-1]
+
+
+def test_last_batch_stops_unreserved_lines_when_confirmed_does_not_fit():
+    from dataclasses import replace
+    from cvebeacon.notifications import Omitted, _last_batch
+
+    large = replace(ITEM, asset_id="🌏" * 160)
+    small = replace(ITEM, event_id=2, cisa_kev=False)
+    review = replace(ITEM, event_id=3, applicability="coverage_unknown")
+    other = replace(review, event_id=4, applicability="not_affected")
+    batch = _last_batch([large, small, review, other], 50, 500)
+    assert batch == [review, Omitted(2, [1, 2, 4])]
+    assert "2 confirmed, 1 other" in render_text(batch)
+
+
+def test_version_product_preserves_qualified_identity_and_labels():
+    from dataclasses import asdict
+    from cvebeacon.alert_groups import VersionSummary, version_product
+    from cvebeacon.identity import normalize_asset
+
+    packages = [asdict(normalize_asset(Asset("a", purl="pkg:" + value))) for value in (
+        "docker/nginx", "oci/nginx", "pypi/widget?repo=a", "pypi/widget?repo=b",
+        "pypi/widget#one", "pypi/widget#two",
+    )]
+    assert len({version_product(asset) for asset in packages}) == len(packages)
+    assert VersionSummary.from_asset(packages[0]).product == "docker / nginx"
+    assert version_product(dict(packages[2], purl="pkg:pypi/widget@latest?repo=a")) == version_product(packages[2])
+
+
+def test_version_product_separates_cpe_parts_and_editions_but_ignores_updates():
+    from dataclasses import asdict
+    from cvebeacon.alert_groups import VersionSummary, version_product
+    from cvebeacon.identity import normalize_asset
+
+    products = [asdict(normalize_asset(Asset("a", cpe=f"cpe:2.3:{part}:acme:widget:*:*:{edition}:*:*:*:*:*")))
+                for part, edition in (("a", "enterprise"), ("a", "community"), ("o", "community"))]
+    assert len({version_product(asset) for asset in [*products, {"vendor": "acme", "product": "widget"}]}) == 4
+    assert "enterprise" in VersionSummary.from_asset(products[0]).product
+    updated = dict(products[0], cpe="cpe:2.3:a:acme:widget:latest:patch:enterprise:*:*:*:*:*")
+    assert version_product(updated) == version_product(products[0])
+
+
+def test_version_summary_validates_fallback_identifier():
+    from cvebeacon.alert_groups import VersionSummary
+
+    with pytest.raises(ValueError, match="identifier"):
+        VersionSummary("App", "").add("", {"cve_id": "x" * 1025})
+
+
+def test_version_review_trims_client_for_grouping_and_display():
+    from cvebeacon.alert_groups import VersionSummary, version_product
+
+    asset = {"product": "Widget", "client": "  "}
+    assert version_product(asset) == version_product({"product": "Widget"})
+    assert VersionSummary.from_asset(asset).text().startswith("No client ·")
+    assert VersionSummary.from_asset(dict(asset, client=" Acme ")).client == "Acme"

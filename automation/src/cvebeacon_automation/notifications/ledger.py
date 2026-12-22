@@ -128,7 +128,8 @@ def enforce_replay_scope(connection, bound, timestamp):
             AND attempts=0 AND state='pending'""", (bound.replay_scope, bound.channel.id, bound.destination))
 
 
-def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event", *, members=()):
+def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event", *,
+            members=(), exploited=False, other=False):
     if purpose not in {"event", "operational", "test"}:
         raise AutomationError("invalid_notification_purpose")
     keys = members or (event_key,)
@@ -136,11 +137,12 @@ def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose
         raise AutomationError("notification_ledger_capacity")
     with connection:
         for index, text in enumerate(parts):
-            transaction = "cveb-" + digest((event_key + ":" + bound.channel.id + ":" + bound.destination + ":" + str(index)).encode("ascii"))
+            prefix = "cveb-review-" if other else "cveb-"
             # A summary keeps the original per-event keys for replay detection.
             # The shared part transaction is the unit of transmission and retry.
             if members:
-                transaction = "group-" + transaction
+                prefix = "group-kev-cveb-" if exploited else "group-cveb-"
+            transaction = prefix + digest((event_key + ":" + bound.channel.id + ":" + bound.destination + ":" + str(index)).encode("ascii"))
             connection.executemany("""INSERT OR IGNORE INTO deliveries
                 (event_key,channel,destination,provider,purpose,part,text,transaction_id,replay_scope,state,updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
@@ -168,7 +170,10 @@ def due(connection, bound, timestamp, event_key=None, purpose=None):
         AND NOT EXISTS (SELECT 1 FROM deliveries AS older WHERE older.event_key=deliveries.event_key
            AND older.channel=deliveries.channel AND older.destination=deliveries.destination
            AND older.part<deliveries.part AND older.state!='accepted')
-        ORDER BY transaction_id LIKE 'group-%',updated_at,rowid LIMIT 1""",
+        ORDER BY CASE WHEN transaction_id LIKE 'group-kev-%' THEN 1
+                      WHEN transaction_id LIKE 'group-%' THEN 2
+                      WHEN transaction_id LIKE 'cveb-review-%' THEN 3
+                      ELSE 0 END,updated_at,rowid LIMIT 1""",
         (bound.channel.id, bound.destination, timestamp, event_key, event_key, purpose, purpose)).fetchone()
 
 

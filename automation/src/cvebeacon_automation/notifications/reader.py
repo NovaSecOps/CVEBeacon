@@ -66,7 +66,7 @@ def decode_event(row) -> tuple[str, dict]:
             raise ValueError()
         if row["event_type"] not in {"new", "changed"} or row["payload"] is None:
             raise ValueError()
-        payload = decode_json(row["payload"].encode("utf-8"))
+        payload = decode_json(row["payload"])
         if not isinstance(payload, dict) or not isinstance(payload.get("asset"), dict) or not isinstance(payload.get("vulnerability"), dict):
             raise ValueError()
         applicability = payload.get("applicability")
@@ -118,11 +118,19 @@ def event_batch(connection, cursor_id=0, cursor_run="", limit=64):
             (cursor_id,)).fetchone()
         if anchor is None or anchor[0] != cursor_run:
             cursor_id = 0  # Replacement/retention: stable run UUID + event ID still deduplicate known rows.
-    rows = connection.execute("""SELECT event_id,
+    # Decode JSON bytes one event at a time so invalid UTF-8 cannot abort the page.
+    sql = """SELECT event_id,
         CASE WHEN typeof(run_id)='text' AND length(CAST(run_id AS BLOB))=36 THEN run_id END AS run_id,
         substr(asset_id,1,161) AS asset_id,substr(cve_id,1,161) AS cve_id,
         CASE WHEN typeof(event_type)='text' AND length(CAST(event_type AS BLOB))<=16 THEN event_type END AS event_type,
         CASE WHEN typeof(payload_json)='text' AND length(CAST(payload_json AS BLOB))<=?
-             THEN payload_json ELSE NULL END AS payload FROM events WHERE event_id>? ORDER BY event_id LIMIT ?""",
-        (MAX_PAYLOAD, cursor_id, limit)).fetchall()
-    return rows
+             THEN CAST(payload_json AS BLOB) END AS payload FROM events WHERE event_id>? ORDER BY event_id LIMIT ?"""
+    while True:
+        try:
+            return connection.execute(sql, (MAX_PAYLOAD, cursor_id, limit)).fetchall()
+        except sqlite3.DataError:
+            # A row above SQLite's own length limit can fail before the CASE.
+            # Return a readable prefix without raising the connection limit.
+            if limit == 1:
+                raise AutomationError("invalid_core_event") from None
+            limit //= 2

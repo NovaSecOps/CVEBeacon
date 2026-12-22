@@ -19,15 +19,18 @@ from .identity import validate_client_name
 from .models import Applicability, Finding, QueryResult, HealthStatus
 from .optional_sources import (
     CVEDB_FIELDS,
+    CVEDB_ONLY_REASON,
     OPTIONAL_SOURCES,
     VULNCHECK_FIELDS,
-    is_cvedb_only,
 )
 from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
 COVERAGE_WEEKS = 12
 RECENT_ROW_LIMIT = 2_000
+_RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
+_RECENT_FIELDS = ", ".join(f"'$.vulnerability.{name}'" for name in _RECENT_VULN_FIELDS)
+_RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {_RECENT_FIELDS})"
 
 
 def _timestamp() -> str:
@@ -102,28 +105,27 @@ def _canonical(value):
 def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
     """Rank the latest bounded sample, with separate totals for each scan and outcome."""
     confirmed, other, groups = [], [], {}
-    scanned = 0
-    for scanned, row in enumerate(islice(rows, RECENT_ROW_LIMIT), 1):
+    for row in islice(rows, RECENT_ROW_LIMIT):
         item = dict(row)
-        finding = json.loads(item.pop("payload_json"))
-        if not cvedb and is_cvedb_only(finding):
-            continue
-        key = version_group(finding)
+        asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
+        vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
         if key is not None:
             key = (item["run_id"], item.get("channel"), item.get("state"), item.get("attempts"), key)
             if key not in groups:
-                groups[key] = (item, VersionSummary.from_asset(finding["asset"]))
-            groups[key][1].add(item["cve_id"], finding["vulnerability"], vulncheck=vulncheck, cvedb=cvedb)
-        elif finding.get("applicability") == "affected":
-            confirmed.append((risk(finding["vulnerability"], vulncheck=vulncheck, cvedb=cvedb), item))
+                groups[key] = (item, VersionSummary.from_asset(asset))
+            groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
+        elif applicability == "affected":
+            confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
         elif len(other) < 20:
             other.append(item)
+    extra = next(rows, None)
     confirmed.sort(key=lambda pair: pair[0], reverse=True)
     result = [item for _, item in confirmed[:20]]
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
         if len(result) == 20:
             break
-        item["summary"] = summary.text(at_least=scanned == RECENT_ROW_LIMIT)
+        item["summary"] = summary.text(at_least=extra is not None and item["run_id"] == extra["run_id"])
         result.append(item)
     return (result + other)[:20]
 
@@ -550,10 +552,21 @@ class StateStore:
                 row = db.execute(sql).fetchone()
                 return dict(row) if row else None
 
+            visible = ""
+            counts_filter = ""
+            params = ()
+            if not include_cvedb_only:
+                visible = """WHERE NOT (json_extract(e.payload_json, '$.reason') IS ?
+                                  AND json_extract(e.payload_json, '$.applicability') IS 'needs_review')"""
+                params = (CVEDB_ONLY_REASON,)
+                # Accepted totals are historical. Only check the payload of outstanding deliveries.
+                counts_filter = f"""WHERE d.state='accepted' OR EXISTS (
+                    SELECT 1 FROM events e {visible} AND e.event_id=d.event_id)"""
+
             def recent(sql):
                 if not include_recent:
                     return []
-                return _recent_alerts(db.execute(sql, (RECENT_ROW_LIMIT,)),
+                return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
                                       vulncheck=include_vulncheck, cvedb=include_cvedb_only)
 
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
@@ -566,17 +579,21 @@ class StateStore:
                              for row in db.execute("SELECT * FROM current_findings f WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY asset_id,cve_id")],
                 "assets": [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM scan_assets WHERE run_id=?", (run_id,))],
                 "health": [dict(row) for row in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (run_id,))],
-                "events": recent("""
-                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,payload_json
-                    FROM events ORDER BY event_id DESC LIMIT ?"""),
-                "deliveries": recent("""
+                "events": recent(f"""
+                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
+                    FROM events e {visible} ORDER BY event_id DESC LIMIT ?"""),
+                # Sort narrow delivery rows before reading event JSON. LIMIT -1
+                # keeps SQLite from flattening this sort without cutting any rows.
+                "deliveries": recent(f"""
                     SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,
-                           e.run_id,e.asset_id,e.cve_id,e.payload_json
+                           e.run_id,e.asset_id,e.cve_id,{_RECENT_PAYLOAD} AS payload_json
                     FROM (SELECT event_id,channel,state,attempts,updated_at FROM deliveries
-                          ORDER BY updated_at DESC,event_id DESC,channel LIMIT ?) d
+                          ORDER BY updated_at DESC,event_id DESC,channel LIMIT -1) d
                     JOIN events e ON e.event_id=d.event_id
-                    ORDER BY d.updated_at DESC,d.event_id DESC,d.channel"""),
-                "delivery_counts": [dict(row) for row in db.execute("SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
+                    {visible} ORDER BY d.updated_at DESC,d.event_id DESC,d.channel LIMIT ?"""),
+                "delivery_counts": [dict(row) for row in db.execute(f"""
+                    SELECT channel,state,COUNT(*) AS count FROM deliveries d
+                    {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:
                 # Group by the UTC Monday that starts each week so a week that

@@ -612,3 +612,20 @@ def test_version_link_retains_matching_coverage_warnings(setup):
     page = client.get(link[1])
     assert "1 asset has unresolved coverage" in page.text
     assert "Review 1 asset with coverage needing review" in page.text
+
+
+def test_version_link_separates_purl_types_in_findings_and_coverage(setup):
+    from cvebeacon.identity import normalize_asset
+
+    config, store, client = setup
+    config.inventory.path.write_text("asset_id,purl\na,pkg:docker/nginx\nb,pkg:oci/nginx\n",
+                                     encoding="utf-8", newline="\n")
+    results = []
+    for name, kind, cve in (("a", "docker", "CVE-2026-1001"), ("b", "oci", "CVE-2026-1002")):
+        asset = normalize_asset(Asset(name, purl=f"pkg:{kind}/nginx"))
+        review = Finding(asset, Vulnerability(cve), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+        results.append(QueryResult(asset, (review,), (), A.NEEDS_REVIEW, VERSION_UNKNOWN_REASON))
+    _, ids = store.record_scan(results)
+    page = client.get(f"/findings?review_event={ids[0]}")
+    assert "CVE-2026-1001" in page.text and "CVE-2026-1002" not in page.text
+    assert "1 asset has unresolved coverage" in page.text
