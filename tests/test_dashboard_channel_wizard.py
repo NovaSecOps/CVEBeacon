@@ -427,6 +427,7 @@ def test_confirm_saves_the_channel_and_the_secret(wizard):
     document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
     channel = document["watch"]["channels"]["security-team"]
     assert channel["type"] == "slack"
+    assert "enabled" not in channel
     assert ".dashboard-secret-" in channel["webhook_url_file"]
     secret_path = Path(channel["webhook_url_file"])
     assert secret_path.read_text(encoding="utf-8") == SECRET_VALUES["slack"]
@@ -1223,3 +1224,11 @@ def test_head_with_confirm_body_does_not_save_the_channel(wizard):
     assert users.audit_entries() == before_audit
     document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
     assert "mail" not in document.get("watch", {}).get("channels", {})
+
+
+def test_guided_and_full_forms_stay_in_one_column(wizard):
+    _, _, _, client = wizard
+    login(client)
+    assert 'class="stack channel-setup"' in wizard_page(client, "smtp").text
+    css = client.get("/static/dashboard.css").text
+    assert re.search(r"form\.configuration-form, form\.channel-setup\s*\{[^}]*flex-wrap: nowrap", css)

@@ -19,7 +19,7 @@
 {% if errors %}{% call callout('danger', 'The channel was not saved') %}<ul>{% for name, message in errors.items() %}<li><a href="#f-{{ name }}">{{ message }}</a></li>{% endfor %}</ul><p>Nothing has been saved. Check the details and review again.</p>{% endcall %}{% endif %}
 
 {% call card('Details', 'Enter the details for this channel.') %}
-<form method="post" class="stack" action="{{ url_for('config_editor.channel_wizard_form', kind=kind) }}">
+<form method="post" class="stack channel-setup" action="{{ url_for('config_editor.channel_wizard_form', kind=kind) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="version" value="{{ version }}">
   <input type="hidden" name="action" value="preview">
