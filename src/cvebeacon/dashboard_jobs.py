@@ -669,11 +669,21 @@ class JobManager(_JobLane):
         self._audit_lock = threading.RLock()
         self._stopping = False
         self._reserved = False
+        self.maintenance_lock = threading.Lock()
         try:
             if self.store.pending_audits() or self.store.pending_actions():
                 self.start_thread()
         except CVEBeaconError:
             pass
+
+    def maintenance_config(self) -> AppConfig | None:
+        """Snapshot the active generation without waiting behind job or storage I/O."""
+        if not self._condition.acquire(blocking=False):
+            return None
+        try:
+            return None if self._stopping or self._reserved else self.config
+        finally:
+            self._condition.release()
 
     def reserve_reconfigure(self, config: AppConfig, users):
         """Reserve a job-manager update before a configuration is committed.
@@ -684,7 +694,7 @@ class JobManager(_JobLane):
         """
         store = JobStore(Path(config.database_path).parent / "dashboard-jobs")
         changed = store.path != self.store.path
-        with self._condition:
+        with self.maintenance_lock, self._condition:
             if self._reserved:
                 raise ConfigurationError(
                     "A dashboard job configuration change is already in progress")

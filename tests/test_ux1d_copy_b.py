@@ -417,7 +417,7 @@ def test_web_assets_points_to_the_inventory_settings(tmp_path, monkeypatch):
     snapshot_file.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(
         dashboard_web,
-        "paths",
+        "read_paths",
         lambda config, client_name: (allowlist, snapshot_file),
     )
     monkeypatch.setattr(

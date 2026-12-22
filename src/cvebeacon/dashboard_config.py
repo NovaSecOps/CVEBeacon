@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import date, datetime, time, timezone
 import difflib
+import errno
 import hashlib
 from importlib.util import find_spec
 import json
@@ -66,17 +67,33 @@ def _config_thread_lock(path):
 
 
 @contextmanager
-def _config_writer_lock(path):
+def _config_writer_lock(path, *, blocking=True, allow_read_only=False):
     """Serialize configuration writers in this process and across processes."""
     thread_lock = _config_thread_lock(path)
-    thread_lock.acquire()
+    if not thread_lock.acquire(blocking=blocking):
+        raise BlockingIOError
     descriptor = None
     acquired = False
     try:
+        if allow_read_only and path.resolve(strict=True) != path:
+            raise ConfigurationError("Configuration path changed")
         lock_path = path.with_name(".config-" + path.name + ".lock")
         flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
         try:
             descriptor = os.open(lock_path, flags | os.O_CREAT, 0o600)
+        except OSError as exc:
+            if not (allow_read_only and os.name == "posix" and exc.errno in {errno.EROFS, errno.EACCES}
+                    and not os.access(path.parent, os.W_OK)):
+                raise ConfigurationError("Cannot acquire the configuration writer lock") from exc
+            # The editor cannot replace configuration here. Keep its process
+            # mutex and still validate and lock any existing regular lock file.
+            UserStore._trusted_directory_chain(path.parent)
+            try:
+                descriptor = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                yield
+                return
+        try:
             details = os.fstat(descriptor)
             if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
                 raise ConfigurationError("Configuration writer lock is unsafe")
@@ -95,15 +112,22 @@ def _config_writer_lock(path):
                 raise ConfigurationError("Configuration writer lock must not be the configuration file")
             if os.name == "posix":
                 import fcntl
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                fcntl.flock(descriptor, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             else:
                 import msvcrt
                 os.lseek(descriptor, 0, os.SEEK_SET)
-                msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+                except PermissionError as exc:
+                    if not blocking:
+                        raise BlockingIOError from exc
+                    raise
             acquired = True
         except ConfigurationError:
             raise
         except OSError as exc:
+            if not blocking and isinstance(exc, BlockingIOError):
+                raise
             raise ConfigurationError("Cannot acquire the configuration writer lock") from exc
         yield
     finally:
@@ -541,11 +565,23 @@ def check_document(document):
     references(document)
 
 
+def _hide_inventory_headings(document):
+    """Mask credential-shaped inventory headings on an already-copied document."""
+    inventory = document.get("inventory") if isinstance(document, dict) else None
+    columns = inventory.get("columns") if isinstance(inventory, dict) else None
+    if isinstance(columns, dict):
+        for key, heading in list(columns.items()):
+            if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading):
+                columns[key] = "[redacted]"
+    return document
+
+
 def redacted(document):
     if isinstance(document, dict):
-        return {key: ("[redacted]" if isinstance(child, str)
-                      and (key == "url" or key.endswith("_url")) else redacted(child))
-                for key, child in document.items()}
+        result = {key: ("[redacted]" if isinstance(child, str)
+                        and (key == "url" or key.endswith("_url")) else redacted(child))
+                  for key, child in document.items()}
+        return _hide_inventory_headings(result)
     if isinstance(document, list):
         return [redacted(child) for child in document]
     return document
@@ -860,14 +896,7 @@ def _rendered_heading(heading):
 
 def diff_projection(document, section):
     """Project a section for display and hide credential-shaped headings."""
-    projected = deepcopy(project_document(document, section))
-    if section == "inventory":
-        columns = document_get(projected, ("inventory", "columns"))
-        if isinstance(columns, dict):
-            for key, heading in list(columns.items()):
-                if isinstance(heading, str) and _CREDENTIAL_TEXT.search(heading):
-                    columns[key] = "[redacted]"
-    return redacted(projected)
+    return redacted(project_document(document, section))
 
 
 INVENTORY_HIDDEN_HEADING_NOTICE = (
@@ -2486,6 +2515,7 @@ class FieldValidationError(ConfigurationError):
             "missing_asset_id": "must include the required asset_id mapping",
             "mapping_field": "must select a canonical field for the new mapping",
             "mapping_heading": "must enter a source heading for the new mapping",
+            "mismatched_mapping": "has a stale or mismatched heading marker; reload the form or enter a replacement heading",
         }.get(reason, "must use the expected format")
         super().__init__(label + " " + guidance)
 
@@ -2592,7 +2622,70 @@ def _column_heading_representable(heading):
         for character in heading)
 
 
-def _inventory_columns_view(raw):
+def _column_mask_version(document, version):
+    if version is not None:
+        return str(version)
+    return hashlib.sha256(dumps(document).encode("utf-8")).hexdigest()
+
+
+def _column_heading_mask(key, version):
+    digest = hashlib.sha256(f"{version}\0{key}".encode("utf-8")).hexdigest()[:24]
+    return f"[hidden-inventory-column-heading:{key}:{digest}]"
+
+
+def _masked_column_heading(key, heading, version):
+    if (isinstance(key, str) and isinstance(heading, str)
+            and _CREDENTIAL_TEXT.search(heading) is not None):
+        return _column_heading_mask(key, version)
+    return heading
+
+
+def _masked_inventory_columns(columns, version):
+    if not isinstance(columns, dict):
+        return deepcopy(columns)
+    return {key: _masked_column_heading(key, heading, version)
+            for key, heading in columns.items()}
+
+
+_COLUMN_HEADING_MASK_PATTERN = re.compile(
+    r"^\[hidden-inventory-column-heading:[a-z][a-z0-9_]*:[0-9a-f]{24}\]$")
+
+
+def _is_column_heading_mask(heading):
+    return isinstance(heading, str) and _COLUMN_HEADING_MASK_PATTERN.fullmatch(heading) is not None
+
+
+def _resolve_masked_inventory_headings(document, candidate, version, *, control=None):
+    """Resolve valid masks and reject stale or mismatched generated markers."""
+    stored = get_table(document, "inventory").get("columns")
+    submitted = get_table(candidate, "inventory").get("columns")
+    if not isinstance(submitted, dict):
+        return
+    stored = stored if isinstance(stored, dict) else {}
+    mask_version = _column_mask_version(document, version)
+    missing = object()
+    for key, heading in list(submitted.items()):
+        if not isinstance(key, str) or not isinstance(heading, str):
+            continue
+        if not _is_column_heading_mask(heading):
+            continue
+        original = stored.get(key, missing)
+        if heading == original:
+            # A literal marker-looking heading is not a generated mask.
+            continue
+        if (isinstance(original, str)
+                and _CREDENTIAL_TEXT.search(original) is not None
+                and heading == _column_heading_mask(key, mask_version)):
+            submitted[key] = original
+            continue
+        if control is not None:
+            raise FieldValidationError(control, "mismatched_mapping")
+        raise ConfigurationError(
+            "Inventory column heading marker is stale or does not match its field; "
+            "reload the form or enter a replacement heading")
+
+
+def _inventory_columns_view(raw, version=None):
     present = raw is not _SESSION_ABSENT
     item = raw if present else {name: name for name in CANONICAL_FIELDS}
     if not isinstance(item, dict):
@@ -2604,22 +2697,23 @@ def _inventory_columns_view(raw):
     if set(item) - allowed:
         return {"kind": "columns", "mode": "text", "present": present,
                 "reason": "This mapping has field names the row editor cannot represent. Edit it as TOML text.",
-                "rows": [], "raw": deepcopy(item) if present else None,
+                "rows": [], "raw": _masked_inventory_columns(item, version) if present else None,
                 "add_key": "", "add_heading": ""}
     if any(not isinstance(heading, str) for heading in item.values()):
         return {"kind": "columns", "mode": "text", "present": present,
                 "reason": "This mapping has non-text headings. Edit it as TOML text.",
-                "rows": [], "raw": deepcopy(item) if present else None,
+                "rows": [], "raw": _masked_inventory_columns(item, version) if present else None,
                 "add_key": "", "add_heading": ""}
     if any(not _column_heading_representable(heading) for heading in item.values()):
         return {"kind": "columns", "mode": "text", "present": present,
                 "reason": "This mapping has headings with characters a single-line input cannot represent. Edit it as TOML text.",
-                "rows": [], "raw": deepcopy(item) if present else None,
+                "rows": [], "raw": _masked_inventory_columns(item, version) if present else None,
                 "add_key": "", "add_heading": ""}
     return {"kind": "columns", "mode": "rows", "present": present,
             "reason": None,
-            "rows": [{"key": key, "heading": heading} for key, heading in item.items()],
-            "raw": deepcopy(item) if present else None,
+            "rows": [{"key": key, "heading": _masked_column_heading(key, heading, version)}
+                     for key, heading in item.items()],
+            "raw": _masked_inventory_columns(item, version) if present else None,
             "add_key": "", "add_heading": "",
             "field_keys": (*CANONICAL_FIELDS, *OPTIONAL_FIELDS),
             "limit": INVENTORY_COLUMN_ROW_LIMIT}
@@ -2661,8 +2755,9 @@ def _cvss_providers_view(raw, choices):
 
 
 def groups_for(section, document, *, new_type="smtp", row_types=None, count=None,
-               can_manage=False, can_admin=False):
+               can_manage=False, can_admin=False, version=None):
     groups = []
+    mask_version = _column_mask_version(document, version) if section == "inventory" else None
     if section in SCHEMAS:
         for path, schema in SCHEMAS[section]:
             groups.append((path, schema, get_table(document, path), tuple(path.split("."))))
@@ -2713,6 +2808,9 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                     (value(item) if any("," in address for address in item) or ", ".join(item).lstrip().startswith("[") else ", ".join(item))
                     if spec.kind == "addresses" and isinstance(item, list) else
                     str(item) if spec.kind in {"string", "enum"} else value(item))
+            if section == "inventory" and key == "columns":
+                text = (value(_masked_inventory_columns(item, mask_version))
+                        if isinstance(item, dict) else text)
             hint = _display(spec.default)
             if section == "channels" and path == "watch.channels.smtp" and key == "port":
                 security = data.get("security", "starttls")
@@ -2754,7 +2852,8 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                     data[key] if key in data else _SESSION_ABSENT)
             elif section == "inventory" and key == "columns":
                 control["structured"] = _inventory_columns_view(
-                    data[key] if key in data else _SESSION_ABSENT)
+                    data[key] if key in data else _SESSION_ABSENT,
+                    mask_version)
             elif section == "rules" and key == "cvss_providers":
                 control["structured"] = _cvss_providers_view(
                     data[key] if key in data else _SESSION_ABSENT,
@@ -2762,7 +2861,11 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                 )
                 control["form_prefix"] = f"g{index}_p"
             controls.append(control)
-        output.append({"label": label, "controls": controls, "data": data, "prefix": prefix,
+        group_data = data
+        if section == "inventory" and isinstance(data.get("columns"), dict):
+            group_data = {**data,
+                          "columns": _masked_inventory_columns(data["columns"], mask_version)}
+        output.append({"label": label, "controls": controls, "data": group_data, "prefix": prefix,
                        "readonly_reason": (
                            "This channel carries a credential or secret reference. "
                            "Editing or replacing it requires manage_secrets; you may delete it."
@@ -2823,9 +2926,10 @@ def _apply_source_preset(document, form, copied, sources):
 
 
 def _apply_column_preset(document, form, copied, patch, *, count,
-                         can_manage=False, can_admin=False):
+                         can_manage=False, can_admin=False, version=None):
     groups = groups_for("inventory", document, count=count,
-                        can_manage=can_manage, can_admin=can_admin)
+                        can_manage=can_manage, can_admin=can_admin,
+                        version=version)
     control = _structured_control(groups, "columns")
     view = control["structured"]
     mode = _posted_one(form, "g0_columns_mode")
@@ -2872,7 +2976,7 @@ def _apply_column_preset(document, form, copied, patch, *, count,
 
 
 def _apply_config_preset(section, document, form, definition, *,
-                         can_manage=False, can_admin=False):
+                         can_manage=False, can_admin=False, version=None):
     if definition is None:
         return form
     _, (target_section, kind, patch) = definition
@@ -2888,7 +2992,7 @@ def _apply_config_preset(section, document, form, definition, *,
     elif kind == "columns":
         _apply_column_preset(
             document, form, copied, patch, count=count,
-            can_manage=can_manage, can_admin=can_admin,
+            can_manage=can_manage, can_admin=can_admin, version=version,
         )
     else:
         for key, item in patch.items():
@@ -3091,13 +3195,13 @@ def _column_add_rows(control, view, rows, add_key, add_heading, *, groups=None):
 
 
 def _prepare_structured_config_form(section, document, form, *, count,
-                                    preset_intent=None):
+                                    preset_intent=None, version=None):
     """Translate the two structured controls before the existing parser runs."""
     if section not in {"watch", "inventory"}:
         return form, None
     if count != len(SCHEMAS[section]):
         abort(400)
-    groups = groups_for(section, document, count=count)
+    groups = groups_for(section, document, count=count, version=version)
     copied = _copy_form(form)
     preset_kind = preset_intent[1][1] if preset_intent is not None else None
     if section == "watch":
@@ -3185,11 +3289,12 @@ def _inventory_columns_action(form):
     return present[0]
 
 
-def _handle_inventory_columns_action(document, form, *, can_manage=False, can_admin=False):
+def _handle_inventory_columns_action(document, form, *, can_manage=False, can_admin=False,
+                                     version=None):
     if form_row_count(form) != len(SCHEMAS["inventory"]) or form.get("action") != "preview":
         abort(400)
     groups = groups_for("inventory", document, count=len(SCHEMAS["inventory"]),
-                        can_manage=can_manage, can_admin=can_admin)
+                        can_manage=can_manage, can_admin=can_admin, version=version)
     control = _structured_control(groups, "columns")
     view = control["structured"]
     rows, add_key, add_heading, action = _parse_column_rows(form, view)
@@ -3241,7 +3346,9 @@ def _handle_inventory_columns_action(document, form, *, can_manage=False, can_ad
     control["structured"] = draft
     _retain_action_controls(groups, form, "inventory")
     try:
-        _mapping_from_rows(rows, control)
+        mapping = _mapping_from_rows(rows, control)
+        _resolve_masked_inventory_headings(
+            document, {"inventory": {"columns": mapping}}, version, control=control)
     except FieldValidationError as exc:
         raise _StructuredDraftError(
             control, exc.reason, draft={"g0_columns": draft}, groups=groups) from None
@@ -3750,13 +3857,13 @@ def register_config(app, config, *, host):
                 preset_form = _apply_config_preset(
                     section, document, request.form, preset_definition,
                     can_manage="manage_secrets" in g.permissions,
-                    can_admin=g.user.is_admin,
+                    can_admin=g.user.is_admin, version=version,
                 )
                 if section == "inventory" and _inventory_columns_action(request.form):
                     groups = _handle_inventory_columns_action(
                         document, request.form,
                         can_manage="manage_secrets" in g.permissions,
-                        can_admin=g.user.is_admin,
+                        can_admin=g.user.is_admin, version=version,
                     )
                     return render_template(
                         "config_section.html", section=section, groups=groups,
@@ -3785,12 +3892,13 @@ def register_config(app, config, *, host):
                 else:
                     row_types = [request.form.get(f"g{index}_type") for index in range(count)] if section == "channels" else None
                     groups = groups_for(section, document, count=count, row_types=row_types,
-                                        can_manage="manage_secrets" in g.permissions, can_admin=g.user.is_admin)
+                                        can_manage="manage_secrets" in g.permissions,
+                                        can_admin=g.user.is_admin, version=version)
                     prepared = preset_form
                     if section in {"watch", "inventory"}:
                         prepared, structured_draft = _prepare_structured_config_form(
                             section, document, prepared, count=count,
-                            preset_intent=preset_definition)
+                            preset_intent=preset_definition, version=version)
                     prepared, list_draft, structured_values = _prepare_list_controls(
                         groups, prepared)
                     if structured_draft is None:
@@ -3816,6 +3924,10 @@ def register_config(app, config, *, host):
                                     exc.field_key = field_key
                             raise
                         _apply_text_fallback_preset(candidate, preset_definition)
+                    if section == "inventory":
+                        _resolve_masked_inventory_headings(
+                            document, candidate, version,
+                            control=_structured_control(groups, "columns"))
                     preview, lockout = editor.preview(
                         section, candidate, version, staged, replacements,
                         current_document=document, current_config=current_config,
@@ -3836,7 +3948,7 @@ def register_config(app, config, *, host):
                 new_type = request.args.get("new_type", "smtp")
                 groups = groups_for(section, document, new_type=new_type,
                                     can_manage="manage_secrets" in g.permissions,
-                                    can_admin=g.user.is_admin)
+                                    can_admin=g.user.is_admin, version=version)
                 read_only = editor.read_only() or rules_over_limit
                 return render_template("config_section.html", section=section,
                                        groups=groups,
@@ -3976,6 +4088,9 @@ def register_config(app, config, *, host):
                     diff = "\n".join(difflib.unified_diff(_diff_lines(redacted(document)),
                                                          _diff_lines(redacted(candidate)),
                                                          fromfile="current", tofile="backup", lineterm=""))
+                    if inventory_heading_change_hidden(document, candidate):
+                        diff = (INVENTORY_HIDDEN_HEADING_NOTICE + "\n\n" + diff if diff
+                                else INVENTORY_HIDDEN_HEADING_NOTICE)
                 else:
                     diff = ""
             else:

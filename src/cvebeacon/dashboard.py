@@ -294,7 +294,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.before_request
     def protect_request():
-        if request.method in {"GET", "HEAD", "OPTIONS"} and request.blueprint == "tech_report":
+        if request.method in {"GET", "HEAD", "OPTIONS"} and (
+                request.blueprint in {"web", "tech_report", "web_exposure"} or
+                (request.endpoint is None and request.path.startswith("/web-assets/"))):
+            # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             from .update_transaction import ensure_ready
@@ -1180,6 +1183,7 @@ def serve(config: AppConfig, *, host="127.0.0.1", port=8787, allow_unauthenticat
         else:
             LOG.warning("Remote password authentication requires browser-facing HTTPS to protect passwords and cookies from interception")
     from waitress import create_server
+    from .web_sync_maintenance import Maintenance
     app = create_app(config, host=host)
     try:
         server = create_server(app, host=host, port=port, threads=4, expose_tracebacks=False, max_request_body_size=app.config["MAX_CONTENT_LENGTH"] or 8192)
@@ -1187,8 +1191,16 @@ def serve(config: AppConfig, *, host="127.0.0.1", port=8787, allow_unauthenticat
         raise CVEBeaconError("dashboard could not bind the requested address and port") from exc
     address = f"[{host}]" if ":" in host else host
     print(f"CVEBeacon dashboard listening at http://{address}:{port}", flush=True)
+    jobs = app.extensions["dashboard_jobs"]
+    maintenance = Maintenance(jobs)
     try:
+        maintenance.start()
         server.run()
     finally:
-        server.close()
-        app.extensions["dashboard_jobs"].shutdown()
+        try:
+            server.close()
+        finally:
+            try:
+                maintenance.shutdown()
+            finally:
+                jobs.shutdown()
