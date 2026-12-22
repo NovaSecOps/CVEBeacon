@@ -11,6 +11,7 @@ Released {{DATE}}.
 - **Technology report views and exports are read-only.** Opening or exporting the Technology report never changes inventory or creates storage folders, and asks you to retry while an inventory change is pending.
 - **Streaming XLSX reports.** XLSX reports now write worksheet rows with bounded buffers, keeping the same sheets, formats and column widths. On a synthetic report with 100,000 findings, export time fell from about 370 s to about 108 s and peak memory from about 5.5 GiB to about 1.0 GiB.
 - **Credential-shaped inventory headings are hidden.** Inventory column headings that look like credentials or private links are hidden in Settings, previews and rollback previews. Untouched mappings are preserved.
+- **Clearer settings reviews.** Reviews of configuration changes show unusual line separators, so a changed line cannot be hidden.
 - **Home known-exploited counts.** Home known-exploited counts skip findings without a CVE number; those findings still count toward severity and review totals.
 - **Core version command.** Show the installed Core version with `cvebeacon --version`.
 - **Version pairing.** Extensions and Automation now require core `>=0.4.0,<0.5`, and Automation also requires the matching Extensions package. Update all installed packages together, as the updater does.
