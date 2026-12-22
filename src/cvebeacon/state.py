@@ -649,9 +649,15 @@ class StateStore:
                      "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
                     for row in read("findings", findings_sql, (*payload_values, *asset_values))
                 ],
-                "failed_assets": {row[0] for row in read("assets",
-                    "SELECT DISTINCT asset_id FROM source_health WHERE run_id=? "
-                    "AND status NOT IN ('ok','disabled')", (run_id,))},
+                "score_gaps": {r[0] for r in read("findings", f"""SELECT DISTINCT asset_id FROM source_health
+                    WHERE run_id=? AND source IN ('nvd','cve_list','euvd')
+                    AND status IN ('failed','degraded'){only_asset}""", (run_id, *asset_values))},
+                "answers": {(r[0], r[1]): r[2] for r in read("catalogs", f"""
+                    SELECT asset_id,source,max(run_id=?) FROM source_health
+                    WHERE status='ok' AND source IN ('cisa_kev','eu_kev','vulncheck')
+                    AND message NOT LIKE '%not requested%' AND checked_at BETWEEN ? AND ?{only_asset}
+                    GROUP BY asset_id,source""", (run_id, (now - timedelta(days=8)).isoformat(),
+                                                  now.isoformat(), *asset_values))} if now else {},
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""

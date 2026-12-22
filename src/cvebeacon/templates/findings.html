@@ -4,6 +4,7 @@
 {% block head %}<script src="{{ url_for('static', filename='web-assets.js') }}" defer></script>{% endblock %}
 {% block content %}
 {{ page_header('Findings', 'Findings recorded for your inventory, including retained observations from earlier scans. Open a row for the assessment and any evidence that was recorded.') }}
+{% for message in get_flashed_messages(category_filter=['decision']) %}{% call callout('success') %}{{ message }}{% endcall %}{% endfor %}
 {{ status(data) }}
 {% call explain('How to read this page') %}
 <p>Each row is one finding: a known vulnerability checked against one item in your inventory. <strong>Affected</strong> means the recorded assessment says it applies. <strong>Needs review</strong> means a person should decide. <strong>Coverage unknown</strong> means the scan could not check that item, so its status is not known. <strong>Not affected</strong> means the recorded assessment found no match.</p>
@@ -15,7 +16,7 @@
 <a class="btn{{ ' btn-secondary' if filters.work != value }}" href="{{ findings_url(work=value) }}"{% if filters.work == value %} aria-current="page"{% endif %}>{{ label }}</a>
 {% endfor %}
 </nav>
-<p class="summary-line">{{ hidden }} dismissed hidden by filters. {% if hidden %}<a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a>{% endif %}</p>
+{% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a></p>{% endif %}
 <p>Exposure totals, alerts, reports, exports, STIX and command line results include dismissed findings.</p>
 {% if not can('dismiss_findings') %}<p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>{% endif %}
 <h2 class="section-heading">{{ 'Exposure across all work lists' if filters.work else 'Findings matching all active filters' if active_filter_count else 'All recorded findings' }}</h2>

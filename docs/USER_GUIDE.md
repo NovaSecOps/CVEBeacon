@@ -327,14 +327,16 @@ These commands print JSON and do not mutate scheduled finding fingerprints or no
 
 ### Keep a checked finding off the work list
 
-On **Findings**, open **Evidence and assessment**. Pick a reason, explain it
+On **Findings**, select **Dismiss**. Pick a reason, explain it
 in one line and choose a date. Review the details and confirm. Use **Open work**
 to hide dismissed findings. **All** is the default. **Dismissed** shows the
 decisions in effect. Alerts, exposure totals, reports and exports still include
 these findings. This includes the technology report, STIX and command line output.
 
 The finding returns at midnight UTC on the chosen date. It can return sooner
-if the software, evidence or risk changes, or coverage becomes uncertain.
+if the software, evidence or risk changes. A missed scan alone does not reopen
+it. It returns after eight days without confirmation of the finding or a reply
+from an enabled exploitation list. Select **Dismissal** to see its history.
 The dismissal can apply again if the reviewed conditions return. To end it
 early, give a reason and select **Reopen finding**.
 

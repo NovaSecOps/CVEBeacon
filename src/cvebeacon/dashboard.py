@@ -495,7 +495,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
             include_coverage_weeks=home,
-            parts=parts,
+            parts=parts | {"catalogs"} if "findings" in parts and (
+                vulncheck_on or config.sources.cisa_kev_enabled or config.sources.eu_kev_enabled) else parts,
             summarize_findings=summarize_findings,
             summarize_health=home,
             asset_id=asset_id,
@@ -620,7 +621,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def mark_findings(rows, data, now):
         """Say which findings are for the current inventory and the latest scan."""
-        decisions.details(users, rows, data)
         matches_inventory = inventory_matcher(data["inventory"])
         latest = data["latest"]
         for row in rows:
@@ -655,7 +655,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def build():
             now = datetime.now(timezone.utc)
             data = snapshot(
-                home=True, home_decisions=prior,
+                home=True, home_decisions=decisions.latest(users) if newest else None,
                 inventory_config=inventory_config,
                 inventory_resolved=True,
                 summarize_findings=True,
@@ -676,8 +676,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             # shows Could not check instead of an error page or a cached count.
             inventory_config = config.effective_inventory
             inventory_configured = inventory_config is not None
-            prior = decisions.latest(users)
-            data, home = build() if prior else cached_home_context(app, lambda: home_cache_key(config), build)
+            newest = decisions.newest(users)
+            today = datetime.now(timezone.utc).date()
+            data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, today), build)
         except Exception as exc:
             LOG.error("home metrics could not be checked (%s)", type(exc).__name__)
             data = {
@@ -823,6 +824,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     values.pop(key, None)
             return url_for("findings", **values)
 
+        back = findings_url(page=page if "page" in request.args else None)
+        for row in page_rows:
+            row["back"] = back
         summary = [
             {"label": "Affected", "value": summary_counts["affected"],
              "help": "Known to apply", "tone": "critical",

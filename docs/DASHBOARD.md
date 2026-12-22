@@ -152,7 +152,7 @@ Choose **Dismissed** to see those that match your other filters. **Clear all**
 resets the filters. Exposure totals, alerts, reports, exports, the technology
 report, STIX and command line results still include dismissed findings.
 
-Open **Evidence and assessment** on Findings or an asset page. Choose
+On Findings or an asset page, select **Dismiss**. Choose
 **Feature unused**, **Wrong product match**, **Risk accepted** or
 **Vendor fix in this build**. Give a one-line explanation of up to 500 characters.
 Choose the first day the finding should be open again. Review the asset, client,
@@ -161,13 +161,23 @@ between tomorrow and 90 days from today. Without a known version or exact commit
 the default and limit are seven days. The finding reopens at 00:00 UTC on that date.
 To reopen it earlier, enter an explanation and choose **Reopen finding**.
 
-Each decision covers one asset and one advisory. The assessment stays visible.
-A stale or unrefreshed finding stays open, as do rejected or conflicting findings
-and findings with failed or unknown coverage. A change to the evidence, version,
-client or system can bring a finding back. Known exploitation or a higher score
-from an enabled source keeps it open too. The page explains why. If the reviewed
-conditions return before the end date, the dismissal applies again unless someone
-reopened it.
+Select **Dismissal** to see the newest 50 actions and the total. After saving,
+you return to the same filters and page.
+
+The latest completed scan must have seen the finding within eight days. It must
+be affected or need review, with a known answer from each enabled exploitation
+list. Rejection, known exploitation, a higher Watch score or disagreement about
+applicability prevents dismissal. Different CVSS ratings alone are fine. The
+highest score is shown and saved.
+
+A change to the evidence, assessment, severity, asset identity, product mapping
+or merged advisories brings the finding back. So does new exploitation. A late
+or interrupted scan, unknown coverage or a temporary source or Watch outage
+leaves the decision in place. Check **Last confirmed**. The finding returns
+after eight days without confirmation or an answer from any enabled list.
+Weekly scans leave a day to spare.
+If the reviewed conditions return before the end date, the dismissal applies
+again unless someone reopened it.
 
 A named account needs both `view` and `dismiss_findings`. Only administrators
 have both by default. A shared password or open dashboard permits viewing only.
