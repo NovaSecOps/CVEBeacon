@@ -1,4 +1,6 @@
 """Honest inventory status, "Add to inventory" from Web assets, confidence colours and known CVEs."""
+from dataclasses import replace
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -6,7 +8,7 @@ import re
 
 import pytest
 
-from cvebeacon import dashboard_web, web_assets
+from cvebeacon import dashboard_web, web_assets, web_inventory_actions as actions
 from cvebeacon.config import load_config
 from cvebeacon.dashboard import create_app
 from cvebeacon.inventory import load_inventory
@@ -81,8 +83,12 @@ def seed(env, products=PRODUCTS):
 
 def save_snapshot(config, *asset_ids, client="Acme"):
     _, output = paths(config, client)
-    rows = [dict(asset_id=asset_id, vendor="nginx", product="nginx", version="1.25.3", client=client)
-            for asset_id in asset_ids]
+    rows = []
+    for asset_id in asset_ids:
+        item = PRODUCTS[1] if asset_id == "w-lodash" else PRODUCTS[0]
+        rows.append(dict(asset_id=asset_id, vendor=item["vendor"], product=item["product"],
+                         version=item["versions"][0], ecosystem=item.get("ecosystem", ""), client=client,
+                         system_id="c.example" if asset_id == "s2" else item["hostname"]))
     snapshot(output.parent, name=output.stem, client=client, rows=rows)
 
 
@@ -143,6 +149,121 @@ def write_managed(config, assets, client_name="Acme"):
 
 # Status ----------------------------------------------------------------------
 
+def test_web_coverage_requires_the_observed_version_site_and_scope(blank):
+    item = dict(PRODUCTS[1], versions=[])
+    npm = Asset("npm", product="lodash", ecosystem="npm", system_id="a.example", client="Acme")
+    write_managed(blank[0], [npm])
+    client = seed(blank, [item])
+    assert "Monitored" in row(page(client), "Lodash")
+    for other in (replace(npm, system_id="b.example"), replace(npm, client="Elsewhere"),
+                  replace(npm, purl="pkg:npm/lodash", version="4.17.21"),
+                  replace(npm, purl="pkg:npm/lodash?repository_url=other"),
+                  replace(npm, purl="pkg:npm/lodash#lib"),
+                  replace(npm, product="@other/lodash", purl="pkg:npm/%40other/lodash")):
+        write_managed(blank[0], [replace(other, asset_id="w-lodash-m")])
+        assert "Monitored" not in row(page(client), "Lodash")
+
+
+def test_web_coverage_checks_saved_snapshot_owner_host_scope_and_digest(snapshots_on):
+    config = snapshots_on[0]
+    client = seed(snapshots_on, [PRODUCTS[0]])
+    _, output = paths(config, "Acme")
+    review = Path(str(output) + ".review.json")
+    saved = review.read_bytes()
+    hashed = "web-" + hashlib.sha256(b"Acme\0a.example").hexdigest()[:16]
+    exact = Asset("w-nginx", "nginx", "nginx", "1.25.3", client="Acme", system_id=hashed)
+    for candidate in (replace(exact, system_id="b.example"), replace(exact, system_id="web-" + "0" * 16),
+                      replace(exact, version="1.25.4"), replace(exact, client="Other"),
+                      replace(exact, cpe="cpe:2.3:o:nginx:nginx:*:*:*:*:*:*:*:*"), exact):
+        snapshot(output.parent, name=output.stem, rows=[candidate.to_dict()])
+        web_assets.replace_bytes(review, saved)
+        assert ("Monitored" in row(page(client), "nginx")) == (candidate == exact)
+        assert ("Already monitored" in preview(client, ["w-nginx"]).text) == (candidate == exact)
+    web_assets.replace_bytes(output, output.read_bytes() + b" ")
+    assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+
+
+def test_web_coverage_exact_plain_cpe_compatibility_and_blank_separation(blank):
+    cpe = "cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*"
+    client = seed(blank, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="empty", versions=[]),
+                          dict(PRODUCTS[0], asset_id="explicit", versions=[], cpe=cpe)])
+    base = Asset("existing", "nginx", "nginx", system_id="a.example", client="Acme")
+    write_managed(blank[0], [replace(base, cpe=cpe), replace(base, asset_id="other", version="1.25.3")])
+    card = products_card(page(client))
+    assert "Needs review" in card.split('id="product-empty"', 1)[1].split("</tr>", 1)[0]
+    assert "Monitored" in card.split('id="product-explicit"', 1)[1].split("</tr>", 1)[0]
+    assert products_card(page(client, view="tech")).count("<strong>nginx</strong>") == 2
+    write_managed(blank[0], [replace(base, cpe=cpe.replace(":*:", ":1.25.3:", 1))])
+    assert "Already monitored" in preview(client, ["w-nginx"]).text
+
+
+def test_web_coverage_preserves_exact_additions_and_explicit_scope(blank):
+    cpe = "cpe:2.3:a:nginx:nginx:*:*:*:*:*:windows:*:*"
+    item = dict(PRODUCTS[0], cpe=cpe)
+    client = seed(blank, [item, PRODUCTS[1]])
+    asset = Asset("other", "nginx", "nginx", "1.25.3", system_id="a.example", client="Acme")
+    for other in (replace(asset, cpe=cpe, version=""), replace(asset, cpe=cpe.replace("windows", "linux")),
+                  replace(asset, cpe=cpe.replace(":a:", ":o:")), asset,
+                  replace(asset, repository="https://example.com/repo", commit="a" * 40)):
+        write_managed(blank[0], [other, Asset("npm", product="lodash", version="4.17.21",
+                                              purl="pkg:npm/lodash", client="Acme")])
+        assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+    write_managed(blank[0], [replace(asset, system_id="b.example", cpe=cpe.replace(":*:", ":1.25.3:", 1))])
+    assert "Monitored" in row(page(client), "nginx")
+
+
+@pytest.mark.parametrize("source", ["snapshot", "manual"])
+def test_web_coverage_does_not_transfer_critical_to_exact_medium(snapshots_on, source):
+    config = snapshots_on[0]
+    exact = Asset("exact", "nginx", "nginx", "1.25.3", client="Acme", system_id="a.example")
+    unknown = replace(exact, asset_id="w-nginx" if source == "snapshot" else "w-nginx-m", version="")
+    if source == "snapshot":
+        _, output = paths(config, "Acme")
+        snapshot(output.parent, name=output.stem, rows=[unknown.to_dict()])
+    write_managed(config, [exact] if source == "snapshot" else [unknown, exact])
+    client = seed(snapshots_on, [PRODUCTS[0]])
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (Finding(asset, Vulnerability(f"CVE-2026-{number}", cvss_score=score),
+                                    A.AFFECTED, "high", "saved"),), ())
+        for asset, number, score in [(exact, 1000, 5.0), (unknown, 1001, 9.8)]])
+    text = row(page(client), "nginx")
+    assert "Medium" in text and "1 CVE" in text and "Critical" not in text
+
+
+def test_web_coverage_stale_scan_and_stale_payload_await_scan(blank):
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[0]])
+    write_managed(config, [Asset("id", "nginx", "nginx", "1.25.3", client="Acme")])
+    record(config, "id", 9.8)
+    for table in ("scan_assets", "current_findings"):
+        with StateStore(config.database_path).transaction() as db:
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.version','')")
+        text = row(page(client), "nginx")
+        assert "Awaiting scan" in text and "Critical" not in text
+        with StateStore(config.database_path).transaction() as db:
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.version','1.25.3')")
+
+
+def test_web_coverage_labels_placeholders_and_prefixes(blank):
+    item = dict(PRODUCTS[0], category="analytics", versions=["GA4", "1.25", "\t1.25.3\n"])
+    client = seed(blank, [item, dict(PRODUCTS[1], versions=["latest"])])
+    assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+    assert actions.typed_version("\t2.1\n") == "2.1"
+    for value in ("*", "unknown", "\t", "1\x002"):
+        with pytest.raises(actions.RowRefused):
+            actions.typed_version(value)
+
+
+def test_web_coverage_cpe_version_and_contradictions(blank):
+    cpe = "cpe:2.3:a:nginx:nginx:1.25.3:*:*:*:*:*:*:*"
+    client = seed(blank, [dict(PRODUCTS[0], versions=[], cpe=cpe),
+                          dict(PRODUCTS[1], cpe=cpe)])
+    result = preview(client, action="all")
+    assert confirmation(result)["pick"] == ["w-nginx"]
+    assert confirmation(result)["v-w-nginx"] == ["1.25.3"]
+    assert "/web-assets/inventory/save" not in preview(client, ["w-lodash"], {"w-lodash": "4.17.21"}).text
+
+
 def test_blank_install_shows_ready_to_add_never_monitored(blank):
     config = blank[0]
     client = seed(blank)
@@ -169,7 +290,7 @@ def test_web_snapshots_on_marks_rows_monitored(snapshots_on):
     assert "not covered by CVE scans yet" not in text
 
 
-def test_managed_rows_make_products_monitored_by_manual_id_purl_or_text(blank):
+def test_managed_rows_require_more_than_manual_id_or_one_conflicting_version(blank):
     config = blank[0]
     client = seed(blank)
     write_managed(config, [
@@ -179,11 +300,11 @@ def test_managed_rows_make_products_monitored_by_manual_id_purl_or_text(blank):
         Asset("third", vendor="JQUERY", product="JQuery", version="2.0", client="Acme"),
     ])
     card = products_card(page(client))
-    assert "badge-success\">Monitored" in row(card, "nginx")
+    assert "Needs review" in row(card, "nginx")
     assert "badge-success\">Monitored" in row(card, "Lodash")
-    assert "badge-success\">Monitored" in row(card, "jQuery")
+    assert "Needs review" in row(card, "jQuery")
     assert "Needs review" in row(card, "WordPress")
-    assert page(client, inv="monitored").count("<strong>") >= 3
+    assert "nginx" not in products_card(page(client, inv="monitored"))
     # The notice only appears while nothing is monitored.
     assert "not covered by CVE scans yet" not in page(client)
 
@@ -304,7 +425,7 @@ def test_review_rows_need_a_typed_version_and_use_it(blank):
         refused = preview(client, ["w-wp"], {"w-wp": bad})
         assert "/web-assets/inventory/save" not in refused.text and refused.status_code == 200
     page_text = page(client)
-    assert "badge-success\">Monitored" in row(products_card(page_text), "WordPress")
+    assert "Needs review" in row(products_card(page_text), "WordPress")
 
 
 
@@ -531,7 +652,10 @@ def test_known_cves_column_for_monitored_unmonitored_and_clear(blank):
     nginx = row(card, "nginx")
     assert 'badge-critical">Critical' in nginx and ">2 CVEs</a>" in nginx
     assert "asset=w-nginx-m" in nginx
-    assert "No CVEs found yet" in row(card, "Lodash")
+    assert "Awaiting scan" in row(card, "Lodash")
+    lodash = next(asset for asset in managed_rows(config) if asset.product == "lodash")
+    StateStore(config.database_path).record_scan([QueryResult(lodash, (), ())])
+    assert "No CVEs found yet" in row(products_card(page(client)), "Lodash")
     assert "Not monitored" in row(card, "WordPress")
     tech = products_card(page(client, view="tech"))
     assert 'badge-critical">Critical' in row(tech, "nginx") and "2 CVEs" in row(tech, "nginx")
@@ -556,7 +680,7 @@ def test_known_cves_lookup_failure_shows_unavailable_and_keeps_the_page(snapshot
     client = seed(snapshots_on)
     from cvebeacon.errors import StateError
 
-    def broken(self, asset_ids):
+    def broken(self, asset_ids, *, scans):
         raise StateError("boom")
     monkeypatch.setattr(StateStore, "finding_summary", broken)
     text = page(client)

@@ -16,18 +16,17 @@ from .applicability import exact_cpe_version
 from .config import WEB_SYNC_MODES, AppConfig, load_config
 from .dashboard_inventory import _commit_change, _current, _publish, _revision
 from .errors import CVEBeaconError, ConfigurationError
-from .identity import identity_conflict, normalize_asset, package_name, parse_purl, purl_string
+from .identity import normalize_asset, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
 from .inventory_journal import pending_exists, recover, remove_file
-from .managed_inventory import client_key, encode_records, normalized_client
+from .managed_inventory import client_key, encode_records
 from .models import Asset
 from .private_storage import private_directory
 from .sources.nvd import split_cpe23
 from .web_endpoints import canonical_endpoint
-from .web_inventory import (MAX_BYTES, UNSAFE_ID_TEXT, WEB_ASSET_ID, WEB_SYNC_SCHEMA, _timestamp,
+from .web_inventory import (MAX_BYTES, UNSAFE_ID_TEXT, WEB_ASSET_ID, WEB_SYNC_SCHEMA, WebCoverage, _timestamp,
                             decode_json, read_bytes, read_web_snapshot, sync_identity_matches,
-                            valid_npm_name, valid_sync_identity, web_asset_id, web_cpe_fields,
-                            web_product_key)
+                            valid_sync_identity, web_asset_id, web_associated, web_decision)
 
 LOG = logging.getLogger("cvebeacon")
 MISSES_REQUIRED = 2
@@ -42,8 +41,6 @@ WAITING = "Run detection to check for inventory changes using the current web as
 STALE = "The proposed change is no longer available. Review the latest inventory changes."
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
-# Match the detector's display-only labels, such as GA4, which are not versions.
-_DISPLAY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 
 
 def _now():
@@ -356,7 +353,6 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
                     or not sync_identity_matches(inputs, item)
                     or identity != web_asset_id(client, *sites[site][:4], *inputs)):
                 raise ValueError
-            item["in_inventory"] = item["inventory"]
             by_id[identity] = item
         return Observation(metadata["id"], metadata["previous"], sites, by_id, failed, _revision(data))
     except FileNotFoundError:
@@ -440,7 +436,7 @@ def _advance(state, observation, client, web_rows, applied_at):
         # An operator may have added one of this run's products after viewing it.
         for identity in (web_rows.keys() & observation.products.keys()) - state["entries"].keys():
             item = observation.products[identity]
-            if item["hostname"] == web_rows[identity].system_id:
+            if web_associated(item, web_rows[identity]):
                 state["entries"][identity] = _empty_entry(item["site_id"], item["sync_identity"])
         return
     endpoints = {}
@@ -455,7 +451,7 @@ def _advance(state, observation, client, web_rows, applied_at):
         row = web_rows.get(identity)
         if item is not None:
             site = item["site_id"]
-            if row is not None and item["hostname"] != row.system_id:
+            if row is not None and not web_associated(item, row):
                 continue
             if entry is None or entry["site"] != site or entry["since"] is not None:
                 entries[identity] = _empty_entry(site, item["sync_identity"])
@@ -516,11 +512,8 @@ def _proposal(run_id, kind, identity, site_id, product, site, old=None, new=None
 
 
 def _version_update(item, old):
-    versions = set(actions.detected_versions(item))
-    if len(versions) != 1:
-        return None
-    version = versions.pop()
-    if version == old.version or _DISPLAY_LABEL.fullmatch(version):
+    version = web_decision(item).version
+    if not version or version == old.version or len(set(actions.detected_versions(item))) != 1:
         return None
     try:
         version = actions.typed_version(version)
@@ -533,59 +526,34 @@ def _version_update(item, old):
         return None
 
 
-def _addition(observation, identity, item, client, managed, snapshots_on):
-    # Readiness follows the saved review's snapshot prediction; removals separately confirm
-    # coverage against the readable snapshot (defer_uncovered_removals).
-    predicted = {item["asset_id"]} if item.get("in_inventory") and item.get("asset_id") else set()
-    if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=predicted,
-                        managed=managed)[0] != "ready":
+def _addition(observation, identity, item, client, coverage):
+    decision = web_decision(item)
+    if coverage.classify(item, decision)[0] != "ready":
         return None
     try:
-        new = actions.build_row(item, client, actions.ready_version(item))
+        new = actions.build_row(item, client, decision.version)
     except actions.RowRefused:
         return None
     return _proposal(observation.id, "add", identity, item["site_id"],
                      item.get("name") or item["product"], item["hostname"], new=new)
 
 
-def _coverage_identity(vendor, product, *, cpe="", ecosystem="", package=""):
-    if ecosystem or package:
-        if ecosystem == "npm" and valid_npm_name(package) and not cpe:
-            return "npm", package
-        return None
-    if cpe:
-        if web_cpe_fields(cpe):
-            # Even an unqualified application CPE must match a CPE here.
-            return "cpe", *web_product_key(vendor, product, cpe=cpe)
-        return None
-    if vendor and product:
-        return web_product_key(vendor, product)
-    return None
+def _snapshots(client, output):
+    try:
+        return actions.snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
+    except (CVEBeaconError, OSError, ValueError):
+        return {}
 
 
-def _row_coverage(asset):
-    if not asset.version or identity_conflict(asset) or asset.commit:
-        return None
-    if asset.purl:
-        purl = parse_purl(asset.purl)
-        identity = _coverage_identity("", "", ecosystem=purl.type, package=package_name(purl))
-    else:
-        identity = _coverage_identity(asset.vendor, asset.product, cpe=asset.cpe,
-                                      ecosystem=asset.ecosystem,
-                                      package=asset.product if asset.ecosystem else "")
-    return (asset.version, identity) if identity is not None else None
-
-
-def _product_changes(observation, entries, profile, assets, web_rows, snapshots_on):
+def _product_changes(observation, entries, profile, coverage, web_rows):
     if observation.failed:
         return {}
     proposals = {}
-    managed = actions.ManagedIndex(assets)
     for identity, item in observation.products.items():
         row = web_rows.get(identity)
         name = item.get("name") or item.get("product") or identity
         if row is not None:
-            if row.system_id != item["hostname"]:
+            if not web_associated(item, row):
                 continue
             updated = _version_update(item, row)
             if updated is None:
@@ -597,7 +565,7 @@ def _product_changes(observation, entries, profile, assets, web_rows, snapshots_
                                  name, item["hostname"], row, updated)
             decision = "keep-version"
         else:
-            proposal = _addition(observation, identity, item, profile["name"], managed, snapshots_on)
+            proposal = _addition(observation, identity, item, profile["name"], coverage)
             if proposal is None:
                 entry = entries.get(identity)
                 if entry is not None and entry["decision"] == "ignore" and observation.sites[item["site_id"]][-1]:
@@ -758,48 +726,29 @@ class Session:
                 projected.pop(change.old.asset_id)
             else:
                 projected[change.new.asset_id] = change.new
-        managed = actions.ManagedIndex(projected.values())
-        previous = actions.ManagedIndex(self.assets) if self.state["applied"] else None
-        snapshots_on = self.config.inventory is not None and self.config.inventory.web_snapshots
+        # Auto never substitutes a managed Add for an expected snapshot.
+        # Review can still offer that explicit choice when proof is missing.
+        if self.config.inventory is not None and self.config.inventory.web_snapshots:
+            if any(change.kind == "remove" for change in selected.values()):
+                self.defer_uncovered_removals(selected, projected)
+            return
+        coverage = WebCoverage(self.client, projected.values())
+        previous = WebCoverage(self.client, self.assets) if self.state["applied"] else None
         for identity, item in self.evidence.products.items():
-            if previous is not None and not previous.covering(item):
+            if previous is not None and not previous.covering(item, web_decision(item)):
                 continue  # This run already applied additions unrelated to the due removals.
-            proposal = _addition(self.evidence, identity, item, self.profile["name"], managed, snapshots_on)
+            proposal = _addition(self.evidence, identity, item, self.profile["name"], coverage)
             entry = self.state["entries"].get(identity)
             if proposal and (entry is None or (entry["decision"], entry["signature"])
                              != ("ignore", proposal.signature)):
                 selected[identity] = proposal
-        if snapshots_on and any(change.kind == "remove" for change in selected.values()):
-            self.defer_uncovered_removals(selected, projected)
 
     def defer_uncovered_removals(self, selected, projected):
-        for change in selected.values():
-            if change.kind == "add":
-                projected[change.new.asset_id] = change.new
-        managed_coverage = {_row_coverage(asset) for asset in projected.values()}
         _, output = web_assets.read_paths(self.config, self.client)
-        try:
-            rows, manifest = read_web_snapshot(output, preserve_client=True)
-            # The exchange contract normalizes labels. Only the original web
-            # source can establish ownership when that loses information.
-            source = manifest["source_id"]
-            expected = "web-" + web_assets.client_key(self.client)
-            normalized = normalized_client(self.client)
-            if (normalized != self.client or source.startswith("web-")) and source != expected:
-                rows = []
-        except (CVEBeaconError, OSError, ValueError):
-            rows, normalized = [], ""
-        snapshot = {asset.asset_id: asset for asset in rows if asset.client == normalized}
-        for identity, item in self.evidence.products.items():
-            if not item["in_inventory"]:
-                continue
-            version = actions.ready_version(item)
-            key = _coverage_identity(item["vendor"], item["product"], cpe=item.get("cpe", ""),
-                                     ecosystem=item.get("ecosystem", ""), package=item.get("package", ""))
-            asset = snapshot.get(identity)
-            if version is not None and key is not None and (
-                    (version, key) in managed_coverage
-                    or (asset is not None and _row_coverage(asset) == (version, key))):
+        coverage = WebCoverage(self.client, projected.values(), _snapshots(self.client, output),
+                                    require_same_site=True)
+        for item in self.evidence.products.values():
+            if not item["inventory"] or coverage.covering(item, web_decision(item)):
                 continue
             # Keep the old rows when a detected replacement would lose coverage.
             for removal in [key for key, change in selected.items() if change.kind == "remove"]:
@@ -883,7 +832,9 @@ def session(config, client, *, confirmed_only=False):
         _advance(state, observation, client, web_rows, flag_time)
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
         if settings.mode in {"review", "auto"}:
-            proposals = _product_changes(observation, state["entries"], profile, assets, web_rows, snapshots_on)
+            snapshots = _snapshots(client, output) if snapshots_on else {}
+            coverage = WebCoverage(client, assets, snapshots)
+            proposals = _product_changes(observation, state["entries"], profile, coverage, web_rows)
     proposals.update(_missing_products(observation, state, web_rows, config.web.removal_grace_days, client))
     return Session(config, settings, client, path, state_file, legacy_path, profile, previous, assets,
                    state, observation, proposals, before, now, bound=bound, config_revision=config_revision)

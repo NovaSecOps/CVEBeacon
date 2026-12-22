@@ -634,15 +634,73 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     assert not users.verify_audit()
 
 
+def test_web_coverage_review_proposals_and_update_conflicts(blank):
+    config, _, _ = setup(blank)
+    item = product("sample", "2.1")
+    existing = replace(row("sample", "2.1"), asset_id="existing")
+    cpe = SAMPLE_CPE.replace(":o:", ":a:")
+    for saved, detected in [(existing, dict(item, cpe=cpe)), (replace(existing, cpe=cpe), item),
+                            (replace(existing, vendor="", ecosystem="npm"), product("sample", "2.1", npm=True))]:
+        write_managed(config, [saved])
+        run(config, 1, [detected])
+        assert not sync.inspect(config, "Acme").proposals
+    run(config, 2, [item])
+    write_managed(config, [replace(existing, version="")])
+    proposal = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+    assert proposal.kind == "add" and proposal.new == row("sample", "2.1")
+    for saved in (row("sample", ""), replace(row("sample", ""), product="other"),
+                  replace(row("sample", ""), cpe=SAMPLE_CPE), replace(row("sample", ""), system_id="other.example")):
+        write_managed(config, [saved])
+        current = sync.inspect(config, "Acme")
+        if saved == row("sample", ""):
+            assert current.proposals[item["asset_id"]].kind == "update"
+        else:
+            assert not current.proposals and not current.automatic_changes()
+
+
+def test_web_coverage_snapshot_prediction_cannot_hide_a_review_add(snapshots_on):
+    config, _, _ = setup(snapshots_on)
+    item = product("sample", "2.1")
+    run(config, 1, [item])
+    _, output = web_assets.paths(config, "Acme")
+    web_assets.replace_bytes(output, b"[]")
+    proposal = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+    assert proposal.kind == "add" and proposal.new == row("sample", "2.1")
+
+
+@pytest.mark.parametrize("versions", [[], ["1", "2"]])
+def test_web_coverage_published_blank_replacement(snapshots_on, monkeypatch, versions):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, _, client = setup(snapshots_on, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    assert save(client, path="/about").status_code == 303
+    item = dict(product("sample", "", site=PATH_SITE, npm=True), versions=versions, evidence_types=["script"])
+    old = row("sample", "1")
+    write_managed(config, [old])
+    _, output = web_assets.paths(config, "Acme")
+    for number in (1, 2):
+        complete(config, number, [item], sites={BASE_SITE: True, PATH_SITE: True})
+    clock[0] += timedelta(days=30)
+    candidate = replace(row("sample", "", site=PATH_SITE, manual=False), purl="pkg:npm/sample")
+    for saved in (replace(candidate, system_id="elsewhere.example"),
+                  replace(candidate, purl="pkg:npm/sample?repository_url=other"), candidate):
+        write_snapshot(output, [asdict(saved)], source_id="test-web", collector="web-detect")
+        current = sync.inspect(config, "Acme")
+        assert current.removal_deferred == (saved != candidate)
+        assert not any(change.kind == "add" for change in current.proposals.values())
+
+
 def test_version_update_keeps_an_exact_cpe_consistent(blank):
     config, _, client = setup(blank, "auto")
-    cpe = "cpe:2.3:a:example:sample:1:*:*:*:*:*:*:*"
+    cpe = "cpe:2.3:a:sample:sample:1:*:*:*:*:*:*:*"
     write_managed(config, [replace(row("sample", "1"), cpe=cpe)])
     complete(config, 1, [product("sample", "2")])
     page(client)
     (updated,) = managed_rows(config)
     assert updated.version == "2"
-    assert updated.cpe == "cpe:2.3:a:example:sample:2:*:*:*:*:*:*:*"
+    assert updated.cpe == "cpe:2.3:a:sample:sample:2:*:*:*:*:*:*:*"
 
 
 def test_partial_failed_duplicate_and_returned_runs_break_the_miss_streak(blank):
@@ -975,7 +1033,7 @@ def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
     assert save(client, path="/about").status_code == 303
     item = product("sample", "1", identity=SCOPED_IDENTITY)
     sites = {BASE_SITE: True, PATH_SITE: True}
-    old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m")
+    old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m", cpe=SAMPLE_CPE)
     write_managed(config, [old])
     complete(config, 1, [item], sites=sites)
     current = sync.inspect(config, "Acme")

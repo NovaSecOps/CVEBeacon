@@ -422,6 +422,24 @@ def test_prefix_compatible_versions_prefer_the_most_specific(tmp_path):
     assert review["reviews"] == []
 
 
+def test_web_coverage_only_publishes_assignable_versions_and_direct_cpe_blanks(tmp_path, monkeypatch):
+    from cvebeacon_extensions import webrules
+
+    def detection(name, versions, kind, category="framework"):
+        return webrules.Detection(name, name, category, f"cpe:2.3:a:{name}:{name}:*:*:*:*:*:*:*:*",
+                                  "high", versions, (kind,))
+
+    monkeypatch.setattr(webrules, "detect", lambda page: [
+        detection("jquery", (), "url"), detection("direct", (), "header"),
+        detection("widget", ("*",), "header"), detection("script", ("3.5",), "url"),
+        detection("matomo", ("GA4", "4.15.1"), "header", "analytics"),
+    ])
+    _, output, _, _ = run(tmp_path, [asset()], [response()])
+    rows = read_snapshot(output, allow_partial=True).records
+    assert {row["product"]: row["version"] for row in rows} == {
+        "direct": "", "script": "3.5", "matomo": "4.15.1"}
+
+
 def test_disjoint_versions_still_require_review(tmp_path):
     manifest, output, _, _ = run(
         tmp_path, [asset()],

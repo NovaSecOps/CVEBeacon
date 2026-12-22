@@ -15,7 +15,7 @@ from cvebeacon.dashboard_config import groups_for, dumps
 from cvebeacon.errors import ConfigurationError, InventoryValidationError
 from cvebeacon.inventory import load_inventory
 from cvebeacon.private_storage import private_directory
-from cvebeacon.web_assets import save_allowlist
+from cvebeacon.web_assets import client_key, save_allowlist
 from cvebeacon.web_inventory import read_web_snapshot
 
 
@@ -26,7 +26,7 @@ def snapshot(directory, *, name="acme", asset_id="web-acme", partial=False, clie
         rows = [dict(asset_id=asset_id, vendor="nginx", product="nginx", version="1.26.2", client=client)]
     timestamp = datetime.now(timezone.utc).isoformat()
     manifest = dict(contract="cvebeacon.inventory.v1", collector="web-detect", collector_version="0.1.0",
-                    source_id="web-acme", generated_at=timestamp, observed_at=timestamp,
+                    source_id="web-" + client_key(client), generated_at=timestamp, observed_at=timestamp,
                     sha256="", record_count=len(rows),
                     status="partial" if partial else "success", omissions=["blocked"] if partial else [])
     save_allowlist(output, rows)

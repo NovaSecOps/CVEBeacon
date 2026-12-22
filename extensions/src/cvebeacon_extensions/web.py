@@ -44,7 +44,8 @@ from cvebeacon.models import Asset
 from cvebeacon.web_assets import RUN_TIMEOUT, RUN_TIMEOUT_REASON
 from cvebeacon.web_endpoints import (VISIBLE_PATH as _PATH, canonical_endpoint,
                                     endpoint_hostname as _hostname, endpoint_port as _port)
-from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, valid_sync_identity, web_asset_id
+from cvebeacon.web_inventory import (WEB_SYNC_SCHEMA, preferred_version as _preferred_version,
+                                    valid_sync_identity, web_asset_id, web_cpe_fields, web_decision, web_system_id)
 
 from . import __version__, webrules
 from .contract import (ExtensionError, MAX_BYTES, MAX_RECORDS, MAX_TEXT, _atomic, _regular,
@@ -2241,11 +2242,6 @@ def _fetch_resources(html: str, page_endpoint: Endpoint, page_asset: WebAsset,
     return resources_fetched, skipped, metadata
 
 
-def _system_id(client: str, endpoint: Endpoint) -> str:
-    value = f"{client}\0{endpoint.hostname}".encode("utf-8")
-    return "web-" + hashlib.sha256(value).hexdigest()[:16]
-
-
 def _asset_id(client: str, endpoint: Endpoint, vendor: str, product: str) -> str:
     return web_asset_id(client, endpoint.scheme, endpoint.hostname, endpoint.port,
                         endpoint.path, vendor, product)
@@ -2253,19 +2249,7 @@ def _asset_id(client: str, endpoint: Endpoint, vendor: str, product: str) -> str
 
 def _observation_ids(client: str, endpoint: Endpoint) -> dict[str, str]:
     return dict(asset_id=_asset_id(client, endpoint, "", ""),
-                system_id=_system_id(client, endpoint))
-
-
-def _preferred_version(versions: tuple[str, ...]) -> str | None:
-    """Return the most specific version when every value is a prefix of it."""
-    if not versions:
-        return ""
-    ordered = sorted(versions, key=lambda value: (value.count("."), len(value), value))
-    longest = ordered[-1]
-    for value in ordered[:-1]:
-        if longest != value and not longest.startswith(value + ".") and not longest.startswith(value + "-"):
-            return None
-    return longest
+                system_id=web_system_id(client, endpoint.hostname))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2331,9 +2315,12 @@ def _detection_summary(detection) -> _DetectionSummary:
     )) | {category}))
     if any(value not in webrules.CATEGORIES for value in categories):
         raise ExtensionError("invalid detection categories")
+    cpe = _review_text(detection.cpe)
+    if cpe and not web_cpe_fields(cpe):
+        raise ExtensionError("invalid detection CPE")
     return _DetectionSummary(
         _review_text(detection.vendor), _review_text(detection.product),
-        category, webrules.canonical_cpe(_review_text(detection.cpe)),
+        category, webrules.canonical_cpe(cpe),
         _review_text(detection.confidence), _review_values(detection.versions),
         _review_values(detection.evidence_types), _review_text(getattr(detection, "name", "")),
         _review_text(getattr(detection, "ecosystem", "")),
@@ -2457,7 +2444,6 @@ def _merge_into_packages(detections: dict[tuple[str, ...], _DetectionSummary], o
     return result
 
 
-_DISPLAY_VERSION = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 _PATH_VERSION_TOKEN_MIN = 3
 _PATH_VERSION_EVIDENCE = 20
 
@@ -2874,14 +2860,26 @@ def _observation_result(asset: WebAsset, client: str, observed_at: datetime,
             continue
         used_ids.add(row_id)
         detail = dict(base, asset_id=row_id)
-        # A rule-defined label such as "GA4" is shown but is never an inventory version.
-        preferred = _preferred_version(tuple(
-            v for v in detection.versions if not _DISPLAY_VERSION.fullmatch(v)))
-        implied = _implied_only(detection)
-        review_only = detection.vendor in REVIEW_ONLY_VENDORS
-        row_created = False
-        if (not implied and not review_only and preferred is not None
-                and (preferred or detection.cpe)):
+        product = dict(asset_id=row_id, site_id=base["asset_id"], sync_identity=identity,
+                       hostname=asset.endpoint.hostname, vendor=detection.vendor,
+                       product=detection.product, versions=list(detection.versions),
+                       category=detection.category, evidence_types=list(detection.evidence_types),
+                       categories=list(detection.categories or (detection.category,)),
+                       confidence=detection.confidence, evidence=_public_evidence(detection, file_metadata),
+                       inventory=False)
+        if detection.name:
+            product["name"] = detection.name
+        if detection.cpe and not (detection.ecosystem and detection.package):
+            # Lets a row added by hand from the dashboard keep the exact CPE identity.
+            product["cpe"] = detection.cpe
+        if detection.ecosystem and detection.package:
+            product["ecosystem"], product["package"] = detection.ecosystem, detection.package
+        if detection.implied_by:
+            product["implied_by"] = list(detection.implied_by)
+        decision = web_decision(product)
+        preferred = decision.version
+        # Only the existing CPE publication path can emit a blank version.
+        if preferred or (preferred == "" and detection.cpe and not decision.conflict):
             try:
                 purl = package_url(detection.ecosystem, detection.package, preferred)
                 row = {
@@ -2901,31 +2899,15 @@ def _observation_result(asset: WebAsset, client: str, observed_at: datetime,
                 }
                 normalize_asset(Asset(**row))
                 rows.extend(canonical_records([row]))
-                row_created = True
+                product["inventory"] = True
             except (InventoryValidationError, ValueError):
                 _quarantine(reviews, omissions, base)
                 continue
 
-        product = dict(asset_id=row_id, site_id=base["asset_id"], sync_identity=identity,
-                       hostname=asset.endpoint.hostname, vendor=detection.vendor,
-                       product=detection.product, versions=list(detection.versions),
-                       category=detection.category, evidence_types=list(detection.evidence_types),
-                       categories=list(detection.categories or (detection.category,)),
-                       confidence=detection.confidence, evidence=_public_evidence(detection, file_metadata),
-                       inventory=row_created)
-        if detection.name:
-            product["name"] = detection.name
-        if detection.cpe and not (detection.ecosystem and detection.package):
-            # Lets a row added by hand from the dashboard keep the exact CPE identity.
-            product["cpe"] = detection.cpe
-        if detection.ecosystem and detection.package:
-            product["ecosystem"], product["package"] = detection.ecosystem, detection.package
-        if detection.implied_by:
-            product["implied_by"] = list(detection.implied_by)
         products.append(product)
-        if implied or review_only:
+        if _implied_only(detection) or detection.vendor in REVIEW_ONLY_VENDORS:
             continue
-        if preferred is None:
+        if decision.conflict:
             reviews.append(dict(detail, reason="version-conflict", product=display,
                                 category=detection.category, versions=list(detection.versions),
                                 confidence=detection.confidence))

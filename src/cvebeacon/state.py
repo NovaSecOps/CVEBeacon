@@ -149,6 +149,49 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
     return (result + other)[:20]
 
 
+class ScanVersions:
+    """Match both the last scan of each asset and its retained findings to inventory."""
+
+    def __init__(self, client, versions):
+        self.client = client.strip().casefold()
+        self.versions = versions
+        self.awaiting = set(versions)
+
+    def _matches(self, asset_id, client, version):
+        return (isinstance(client, str) and client.strip().casefold() == self.client
+                and version == self.versions[asset_id])
+
+    def prepare(self, db):
+        # A partial scan can omit assets. Stop looking for an ID at its newest
+        # appearance, even when the version there is different.
+        pending = set(self.versions)
+        for run, in db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC"):
+            ids = list(pending)
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                for asset_id, client, version in db.execute(
+                    "SELECT asset_id, json_extract(payload_json,'$.asset.client'), "
+                    "json_extract(payload_json,'$.asset.version') FROM scan_assets "
+                    f"WHERE run_id=? AND asset_id IN ({','.join('?' * len(chunk))})", (run, *chunk),
+                ):
+                    pending.remove(asset_id)
+                    if self._matches(asset_id, client, version):
+                        self.awaiting.discard(asset_id)
+            if not pending:
+                break
+        scanned = self.versions.keys() - self.awaiting
+
+        def matches(asset_id, client, version):
+            if asset_id in scanned and self._matches(asset_id, client, version):
+                return True
+            self.awaiting.add(asset_id)
+            return False
+
+        db.create_function("matches_scan", 3, matches)
+        return ("AND matches_scan(f.asset_id, json_extract(f.payload_json,'$.asset.client'), "
+                "json_extract(f.payload_json,'$.asset.version')) ")
+
+
 class StateStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -805,7 +848,7 @@ class StateStore:
         with closing(self._connect()) as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM current_findings f WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY asset_id,cve_id")]
 
-    def finding_summary(self, asset_ids: Sequence[str]) -> dict[str, tuple[int, float | None]]:
+    def finding_summary(self, asset_ids: Sequence[str], *, scans=None) -> dict[str, tuple[int, float | None]]:
         """Return the count of current findings and the highest CVSS score per asset ID.
 
         Read-only. Assets without findings are absent. A finding with no score counts
@@ -816,7 +859,9 @@ class StateStore:
             return {}
         summary: dict[str, tuple[int, float | None]] = {}
         try:
-            with closing(self._connect()) as db:
+            with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+                db.execute("BEGIN")
+                version_clause = scans.prepare(db) if scans else ""
                 for start in range(0, len(unique), 500):
                     chunk = unique[start:start + 500]
                     marks = ",".join("?" for _ in chunk)
@@ -824,6 +869,7 @@ class StateStore:
                         "SELECT asset_id, COUNT(*), MAX(json_extract(payload_json,'$.vulnerability.cvss_score')) "
                         f"FROM current_findings f WHERE asset_id IN ({marks}) "
                         "AND COALESCE(json_extract(payload_json,'$.applicability'),'') != 'not_affected' "
+                        f"{version_clause}"
                         "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                         "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) GROUP BY asset_id",
                         chunk,
@@ -831,7 +877,7 @@ class StateStore:
                         score = row[2]
                         summary[row[0]] = (int(row[1]), float(score) if isinstance(score, (int, float)) else None)
         except sqlite3.OperationalError as exc:
-            if "no such table" in str(exc):
+            if scans is None and "no such table" in str(exc):
                 return {}
             raise StateError(f"cannot read findings: {exc}") from exc
         except sqlite3.Error as exc:

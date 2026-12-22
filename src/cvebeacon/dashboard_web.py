@@ -26,7 +26,7 @@ from .managed_inventory import (
 )
 from .private_storage import private_directory
 from .publication import PublicationTimeout
-from .state import StateStore
+from .state import ScanVersions, StateStore
 from . import shodan_internetdb
 from . import web_assets
 from . import web_inventory_actions as actions
@@ -35,7 +35,7 @@ from . import web_reported
 from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
-from .web_inventory import decode_json, read_bytes, read_web_snapshot
+from .web_inventory import WebCoverage, decode_json, read_bytes, read_web_snapshot, web_decision, valid_npm_name
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -60,8 +60,6 @@ _CATEGORY_ORDER = (
     "analytics",
 )
 _WEB_PRODUCT_CATEGORIES = frozenset(_CATEGORY_ORDER)
-_NPM_NAME_PART = re.compile(r"[a-z0-9][a-z0-9._~-]{0,213}\Z")
-_NPM_SCOPE_PART = re.compile(r"[a-z0-9][a-z0-9._~-]{0,213}\Z")
 _FETCH_FAILURE_REASONS = {
     "unreachable", "tls-error", "blocked", "redirect-blocked", "timeout", "too-large",
     "unsupported-encoding",
@@ -141,29 +139,20 @@ def section_show_changes(config, allowlist, document):
 
 def _ready_product_count(config, client, output, products):
     """Ready products among raw saved rows, using the Products page's snapshot and inventory match."""
-    snapshot_rows, snapshot_ids = [], set()
+    snapshots = {}
     if config.inventory is not None and config.inventory.web_snapshots:
         try:
-            snapshot_rows = read_web_snapshot(output, preserve_client=True)[0]
-            snapshot_ids = _snapshot_ids(snapshot_rows, client)
+            snapshots = actions.snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
         except (CVEBeaconError, ValueError, OSError):
             pass
     managed_assets = []
     if config.managed_inventory:
         try:
-            managed_assets = _read_managed(config, client)[1]
+            managed_assets = _read_managed(config, client, preserve_client=True)[1]
         except ConfigurationError:
             pass
-    managed = actions.ManagedIndex(managed_assets)
-    snapshots_on = config.inventory is not None and config.inventory.web_snapshots
-    ready = 0
-    for item in products:
-        # Never trust a saved flag or HTTP status; Products recomputes this too.
-        item = {**item, "in_inventory": _in_snapshot(item, snapshot_ids)}
-        if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
-                            managed=managed)[0] == "ready":
-            ready += 1
-    return ready
+    coverage = WebCoverage(client, managed_assets, snapshots)
+    return sum(coverage.classify(item)[0] == "ready" for item in products)
 
 
 def _passthrough_query(values):
@@ -446,7 +435,7 @@ def _technology_rows(rows):
     """One row per technology, in one pass over the already filtered product rows."""
     groups = {}
     for item in rows:
-        group = groups.setdefault(item["display_name"].casefold(), {
+        group = groups.setdefault((item["display_name"].casefold(), item["exact"]), {
             "name": item["display_name"], "sites": {}, "versions": {}, "categories": [],
             "rank": 0, "label": "Unknown", "class": "neutral", "items": [],
         })
@@ -490,7 +479,7 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(item, summary, unavailable):
+def _cve_cell(item, summary, unavailable, awaiting):
     """What the Known CVEs column shows for one product."""
     if item["status"] != "monitored":
         return {"state": "unmonitored"}
@@ -498,7 +487,7 @@ def _cve_cell(item, summary, unavailable):
         return {"state": "unavailable"}
     found = [(asset_id, *summary[asset_id]) for asset_id in item["covered_ids"] if asset_id in summary]
     if not found:
-        return {"state": "clear"}
+        return {"state": "awaiting" if awaiting.intersection(item["covered_ids"]) else "clear"}
     scores = [score for _, _, score in found if score is not None]
     top = max(scores) if scores else None
     return {"state": "found", "count": sum(count for _, count, _ in found), "score": top,
@@ -514,26 +503,11 @@ def _merge_cve(cells):
         return {"state": "unavailable"}
     found = [cell for cell in cells if cell["state"] == "found"]
     if not found:
-        return {"state": "clear"}
+        return {"state": "awaiting" if any(cell["state"] == "awaiting" for cell in cells) else "clear"}
     scores = [cell["score"] for cell in found if cell["score"] is not None]
     top = max(scores) if scores else None
     return {"state": "found", "count": sum(cell["count"] for cell in found), "score": top,
             "level": _severity_level(top), "asset": found[0]["asset"]}
-
-
-def _snapshot_ids(rows, client):
-    if not rows:
-        return set()
-    key = web_assets.client_key(client)
-    return {record.asset_id for record in rows
-            if record.client.strip() and web_assets.client_key(record.client) == key}
-
-
-def _in_snapshot(item, snapshot_ids):
-    """Whether the product has a row in the saved snapshot. Older review files are guessed."""
-    if isinstance(item.get("inventory"), bool):
-        return item["inventory"]
-    return bool([v for v in item.get("versions", []) if v.strip()]) or item.get("asset_id") in snapshot_ids
 
 
 def _read_managed(config, client, *, preserve_client=False):
@@ -611,15 +585,6 @@ def _review_metadata(detail, client):
     def text(value):
         return (isinstance(value, str) and len(value) <= 8192
                 and not any(0xD800 <= ord(char) <= 0xDFFF for char in value))
-    def valid_npm_package(value):
-        if not isinstance(value, str) or len(value) > 214:
-            return False
-        if value.startswith("@"):
-            parts = value[1:].split("/", 1)
-            return (len(parts) == 2 and bool(parts[0]) and bool(parts[1])
-                    and _NPM_SCOPE_PART.fullmatch(parts[0]) is not None
-                    and _NPM_NAME_PART.fullmatch(parts[1]) is not None)
-        return _NPM_NAME_PART.fullmatch(value) is not None
     for item in products + reviews:
         for field in ("asset_id", "hostname", "vendor", "product", "category", "confidence",
                       "reason", "detail", "name", "ecosystem", "package", "cpe"):
@@ -630,7 +595,7 @@ def _review_metadata(detail, client):
         if ("ecosystem" in item) != ("package" in item):
             raise ValueError("incomplete review package identity")
         if "package" in item and (item.get("ecosystem") != "npm"
-                or not valid_npm_package(item["package"])):
+                or not valid_npm_name(item["package"])):
             raise ValueError("invalid review package identity")
         for field in ("versions", "evidence_types", "implied_by"):
             if field in item and (not isinstance(item[field], list)
@@ -955,11 +920,8 @@ def create_web_blueprint(config):
             "html": "markup", "url": "link", "script": "script",
             "style": "stylesheet", "manifest": "manifest", "robots": "robots.txt",
         }
-        snapshot_inventory_ids = _snapshot_ids(snapshot_rows, client)
         for item in products:
             _decorate_product(item)
-            # Newer review files record whether a row was created; older ones are guessed.
-            item["in_inventory"] = _in_snapshot(item, snapshot_inventory_ids)
             labels = [evidence_words[kind] for kind in item.get("evidence_types", [])
                       if kind in evidence_words]
             labels.extend(f"Inferred from {source}" for source in item.get("implied_by", []))
@@ -979,28 +941,32 @@ def create_web_blueprint(config):
         managed_assets = []
         if client and products and config.managed_inventory:
             try:
-                managed_assets = _read_managed(config, client)[1]
+                managed_assets = _read_managed(config, client, preserve_client=True)[1]
             except ConfigurationError:
                 managed_warning = ("The inventory saved for this client could not be read, so none of "
                                    "these products are shown as monitored. Check it on the client's Inventory page.")
-        managed = actions.ManagedIndex(managed_assets)
+        snapshots = actions.snapshot_index(client, snapshot_rows, snapshot) if snapshots_on and snapshot else {}
+        coverage = WebCoverage(client, managed_assets, snapshots)
         for item in products:
-            item["status"], item["covered_ids"] = actions.classify(
-                item, snapshots_on=snapshots_on, snapshot_ids=snapshot_inventory_ids, managed=managed)
+            decision = web_decision(item)
+            item["exact"] = bool(decision.version)
+            item["status"], item["covered_ids"] = coverage.classify(item, decision)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
             item["status_badge"] = actions.STATUS_BADGES[item["status"]]
-            item["pickable"] = bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
+            item["pickable"] = (bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
+                                and not coverage.occupied(item))
             distinct = list(dict.fromkeys(actions.detected_versions(item)))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
         covered = sorted({asset_id for item in products for asset_id in item["covered_ids"]})
         findings, findings_unavailable = {}, False
+        scans = ScanVersions(client, {key: coverage.versions[key] for key in covered})
         if covered:
             try:
-                findings = StateStore(config.database_path).finding_summary(covered)
+                findings = StateStore(config.database_path).finding_summary(covered, scans=scans)
             except (StateError, OSError):
                 findings_unavailable = True
         for item in products:
-            item["cve"] = _cve_cell(item, findings, findings_unavailable)
+            item["cve"] = _cve_cell(item, findings, findings_unavailable, scans.awaiting)
             item["rep"] = _report_state(item, marks)
         products.sort(key=lambda item: (
             item.get("hostname", "").casefold(), item.get("category", "").casefold(),
@@ -1668,28 +1634,24 @@ def create_web_blueprint(config):
         client = read_allowlist(path, client)[0]["client"]
         review_path = output.with_name(output.name + ".review.json")
         if not (review_path.exists() or review_path.is_symlink()):
-            return [], set()
-        snapshot_rows = []
-        if output.exists() or output.is_symlink():
+            return [], {}
+        snapshots = {}
+        if config.inventory is not None and config.inventory.web_snapshots:
             try:
-                snapshot_rows = read_web_snapshot(output, preserve_client=True)[0]
+                snapshots = actions.snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
             except (CVEBeaconError, ValueError, OSError):
                 pass
         try:
             products = _review_metadata(decode_json(read_bytes(review_path)), client)[0][:1000]
         except (CVEBeaconError, ValueError, OSError):
             raise ConfigurationError("The saved detection results could not be read.") from None
-        snapshot_ids = _snapshot_ids(snapshot_rows, client)
-        for item in products:
-            item["in_inventory"] = _in_snapshot(item, snapshot_ids)
-        return products, snapshot_ids
+        return products, snapshots
 
-    def filtered_picks(client, products, managed, snapshots_on, snapshot_ids):
+    def filtered_picks(client, products, coverage):
         """Asset IDs of the ready products that pass the posted filters, from saved data only."""
         for item in products:
             _decorate_product(item)
-            item["status"] = actions.classify(
-                item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids, managed=managed)[0]
+            item["status"] = coverage.classify(item)[0]
         try:
             marks = read_marks(paths(config, client)[1], client)
         except FileNotFoundError:
@@ -1718,19 +1680,17 @@ def create_web_blueprint(config):
         if mode == "selected" and not picks:
             raise ConfigurationError("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
-        products, snapshot_ids = saved_products(client)
+        products, snapshots = saved_products(client)
         profile = _client_profile(config, client)
-        data, assets = _read_managed(config, profile["name"])
-        snapshots_on = config.inventory is not None and config.inventory.web_snapshots
-        managed = actions.ManagedIndex(assets)
+        data, assets = _read_managed(config, profile["name"], preserve_client=True)
+        coverage = WebCoverage(client, assets, snapshots)
         description = ""
         if mode == "filtered":
-            picks, description = filtered_picks(client, products, managed, snapshots_on, snapshot_ids)
+            picks, description = filtered_picks(client, products, coverage)
             if not picks:
                 raise ConfigurationError("No ready products match those filters.")
         rows, skipped, unknown = actions.plan_rows(
-            products, picks, versions, profile["name"], snapshots_on=snapshots_on, snapshot_ids=snapshot_ids,
-            managed=managed, everything=mode == "all")
+            products, picks, versions, profile["name"], coverage=coverage, everything=mode == "all")
         return profile, data, assets, rows, skipped, unknown, description
 
     def form_client():
