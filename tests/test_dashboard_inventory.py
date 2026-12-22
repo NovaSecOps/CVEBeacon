@@ -1398,12 +1398,7 @@ def test_inventory_add_is_unavailable_without_accounts(tmp_path):
 
 
 def test_inventory_page_lists_configured_and_web_asset_rows(tmp_path):
-    import hashlib
-    import os
-    from datetime import datetime, timezone
-
-    from cvebeacon.managed_inventory import encode_records
-    from cvebeacon.models import Asset
+    from test_web_inventory import snapshot
 
     config = write_config(
         tmp_path, inventory=False, extra='[inventory]\npath = "configured.csv"\nweb_snapshots = true\nmanaged = false\n',
@@ -1412,31 +1407,14 @@ def test_inventory_page_lists_configured_and_web_asset_rows(tmp_path):
         "asset_id,vendor,product,version\nconfigured-row,Example,Configured Product,1.0\n",
         encoding="utf-8", newline="\n",
     )
-    data = encode_records([Asset("web-row", "Example", "Web Product", "1.0", client="Web client")])
-    snapshots = config.database_path.parent / "web-inventory"
-    snapshots.mkdir()
-    snapshot = snapshots / "web-example.json"
-    now = datetime.now(timezone.utc).isoformat()
-    manifest = {
-        "contract": "cvebeacon.inventory.v1", "collector": "web-detect", "collector_version": "0.1.0",
-        "source_id": "web-example", "generated_at": now,
-        "observed_at": now, "sha256": hashlib.sha256(data).hexdigest(),
-        "record_count": 1, "status": "success", "omissions": [],
-    }
-    snapshot.write_bytes(data)
-    snapshot.with_name(snapshot.name + ".manifest.json").write_text(
-        json.dumps(manifest), encoding="utf-8", newline="\n",
-    )
-    if os.name == "posix":
-        snapshot.chmod(0o600)
-        snapshot.with_name(snapshot.name + ".manifest.json").chmod(0o600)
+    snapshot(config.database_path.parent / "web-inventory")
 
     page = create_app(config).test_client().get("/inventory")
     assert page.status_code == 200
     assert "Set in the configuration file" in page.text and "configured-row" not in page.text
     assert len(re.findall(r"Last saved <time>\d{4}-\d{2}-\d{2}", page.text)) == 2
     assert "Web asset results" in page.text and 'href="/web-assets">Web assets</a>' in page.text
-    assert ">1</td>" in page.text
+    assert page.text.count(">1</td>") == 2
 
 
 def test_no_client_page_adds_through_the_inventory_page_not_a_client_route(deployment):
