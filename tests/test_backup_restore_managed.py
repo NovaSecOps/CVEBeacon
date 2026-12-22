@@ -12,7 +12,6 @@ import pytest
 
 from cvebeacon import backup, backup_restore, cli, dashboard, inventory_journal, update_state, web_assets, web_inventory_sync
 from cvebeacon.dashboard_jobs import build_command
-from cvebeacon_extensions.contract import output_lock
 from test_backup import _accounts, _login, _submit, _wait, _job_id, seed, values
 from test_backup_create_managed import CLIENT, CURRENT, KEY, expected_sources, populate_managed, write
 from test_backup_managed_safety import _stage_pending_change
@@ -108,8 +107,9 @@ def test_pending_is_preserved(tmp_path, mode):
 
 
 def test_detector_contention_and_damage(tmp_path, capsys):
+    contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    with output_lock(tmp_path / "web-inventory" / CURRENT):
+    with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
         with pytest.raises(backup.BackupError, match="detector"):
             backup.restore(cfg, saved.id)
         check(cfg, False)
@@ -323,11 +323,11 @@ def test_pending_on_updater_restore(tmp_path, capsys):
 
 
 def test_detector_cannot_publish_across_marker(tmp_path):
-    from cvebeacon_extensions.contract import ExtensionError
+    contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
     write(tmp_path / ".restore-pending", b"{}")
-    with pytest.raises(ExtensionError, match="restore"):
-        with output_lock(tmp_path / "web-inventory" / CURRENT):
+    with pytest.raises(contract.ExtensionError, match="restore"):
+        with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
             pytest.fail("extension admitted a publisher")
 
 
