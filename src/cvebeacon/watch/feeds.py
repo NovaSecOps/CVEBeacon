@@ -26,7 +26,6 @@ from .records import (
     SSVC_EXPLOITATION,
     WatchRecord,
     euvd_datetime,
-    normalized_cvss,
 )
 
 NVD_PAGE_SIZE = 2000
@@ -207,7 +206,8 @@ def _cvss_entries(metrics: dict[str, Any], source_identifier: str | None) -> tup
                     severity=str(severity) if isinstance(severity, str) and severity else None,
                 )
             )
-    return normalized_cvss(entries)
+    # WatchRecord normalizes and deduplicates all provider scores.
+    return tuple(entries)
 
 
 def _option_value(options: Any) -> Any:
