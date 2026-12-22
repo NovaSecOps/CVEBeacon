@@ -192,7 +192,7 @@ def test_web_coverage_exact_plain_cpe_compatibility_and_blank_separation(blank):
     card = products_card(page(client))
     assert "Needs review" in card.split('id="product-empty"', 1)[1].split("</tr>", 1)[0]
     assert "Monitored" in card.split('id="product-explicit"', 1)[1].split("</tr>", 1)[0]
-    assert products_card(page(client, view="tech")).count("<strong>nginx</strong>") == 2
+    assert products_card(page(client, view="tech")).count("<strong>nginx</strong>") == 3
     write_managed(blank[0], [replace(base, cpe=cpe.replace(":*:", ":1.25.3:", 1))])
     assert "Already monitored" in preview(client, ["w-nginx"]).text
 
@@ -633,8 +633,8 @@ def test_confidence_badges_read_high_is_good(blank):
 
 # Known CVEs -----------------------------------------------------------------------
 
-def record(config, asset_id, *scores):
-    asset = Asset(asset_id, vendor="nginx", product="nginx", version="1.25.3", client="Acme")
+def record(config, asset_id, *scores, site=""):
+    asset = Asset(asset_id, vendor="nginx", product="nginx", version="1.25.3", client="Acme", system_id=site)
     findings = tuple(
         Finding(asset, Vulnerability(f"CVE-2026-{1000 + index}", cvss_score=score), A.AFFECTED, "high",
                 "reason", (Evidence("cve_list", "cna", "statement"),))
@@ -647,7 +647,7 @@ def test_known_cves_column_for_monitored_unmonitored_and_clear(blank):
     config = blank[0]
     client = seed(blank)
     assert save_inventory(client, preview(client, ["w-nginx", "w-lodash"])).status_code == 303
-    record(config, "w-nginx-m", 9.8, 5.0)
+    record(config, "w-nginx-m", 9.8, 5.0, site="a.example")
     card = products_card(page(client))
     nginx = row(card, "nginx")
     assert 'badge-critical">Critical' in nginx and ">2 CVEs</a>" in nginx
@@ -667,8 +667,8 @@ def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(sna
     save_snapshot(config, "s1", "s2")
     products = [dict(PRODUCTS[0], asset_id="s1"), dict(PRODUCTS[0], asset_id="s2", hostname="c.example")]
     client = seed(snapshots_on, products)
-    record(config, "s1", 5.0)
-    record(config, "s2", 7.5)
+    record(config, "s1", 5.0, site="a.example")
+    record(config, "s2", 7.5, site="c.example")
     tech = row(products_card(page(client, view="tech")), "nginx")
     assert 'badge-high">High' in tech and "2 CVEs" in tech
     sites = products_card(page(client))
@@ -748,3 +748,106 @@ def test_table_columns_take_widths_from_header_classes_not_positions(blank):
                      "web-reported-cell", "web-evidence-cell"):
             assert f'<th class="{name}"' in head, (view, name)
             assert f".{table} thead th.{name} {{ width:" in css, (table, name)
+
+
+def test_coverage_exclusions_and_snapshot_collision():
+    from cvebeacon.web_inventory import WebCoverage
+
+    item = dict(PRODUCTS[0], asset_id="x", versions=["1.2"])
+    exact = Asset("x", "nginx", "nginx", "1.2", system_id="a.example", client="Acme")
+    managed = WebCoverage("Acme", [exact])
+    assert managed.classify(dict(item, evidence_types=["implied"])) == ("review", [])
+    commit = replace(exact, repository="https://example.com/repo", commit="a" * 40)
+    assert WebCoverage("Acme", [commit]).classify(item) == ("ready", [])
+    blank = replace(exact, asset_id="X", version="")
+    assert WebCoverage("Acme", [blank], {"x": exact}).classify(item) == ("ready", [])
+    assert WebCoverage("Acme", [blank]).classify(dict(item, versions=["1.2", "2.1"])) == ("review", [])
+
+
+@pytest.mark.parametrize("table", ["scan_assets", "current_findings"])
+def test_reused_id_requires_same_scanned_row(blank, table):
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[1]])
+    asset = replace(actions.build_row(PRODUCTS[1], "Acme", "4.17.21"), system_id="other.example")
+    write_managed(config, [asset])
+    state = StateStore(config.database_path)
+    finding = Finding(asset, Vulnerability("CVE-2026-1234", cvss_score=9.9), A.AFFECTED, "high", "saved")
+    state.record_scan([QueryResult(asset, (finding,), ())])
+    assert "Critical" in row(page(client), "Lodash")
+    for different in (replace(asset, client="Other"), replace(asset, system_id="a.example"),
+                      replace(asset, purl=asset.purl + "#lib"),
+                      replace(asset, product="@scope/lodash", purl="pkg:npm/%40scope/lodash@4.17.21"),
+                      replace(asset, product="other", purl="pkg:npm/other@4.17.21"),
+                      replace(asset, product="other")):
+        with state.transaction() as db:
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset',json(?))",
+                       (json.dumps(different.to_dict()),))
+        text = row(page(client), "Lodash")
+        assert "Awaiting scan" in text and "Critical" not in text, different
+
+
+def test_plain_package_needs_review_before_bulk_add(blank):
+    config = blank[0]
+    client = seed(blank, PRODUCTS[:2])
+    plain = Asset("import", "lodash", "lodash", "4.17.21", client="Acme", system_id="a.example")
+    write_managed(config, [plain])
+    text = row(page(client), "Lodash")
+    assert "Needs review" in text and "Not monitored" in text and "import" in text
+    assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+
+
+def test_generic_matches_only_manual_host_and_exact_product(blank):
+    from cvebeacon.web_inventory import WebCoverage
+
+    config = blank[0]
+    item = dict(PRODUCTS[0], vendor="file-name", product="swiperish", name="Swiperish",
+                asset_id="swiper", versions=["8.4.5"], inventory=False)
+    client = seed(blank, [item])
+    assert save_inventory(client, preview(client, ["swiper"], {"swiper": "8.4.5"})).status_code == 303
+    saved, = managed_rows(config)
+    finding = Finding(saved, Vulnerability("CVE-2026-1234", cvss_score=9.9), A.AFFECTED, "high", "saved")
+    StateStore(config.database_path).record_scan([QueryResult(saved, (finding,), ())])
+    assert "Critical" in row(page(client), "Swiperish")
+    for other in (replace(saved, system_id="other.example"), replace(saved, vendor="different"),
+                  replace(saved, version="8.4.6"), replace(saved, asset_id="unrelated")):
+        write_managed(config, [other])
+        assert "Needs review" in row(page(client), "Swiperish")
+    collision = WebCoverage("Acme", [replace(saved, client="Other")], {saved.asset_id: saved})
+    assert collision.classify(item) == ("review", [])
+
+
+def test_groups_separate_versions_packages_and_show_embedded_version(blank):
+    items = [PRODUCTS[0], dict(PRODUCTS[0], asset_id="new", versions=["1.25.4"]),
+             dict(PRODUCTS[0], asset_id="npm", ecosystem="npm", package="nginx"),
+             dict(PRODUCTS[2], cpe="cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*")]
+    client = seed(blank, items)
+    text = products_card(page(client, view="tech", version="with"))
+    assert text.count("<strong>nginx</strong>") == 3
+    assert "6.7.2" in row(text, "WordPress")
+    assert "6.7.2" in row(page(client, version="with"), "WordPress")
+
+
+def test_small_unrelated_runs_skip_payload_batches(blank, monkeypatch):
+    import sqlite3
+
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[0]])
+    targets = [Asset(str(i), "nginx", "nginx", "1.25.3", client="Acme") for i in range(501)]
+    write_managed(config, targets)
+    state = StateStore(config.database_path)
+    state.record_scan([QueryResult(asset, (), ()) for asset in targets])
+    state.record_scan([QueryResult(replace(targets[0], version="other"), (), ())])
+    for n in range(3):
+        state.record_scan([QueryResult(replace(targets[0], asset_id=f"unrelated{n}"), (), ())])
+    statements = []
+    connect = sqlite3.connect
+
+    def trace(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", trace)
+    assert "Awaiting scan" in row(page(client), "nginx")
+    reads = [sql for sql in statements if "FROM scan_assets " in sql and "payload_json" in sql]
+    assert 0 < len(reads) <= 3

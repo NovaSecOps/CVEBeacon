@@ -24,7 +24,7 @@ from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 
 from test_dashboard_accounts import PASSWORD, login
-from test_web_assets_inventory import PRODUCTS, save_snapshot, write_managed
+from test_web_assets_inventory import PRODUCTS, save_snapshot, snapshots_on, write_managed
 from test_web_inventory import snapshot
 from watch_support import write_config
 
@@ -62,9 +62,9 @@ def save_review(config, products, client=CLIENT):
     web_assets.replace_bytes(Path(str(snapshot) + ".review.json"), json.dumps(review).encode("utf-8"))
 
 
-def write_finding(db, number, *, asset_id="w-nginx-m", client=CLIENT, published=10, version="+1.25.3",
+def write_finding(db, number, *, asset_id="w-nginx-m", client=CLIENT, published=10, version="+1.25.3", product="nginx",
                   modified=40, first_seen=40, applicability=Applicability.AFFECTED, **vuln):
-    asset = Asset(asset_id, vendor="nginx", product="nginx", version=version, client=client)
+    asset = Asset(asset_id, vendor="nginx", product=product, version=version, client=client, system_id="a.example")
     vulnerability = Vulnerability(cve_id=id_for(number), published=None if published is None else day(published),
                                   modified=day(modified), **vuln)
     finding = Finding(asset, vulnerability, applicability, "high", "Saved finding")
@@ -321,8 +321,10 @@ def test_correlation_and_status(seeded):
     report = export(seeded).json
     row = technology(report)
     assert row["status"] == "monitored"
-    assert row["asset_ids"] == ["w-extra-path", "w-nginx"]
-    assert row["versions"] == ["+1.25.3", "1.25.4"]
+    assert row["asset_ids"] == ["w-nginx"] and row["versions"] == ["+1.25.3"]
+    extra = next(r for r in report["technologies"] if r["asset_ids"] == ["w-extra-path"])
+    assert extra["versions"] == ["1.25.4"] and extra["max_cvss"] == 9.2
+    assert [cve["cve_id"] for cve in extra["cves"]] == [id_for(1)]
     assert row["window_count"] == 3 and row["current_count"] == 5
     assert row["severity"] == "critical" and row["max_cvss"] == 9.8
     assert row["cisa_kev"] and row["eu_kev"] and row["max_epss"] == 0.91
@@ -390,7 +392,8 @@ def test_managed_identity_matches_require_the_detection_site(seeded):
 def test_snapshot_coverage_requires_a_saved_snapshot_row(seeded, snapshot_id):
     config, _ = seeded
     state = StateStore(config.database_path)
-    state.record_scan([QueryResult(Asset("w-nginx", "nginx", "nginx", "1.25.3", client=CLIENT), (), ())])
+    state.record_scan([QueryResult(Asset("w-nginx", "nginx", "nginx", "1.25.3",
+                                         client=CLIENT, system_id="a.example"), (), ())])
     with state.transaction() as db:
         write_finding(db, 19, asset_id="w-nginx", version="1.25.3", cvss_score=6)
     config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n"
@@ -514,7 +517,8 @@ def test_exports_match_page_and_keep_spreadsheet_values_literal(seeded):
             assert json.loads(sheet["B5"].value)["site"] == "a.example"
         assert book["Technologies"]["B8"].value == "'=nginx"
         assert book["Technologies"]["B8"].data_type == "s"
-        assert book["Technologies"]["C8"].value == "'+1.25.3, 1.25.4"
+        assert book["Technologies"]["C8"].value == "'+1.25.3"
+        assert book["Technologies"]["C9"].value == "1.25.4"
         site_sheet = book["By site"]
         assert [cell.value for cell in site_sheet[7]] == [
             "Site", "Technologies", "Technology rows", "Monitored", "CVEs in window",
@@ -522,7 +526,7 @@ def test_exports_match_page_and_keep_spreadsheet_values_literal(seeded):
             "CISA KEV", "EU KEV", "Actively exploited", "Highest severity",
         ]
         assert [site_sheet.cell(8, column).value for column in range(1, 13)] == [
-            "a.example", "'=nginx, Lodash", 2, 1, 2, 5, 1, 1, 1, 1, 0, "critical",
+            "a.example", "'=nginx, Lodash", 3, 2, 2, 5, 1, 1, 1, 1, 0, "critical",
         ]
         assert book["CVEs"]["F8"].value == id_for(1)
         assert book["CVEs"]["F9"].value == id_for(2)
@@ -533,11 +537,11 @@ def test_exports_match_page_and_keep_spreadsheet_values_literal(seeded):
     assert reader.fieldnames[:7] == ["Site", "Technology", "Versions", "Confidence", "Status", "CVE ID", "Advisory ID"]
     rows = list(reader)
     assert [(row["Technology"], row["CVE ID"]) for row in rows] == [
-        ("'=nginx", id_for(1)), ("'=nginx", id_for(2)), ("Lodash", ""),
+        ("'=nginx", id_for(1)), ("'=nginx", id_for(2)), ("'=nginx", id_for(1)), ("Lodash", ""),
     ]
-    assert rows[0]["Versions"] == "'+1.25.3, 1.25.4"
+    assert [r["Versions"] for r in rows[:3]] == ["'+1.25.3", "'+1.25.3", "1.25.4"]
     assert rows[0]["EPSS (%)"] == "72.0"
-    assert rows[2]["Exploitation"] == ""
+    assert rows[3]["Exploitation"] == ""
     assert "Lodash" not in export(seeded, "csv", **query, show_empty="0").text
 
 
@@ -564,12 +568,12 @@ def test_report_limits_keep_counts_and_export_all_technologies(seeded, monkeypat
     response = page(seeded)
     assert "Showing the first" in response.text and "Counts include all matching CVEs" in response.text
     assert response.text.count('scope="row"') == 2 and "CVEs (3)" in response.text
-    assert "Showing 2 of 6 technologies." in response.text
-    assert "Showing the first 2 of 6 matching technology rows at 3 sites." in response.text
+    assert "Showing 2 of 7 technologies." in response.text
+    assert "Showing the first 2 of 7 matching technology rows at 3 sites." in response.text
     assert id_for(1) in response.text and id_for(2) not in response.text
     result = export(seeded)
     assert result.headers["X-CVEBeacon-Report-Truncated"] == "true"
-    assert len(result.json["technologies"]) == 6
+    assert len(result.json["technologies"]) == 7
     capped = technology(result.json)
     assert capped["window_count"] == 3 and len(capped["cves"]) == 2 and capped["cves_capped"]
 
@@ -613,8 +617,8 @@ def test_watch_cache_retains_only_cves_in_the_output(seeded, monkeypatch):
         Asset("second-m", "nginx", "other", "1.25.3", system_id="a.example", client=CLIENT),
     ], CLIENT)
     with StateStore(config.database_path).transaction() as db:
-        write_finding(db, 1, asset_id="second-m", version="1.25.3", cvss_score=9.8)
-        write_finding(db, 2, asset_id="second-m", version="1.25.3", cvss_score=7.5)
+        write_finding(db, 1, asset_id="second-m", product="other", version="1.25.3", cvss_score=9.8)
+        write_finding(db, 2, asset_id="second-m", product="other", version="1.25.3", cvss_score=7.5)
     WatchStore(config.watch.database).initialize()
     calls = []
 
@@ -762,9 +766,9 @@ def test_grouped_report_has_site_summaries_and_row_details(seeded):
     groups = re.findall(r'<details class="product-group report-site-group"([^>]*)>', text)
     assert len(groups) == 3
     assert groups[0].strip() == "open" and groups[1:] == ["", ""]
-    assert "a.example" in text and "2 technologies" in text and "3 CVEs in window" in text
+    assert "a.example" in text and "3 technologies" in text and "3 CVEs in window" in text
     assert text.count('<table class="tech-report-table tech-report-site-table">') == 3
-    assert text.count("<summary>Row details</summary>") == 6
+    assert text.count("<summary>Row details</summary>") == 7
     assert "Total current CVEs" in text and "Max CVSS" in text
     assert "Newest published" in text and "First found" in text
     assert ">5<" in text
@@ -847,7 +851,7 @@ def test_xlsx_by_site_counts_all_matching_cves_before_the_detail_cap(seeded, mon
         rows = list(book["By site"].iter_rows(values_only=True))
         site_header = next(index for index, row in enumerate(rows) if row[0] == "Site")
         assert rows[site_header + 1][:8] == (
-            "a.example", "'=nginx, Lodash", 2, 1, 3, 5, 1, 1,
+            "a.example", "'=nginx, Lodash", 3, 2, 3, 5, 1, 1,
         )
     finally:
         book.close()
@@ -863,8 +867,8 @@ def test_xlsx_by_site_keeps_one_highest_severity_per_site_and_cve(seeded):
         Asset("beta-m", vendor="nginx", product="beta", version="1.0", system_id="a.example", client=CLIENT),
     ], CLIENT)
     with StateStore(config.database_path).transaction() as db:
-        write_finding(db, 30, asset_id="alpha-m", version="1.0", cvss_score=9.8)
-        write_finding(db, 30, asset_id="beta-m", version="1.0", cvss_score=7.5)
+        write_finding(db, 30, asset_id="alpha-m", product="alpha", version="1.0", cvss_score=9.8)
+        write_finding(db, 30, asset_id="beta-m", product="beta", version="1.0", cvss_score=7.5)
     book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
     try:
         sheet = book["By site"]
@@ -897,7 +901,7 @@ def test_printable_view_hides_the_shell_and_expands_groups(seeded):
     assert "<h1>Technology report · Ácme / Q2</h1>" in printable
     assert printable.count('class="tech-report-cves" open>') >= 1
     assert printable.count('<details class="product-group report-site-group" open>') == 3
-    assert printable.count('class="tech-report-row-details" open>') == 6
+    assert printable.count('class="tech-report-row-details" open>') == 7
     assert "Printable view" not in printable and "Back to the report" in printable
     assert not re.search(r"<style\b|\sstyle=|<script(?![^>]*\ssrc=)", printable)
 
@@ -1298,3 +1302,53 @@ def test_report_profile_and_scanned_fallback_avoid_bulk_lookups(tmp_path, monkey
         assert exported.status_code == 200, exported.text
     finally:
         app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_separates_uncovered_version_and_conflicting_evidence(seeded):
+    config, _ = seeded
+    save_review(config, [dict(PRODUCTS[0], versions=["+1.25.3"]),
+                         dict(PRODUCTS[0], asset_id="new", versions=["1.25.5"]),
+                         dict(PRODUCTS[0], asset_id="blank", versions=[]),
+                         dict(PRODUCTS[0], asset_id="conflict", versions=["1", "2"]),
+                         dict(PRODUCTS[2], cpe="cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*")])
+    blank = Asset("blank-m", "nginx", "nginx", client=CLIENT, system_id="a.example")
+    exact = Asset("w-nginx-m", "nginx", "nginx", "+1.25.3", client=CLIENT, system_id="a.example")
+    write_managed(config, [blank, exact], CLIENT)
+    rows = {tuple(r["versions"]): r for r in export(seeded).json["technologies"]}
+    assert rows[("+1.25.3",)]["severity"] == "critical"
+    assert rows[("1.25.5",)]["status"] == "ready" and not rows[("1.25.5",)]["cves"]
+    assert rows[()]["coverage"] == "awaiting_scan"
+    assert rows[("1", "2")]["status"] == "review" and not rows[("1", "2")]["covered_ids"]
+    assert rows[("6.7.2",)]["technology"] == "WordPress"
+    csv_rows = list(csv.DictReader(StringIO(export(seeded, "csv").text)))
+    assert [r["CVE ID"] for r in csv_rows if r["Versions"] == "1.25.5"] == [""]
+    write_managed(config, [exact, Asset("new-m", "nginx", "nginx", "1.25.5",
+                                        client=CLIENT, system_id="a.example")], CLIENT)
+    assert next(r for r in export(seeded).json["technologies"]
+                if r["versions"] == ["1.25.5"])["coverage"] == "awaiting_scan"
+
+
+@pytest.mark.parametrize("table", ["scan_assets", "current_findings"])
+def test_report_rejects_another_product_at_same_id(seeded, table):
+    config, _ = seeded
+    with StateStore(config.database_path).transaction() as db:
+        db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.product','other')")
+    result = technology(export(seeded).json)
+    assert result["coverage"] == "awaiting_scan" and not result["cves"]
+
+
+def test_snapshot_scans_use_verified_stored_owner(snapshots_on):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, _, _, client = snapshots_on
+    label = "ＡＣＭＥ"
+    save_review(config, [PRODUCTS[0]], label)
+    _, output = web_assets.paths(config, label)
+    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client="ACME", system_id="a.example")
+    write_snapshot(output, [asset.to_dict()], source_id="web-" + web_assets.client_key(label),
+                   collector="web-detect")
+    finding = Finding(asset, Vulnerability(id_for(50), cvss_score=9.9), Applicability.AFFECTED, "high", "saved")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    result = export((config, client), client=label, window="all").json["technologies"][0]
+    assert result["severity"] == "critical"
+    assert "Critical" in client.get("/web-assets/products", query_string={"client": label}).text

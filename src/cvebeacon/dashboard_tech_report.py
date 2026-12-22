@@ -114,10 +114,8 @@ def _site_rows(report):
         group["technologies"].add(row["technology"])
         group["technology_count"] += 1
         group["monitored"] += row["status"] == "monitored"
-        if row["window_count"] is None or group["unavailable"]:
+        if row["window_count"] is None:
             group["unavailable"] = True
-        else:
-            group["current_count"] += row["current_count"] or 0
         if SEVERITIES.index(row["severity"]) > SEVERITIES.index(group["severity"]):
             group["severity"] = row["severity"]
     result = []
@@ -125,9 +123,7 @@ def _site_rows(report):
         group = groups[site]
         counts = totals.get(site, {})
         group["technologies"] = sorted(group["technologies"], key=str.casefold)
-        group["window_count"] = counts.get("window_count", 0)
-        for key in ("critical", "high", "cisa_kev", "eu_kev", "vulncheck_kev", "active"):
-            group[key] = counts.get(key, 0)
+        group.update(counts)
         if group["unavailable"]:
             group["window_count"] = group["current_count"] = None
         group.pop("unavailable")
@@ -195,20 +191,17 @@ def _report_client(config, value):
     return managed_inventory.normalized_client(scanned) if scanned is not None else name
 
 
-def _site_groups(rows, *, open_site="", printable=False):
+def _site_groups(report, *, open_site="", printable=False):
     groups = {}
-    for row in rows:
+    for row in report["technologies"]:
         site = row.get("site") or "Site not recorded"
         group = groups.setdefault(site, {
-            "site": site, "rows": [], "window_count": 0, "current_count": 0,
+            "site": site, "rows": [], **report["site_totals"][site],
             "severity": "unknown", "unavailable": False,
         })
         group["rows"].append(row)
-        if row["window_count"] is None or group["unavailable"]:
+        if row["window_count"] is None:
             group["unavailable"] = True
-        else:
-            group["window_count"] += row["window_count"]
-            group["current_count"] += row["current_count"] or 0
         if SEVERITIES.index(row["severity"]) > SEVERITIES.index(group["severity"]):
             group["severity"] = row["severity"]
     result = []
@@ -448,7 +441,7 @@ def create_blueprint(config):
         printable = request.args.get("print") == "1"
         view = request.args.get("view")
         view = view if view in REPORT_VIEWS else "site"
-        site_groups = _site_groups(result["technologies"], open_site=result["filters"]["site"],
+        site_groups = _site_groups(result, open_site=result["filters"]["site"],
                                    printable=printable)
         custom_end = "end" in request.args
         chips = _filter_chips(result, {**args, "view": view}, custom_end=custom_end)

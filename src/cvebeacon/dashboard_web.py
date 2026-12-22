@@ -26,7 +26,7 @@ from .managed_inventory import (
 )
 from .private_storage import private_directory
 from .publication import PublicationTimeout
-from .state import ScanVersions, StateStore
+from .state import ScanRows, StateStore
 from . import shodan_internetdb
 from . import web_assets
 from . import web_inventory_actions as actions
@@ -35,7 +35,8 @@ from . import web_reported
 from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
-from .web_inventory import WebCoverage, decode_json, read_bytes, read_web_snapshot, web_decision, valid_npm_name
+from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot, technology_key,
+                            valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -413,7 +414,8 @@ def _decorate_product(item):
     """Display fields derived from one saved product; shared by the page and the add actions."""
     item["display_name"] = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
     item["site_label"] = _site_label(item)
-    versions = [version for version in item.get("versions", []) if version.strip()]
+    item["decision"] = web_decision(item)
+    versions = item["shown_versions"] = actions.shown_versions(item, item["decision"])
     item["has_version"] = bool(versions)
     item["display_version"] = ", ".join(versions) or "Version not disclosed"
     confidence = item.get("confidence", "").casefold()
@@ -435,13 +437,13 @@ def _technology_rows(rows):
     """One row per technology, in one pass over the already filtered product rows."""
     groups = {}
     for item in rows:
-        group = groups.setdefault((item["display_name"].casefold(), item["exact"]), {
+        group = groups.setdefault(technology_key(item, item["decision"]), {
             "name": item["display_name"], "sites": {}, "versions": {}, "categories": [],
             "rank": 0, "label": "Unknown", "class": "neutral", "items": [],
         })
         group["items"].append(item)
         site = _site_label(item)
-        versions = [v for v in item.get("versions", []) if v.strip()]
+        versions = item["shown_versions"]
         group["sites"].setdefault(site, []).append((", ".join(versions), item))
         for version in versions or [""]:
             group["versions"][version] = group["versions"].get(version, 0) + 1
@@ -583,8 +585,7 @@ def _review_metadata(detail, client):
             or (run is not None and not isinstance(run, dict))):
         raise ValueError("invalid review metadata")
     def text(value):
-        return (isinstance(value, str) and len(value) <= 8192
-                and not any(0xD800 <= ord(char) <= 0xDFFF for char in value))
+        return valid_web_text(value, 8192)
     for item in products + reviews:
         for field in ("asset_id", "hostname", "vendor", "product", "category", "confidence",
                       "reason", "detail", "name", "ecosystem", "package", "cpe"):
@@ -948,10 +949,11 @@ def create_web_blueprint(config):
         snapshots = actions.snapshot_index(client, snapshot_rows, snapshot) if snapshots_on and snapshot else {}
         coverage = WebCoverage(client, managed_assets, snapshots)
         for item in products:
-            decision = web_decision(item)
-            item["exact"] = bool(decision.version)
+            decision = item["decision"]
             item["status"], item["covered_ids"] = coverage.classify(item, decision)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
+            if item["status"] == "review" and (existing := coverage.plain_match(item, decision)):
+                item["status_label"] += f" · Existing inventory row {existing}"
             item["status_badge"] = actions.STATUS_BADGES[item["status"]]
             item["pickable"] = (bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
                                 and not coverage.occupied(item))
@@ -959,7 +961,7 @@ def create_web_blueprint(config):
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
         covered = sorted({asset_id for item in products for asset_id in item["covered_ids"]})
         findings, findings_unavailable = {}, False
-        scans = ScanVersions(client, {key: coverage.versions[key] for key in covered})
+        scans = ScanRows(coverage.rows, covered)
         if covered:
             try:
                 findings = StateStore(config.database_path).finding_summary(covered, scans=scans)
@@ -980,7 +982,7 @@ def create_web_blueprint(config):
         matched, technologies, chip_sites = [], set(), set()
         for item in products:
             chip_sites.add(_site_label(item))
-            technologies.add(item["display_name"].casefold())
+            technologies.add(technology_key(item, item["decision"]))
             if item["confidence_class"] in chips:
                 chips[item["confidence_class"]] += 1
             chips["with_version" if item["has_version"] else "without_version"] += 1
@@ -1651,7 +1653,7 @@ def create_web_blueprint(config):
         """Asset IDs of the ready products that pass the posted filters, from saved data only."""
         for item in products:
             _decorate_product(item)
-            item["status"] = coverage.classify(item)[0]
+            item["status"] = coverage.classify(item, item["decision"])[0]
         try:
             marks = read_marks(paths(config, client)[1], client)
         except FileNotFoundError:
@@ -1683,6 +1685,9 @@ def create_web_blueprint(config):
         products, snapshots = saved_products(client)
         profile = _client_profile(config, client)
         data, assets = _read_managed(config, profile["name"], preserve_client=True)
+        if (web_assets.client_key(profile["name"]) != web_assets.client_key(client)
+                or assets and web_assets.client_key(assets[0].client) != web_assets.client_key(client)):
+            raise ConfigurationError("The managed inventory owner does not match this web client.")
         coverage = WebCoverage(client, assets, snapshots)
         description = ""
         if mode == "filtered":

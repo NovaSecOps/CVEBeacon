@@ -688,7 +688,7 @@ def test_web_coverage_published_blank_replacement(snapshots_on, monkeypatch, ver
                   replace(candidate, purl="pkg:npm/sample?repository_url=other"), candidate):
         write_snapshot(output, [asdict(saved)], source_id="test-web", collector="web-detect")
         current = sync.inspect(config, "Acme")
-        assert current.removal_deferred == (saved != candidate)
+        assert current.coverage_deferred == (saved != candidate)
         assert not any(change.kind == "add" for change in current.proposals.values())
 
 
@@ -1043,6 +1043,7 @@ def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
         complete(config, number, sites=sites)
         current = sync.inspect(config, "Acme")
         assert current.state["entries"][item["asset_id"]]["misses"] == 0
+        assert item["asset_id"] in current.conflicts
         assert old in managed_rows(config)
 
 
@@ -1336,8 +1337,7 @@ def test_omitted_producer_evidence_cannot_count_as_absence(blank, monkeypatch, l
     name = "Demo" if external else "bootstrap"
     detected = [item for item in products if item.get("name") == name or item["product"] == name]
     assert len(detected) == (2 if cached else 1)
-    old = [Asset(item["asset_id"] + "-m", item["vendor"], item["product"], item["versions"][0],
-                 system_id=item["hostname"], client="Acme") for item in detected]
+    old = [sync.actions.build_row(item, "Acme", item["versions"][0]) for item in detected]
     write_managed(config, old)
     if prefix:
         actual_page = prefix + (root if external else b"")
@@ -3180,3 +3180,125 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
     assert swapped and not auto_events(users)
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     assert not inventory_journal.pending_exists(config.inventory_directory)
+
+
+@pytest.mark.parametrize("change", ["product", "site", "scope", "subpath"])
+@pytest.mark.parametrize("observed", [True, False])
+def test_replaced_row_ends_association_and_misses(blank, change, observed):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    npm = change in {"scope", "subpath"}
+    item = product("sample", "1", npm=npm)
+    old = row("sample", "1", npm=npm)
+    changed = {"product": replace(old, vendor="example", product="other"),
+               "site": replace(old, system_id="other.example"),
+               "scope": replace(old, product="@scope/sample", purl="pkg:npm/%40scope/sample@1"),
+               "subpath": replace(old, purl=old.purl + "#lib")}[change]
+    complete(config, 1, [item])
+    complete(config, 2)
+    write_managed(config, [changed])
+    complete(config, 3, [dict(item, versions=["2"])] if observed else [])
+    assert managed_rows(config) == [changed]
+    entry = json.loads(read_bytes(sync.state_path(config, "Acme")))["entries"][item["asset_id"]]
+    assert entry["identity"] is None and entry["misses"] == 0 and entry["since"] is None
+    assert "Inventory conflict" in page(client)
+    complete(config, 4)
+    complete(config, 5)
+    assert managed_rows(config) == [changed]
+
+
+def test_plain_row_blocks_auto_package_duplicate(blank):
+    config, _, _ = setup(blank, "auto")
+    existing = replace(row("jquery", "3.7.1"), asset_id="import")
+    write_managed(config, [existing])
+    complete(config, 1, [product("jquery", "3.7.1", npm=True)])
+    assert managed_rows(config) == [existing]
+
+
+def test_confirmation_from_previous_matching_rules_cannot_retry(blank, monkeypatch):
+    import hashlib
+
+    config, _, _ = setup(blank, "auto")
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "reconcile_locked", lambda *args: None)
+        complete(config, 1, [product("sample", "1")])
+    current = sync.session(config, "Acme")
+    state = json.loads(read_bytes(current.state_file))
+    digest = hashlib.sha256(sync._encoded({**state, "binding": ""}))
+    for part in (current.evidence.revision, sync._revision(current.previous),
+                 current.config_revision, current.profile["name"]):
+        digest.update(part.encode())
+    state["binding"] = digest.hexdigest()
+    web_assets.replace_bytes(current.state_file, sync._encoded(state))
+    reconcile(config)
+    assert not current.path.exists()
+    complete(config, 2, [product("sample", "1")])
+    assert managed_rows(config) == [row("sample", "1")]
+
+
+def test_update_waits_for_verified_replacement_on_retry(snapshots_on):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, users, client = setup(snapshots_on, "auto")
+    assert save(client, path="/about").status_code == 303
+    old = row("php", "8.2.3")
+    write_managed(config, [old])
+    items = [product("php", "8.3.0"), product("php", "8.2.3", site=PATH_SITE)]
+    _, output = web_assets.paths(config, "Acme")
+    write_snapshot(output, [asdict(row("php", "8.3.0", manual=False)),
+                            asdict(row("php", "8.2.3", site=PATH_SITE, manual=False))],
+                   source_id="test-web", collector="web-detect")
+    data = read_bytes(output)
+    web_assets.replace_bytes(output, data + b" ")
+    complete(config, 1, items, sites={BASE_SITE: True, PATH_SITE: True})
+    for _ in range(2):
+        assert managed_rows(config) == [old] and not auto_events(users)
+        assert sync.COVERAGE_WARNING in page(client)
+        reconcile(config)
+    web_assets.replace_bytes(output, data)
+    reconcile(config)
+    assert managed_rows(config) == [row("php", "8.3.0")] and len(auto_events(users)) == 1
+
+
+def test_normalized_name_alone_cannot_authorize_managed_add(blank):
+    config, users, client = setup(blank, "auto")
+    label = "Ａcme"
+    original, _ = web_assets.paths(config, "Acme")
+    allowlist, _ = web_assets.paths(config, label)
+    document, _ = web_assets.read_allowlist(original, "Acme")
+    web_assets.save_allowlist(allowlist, {**document, "client": label})
+    web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
+    item = product("sample", "1", client=label)
+    complete(config, 1, [item], client=label)
+    assert not auto_events(users)
+    response = client.post("/web-assets/inventory/preview", data={
+        "csrf": csrf(client), "client": label, "action": "all"})
+    assert response.status_code == 400 and "/web-assets/inventory/save" not in response.text
+    assert not (config.inventory_directory / f"{client_key(label)}.json").exists()
+
+
+def test_deferred_update_cannot_supply_another_updates_coverage(snapshots_on):
+    config, _, client = setup(snapshots_on, "auto")
+    extra = (*BASE_SITE[:3], "/new")
+    for path in ("/about", "/new"):
+        assert save(client, path=path).status_code == 303
+    old = [row("php", "1"), row("php", "2", site=PATH_SITE), row("other", "1")]
+    write_managed(config, old)
+    items = [product("php", "2"), product("php", "3", site=PATH_SITE),
+             product("php", "1", site=extra), product("other", "2")]
+    complete(config, 1, items, sites={BASE_SITE: True, PATH_SITE: True, extra: True})
+    assert managed_rows(config) == [*old[:2], row("other", "2")]
+    assert sync.COVERAGE_WARNING in page(client)
+
+
+def test_package_replaced_by_plain_row_cannot_be_readopted_on_absence(blank):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    item = product("sample", "1", npm=True)
+    complete(config, 1, [item])
+    plain = row("sample", "1")
+    write_managed(config, [plain])
+    for number in range(2, 6):
+        complete(config, number)
+        assert managed_rows(config) == [plain]
+    assert "Inventory conflict" in page(client)

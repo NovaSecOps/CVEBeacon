@@ -44,8 +44,8 @@ from cvebeacon.models import Asset
 from cvebeacon.web_assets import RUN_TIMEOUT, RUN_TIMEOUT_REASON
 from cvebeacon.web_endpoints import (VISIBLE_PATH as _PATH, canonical_endpoint,
                                     endpoint_hostname as _hostname, endpoint_port as _port)
-from cvebeacon.web_inventory import (WEB_SYNC_SCHEMA, preferred_version as _preferred_version,
-                                    valid_sync_identity, web_asset_id, web_cpe_fields, web_decision, web_system_id)
+from cvebeacon.web_inventory import (WEB_SYNC_SCHEMA, valid_sync_identity, web_asset_id, web_cpe_fields,
+                                    web_decision, web_system_id)
 
 from . import __version__, webrules
 from .contract import (ExtensionError, MAX_BYTES, MAX_RECORDS, MAX_TEXT, _atomic, _regular,

@@ -23,6 +23,8 @@ from .sources.nvd import split_cpe23
 
 LOG = logging.getLogger("cvebeacon")
 MAX_BYTES = 32 * 1024 * 1024
+_CONTRACT_FIELDS = frozenset(CANONICAL_FIELDS + OPTIONAL_FIELDS)
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 MANIFEST_KEYS = {"contract", "collector", "collector_version", "source_id", "generated_at",
                  "observed_at", "sha256", "record_count", "status", "omissions"}
 WEB_ASSET_ID = re.compile(r"web-[0-9a-f]{32}")
@@ -57,13 +59,13 @@ class WebDecision:
     version: str | None
     conflict: bool = False
     service: bool = False
+    manual_version: str | None = None
 
 
 def web_decision(item):
     """Interpret one detection independently of whether its row was published."""
     kinds = set(item.get("evidence_types", ()))
-    if (item.get("vendor") in GENERIC_VENDORS or kinds == {"implied"}
-            or (item.get("implied_by") and not kinds)):
+    if kinds == {"implied"} or (item.get("implied_by") and not kinds):
         return WebDecision(None)
     try:
         versions = [normalize_version(v) for v in item.get("versions", ())]
@@ -72,6 +74,8 @@ def web_decision(item):
     if any(v and not known_version(v) for v in versions):
         return WebDecision(None)
     version = preferred_version([v for v in versions if v and not _DISPLAY_LABEL.fullmatch(v)])
+    if item.get("vendor") in GENERIC_VENDORS:
+        return WebDecision(None, conflict=version is None, manual_version=version or None)
     if cpe := item.get("cpe"):
         fields = web_cpe_fields(cpe)
         if not fields or item.get("package"):
@@ -225,12 +229,26 @@ def _identity(vendor, product, version, cpe="", ecosystem="", package=""):
     return None
 
 
+def inventory_vendor(item):
+    vendor = item.get("vendor", "")
+    return item.get("product", "") if vendor in GENERIC_VENDORS else vendor
+
+
 def observation_key(item, version):
     if version is None:
         return None
-    identity = _identity(item.get("vendor", ""), item.get("product", ""), version,
+    identity = _identity(inventory_vendor(item), item.get("product", ""), version,
                          item.get("cpe", ""), item.get("ecosystem", ""), item.get("package", ""))
     return (identity, version) if identity else None
+
+
+def technology_key(item, decision):
+    """Keep distinct identities, versions and conflicting observations apart."""
+    version = decision.version or decision.manual_version
+    key = observation_key(item, version or "")
+    if not key:
+        key = (item.get("name", "").casefold(), item.get("asset_id"))
+    return key, decision.version, decision.conflict, decision.service
 
 
 def row_key(asset):
@@ -269,7 +287,7 @@ class WebCoverage:
         self.require_same_site = require_same_site
         self.ids = set()
         self.keys = {}
-        self.versions = {key: row.version for key, row in self.snapshots.items()}
+        self.rows = {}
         owner = client.strip().casefold()
         for asset in assets:
             self.ids.add(asset.asset_id.casefold())
@@ -279,9 +297,15 @@ class WebCoverage:
             if key:
                 site = asset.system_id.casefold() if require_same_site or not key[1] else ""
                 self.keys.setdefault((site, key), []).append(asset.asset_id)
-                self.versions[asset.asset_id] = key[1]
+                self.rows[asset.asset_id] = asset
 
     def covering(self, item, decision):
+        if decision.manual_version:
+            row = self.rows.get(item.get("asset_id", "") + MANUAL_SUFFIX)
+            if (row and row.asset_id.casefold() in self.ids and row.system_id
+                    and row.version == decision.manual_version and web_associated(item, row)):
+                return [row.asset_id]
+            return []
         key = observation_key(item, decision.version)
         if key is None:
             return []
@@ -294,11 +318,22 @@ class WebCoverage:
         if (row and host and row.asset_id.casefold() not in self.ids
                 and row.system_id.casefold() in (host.casefold(), web_system_id(self.client, host))
                 and row_key(row) == key):
+            self.rows[row.asset_id] = row
             return [row.asset_id, *found]
         return found
 
     def occupied(self, item):
         return (item.get("asset_id", "") + MANUAL_SUFFIX).casefold() in self.ids
+
+    def plain_match(self, item, decision):
+        # A plain row can be a duplicate, but cannot supply package findings.
+        if item.get("package") and decision.version:
+            site = item.get("hostname", "").casefold() if self.require_same_site else ""
+            key = web_product_key(item.get("vendor", ""), item.get("product", ""))
+            for asset_id in self.keys.get((site, (key, decision.version)), ()):
+                if not self.rows[asset_id].cpe:
+                    return asset_id
+        return None
 
     def classify(self, item, decision=None):
         decision = decision or web_decision(item)
@@ -307,7 +342,7 @@ class WebCoverage:
         covered = self.covering(item, decision)
         if covered:
             return "monitored", covered
-        if ready_version(item, decision) and not self.occupied(item):
+        if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision):
             return "ready", []
         return ("service" if decision.service else "review"), []
 
@@ -423,15 +458,19 @@ def read_web_snapshot(path: Path, *, preserve_client=False):
     return assets, manifest
 
 
+def valid_web_text(value, limit):
+    return (isinstance(value, str) and len(value) <= limit
+            and (value.isascii() or not _SURROGATE.search(value)))
+
+
 def read_contract(data: bytes, *, preserve_client=False):
     """Validate the canonical record list used by the inventory exchange contract."""
     rows = decode_json(data)
     if not isinstance(rows, list) or not 0 < len(rows) <= MAX_CONTRACT_ROWS:
         raise ValueError("snapshot must contain 1–100000 records")
     for row in rows:
-        if (not isinstance(row, dict) or set(row) - set(CANONICAL_FIELDS + OPTIONAL_FIELDS)
-                or any(not isinstance(value, str) or len(value) > MAX_CONTRACT_TEXT
-                       or any(0xD800 <= ord(char) <= 0xDFFF for char in value) for value in row.values())):
+        if (not isinstance(row, dict) or not _CONTRACT_FIELDS.issuperset(row)
+                or not all(valid_web_text(value, MAX_CONTRACT_TEXT) for value in row.values())):
             raise ValueError("invalid snapshot row")
     assets = validate_records(rows)
     if len(assets) != len(rows) or any(identity_conflict(asset) for asset in assets):

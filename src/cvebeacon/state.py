@@ -9,14 +9,15 @@ import uuid
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 from typing import Collection, Iterator, Sequence
 
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .identity import validate_client_name
-from .models import Applicability, Finding, QueryResult, HealthStatus
+from .identity import normalize_asset, validate_client_name
+from .models import Applicability, Asset, Finding, QueryResult, HealthStatus
 from .optional_sources import (
     CVEDB_FIELDS,
     CVEDB_ONLY_REASON,
@@ -149,47 +150,62 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
     return (result + other)[:20]
 
 
-class ScanVersions:
+class ScanRows:
     """Match both the last scan of each asset and its retained findings to inventory."""
 
-    def __init__(self, client, versions):
-        self.client = client.strip().casefold()
-        self.versions = versions
-        self.awaiting = set(versions)
-
-    def _matches(self, asset_id, client, version):
-        return (isinstance(client, str) and client.strip().casefold() == self.client
-                and version == self.versions[asset_id])
+    def __init__(self, rows, asset_ids):
+        self.rows = rows
+        self.awaiting = set(asset_ids)
 
     def prepare(self, db):
+        from .web_inventory import row_key
+
+        # Findings for an asset usually repeat the same serialized row.
+        @lru_cache(maxsize=32)
+        def matches(asset_id, payload):
+            expected = self.rows[asset_id]
+            try:
+                asset = Asset(**json.loads(payload))
+                if asset.purl:
+                    asset = normalize_asset(asset)
+                return (asset.asset_id == asset_id and asset.system_id == expected.system_id
+                        and asset.client.strip().casefold() == expected.client.strip().casefold()
+                        and row_key(asset) == row_key(expected))
+            except (TypeError, ValueError, AttributeError):
+                return False
+
         # A partial scan can omit assets. Stop looking for an ID at its newest
-        # appearance, even when the version there is different.
-        pending = set(self.versions)
-        for run, in db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC"):
-            ids = list(pending)
+        # appearance, even when the row there is different.
+        pending = self.awaiting.copy()
+        low, high = min(pending), max(pending)
+        for run, count in db.execute("SELECT run_id, asset_count FROM runs ORDER BY completed_at DESC, rowid DESC"):
+            if count <= len(pending):
+                ids = [key for key, in db.execute(
+                    "SELECT asset_id FROM scan_assets WHERE run_id=? AND asset_id BETWEEN ? AND ?",
+                    (run, low, high)) if key in pending]
+            else:
+                ids = list(pending)
             for start in range(0, len(ids), 500):
                 chunk = ids[start:start + 500]
-                for asset_id, client, version in db.execute(
-                    "SELECT asset_id, json_extract(payload_json,'$.asset.client'), "
-                    "json_extract(payload_json,'$.asset.version') FROM scan_assets "
+                for asset_id, payload in db.execute(
+                    "SELECT asset_id, json_extract(payload_json,'$.asset') FROM scan_assets "
                     f"WHERE run_id=? AND asset_id IN ({','.join('?' * len(chunk))})", (run, *chunk),
                 ):
                     pending.remove(asset_id)
-                    if self._matches(asset_id, client, version):
+                    if matches(asset_id, payload):
                         self.awaiting.discard(asset_id)
             if not pending:
                 break
-        scanned = self.versions.keys() - self.awaiting
+        unscanned = self.awaiting.copy()
 
-        def matches(asset_id, client, version):
-            if asset_id in scanned and self._matches(asset_id, client, version):
+        def retained(asset_id, payload):
+            if asset_id not in unscanned and matches(asset_id, payload):
                 return True
             self.awaiting.add(asset_id)
             return False
 
-        db.create_function("matches_scan", 3, matches)
-        return ("AND matches_scan(f.asset_id, json_extract(f.payload_json,'$.asset.client'), "
-                "json_extract(f.payload_json,'$.asset.version')) ")
+        db.create_function("matches_scan", 2, retained)
+        return "AND matches_scan(f.asset_id, json_extract(f.payload_json,'$.asset')) "
 
 
 class StateStore:
@@ -861,7 +877,7 @@ class StateStore:
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
                 db.execute("BEGIN")
-                version_clause = scans.prepare(db) if scans else ""
+                scan_clause = scans.prepare(db) if scans else ""
                 for start in range(0, len(unique), 500):
                     chunk = unique[start:start + 500]
                     marks = ",".join("?" for _ in chunk)
@@ -869,7 +885,7 @@ class StateStore:
                         "SELECT asset_id, COUNT(*), MAX(json_extract(payload_json,'$.vulnerability.cvss_score')) "
                         f"FROM current_findings f WHERE asset_id IN ({marks}) "
                         "AND COALESCE(json_extract(payload_json,'$.applicability'),'') != 'not_affected' "
-                        f"{version_clause}"
+                        f"{scan_clause}"
                         "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                         "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) GROUP BY asset_id",
                         chunk,

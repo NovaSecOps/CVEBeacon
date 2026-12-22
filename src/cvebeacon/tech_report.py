@@ -18,12 +18,12 @@ from .errors import CVEBeaconError, ConfigurationError, StateError
 from .inventory_journal import pending_exists
 from .models import Applicability
 from .optional_sources import CVEDB_ONLY_REASON
-from .state import ScanVersions
+from .state import ScanRows
 from .watch.reported import normalize_cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
 from .watch.store import WatchStore
 from .web_assets import client_key, read_allowlist, read_paths
-from .web_inventory import WebCoverage, decode_json, read_bytes, read_web_snapshot, web_decision
+from .web_inventory import WebCoverage, decode_json, read_bytes, read_web_snapshot, technology_key, web_decision
 
 PRESETS = ("7", "30", "60", "90")
 FIELDS = {
@@ -143,22 +143,12 @@ def read_filters(args, sites, categories, *, vulncheck=False):
     }
 
 
-def _technology_key(item, decision):
-    # The detector can record a technology once per endpoint. Group repeated
-    # observations on the same hostname while preserving distinct package/CPE identities.
-    return (
-        _site_label(item).casefold(), item.get("vendor", "").casefold(),
-        (item.get("product") or item.get("name", "")).casefold(),
-        item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""), bool(decision.version),
-    )
-
-
 def _group_products(products, coverage):
     groups = {}
     for item in products:
         decision = web_decision(item)
-        key = _technology_key(item, decision)
         site = _site_label(item)
+        key = site.casefold(), technology_key(item, decision)
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         row = groups.setdefault(key, {
             "site": site, "technology": name, "versions": set(), "categories": set(),
@@ -169,7 +159,7 @@ def _group_products(products, coverage):
         row["covered_ids"].update(covered)
         if item.get("asset_id"):
             row["asset_ids"].add(item["asset_id"])
-        row["versions"].update(actions.detected_versions(item))
+        row["versions"].update(actions.shown_versions(item, decision))
         row["categories"].update(item.get("categories") or [item.get("category") or "Category not recorded"])
         confidence = item.get("confidence", "").casefold()
         if _CONFIDENCE_RANK.get(confidence, 0) > _CONFIDENCE_RANK.get(row["confidence"], 0):
@@ -222,7 +212,7 @@ def _read_technologies(config, client, notices, output, *, export):
         inventory = WebCoverage(client, managed_assets, snapshots)
         ready = sum(inventory.classify(item)[0] == "ready" for item in products[:1000])
     coverage = WebCoverage(client, managed_assets, snapshots, require_same_site=True)
-    return _group_products(products, coverage), coverage.versions, ready, reviews
+    return _group_products(products, coverage), coverage.rows, ready, reviews
 
 
 def reported_marks(client):
@@ -299,9 +289,12 @@ def _read_findings(path, client, asset_ids, *, vulncheck=False, cvedb=True, scan
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='current_findings' AND type='table'").fetchone():
             return by_asset, False
-        version_clause = scans.prepare(db) if scans else ""
-        expected_key = client_key(client)
-        db.create_function("report_client_matches", 1, lambda value: _is_client(value, expected_key))
+        if scans:
+            scope = scans.prepare(db)
+        else:
+            expected_key = client_key(client)
+            db.create_function("report_client_matches", 1, lambda value: _is_client(value, expected_key))
+            scope = "AND report_client_matches(json_extract(f.payload_json, '$.asset.client')) "
         # A disabled optional source contributes no visible current finding, so
         # exclude its provenance before the result cap is charged.
         cvedb_clause = ""
@@ -321,9 +314,8 @@ def _read_findings(path, client, asset_ids, *, vulncheck=False, cvedb=True, scan
                 "json_extract(f.payload_json, '$.applicability') AS applicability, "
                 "json_extract(f.payload_json, '$.vulnerability') AS vulnerability "
                 f"FROM current_findings f WHERE f.asset_id IN ({placeholders}) "
-                "AND report_client_matches(json_extract(f.payload_json, '$.asset.client')) "
                 "AND COALESCE(json_extract(f.payload_json, '$.applicability'), '') != 'not_affected' "
-                f"{cvedb_clause}{version_clause}"
+                f"{cvedb_clause}{scope}"
                 "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY f.asset_id, f.cve_id LIMIT ?"
             )
@@ -465,10 +457,10 @@ def build_report(config, client, args, *, export=False, now=None):
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
         show_changes = section_show_changes(config, allowlist, document)
-        technologies, versions, ready, reviews = _read_technologies(config, client, notices, output, export=export)
+        technologies, inventory, ready, reviews = _read_technologies(config, client, notices, output, export=export)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
-        technologies, versions, ready, reviews = [], {}, 0, []
+        technologies, inventory, ready, reviews = [], {}, 0, []
     sites = sorted({row["site"] for row in technologies}, key=str.casefold)
     categories = sorted({category for row in technologies for category in row["categories"]}, key=str.casefold)
     vulncheck_on = bool(getattr(config, "vulncheck_active", lambda: False)())
@@ -477,7 +469,7 @@ def build_report(config, client, args, *, export=False, now=None):
     selected = [row for row in technologies if _technology_matches(row, filters)]
     unmonitored = sum(row["status"] != "monitored" for row in selected)
     asset_ids = sorted({asset_id for row in selected for asset_id in row["covered_ids"]})
-    scans = ScanVersions(client, {key: versions[key] for key in asset_ids})
+    scans = ScanRows(inventory, asset_ids)
     findings_unavailable = findings_capped = False
     try:
         by_asset, findings_capped = _read_findings(
@@ -492,7 +484,7 @@ def build_report(config, client, args, *, export=False, now=None):
         notices.append(f"Results were truncated at {FINDINGS_CAP:,} findings; narrow the window or filters.")
 
     rows, chip_sets, severities = [], defaultdict(set), {}
-    site_cves = {}
+    site_cves, site_current = defaultdict(dict), defaultdict(set)
     matched_rows = monitored = retained_cves = 0
     cves_capped = False
     with ExitStack() as stack:
@@ -511,6 +503,12 @@ def build_report(config, client, args, *, export=False, now=None):
             matched_rows += 1
             monitored += row["status"] == "monitored"
             chip_sets["sites"].add(row["site"])
+            site = row["site"] or "Site not recorded"
+            if export or len(rows) < PAGE_ROWS:
+                # Count a shared CVE once per site, before truncating row details.
+                site_current[site].update(cve["cve_id"] for cve in current)
+                if not export:
+                    site_cves[site].update((cve["cve_id"], None) for cve in cves)
             for cve in cves:
                 identifier = cve["cve_id"]
                 rank = SEVERITIES.index(cve["severity"])
@@ -522,8 +520,7 @@ def build_report(config, client, args, *, export=False, now=None):
                     if cve.get(key) or cve["exploitation"] == key:
                         chip_sets[key].add(identifier)
                 if export:
-                    site = row["site"] or "Site not recorded"
-                    entry = site_cves.setdefault(site, {}).setdefault(identifier, {
+                    entry = site_cves[site].setdefault(identifier, {
                         "severity": rank, "cisa_kev": False, "eu_kev": False,
                         "vulncheck_kev": False, "active": False,
                     })
@@ -555,9 +552,12 @@ def build_report(config, client, args, *, export=False, now=None):
     if vulncheck_on:
         summary_keys = ("sites", "cisa_kev", "eu_kev", "vulncheck_kev", "active")
     site_totals = {}
-    for site, entries in site_cves.items():
-        site_totals[site] = {
-            "window_count": len(entries),
+    for site, current_ids in site_current.items():
+        entries = site_cves[site]
+        site_totals[site] = {"window_count": len(entries), "current_count": len(current_ids)}
+        if not export:
+            continue
+        site_totals[site].update({
             "critical": sum(entry["severity"] == SEVERITIES.index("critical")
                             for entry in entries.values()),
             "high": sum(entry["severity"] == SEVERITIES.index("high")
@@ -566,7 +566,7 @@ def build_report(config, client, args, *, export=False, now=None):
             "eu_kev": sum(entry["eu_kev"] for entry in entries.values()),
             "vulncheck_kev": sum(entry["vulncheck_kev"] for entry in entries.values()),
             "active": sum(entry["active"] for entry in entries.values()),
-        }
+        })
     summary = {
         **{key: len(chip_sets[key]) for key in summary_keys},
         "cves": len(severities),

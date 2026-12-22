@@ -13,7 +13,7 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import GENERIC_VENDORS, MANUAL_SUFFIX, npm_purl, ready_version
+from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_version
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
@@ -29,6 +29,10 @@ class RowRefused(ValueError):
 
 def detected_versions(item):
     return [version.strip() for version in item.get("versions", []) if version.strip()]
+
+
+def shown_versions(item, decision):
+    return detected_versions(item) or ([decision.version] if decision.version else [])
 
 
 def snapshot_index(client, rows, manifest):
@@ -70,9 +74,7 @@ def build_row(item, client, version):
         cpe = item.get("cpe") if isinstance(item.get("cpe"), str) and not purl else ""
         asset = normalize_asset(Asset(
             asset_id=str(item["asset_id"]) + MANUAL_SUFFIX,
-            # A generic banner or file-name result names no vendor; the product stands in.
-            vendor=str(item.get("product", "") if item.get("vendor") in GENERIC_VENDORS
-                       else item.get("vendor", "")),
+            vendor=inventory_vendor(item),
             product=item.get("package") if purl else str(item.get("product", "")),
             version=version,
             category=str(item.get("category", "")),
