@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from 'ui.html' import page_header, card, callout, table_wrap, empty_state %}
+{% from 'ui.html' import page_header, card, callout, empty_state %}
 {% block title %}Configuration · CVEBeacon{% endblock %}
 {% block content %}
 {% set section_info = {
@@ -24,19 +24,32 @@
 {% if read_only %}{% call callout('warning', 'Read-only configuration') %}<p>The dashboard service cannot write to the configuration directory. You can look at the values here, but saving and rollback are disabled. Ask the operator to enable editing for the dashboard service as described in the deployment guide, then restart the other services after a save.</p>{% endcall %}{% endif %}
 
 {% if visible_sections %}
-{% call card('Settings sections', 'Choose a section to review its current values. You only see sections you are allowed to change.') %}
-{% call table_wrap('Configuration sections') %}
-<table>
-  <thead><tr><th scope="col">Section</th><th scope="col">What it controls</th></tr></thead>
-  <tbody>{% if has_endpoint('config_editor.channel_wizard') and 'edit_channels' in permissions %}
-    <tr><th scope="row"><a href="{{ url_for('config_editor.channel_wizard') }}">Guided setup</a></th><td>Add an alert channel step by step.{% if 'edit_rules' in permissions %} Choose what triggers an alert in <a href="{{ url_for('config_editor.rules') }}">alert rules</a>.{% endif %}</td></tr>
-  {% endif %}{% for section in visible_sections %}
-    {% set info = section_info.get(section, (section | replace('-', ' ') | capitalize, '')) %}
-    <tr><th scope="row"><a href="{{ url_for('config_editor.' + section) }}">{{ info[0] }}</a></th><td>{{ info[1] }}</td></tr>
-  {% endfor %}</tbody>
-</table>
-{% endcall %}
-{% endcall %}
+{% set categories = [
+  ('Monitoring', ['watch', 'sources']),
+  ('Alerts', ['rules', 'channels']),
+  ('Clients and reports', ['inventory', 'reporting', 'notifications']),
+  ('Access', ['dashboard']),
+  ('System', ['system', 'backup']),
+  ('Advanced', ['http', 'product-mappings']),
+] %}
+<div class="card-grid config-index">
+{% for title, keys in categories %}
+  {% set links = keys|select('in', visible_sections)|list %}
+  {% if links %}
+    {% call card(title, id='config-group-' ~ loop.index) %}
+    {% if 'channels' in links and has_endpoint('config_editor.channel_wizard') %}
+      <div><a href="{{ url_for('config_editor.channel_wizard') }}">Guided setup</a>
+      <p class="help">Add an alert channel step by step.{% if 'rules' in links %} Choose what triggers an alert in <a href="{{ url_for('config_editor.rules') }}">alert rules</a>.{% endif %}</p></div>
+    {% endif %}
+    {% for section in links %}
+      {% set info = section_info[section] %}
+      <div><a href="{{ url_for('config_editor.' + section) }}">{{ info[0] }}</a>
+      <p class="help">{{ info[1] }}</p></div>
+    {% endfor %}
+    {% endcall %}
+  {% endif %}
+{% endfor %}
+</div>
 {% else %}
 {{ empty_state('No configuration sections available', 'Your role can view this page but not change any configuration section. Ask an administrator if you need access.') }}
 {% endif %}

@@ -269,8 +269,8 @@ def test_inventory_default_submitter_previews_without_removing_a_row(accounts):
     buttons = re.findall(r"<button\b(?=[^>]*\btype=\"submit\")[^>]*>.*?</button>", markup, re.S)
     assert buttons
     assert "Validate and preview" in buttons[0]
-    assert 'class="visually-hidden"' in buttons[0]
-    assert 'tabindex="-1"' in buttons[0]
+    assert 'class="btn"' in buttons[0]
+    assert "tabindex" not in buttons[0]
     assert 'name="g0_columns_remove"' in page.text
     assert 'name="g0_columns_add"' in page.text
 
@@ -288,3 +288,17 @@ def test_inventory_default_submitter_previews_without_removing_a_row(accounts):
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
     assert saved["inventory"]["columns"] == {"product": "Product", "asset_id": "Asset"}
     assert saved["web"]["removal_grace_days"] == 45
+
+
+def test_column_action_keeps_checkbox_edits(accounts):
+    _write_config(accounts, columns_table({"asset_id": "Asset", "product": "Product"}))
+    client = accounts[3]
+    login(client, "admin")
+    page = client.get("/config/inventory")
+    data = _browser_form(page.text, click=("g0_columns_remove", "1"))
+    data["g0_web_snapshots_on"] = "yes"
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 200
+    draft = _browser_form(response.text)
+    assert draft["g0_web_snapshots"] == "true" and draft["g0_web_snapshots_on"] == "yes"
+    assert draft["g0_managed"] == "" and draft["g0_managed_on"] == "yes"

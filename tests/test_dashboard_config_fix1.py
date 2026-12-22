@@ -120,41 +120,56 @@ def test_row_count_bad_digits_are_a_client_error(accounts, count):
 def test_notification_required_check_survives_group_reordering(accounts, monkeypatch):
     login(accounts[3], "admin")
     monkeypatch.setitem(dc.SCHEMAS, "notifications", list(reversed(dc.SCHEMAS["notifications"])))
-    response = preview(accounts[3], "notifications", g0_enabled="true")
+    response = preview(accounts[3], "notifications", g0_enabled_on="yes")
     assert response.status_code == 400
     assert "notifications.email.sender is required" in response.text
 
 
-def test_checkbox_script_submits_both_states_and_preserves_untouched_defaults():
-    import shutil
-    import subprocess
-    from pathlib import Path
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("optional JavaScript runtime unavailable")
-    script = r'''
-const fs = require("node:fs");
-const vm = require("node:vm");
-const assert = require("node:assert/strict");
-const submitted = {value: ""};
-const checkbox = {
-    dataset: {boolean: "g0_enabled"}, checked: true,
-    form: {elements: {namedItem(name) {assert.equal(name, "g0_enabled"); return submitted;}}},
-    addEventListener(event, listener) {assert.equal(event, "change"); this.change = listener;}
-};
-vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
-    document: {querySelectorAll(selector) {assert.equal(selector, "[data-boolean]"); return [checkbox];}}
-});
-assert.equal(submitted.value, "");
-checkbox.checked = false;
-checkbox.change();
-assert.equal(submitted.value, "false");
-checkbox.checked = true;
-checkbox.change();
-assert.equal(submitted.value, "true");
-'''
-    path = Path(__file__).resolve().parents[1] / "src/cvebeacon/static/config.js"
-    subprocess.run([node, "-e", script, str(path)], check=True, capture_output=True, text=True)
+@pytest.mark.parametrize("stored,checked", [(None, False), (None, True), (False, True), (True, False)])
+def test_checkbox_preview_and_save_without_scripts(accounts, stored, checked):
+    config, _, _, client = accounts
+    path = config.config_path
+    document = tomllib.loads(path.read_text(encoding="utf-8"))
+    if stored is not None:
+        document["watch"] = {"enabled": stored}
+    path.write_text(dc.dumps(document), encoding="utf-8", newline="\n")
+    before = path.read_bytes()
+    login(client, "admin")
+    page = client.get("/config/watch").text
+    assert "config.js" not in page and "data-boolean" not in page
+    data = form(page)
+    assert data["g0_enabled"] == ("" if stored is None else dc.value(stored))
+    assert ("g0_enabled_on" in data) == bool(stored)
+    if checked:
+        data["g0_enabled_on"] = "yes"
+    else:
+        data.pop("g0_enabled_on", None)
+    data["preset"] = "watch-quiet-baseline"
+    review = client.post("/config/watch", data=data)
+    assert review.status_code == 200 and path.read_bytes() == before
+    if checked != bool(stored):
+        assert f'+"enabled" = {dc.value(checked)}' in html.unescape(review.text)
+    assert "g0_enabled" not in form(review.text, "confirm")
+    assert confirm(client, review, "watch").status_code == 303
+    watch = tomllib.loads(path.read_text(encoding="utf-8"))["watch"]
+    assert watch.get("enabled") is (checked if checked != bool(stored) else stored)
+    assert watch["initial"] == "baseline"
+
+
+def test_old_checkbox_form_requires_reload(accounts):
+    config, _, app, client = accounts
+    path = config.config_path
+    with path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("\n[watch]\nenabled = true\n")
+    before = path.read_bytes()
+    login(client, "admin")
+    data = form(client.get("/config/watch").text)
+    data.pop("checkboxes", None)
+    data.pop("g0_enabled_on", None)
+    response = client.post("/config/watch", data=data)
+    assert response.status_code == 400 and "reload" in response.text.lower()
+    assert not app.extensions["dashboard_config"].pending
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("section,changes", [

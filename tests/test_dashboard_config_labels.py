@@ -160,7 +160,9 @@ def test_configuration_copy_keeps_syntax_inside_disclosures(accounts):
             assert not _BANNED.search(visible), (path, _BANNED.search(visible).group(0))
             assert not _TABLE_NAME.search(visible), (path, _TABLE_NAME.search(visible).group(0))
 
-    intro = outside_disclosures(client.get("/config/http").text)
+    page = client.get("/config/http").text
+    intro = page.split("<main", 1)[1].split("<details", 1)[1].split("</details>", 1)[0]
+    assert "Leave a field empty" not in outside_disclosures(page)
     assert "Leave a field empty to use the default." in intro
     assert 'Lists use square brackets, for example ["email"].' in intro
     notifications = client.get("/config/notifications").text
