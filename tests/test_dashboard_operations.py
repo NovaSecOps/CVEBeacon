@@ -22,6 +22,7 @@ import pytest
 from cvebeacon import cli, dashboard, dashboard_ops, scheduling
 from cvebeacon.config import UpdateConfig, load_config
 from cvebeacon.dashboard_jobs import (
+    JobHistoryUnavailable,
     MAX_LOG_BYTES,
     MAX_LOG_TAIL,
     JobStore,
@@ -659,6 +660,23 @@ def test_job_writes_initialize_empty_history(ops, monkeypatch, action):
     else:
         assert not manager.cancel(1)
     assert manager.store.path.stat().st_size > 0
+
+
+def test_locked_job_history_is_not_queried_again(tmp_path, monkeypatch):
+    store, statements = JobStore(tmp_path / "jobs"), []
+
+    class Locked:
+        def execute(self, sql, *values):
+            statements.append(sql)
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(store, "_connect", lambda **kwargs: Locked())
+    with pytest.raises(JobHistoryUnavailable):
+        store.active()
+    assert len(statements) == 1
 
 
 def test_job_history_reads_are_query_only(tmp_path):

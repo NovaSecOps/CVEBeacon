@@ -129,6 +129,8 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
                 state_file = state_path(config, client)
                 try:
                     state = _read_state(state_file, client)
+                    if state:
+                        _encoded(state)
                 except ConfigurationError:
                     if new_mode == "auto":
                         raise
@@ -508,7 +510,7 @@ def _proposal(run_id, kind, identity, site_id, product, site, old=None, new=None
               since=None, due=None, kept=False, can_remove=False):
     signature = actions.digest([asset for asset in (old, new) if asset is not None])
     token = hashlib.sha256(json.dumps(
-        [run_id, kind, identity, signature, str(due), kept, can_remove],
+        [run_id, kind, identity, signature, kept, can_remove],
         separators=(",", ":")).encode("ascii")).hexdigest()
     return Proposal(kind, product, site, old, new, site_id, signature, token, since, due, kept, can_remove)
 
@@ -783,13 +785,11 @@ class Session:
             source = manifest["source_id"]
             expected = "web-" + web_assets.client_key(self.client)
             normalized = normalized_client(self.client)
-            if normalized != self.profile["name"]:
-                rows = []
             if (normalized != self.client or source.startswith("web-")) and source != expected:
                 rows = []
         except (CVEBeaconError, OSError, ValueError):
-            rows = []
-        snapshot = {asset.asset_id: asset for asset in rows if asset.client == self.profile["name"]}
+            rows, normalized = [], ""
+        snapshot = {asset.asset_id: asset for asset in rows if asset.client == normalized}
         for identity, item in self.evidence.products.items():
             if not item["in_inventory"]:
                 continue

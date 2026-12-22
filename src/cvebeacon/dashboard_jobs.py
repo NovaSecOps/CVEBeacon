@@ -316,9 +316,9 @@ class JobStore:
             with closing(self._connect(readonly=True)) as db:
                 try:
                     return list(db.execute(sql, tuple(values)).fetchall())
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
                     # A zero-byte database has no tables until the first write.
-                    if db.execute("PRAGMA page_count").fetchone()[0] == 0:
+                    if "no such table" in str(exc) and db.execute("PRAGMA page_count").fetchone()[0] == 0:
                         return []
                     raise
         except (OSError, sqlite3.Error, StateError) as exc:

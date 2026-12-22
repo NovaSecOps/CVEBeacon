@@ -387,6 +387,32 @@ def test_pending_auto_switched_to_review_preserves_full_grace(blank, monkeypatch
 
 
 @pytest.mark.parametrize("action", ["keep-removal", "remove"])
+@pytest.mark.parametrize("change", [("inventory_sync = \"auto\"", "inventory_sync = \"review\""),
+                                    ("removal_grace_days = 30", "removal_grace_days = 31")])
+def test_pending_auto_decision_after_settings_change(blank, monkeypatch, action, change):
+    from cvebeacon.dashboard import create_app
+
+    config, _, _ = global_auto(blank, auto_remove=True)
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    pending_auto(config, monkeypatch)
+    text = config.config_path.read_text(encoding="utf-8")
+    assert change[0] in text
+    config.config_path.write_text(text.replace(*change), encoding="utf-8", newline="\n")
+    config = load_config(config.config_path)
+    app = create_app(config)
+    client = app.test_client()
+    try:
+        login(client, "admin")
+        fields = selection(page(client), product("missing", "1"))
+        now += timedelta(seconds=1)
+        assert post(client, action, **fields).status_code == 303
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+    assert (config.inventory_directory / f"{client_key('Acme')}.json").exists() == (action == "keep-removal")
+
+
+@pytest.mark.parametrize("action", ["keep-removal", "remove"])
 def test_restored_pending_auto_decision(blank, monkeypatch, action):
     config, users, client = setup(blank, "auto", auto_remove="on")
     now = NOW
@@ -1315,7 +1341,8 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
             assert len(users.audit_entries()) == count
 
 
-def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkeypatch):
+@pytest.mark.parametrize("saved", ["Acme", "ACME"])
+def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkeypatch, saved):
     from cvebeacon_extensions.contract import write_snapshot
 
     config, users, client = setup(snapshots_on, "auto", auto_remove="on")
@@ -1328,8 +1355,10 @@ def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkey
     document, _ = web_assets.read_allowlist(original, "Acme")
     web_assets.save_allowlist(allowlist, {**document, "client": label})
     web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
-    old = replace(row("sample", "1", client=label), client="Acme")
+    old = replace(row("sample", "1", client=label), client=saved)
     write_managed(config, [old])
+    profile = {"name": saved, "notes": "", "contact": ""}
+    web_assets.replace_bytes(config.inventory_directory / f"{client_key(label)}.client", json.dumps(profile).encode())
     item = product("sample", "1", site=PATH_SITE, client=label)
     for number in (1, 2):
         complete(config, number, [item], client=label, sites={BASE_SITE: True, PATH_SITE: True})
@@ -1618,7 +1647,7 @@ def test_web_reads_check_canonical_inputs_once(blank, monkeypatch, target):
 
 
 def test_restore_preserves_state_too_large_to_encode(blank, monkeypatch):
-    config, users, _ = setup(blank, "auto")
+    config, users, client = setup(blank, "auto")
     write_managed(config, [row("missing", "1")])
     path = sync.state_path(config, "Acme")
     state = dict(sync._empty_state("Acme"), binding="a" * 64)
@@ -1631,6 +1660,10 @@ def test_restore_preserves_state_too_large_to_encode(blank, monkeypatch):
         sync.inspect(config, "Acme")
     archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
     client_archive.restore_client(config, archive, users=users, actor="admin")
+    assert path.read_bytes() == data
+    # Turning automatic changes off must stay possible.
+    assert post(client, "mode", mode="off").status_code == 303
+    assert sync.mode(config, web_assets.paths(config, "Acme")[0]).mode == "off"
     assert path.read_bytes() == data
 
 
