@@ -217,21 +217,19 @@ def test_page_reads_are_batched(tmp_path, monkeypatch):
     assert len(reads) < len(records)
 
 
-@pytest.mark.parametrize("catalogs", [("nvd",), CATALOGS])
-def test_descriptions_skip_views(tmp_path, monkeypatch, catalogs):
+def test_text_update_repairs_a_view_left_behind_by_an_interrupted_refresh(tmp_path):
     store = WatchStore(tmp_path / "watch.db", clock=lambda: NOW)
-    seed(store)
-    store.apply_view_policy(catalogs)
-    records = [parse_nvd_cve(nvd_cve(A))]
-    store.upsert_nvd(records, catalogs=catalogs)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("description-only update rebuilt a view")
-
-    monkeypatch.setattr(storage, "build_view", unexpected)
-    counts = store.upsert_nvd((replace(r, description="New") for r in records), catalogs=catalogs)
-    assert counts.changed == 0
-    assert len(counts.touched_ids) == len(records)
+    store.apply_view_policy(CATALOGS)
+    record = parse_nvd_cve(nvd_cve(A))
+    store.upsert_nvd([record], catalogs=CATALOGS)
+    # A single-CVE refresh saves the catalog row before it updates the view.
+    with store.transaction() as db:
+        db.execute("INSERT INTO watch_kev VALUES (?,?,?,?,?,?)", ("cisa", A, "2026-01-02", None, None, None))
+    counts = store.upsert_nvd([replace(record, description="New")], catalogs=CATALOGS)
+    assert (counts.changed, counts.touched_ids) == (1, (A,))
+    with store.transaction() as db:
+        stored = db.execute("SELECT fingerprint FROM watch_view WHERE cve_id=?", (A,)).fetchone()[0]
+    assert stored == store.view(A, catalogs=CATALOGS).fingerprint()
 
 
 def test_unescaped_cpes_do_not_need_substitution(monkeypatch):

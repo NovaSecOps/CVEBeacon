@@ -148,10 +148,6 @@ _NVD_VIEW_COLUMNS = (
 )
 
 
-def _view_policy(catalogs):
-    return ",".join(sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES)))
-
-
 def _nvd_update(columns):
     return "UPDATE watch_cve SET " + ",".join(f"{key}=?" for key in columns) + ",updated_at=? WHERE cve_id=?"
 
@@ -469,24 +465,15 @@ def _clock_value(clock: Callable[[], datetime]) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _nvd_content(record: WatchRecord, scores=None) -> dict[str, Any]:
-    # Identical scores and weaknesses recur across a page. JSON distinguishes
-    # numbers that compare equal in Python (9 and 9.0, or 0.0 and -0.0).
-    if scores is None:
-        cvss, cwes = record.cvss_json, record.cwes_json
-    else:
-        key = record.cvss, record.cwes, tuple(repr(item.score) for item in record.cvss)
-        if key not in scores:
-            scores[key] = record.cvss_json, record.cwes_json
-        cvss, cwes = scores[key]
+def _nvd_content(record: WatchRecord) -> dict[str, Any]:
     return {
         "published": record.published,
         "last_modified": record.last_modified,
         "status": record.status,
         "description": record.description,
         "source_identifier": record.source_identifier,
-        "cvss_json": cvss,
-        "cwes_json": cwes,
+        "cvss_json": record.cvss_json,
+        "cwes_json": record.cwes_json,
         "products_json": record.products_json,
         "references_json": record.references_json,
         "ssvc_exploitation": record.ssvc_exploitation,
@@ -1065,7 +1052,9 @@ class WatchStore:
 
     def apply_view_policy(self, catalogs: Sequence[str]) -> tuple[str, ...]:
         """Recompute stored views when the configured source selection changes."""
-        policy = _view_policy(catalogs)
+        policy = ",".join(
+            sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES))
+        )
         self.initialize()
         now = _timestamp(self._clock)
         touched_ids: list[str] = []
@@ -1409,7 +1398,7 @@ class WatchStore:
         return fingerprints
 
     def _write_nvd_batch(
-        self, db, batch, now, catalogs, same_policy, new_ids, changed_ids, pending
+        self, db, batch, now, catalogs, new_ids, changed_ids, pending
     ):
         ids = tuple(dict.fromkeys(record.cve_id for record in batch))
         marks = ",".join("?" for _ in ids)
@@ -1430,10 +1419,9 @@ class WatchStore:
         written = {}
         unchanged = 0
         origin_only = set()
-        scores = {}
         for record in batch:
             key = record.cve_id
-            content = _nvd_content(record, scores)
+            content = _nvd_content(record)
             previous = written[key][1] if key in written else old.get(key)
             if previous is not None and all(previous[k] == v for k, v in content.items()):
                 if key not in origins or key in written:
@@ -1457,11 +1445,6 @@ class WatchStore:
             elif (before["cvss_json"] == content["cvss_json"]
                   and before["ssvc_exploitation"] == record.ssvc_exploitation):
                 details.append((*(content[k] for k in _NVD_DETAILS), now, key))
-                # Source replacements refresh their own views. A descriptive
-                # change still queues evaluation, even when the hash is stable.
-                if (same_policy and key in views and key not in origins
-                        and all(before[k] == content[k] for k in _NVD_VIEW_COLUMNS)):
-                    continue
             else:
                 updates.append((*content.values(), now, key))
             refresh[key] = record, content
@@ -1486,13 +1469,10 @@ class WatchStore:
         new_ids, changed_ids, pending = [], [], {}
         unchanged = 0
         with self.transaction() as db:
-            same_policy = bool(catalogs) and db.execute(
-                "SELECT 1 FROM watch_meta WHERE key='view_policy' AND value=?", (_view_policy(catalogs),)
-            ).fetchone() is not None
             iterator = iter(records)
             while batch := list(islice(iterator, NVD_BATCH)):
                 unchanged += self._write_nvd_batch(
-                    db, batch, now, catalogs, same_policy, new_ids, changed_ids, pending
+                    db, batch, now, catalogs, new_ids, changed_ids, pending
                 )
             db.executemany(
                 "INSERT INTO watch_view(cve_id,fingerprint,updated_at) VALUES (?,?,?) "
