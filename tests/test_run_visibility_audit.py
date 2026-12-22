@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import time
 import uuid
 
 import httpx
@@ -303,7 +304,18 @@ def test_cron_winning_child_admission_returns_job_to_waiting(tmp_path, monkeypat
         children.append(process)
         return process
     monkeypatch.setattr(jobs.subprocess, "Popen", spawn)
-    monkeypatch.setattr(jobs, "LOCK_WAIT_TIMEOUT_SECONDS", 2 if outcome == "timeout" else 10)
+    # Expire the wait by moving the clock, so a slow child start cannot use it up.
+    skipped = [0]
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return time.monotonic() + skipped[0]
+
+    monkeypatch.setattr(jobs, "time", Clock())
+    monkeypatch.setattr(jobs, "LOCK_WAIT_TIMEOUT_SECONDS", 60)
     try:
         assert first.acquire()
         job = manager.submit("watch-evaluate", started_by="admin", argv=jobs.build_command(config, "watch-evaluate"))
@@ -322,6 +334,7 @@ def test_cron_winning_child_admission_returns_job_to_waiting(tmp_path, monkeypat
             assert manager.cancel(job.id, actor="runner")
             assert manager.wait(job.id).status == "cancelled" and len(children) == 1
         else:
+            skipped[0] = 60
             result = manager.wait(job.id, timeout=3)
             assert result.status == "failed" and "wait for it to finish" in result.message
             assert result.exit_code is None and len(children) == 1
