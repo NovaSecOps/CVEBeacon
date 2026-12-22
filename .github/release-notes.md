@@ -8,6 +8,7 @@ Released {{DATE}}.
 
 - **Home, Findings and Alerts.** Home starts with the last successful scan and what needs attention. A count that cannot be confirmed says "Not known" instead of zero. Findings shows totals for every page of the current filters. Alerts shows whether each alert was sent and the highest CVSS score.
 - **One line per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. Now each product and client gets one summary with the number of possible and known exploited CVEs. Confirmed findings keep their own alerts and are sent first. This applies to email, Teams and all Automation channels.
+- **Large findings no longer block alerts.** In 0.3.0, a finding for a product with hundreds of affected versions, such as a router or processor family, could stop every later alert on the Automation channels. After the upgrade, those waiting alerts are sent.
 - **Counts open what they count.** A number on Home, Clients or Alerts opens a list with the same entries. New filters cover the exact client, the delivery state and the channel. A finding follows its asset when the asset moves to another client.
 - **Unknown is not "No".** When an exploitation list has not been checked, Home, CVE pages and written statements say "Unknown".
 - **Client pages.** Findings and dates come first, inventory tasks after them. The upload preview says how many rows a replacement would add, change and remove.
