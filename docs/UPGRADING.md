@@ -17,7 +17,8 @@ format. Earlier CVEBeacon versions cannot read version 2 backups and may remove 
 expired, so keep a verified copy elsewhere before going back to an older
 version. A version 2 backup can be verified, listed, downloaded and pruned by
 this version; restore still restores databases and configuration and leaves
-live managed files in place.
+live managed files in place. Check that a backup shows managed data `included`;
+format 2 alone does not prove it.
 
 ## Upgrading from 0.2.x to 0.3.0
 
@@ -41,13 +42,15 @@ requires the matching Extensions package. The native updater installs every
 previously installed package at the release version automatically.
 
 Back up first, including the inventory, Web assets and fingerprint files and
-folders that a backup does not contain. Copy the configured inventory file from
+folders that a backup does not contain. Always copy by hand the configured inventory file from
 `[inventory].path`, the private `inventories/` directory beside the state
 database, the `web-inventory/` directory of saved Web snapshots, the `web-assets/`
 directory of client allowlists and Web assets settings, the `web-fingerprints/`
-directory beside the state database, and any Web allowlist CA bundle stored
-outside those folders by hand. Backups made by a version with format 2 already
-include the managed folders. Keep a verified copy of the pre-upgrade backup
+directory beside the state database, any Web allowlist CA bundle, and custom
+snapshot files, wherever they are stored, including inside the managed folders.
+Backups made by a version with format 2 already include the managed folders.
+Check that a backup shows managed data `included`; format 2 alone does not prove
+it. Keep a verified copy of the pre-upgrade backup
 outside the data directory: the installed 0.2.9 updater can rewrite backups
 stored inside it during a rollback, and they then fail
 `cvebeacon backup verify` although their contents are intact. See
@@ -303,14 +306,16 @@ fi
    Record all paths and ownership.
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
-   assets data. Also copy the configured inventory file from `[inventory].path`,
+   assets data. Also copy by hand the configured inventory file from `[inventory].path`,
    the private `inventories/` directory beside the monitoring database, the
-   `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
-   allowlists and Web assets settings. Also copy the `web-fingerprints/`
-   directory beside the state database and any Web allowlist CA bundle stored
-   outside those folders. Keep their owner-only permissions and restore the
-   inventory directory with the matching account database. Backups made by a
-   version with format 2 already include the managed folders.
+   `web-inventory/` directory of saved Web snapshots, the `web-assets/` directory of client
+   allowlists and Web assets settings, the `web-fingerprints/`
+   directory beside the state database, any Web allowlist CA bundle, and custom
+   snapshot files, wherever they are stored, including inside the managed folders.
+   Keep their owner-only permissions and restore the inventory directory with the
+   matching account database. Backups made by a version with format 2 already
+   include the managed folders. Check that a backup shows managed data `included`;
+   format 2 alone does not prove it.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the

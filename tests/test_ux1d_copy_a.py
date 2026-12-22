@@ -548,10 +548,23 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "assets data."
     ) in upgrading
     assert (
-        "Also copy the configured inventory file from `[inventory].path`, the "
+        "Always copy by hand the configured inventory file from `[inventory].path`, the "
+        "private `inventories/` directory beside the state database, the "
+        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
+        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
+        "directory beside the state database, any Web allowlist CA bundle, and custom "
+        "snapshot files, wherever they are stored, including inside the managed folders."
+    ) in upgrading
+    assert (
+        "Check that a backup shows managed data `included`; format 2 alone does not prove it."
+    ) in upgrading
+    assert (
+        "Also copy by hand the configured inventory file from `[inventory].path`, the "
         "private `inventories/` directory beside the monitoring database, the "
-        "`web-inventory/` directory of saved Web snapshots and the `web-assets/` "
-        "directory of client allowlists and Web assets settings."
+        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
+        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
+        "directory beside the state database, any Web allowlist CA bundle, and custom "
+        "snapshot files, wherever they are stored, including inside the managed folders."
     ) in upgrading
     assert (
         "Before an upgrade, stop the scanner/dashboard and back up the state "
@@ -564,6 +577,15 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     assert (
         "Backups made by a version with format 2 already include the managed "
         "folders"
+    ) in dashboard
+    assert (
+        "Always copy by hand the configured inventory file from `[inventory].path`, "
+        "`web-inventory/`, `web-assets/`, `web-fingerprints/`, any Web allowlist CA "
+        "bundle, and custom snapshot files, wherever they are stored, including inside "
+        "the managed folders."
+    ) in dashboard
+    assert (
+        "Check that a backup shows managed data `included`; format 2 alone does not prove it."
     ) in dashboard
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
@@ -586,7 +608,10 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "the configured inventory file named by `[inventory].path`",
         "the `web-fingerprints/` directory beside the state database, if you use "
         "local Wappalyzer-format fingerprints",
-        "any Web allowlist CA bundle file that is stored outside the copied folders",
+        "any Web allowlist CA bundle file, wherever it is stored, including inside the "
+        "managed folders",
+        "custom snapshot files and their manifests, wherever they are stored, including "
+        "inside `web-inventory/`",
         "Restore writes to the database paths recorded in the backup",
         "Restore with the configuration that names those same paths",
     ):

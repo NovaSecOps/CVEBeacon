@@ -56,6 +56,13 @@ MAX_ENTRIES = 20000
 MAX_DATABASES = 1000
 HASH = re.compile(r"[0-9a-f]{64}")
 DATABASE_FILE = re.compile(r"[0-9]{1,4}\.db")
+MANAGED_BASELINE_REASON = "the managed files were not copied before the backup ended"
+MANAGED_FAILED_REASON = "the managed files could not be copied"
+MANAGED_MISMATCH_REASON = "the managed files in the backup do not match their list; create the backup again"
+SKIPPED_HINT = (
+    "copy the configured inventory file, CA files, web-fingerprints/ and "
+    "custom snapshot files separately"
+)
 
 
 class BackupError(CVEBeaconError):
@@ -83,6 +90,7 @@ class Backup:
     include_secrets: bool = False
     managed: str = "not included"
     managed_reason: str | None = None
+    excluded: int = 0
     schema_versions: dict = field(default_factory=dict)
     valid: bool = True
     error: str | None = None
@@ -171,6 +179,7 @@ def _sqlite_files(root: Path, excluded) -> set[Path]:
     except OSError:
         return result
     excluded = tuple(excluded)
+    managed_folders = {managed.INVENTORIES, managed.ASSETS, managed.WEB}
     count = 0
     for parent, directories, files in os.walk(root, followlinks=False):
         here = Path(parent)
@@ -179,6 +188,7 @@ def _sqlite_files(root: Path, excluded) -> set[Path]:
             if not (here / name).is_symlink()
             and not any(_inside((here / name).resolve(), item) for item in excluded)
             and not _backup_store(here / name)
+            and not (here == root and name in managed_folders)
         ]
         for name in directories + files:
             count += 1
@@ -288,6 +298,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
     schema_versions: dict[str, int | None] = {}
     configured = _configured_databases(config)
     seen: set[Path] = set()
+    published = False
     try:
         targets: list[tuple[Path, str | None, bool]] = []
         for path, role, required in configured:
@@ -377,58 +388,80 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                     "mode": stat.S_IMODE(path.stat().st_mode),
                 })
                 files.append(_file_row(name, target))
-        managed_section = None
-        if include_managed:
+        def build_manifest(version, managed_section=None, manifest_files=None):
+            rows = list(files if manifest_files is None else manifest_files)
+            value = {
+                "version": version,
+                "id": identifier,
+                "created_at": created_at,
+                "created_by": created_by,
+                "include_secrets": include_secrets,
+                "schema_versions": schema_versions,
+                "databases": entries,
+                "config": config_entry,
+                "secrets": secret_entries,
+                "skipped_secrets": skipped_secrets,
+                "files": rows,
+                "total_size": sum(item["size"] for item in rows),
+            }
+            if managed_section is not None:
+                value["managed"] = managed_section
+            return value
+
+        if not include_managed:
+            manifest = build_manifest(1)
+            _write_manifest(destination, manifest)
+            published = True
+            _sync_directory(destination)
+            _sync_directory(root)
+        else:
+            manifest = build_manifest(2, {
+                "status": "failed",
+                "reason": MANAGED_BASELINE_REASON,
+            })
+            _write_manifest(destination, manifest)
+            published = True
+            _sync_directory(destination)
+            _sync_directory(root)
             try:
                 section = managed_payload.stage(config, destination)
-            except managed.ManagedSourceError as exc:
-                managed_section = {"status": "failed", "reason": str(exc)}
-            except Exception:
-                managed_section = {
-                    "status": "failed",
-                    "reason": "the managed files could not be copied",
-                }
-            else:
-                managed_section = section
-                files.extend({"name": row["name"], "size": row["size"],
-                              "sha256": row["sha256"]} for row in section["files"])
-        manifest = {
-            "version": 2 if include_managed else 1,
-            "id": identifier,
-            "created_at": created_at,
-            "created_by": created_by,
-            "include_secrets": include_secrets,
-            "schema_versions": schema_versions,
-            "databases": entries,
-            "config": config_entry,
-            "secrets": secret_entries,
-            "skipped_secrets": skipped_secrets,
-            "files": files,
-            "total_size": sum(item["size"] for item in files),
-        }
-        if include_managed:
-            manifest["managed"] = managed_section
-        try:
-            _write_manifest(destination, manifest)
-        except BackupError as exc:
-            if (not include_managed or managed_section.get("status") != "included"
-                    or "size limit" not in str(exc)):
-                raise
-            names = {row["name"] for row in managed_section["files"]}
-            for name in names:
-                (destination / name).unlink(missing_ok=True)
-            files[:] = [row for row in files if row["name"] not in names]
-            manifest["files"] = files
-            manifest["total_size"] = sum(row["size"] for row in files)
-            manifest["managed"] = {
-                "status": "failed",
-                "reason": "the managed files did not fit in the backup manifest",
-            }
-            _write_manifest(destination, manifest)
-        _sync_directory(destination)
-        _sync_directory(root)
+                managed_payload.check_staged(config, destination, section)
+                managed_rows = [
+                    {"name": row["name"], "size": row["size"], "sha256": row["sha256"]}
+                    for row in section["files"]
+                ]
+                included = build_manifest(2, section, [*files, *managed_rows])
+                _write_manifest(destination, included)
+                _sync_directory(destination)
+                _sync_directory(root)
+                manifest = included
+            except BaseException as exc:
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    if isinstance(exc, KeyboardInterrupt):
+                        try:
+                            exc.saved_backup = identifier
+                        except Exception:
+                            pass
+                    raise
+                if isinstance(exc, managed.ManagedSourceError):
+                    reason = str(exc)
+                elif isinstance(exc, BackupError) and "size limit" in str(exc):
+                    reason = "the managed files did not fit in the backup manifest"
+                else:
+                    reason = MANAGED_FAILED_REASON
+                if not reason or len(reason) > 256 or not reason.isprintable():
+                    reason = MANAGED_FAILED_REASON
+                failed = build_manifest(2, {"status": "failed", "reason": reason})
+                try:
+                    _write_manifest(destination, failed)
+                    _sync_directory(destination)
+                except Exception:
+                    pass
+                else:
+                    manifest = failed
     except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)
+        if not published:
+            shutil.rmtree(destination, ignore_errors=True)
         raise
     return _backup(identifier, destination, manifest)
 
@@ -474,12 +507,16 @@ def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
     section = manifest.get("managed")
     managed_status = "not included"
     managed_reason = None
+    excluded = 0
     if isinstance(section, dict):
         if section.get("status") == "failed":
             managed_status = "failed"
             managed_reason = section.get("reason")
         else:
             managed_status = "included"
+            value = section.get("excluded")
+            if type(value) is int and value > 0:
+                excluded = value
     return Backup(
         id=identifier,
         path=path,
@@ -490,6 +527,7 @@ def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
         include_secrets=bool(manifest.get("include_secrets")),
         managed=managed_status,
         managed_reason=managed_reason,
+        excluded=excluded,
         schema_versions={key: value for key, value in (manifest.get("schema_versions") or {}).items()
                          if type(value) is int},
     )
@@ -722,7 +760,9 @@ def _verify(config: AppConfig, backup_id: str) -> tuple[Backup, dict]:
         try:
             managed_payload.verify(config, source, managed_section)
         except (CVEBeaconError, ValueError, TypeError):
-            raise BackupError("backup managed data failed verification") from None
+            raise BackupError(
+                "backup managed data failed verification; for a client archive problem "
+                "run cvebeacon inventory archives") from None
     return _backup(backup_id, source, manifest), manifest
 
 
@@ -1171,6 +1211,8 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 "databases": sum(1 for item in items if item.kind == "database"),
                 "secrets": [item.reference for item in items if item.kind == "secret"],
                 "managed": "left in place",
+                "safety_managed": safety.managed,
+                **({"safety_reason": safety.managed_reason} if safety.managed == "failed" else {}),
                 **({"skipped": skipped} if skipped else {}),
                 **({"preserved": preserved} if preserved else {}),
             }
@@ -1204,6 +1246,9 @@ def _prune(config: AppConfig) -> dict:
     backups = list_backups(config)
     valid = [backup for backup in backups if backup.valid]
     keep = {backup.id for backup in valid[:policy.keep_min]}
+    if policy.keep_min > 0:
+        managed_ok = [backup for backup in valid if backup.managed != "failed"]
+        keep.update(backup.id for backup in managed_ok[:policy.keep_min])
     removed = []
     for backup in backups:
         if backup.id in keep:
@@ -1246,6 +1291,14 @@ def build_archive(config: AppConfig, backup_id: str, *, compress: bool | None = 
         raise _failure("backup download", exc) from None
 
 
+def _archive_member_filter(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    return info
+
+
 def _build_archive(config: AppConfig, backup_id: str, *, compress: bool | None = None) -> BinaryIO:
     backup, manifest = _verify(config, backup_id)
     gzip = config.backup.compress if compress is None else compress
@@ -1253,12 +1306,18 @@ def _build_archive(config: AppConfig, backup_id: str, *, compress: bool | None =
     try:
         with tarfile.open(fileobj=buffer, mode="w:gz" if gzip else "w") as archive:
             for row in manifest["files"]:
-                archive.add(backup.path / row["name"], arcname=f"{backup.id}/{row['name']}")
+                archive.add(backup.path / row["name"], arcname=f"{backup.id}/{row['name']}",
+                            filter=_archive_member_filter)
             raw = json.dumps(_archive_manifest(manifest), ensure_ascii=True,
                              sort_keys=True, indent=2).encode("utf-8")
             info = tarfile.TarInfo(f"{backup.id}/{BACKUP_MANIFEST}")
             info.size = len(raw)
             info.mtime = int(datetime.now(timezone.utc).timestamp())
+            info.mode = 0o600
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
             archive.addfile(info, io.BytesIO(raw))
         buffer.seek(0)
     except BaseException:
@@ -1304,6 +1363,8 @@ def _cli(args, config: AppConfig) -> int:
             managed = backup.managed
             if backup.managed_reason:
                 managed += f": {backup.managed_reason}"
+            if backup.excluded:
+                managed += f"; {backup.excluded} skipped ({SKIPPED_HINT})"
             print(f"{backup.id}  {created}  {backup.size_label}  "
                   f"{backup.databases} database(s)  {backup.created_by or 'unknown'}  "
                   f"{schema}  managed {managed}  {state}")
@@ -1313,24 +1374,51 @@ def _cli(args, config: AppConfig) -> int:
         if not isinstance(created_by, str) or not re.fullmatch(r"[\w.@-]{1,64}", created_by, re.ASCII):
             raise BackupError("invalid backup creator")
         include_managed = not getattr(args, "no_managed", False)
-        backup = create(config, include_secrets=getattr(args, "include_secrets", False),
-                        created_by=created_by, include_managed=include_managed)
+        try:
+            backup = create(config, include_secrets=getattr(args, "include_secrets", False),
+                            created_by=created_by, include_managed=include_managed)
+        except KeyboardInterrupt as exc:
+            saved = getattr(exc, "saved_backup", None)
+            if saved:
+                print(f"backup {saved} was saved without managed data; the backup was interrupted",
+                      file=sys.stderr)
+            raise
         print(f"created {backup.id}: {backup.databases} database(s), {backup.size_label}")
+        if include_managed and backup.excluded:
+            print(f"warning: {backup.excluded} managed entries were skipped; {SKIPPED_HINT}.",
+                  file=sys.stderr)
         if include_managed and backup.managed == "failed":
-            reason = backup.managed_reason or "the managed files could not be copied"
+            reason = backup.managed_reason or MANAGED_FAILED_REASON
             print(f"warning: backup {backup.id} was saved without managed data: {reason}. "
                   "Use --no-managed to leave managed data out.", file=sys.stderr)
             return 1
         return 0
     if command == "verify":
         backup = verify(config, args.backup_id)
-        print(f"verified {backup.id}: {backup.databases} database(s), {backup.size_label}")
+        detail = (
+            f"verified {backup.id}: {backup.databases} database(s), {backup.size_label}; "
+            f"managed data {backup.managed}"
+        )
+        if backup.managed_reason:
+            detail += f": {backup.managed_reason}"
+        print(detail)
         return 0
     if command == "restore":
         if not getattr(args, "yes", False):
+            include_secrets = False
             try:
-                answer = input(f"Restore backup {args.backup_id}? Databases and configuration "
-                               "are restored; live managed data is left in place. [y/N] ").strip().casefold()
+                found = next((item for item in list_backups(config)
+                              if item.id == args.backup_id), None)
+                include_secrets = bool(found and found.valid and found.include_secrets)
+            except BackupError:
+                pass
+            scope = (
+                "Databases, configuration and included password and key files are restored"
+                if include_secrets else "Databases and configuration are restored"
+            )
+            try:
+                answer = input(f"Restore backup {args.backup_id}? {scope}; "
+                               "live managed data is left in place. [y/N] ").strip().casefold()
             except EOFError:
                 answer = ""
             if answer not in {"y", "yes"}:
@@ -1339,6 +1427,10 @@ def _cli(args, config: AppConfig) -> int:
         result = restore(config, args.backup_id)
         print(f"restored {result['restored']}; safety backup {result['safety']}")
         print("live managed data was left in place")
+        if result.get("safety_managed") == "failed":
+            reason = result.get("safety_reason") or MANAGED_FAILED_REASON
+            print(f"warning: safety backup {result['safety']} was saved without managed data: "
+                  f"{reason}", file=sys.stderr)
         if result.get("skipped"):
             print("preserved live dashboard job history: " + ", ".join(result["skipped"]))
         if result.get("preserved"):

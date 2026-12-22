@@ -1047,8 +1047,8 @@ private `dashboard-jobs/` directory beside the state database; the directory and
 its files are owner-only. Every account that can write the state directory is
 trusted with the databases and SQLite sidecar files in it; keep it writable only
 by trusted accounts. Before an
-upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Also copy the configured inventory file from `[inventory].path`,
-`web-inventory/`, `web-assets/`, `web-fingerprints/` and any Web allowlist CA bundle stored outside those folders by hand. Backups made by a version with format 2 already include the managed folders. Schema
+upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Always copy by hand the configured inventory file from `[inventory].path`,
+`web-inventory/`, `web-assets/`, `web-fingerprints/`, any Web allowlist CA bundle, and custom snapshot files, wherever they are stored, including inside the managed folders. Backups made by a version with format 2 already include the managed folders. Check that a backup shows managed data `included`; format 2 alone does not prove it. Schema
 upgrades preserve existing observations and delivery records; an older
 application requires its corresponding pre-upgrade backups. Keep the inventory directory and its
 retained versions with the matching account database backup, preserving

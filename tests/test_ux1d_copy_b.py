@@ -159,9 +159,9 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
     response = client.get("/backups/")
     assert response.status_code == 200
     for expected in (
-        "<th>Files</th>",
+        "<th>Databases</th>",
         "<th>Passwords and keys</th>",
-        "<th>Format version</th>",
+        "<th>Database versions</th>",
         "Delete expired backups",
         "Readable is not proof it can be restored. Use Verify.",
         ">Readable<",
@@ -175,7 +175,8 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
         "Prune expired backups",
         "<th>Secrets</th>",
         "<th>Schema</th>",
-        "<th>Databases</th>",
+        "<th>Files</th>",
+        "<th>Format version</th>",
         ">Ready<",
         "equally protected",
         '<code class="muted">state ',
@@ -387,7 +388,8 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
     assert account.status_code == backups.status_code == updates.status_code == 200
     assert 'data-confirm="Log out everywhere, including this browser?"' in account.text
     assert (
-        'data-confirm="Delete backups older than 7 day(s)? The newest 3 readable backups are always kept."'
+        'data-confirm="Delete backups older than 7 day(s)? The newest 3 readable backups '
+        'and the newest 3 backups whose managed data did not fail are always kept."'
         in backups.text
     )
     assert (

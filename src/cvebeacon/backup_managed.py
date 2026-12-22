@@ -1,8 +1,8 @@
-"""Managed source selection after inventory journal recovery.
+"""Read-only managed source selection for backup.
 
-Selection and journal recovery run under the caller's operation lock. A copier
-must reopen without following links and recheck trust, identity and size
-against the open descriptors.
+Selection runs under the caller's operation lock and never recovers an
+inventory change or changes live files. A copier must reopen without following
+links and recheck trust, identity and size against the open descriptors.
 """
 
 from __future__ import annotations
@@ -30,6 +30,10 @@ PROFILE_BYTES = 16_384
 WEB_SUFFIXES = (".json", ".json" + MANIFEST, ".json.review.json",
                 ".json" + web_reported.SUFFIX, ".json.removed")
 ARCHIVE_HINT = "run cvebeacon inventory archives"
+READ_ERROR = (
+    "the managed files could not be read safely; check that the CVEBeacon account can read "
+    "the inventories, web-assets and web-inventory folders and their files"
+)
 
 
 class ManagedSourceError(CVEBeaconError):
@@ -91,12 +95,24 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
     if client_archive._reparse(info) or not (
         stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     ):
-        raise ManagedSourceError("a managed file or folder is a link or has an unsupported type")
+        if directory:
+            raise ManagedSourceError(
+                "a managed folder is a link or is not a real folder; use real folders named "
+                "inventories, web-assets and web-inventory beside the state database")
+        raise ManagedSourceError(
+            "a managed file is a link or has an unsupported type; replace it with a regular file")
     if os.name == "posix":
         required = 0o500 if directory else 0o400
         if (info.st_uid != os.geteuid() or info.st_mode & 0o077
                 or info.st_mode & required != required):
-            raise ManagedSourceError("a managed file or folder is not private or cannot be read")
+            if directory:
+                raise ManagedSourceError(
+                    "a managed folder is not private or cannot be read; make the inventories, "
+                    "web-assets and web-inventory folders owner-only (mode 700) and readable "
+                    "by the CVEBeacon account")
+            raise ManagedSourceError(
+                "a managed file is not private or cannot be read; make managed files owner-only "
+                "(mode 600) and readable by the CVEBeacon account")
     elif os.name == "nt":
         from .windows_private import validate_readable_path
         validate_readable_path(path)
@@ -114,9 +130,30 @@ def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
         except FileNotFoundError:
             return None
         if not stat.S_ISDIR(info.st_mode) or client_archive._reparse(info):
-            raise ManagedSourceError("a managed folder or its parent is a link or is not a folder")
+            raise ManagedSourceError(
+                "a managed folder or its parent is a link or is not a folder; "
+                "use real folders beside the state database")
         chain.append((info.st_dev, info.st_ino))
     return tuple(chain)
+
+
+def _pending_change_error() -> ManagedSourceError:
+    return ManagedSourceError(
+        "an inventory change is unfinished; open the dashboard's Inventory page "
+        "or run cvebeacon inventory validate without a file path (managed inventory on), "
+        "then back up again. If the account database was replaced or restored, use the matching one first")
+
+
+def _pending_change(directory: Path) -> bool:
+    for name in (inventory_journal.MARKER, *inventory_journal.PARTS.values()):
+        try:
+            (directory / name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise
+        return True
+    return False
 
 
 def _limit(role: str, name: str) -> int | None:
@@ -124,8 +161,7 @@ def _limit(role: str, name: str) -> int | None:
     key, _, tail = name.partition(".")
     if role == INVENTORIES:
         if name in (inventory_journal.MARKER, *inventory_journal.PARTS.values()):
-            raise ManagedSourceError(
-                "an inventory change is still pending; run cvebeacon inventory validate")
+            raise _pending_change_error()
         if managed_inventory.is_managed_file(Path(name)):
             return PROFILE_BYTES if name.endswith(".client") else MAX_BYTES
     elif managed_inventory.KEY.fullmatch(key):
@@ -227,6 +263,9 @@ class _Selection:
                     if ARCHIVE_HINT in str(exc):
                         raise
                     raise ManagedSourceError(f"{exc}; {ARCHIVE_HINT}") from None
+                except (OSError, ValueError, CVEBeaconError):
+                    raise ManagedSourceError(
+                        f"the client archive could not be read safely; {ARCHIVE_HINT}") from None
                 continue
             limit = _limit(role, name)
             if limit is None:
@@ -236,15 +275,11 @@ class _Selection:
 
 
 def enumerate_sources(config: AppConfig) -> ManagedSources:
-    """Recover any pending inventory change, then list existing managed files."""
+    """List existing managed files without recovering or changing live state."""
     try:
         parent = _absolute(config.database_path).parent
-        try:
-            inventory_journal.recover(config.inventory_directory, config.watch.users_database)
-        except (CVEBeaconError, OSError, ValueError):
-            raise ManagedSourceError(
-                "a pending inventory change could not be recovered; run cvebeacon inventory validate"
-            ) from None
+        if _pending_change(parent / INVENTORIES):
+            raise _pending_change_error()
         selected = _Selection(config)
         chain = _directory_chain(parent)
         if chain is not None:
@@ -252,17 +287,17 @@ def enumerate_sources(config: AppConfig) -> ManagedSources:
                 selected.root(parent / role, role)
         selected.files.sort(key=lambda item: item.relative_path.as_posix())
         if _directory_chain(parent) != chain:
-            raise ManagedSourceError("the managed files changed during backup")
+            raise ManagedSourceError("the managed files changed during backup; try again when no inventory or Web files are being changed")
         directories = tuple(sorted(selected.directories.items()))
         for name, identity in directories:
             directory = parent / name
             info = directory.lstat()
             _check_private(directory, info, directory=True)
             if (info.st_dev, info.st_ino) != identity:
-                raise ManagedSourceError("the managed files changed during backup")
+                raise ManagedSourceError("the managed files changed during backup; try again when no inventory or Web files are being changed")
         return ManagedSources(tuple(selected.roots), tuple(selected.files), selected.excluded,
                               chain, directories)
     except ManagedSourceError:
         raise
     except (OSError, ValueError, CVEBeaconError):
-        raise ManagedSourceError("the managed files could not be read safely") from None
+        raise ManagedSourceError(READ_ERROR) from None

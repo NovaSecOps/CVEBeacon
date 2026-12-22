@@ -132,13 +132,14 @@ def test_nonhex_operator_stem_with_digest_length(config):
     assert result.excluded == 1
 
 
-def test_pending_journal_is_recovered_before_selection(config, tmp_path):
+def test_pending_journal_is_not_recovered_before_selection(config, tmp_path):
     users = UserStore(config.watch.users_database)
     users.add("admin", password="Synthetic password 123", is_admin=True, authorization=BOOTSTRAP)
     actor = users.authenticate("admin", "Synthetic password 123")
     directory = config.inventory_directory
     private_directory(directory, owner_only=True)
     current = directory / CURRENT
+    current.write_bytes(b"old bytes")
     data = managed_inventory.encode_records(
         [Asset("new-asset", "Example", "Widget", "1", client=CLIENT)])
     with users.transaction() as db:
@@ -147,11 +148,16 @@ def test_pending_journal_is_recovered_before_selection(config, tmp_path):
             {"client": CLIENT, "row_count": 1, "mode": "replace"},
             {"current": (current, data)},
         )
+    part = directory / inventory_journal.PARTS["current"]
+    marker = directory / inventory_journal.MARKER
+    before = tuple(path.read_bytes() for path in (current, part, marker))
     assert inventory_journal.pending_exists(directory)
-    result = managed.enumerate_sources(config)
-    assert not inventory_journal.pending_exists(directory)
-    assert current.read_bytes() == data
-    assert [item.basename for item in result.files] == [CURRENT]
+    with pytest.raises(managed.ManagedSourceError, match="inventory change is unfinished") as error:
+        managed.enumerate_sources(config)
+    assert "Inventory page" in str(error.value)
+    assert "matching" in str(error.value)
+    assert inventory_journal.pending_exists(directory)
+    assert tuple(path.read_bytes() for path in (current, part, marker)) == before
 
 
 def test_failing_journal_recovery_is_a_managed_source_error(config):

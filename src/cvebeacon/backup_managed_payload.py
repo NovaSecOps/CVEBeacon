@@ -58,18 +58,34 @@ def _destination(config, directory):
     return _private_chain(directory)
 
 
+def _opened_source(source):
+    try:
+        return private_storage.private_file(source, readonly=True)
+    except FileNotFoundError:
+        raise _Changed from None
+    except OSError:
+        raise managed.ManagedSourceError(managed.READ_ERROR) from None
+    except CVEBeaconError:
+        raise _Changed from None
+
+
+def _source_signature(fd, source, expected):
+    try:
+        if _signature(private_storage.validate_file(fd, source)) != expected:
+            raise _Changed
+    except FileNotFoundError:
+        raise _Changed from None
+    except OSError:
+        raise managed.ManagedSourceError(managed.READ_ERROR) from None
+    except CVEBeaconError:
+        raise _Changed from None
+
+
 def _copy_file(source, target, expected):
     """Copy one checked source into an exclusive private blob."""
+    fd = _opened_source(source)
     try:
-        fd = private_storage.private_file(source, readonly=True)
-    except (OSError, CVEBeaconError):
-        raise _Changed from None
-    try:
-        try:
-            if _signature(private_storage.validate_file(fd, source)) != expected:
-                raise _Changed
-        except (OSError, CVEBeaconError):
-            raise _Changed from None
+        _source_signature(fd, source, expected)
         output = private_storage.private_file(target, create=True, exclusive=True)
         with os.fdopen(output, "wb") as stream:
             digest, remaining = hashlib.sha256(), expected[2]
@@ -78,7 +94,7 @@ def _copy_file(source, target, expected):
                 try:
                     chunk = os.read(fd, count)
                 except OSError:
-                    raise _Changed from None
+                    raise managed.ManagedSourceError(managed.READ_ERROR) from None
                 if len(chunk) != count:
                     raise _Changed
                 digest.update(chunk)
@@ -88,12 +104,13 @@ def _copy_file(source, target, expected):
             os.fsync(stream.fileno())
             if private_storage.validate_file(stream.fileno(), target).st_size != expected[2]:
                 raise managed.ManagedSourceError(
-                    "the managed files could not be written to the backup")
+                    "the managed files could not be written to the backup; check free space")
         try:
-            if os.read(fd, 1) or _signature(private_storage.validate_file(fd, source)) != expected:
+            if os.read(fd, 1):
                 raise _Changed
-        except (OSError, CVEBeaconError):
-            raise _Changed from None
+        except OSError:
+            raise managed.ManagedSourceError(managed.READ_ERROR) from None
+        _source_signature(fd, source, expected)
         return digest.hexdigest()
     finally:
         os.close(fd)
@@ -126,7 +143,9 @@ def _copy_once(config, directory, sources, created):
         digest, raw = _read(path, _signature(info), capture=True)
         _require(digest == row["sha256"])
         _nested(row, raw, archives)
-    _require(not archives)
+    if archives:
+        raise managed.ManagedSourceError(
+            f"a client archive is unfinished or invalid; {managed.ARCHIVE_HINT}")
     return section
 
 
@@ -143,6 +162,7 @@ def stage(config: AppConfig, destination: Path) -> dict:
     for _attempt in range(2):
         sources = managed.enumerate_sources(config)
         created, keep = [], False
+        cleanup_failed = False
         try:
             try:
                 section = _copy_once(config, directory, sources, created)
@@ -160,7 +180,8 @@ def stage(config: AppConfig, destination: Path) -> dict:
         except managed.ManagedSourceError:
             raise
         except OSError:
-            raise managed.ManagedSourceError("the managed files could not be copied") from None
+            raise managed.ManagedSourceError(
+                "the managed files could not be copied; check free space and permissions for the backup folder") from None
         except (CVEBeaconError, ValueError):
             raise managed.ManagedSourceError("the managed files could not be copied") from None
         finally:
@@ -169,8 +190,37 @@ def stage(config: AppConfig, destination: Path) -> dict:
                     try:
                         path.unlink(missing_ok=True)
                     except OSError:
-                        pass
+                        cleanup_failed = True
+        if cleanup_failed:
+            raise managed.ManagedSourceError(
+                "the managed files could not be copied; a file left in the backup folder could not be removed")
     raise failure
+
+
+def check_staged(config: AppConfig, destination: Path, section: dict) -> None:
+    """Check staged blobs exactly match the included section and are private."""
+    rows = section.get("files") if isinstance(section, dict) else None
+    archive_hint = ""
+    if isinstance(rows, list) and any(
+            isinstance(row, dict) and row.get("role") == managed.ARCHIVES for row in rows):
+        archive_hint = f"; {managed.ARCHIVE_HINT}"
+    problem = (
+        "the managed files in the backup do not match their list; create the backup again"
+        + archive_hint
+    )
+    try:
+        directory = managed._absolute(destination)
+        chain = _private_chain(directory)
+        expected, _ = _section(section)
+        blobs = _blobs(directory, chain)
+        _require(blobs.keys() == expected.keys())
+        _require(len({value[:2] for value in blobs.values()}) == len(blobs))
+        for name, (size, _digest) in expected.items():
+            _require(blobs[name][2] == size)
+    except managed.ManagedSourceError:
+        raise managed.ManagedSourceError(problem) from None
+    except (OSError, CVEBeaconError, ValueError):
+        raise managed.ManagedSourceError(problem) from None
 
 
 def _fields(value, keys):
@@ -234,8 +284,11 @@ def validate_section(section) -> dict[str, tuple[int, str]]:
     return _section(section)[0]
 
 
+_ARCHIVE_FIELDS = ("version", "client_key", "client", "created_at", "created_by", "files")
+
+
 def _archive(data, archive, members):
-    _fields(data, ("version", "client_key", "client", "created_at", "created_by", "files"))
+    _require(isinstance(data, dict) and all(name in data for name in _ARCHIVE_FIELDS))
     key = client_archive.ARCHIVE_NAME.fullmatch(archive)["key"]
     _require(type(data["version"]) is int and data["version"] == client_archive.MANIFEST_VERSION)
     _require(data["client_key"] == key and isinstance(data["client"], str)
@@ -255,9 +308,18 @@ def _manifest(row):
 
 def _nested(row, raw, archives):
     """Check one client archive manifest against its listed member rows."""
-    _require(row["role"] == managed.ARCHIVES and row["archive"] in archives)
-    manifest = web_inventory.decode_json(raw)
-    _archive(manifest, row["archive"], archives.pop(row["archive"]))
+    try:
+        _require(row["role"] == managed.ARCHIVES and row["archive"] in archives)
+        manifest = web_inventory.decode_json(raw)
+        _archive(manifest, row["archive"], archives.pop(row["archive"]))
+    except managed.ManagedSourceError as exc:
+        text = str(exc)
+        if managed.ARCHIVE_HINT in text:
+            raise
+        raise managed.ManagedSourceError(f"{text}; {managed.ARCHIVE_HINT}") from None
+    except (CVEBeaconError, ValueError, TypeError):
+        raise managed.ManagedSourceError(
+            f"a client archive could not be checked; {managed.ARCHIVE_HINT}") from None
 
 
 def _blobs(directory, chain):
@@ -336,4 +398,5 @@ def verify(config: AppConfig, destination: Path, section: dict) -> dict[str, tup
         return _verify(directory, chain, section)
     except (OSError, CVEBeaconError, ValueError):
         raise managed.ManagedSourceError(
-            "the managed backup data could not be verified") from None
+            "the managed backup data could not be verified; for a client archive "
+            "problem run cvebeacon inventory archives") from None

@@ -121,9 +121,15 @@ def populate_managed(config):
 
 def expected_sources(config):
     state = config.database_path.parent
-    sources = backup_managed.enumerate_sources(config)
-    return {item.relative_path.as_posix(): (state / item.relative_path).read_bytes()
-            for item in sources.files}
+    expected = {}
+    for role in ("inventories", "web-assets", "web-inventory"):
+        root = state / role
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                expected[path.relative_to(state).as_posix()] = path.read_bytes()
+    return expected
 
 
 def test_default_backup_includes_all_managed_folders_and_archives(tmp_path):
@@ -515,7 +521,10 @@ def test_every_failed_managed_backup_verifies_and_restores(tmp_path, case, monke
         assert "run cvebeacon inventory archives" in data["managed"]["reason"]
     assert "cannot stage managed backup data" not in data["managed"]["reason"]
     assert "private sentinel" not in data["managed"]["reason"]
-    assert not list(created.path.glob("m*.bin"))
+    if case == "manifest":
+        assert list(created.path.glob("m*.bin"))
+    else:
+        assert not list(created.path.glob("m*.bin"))
     write(created.path / "m000001.bin", b"leftover managed blob")
     altered = replace(config, config_path=created.path / "manifest.json")
     if os.name == "posix":
@@ -847,4 +856,3 @@ def test_update_state_skips_a_moved_store_holding_v2_backups(tmp_path):
     update_state.restore(config, tmp_path, snapshot)
     update_state.verify_restore(config, tmp_path, snapshot)
     assert backup.verify(config, created.id).managed == "included"
-

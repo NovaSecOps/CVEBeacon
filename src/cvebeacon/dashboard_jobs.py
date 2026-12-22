@@ -113,11 +113,13 @@ def normalize_exit_code(code: int | None) -> tuple[int | None, bool]:
     return code, False
 
 
-def exit_meaning(code: int | None) -> str:
+def exit_meaning(code: int | None, operation: str | None = None) -> str:
     if code is None:
         return "Not finished"
     if code < 0:
         return f"Terminated by signal {-code}"
+    if code == 1 and operation == "backup-create":
+        return "Saved without managed data"
     return EXIT_MEANINGS.get(code, "Unrecognised exit code")
 
 
@@ -152,7 +154,7 @@ class Job:
 
     @property
     def exit_meaning(self) -> str:
-        return exit_meaning(self.exit_code)
+        return exit_meaning(self.exit_code, self.operation)
 
 
 class JobStore:
@@ -1134,7 +1136,7 @@ class JobManager(_JobLane):
             message = None
         else:
             status = "failed"
-            message = exit_meaning(code)
+            message = exit_meaning(code, job.operation)
         self.store.finish(
             job.id, status, exit_code=code, message=message, audit_action=audit_action
         )

@@ -145,10 +145,11 @@ def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys,
     assert cli.main(["--config", str(config.config_path), "backup", "prune"]) == 0
 
 
-def test_tampered_file_is_detected(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_tampered_file_is_detected(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
     path = created.path / row["backup"]
     raw = bytearray(path.read_bytes())
@@ -158,11 +159,12 @@ def test_tampered_file_is_detected(tmp_path):
         backup.verify(config, created.id)
 
 
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 @pytest.mark.parametrize("target", ["config", "database"])
-def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target):
+def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     value = manifest(created)
     if target == "config":
         value["config"]["sha256"] = "0" * 64
@@ -176,7 +178,8 @@ def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target):
         backup.restore(config, created.id)
 
 
-def test_live_wal_rows_are_included_in_the_backup(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_live_wal_rows_are_included_in_the_backup(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     StateStore(config.database_path).initialize()
     connection = sqlite3.connect(config.database_path)
@@ -185,7 +188,7 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path):
         connection.execute("CREATE TABLE wal_sentinel(value TEXT)")
         connection.execute("INSERT INTO wal_sentinel VALUES ('committed to wal')")
         connection.commit()
-        created = backup.create(config)
+        created = backup.create(config, include_managed=include_managed)
     finally:
         connection.close()
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
@@ -193,10 +196,11 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path):
         assert db.execute("SELECT value FROM wal_sentinel").fetchone()[0] == "committed to wal"
 
 
-def test_retention_keeps_the_minimum(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_retention_keeps_the_minimum(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = [backup.create(config) for _ in range(3)]
+    created = [backup.create(config, include_managed=include_managed) for _ in range(3)]
     ids = [item.id for item in created]
     for item in created:
         delay(item, 30)
@@ -209,7 +213,7 @@ def test_retention_keeps_the_minimum(tmp_path):
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=1, keep_min=3)))
     assert result["removed"] == []
     assert len(backup.list_backups(config)) == 2
-    recent = backup.create(config)
+    recent = backup.create(config, include_managed=include_managed)
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=7, keep_min=0)))
     assert set(result["removed"]) == set(ids[1:])
     assert [item.id for item in backup.list_backups(config)] == [recent.id]
@@ -241,11 +245,12 @@ def test_prune_takes_the_backup_lock(tmp_path):
         lock.release()
 
 
-def test_restore_round_trip_and_safety_backup_contents(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     original_config = config.config_path.read_bytes()
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('state changed')")
@@ -803,10 +808,11 @@ def test_restore_migrates_an_older_account_store_without_consent(tmp_path):
     assert row is not None
 
 
-def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("UPDATE backup_sentinel SET value='live state'")
         db.commit()
@@ -833,10 +839,11 @@ def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch
     assert config.config_path.read_bytes() == original
 
 
-def test_restore_does_not_replace_database_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_does_not_replace_database_files(tmp_path, monkeypatch, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
@@ -853,10 +860,11 @@ def test_restore_does_not_replace_database_files(tmp_path, monkeypatch):
     assert values(config.database_path) == ["state original"]
 
 
-def test_restore_works_with_an_open_database_connection(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_works_with_an_open_database_connection(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     connection = sqlite3.connect(config.database_path)
     try:
         with sqlite3.connect(config.database_path) as db:
@@ -881,10 +889,11 @@ def test_restore_checks_the_lock_before_verification(tmp_path, monkeypatch):
         lock.release()
 
 
-def test_restore_leaves_live_data_recorded_absent(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_leaves_live_data_recorded_absent(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     store = JobStore(tmp_path / "dashboard-jobs")
     store.initialize()
     job = store.create("scan", "tester", ["cvebeacon", "scan"])
@@ -971,7 +980,8 @@ def test_restore_is_refused_while_dashboard_jobs_are_active(tmp_path):
         backup.restore(config, created.id)
 
 
-def test_secret_files_are_excluded_by_default(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_secret_files_are_excluded_by_default(tmp_path, include_managed):
     secret = tmp_path / "smtp-secret.txt"
     secret.write_text("synthetic secret", encoding="utf-8")
     secret.chmod(0o600)
@@ -985,11 +995,11 @@ password_file = "smtp-secret.txt"
 """
     config = write_config(tmp_path, inventory=False, channels=channels)
     assert config.watch.channels[0].secret("password").file == secret
-    plain = backup.create(config)
+    plain = backup.create(config, include_managed=include_managed)
     assert plain.include_secrets is False
     assert manifest(plain)["secrets"] == []
     assert not (plain.path / "secrets").exists()
-    included = backup.create(config, include_secrets=True)
+    included = backup.create(config, include_secrets=True, include_managed=include_managed)
     data = manifest(included)
     assert included.include_secrets is True
     assert data["secrets"][0]["reference"] == "watch.channels.mail.password"
@@ -999,7 +1009,9 @@ password_file = "smtp-secret.txt"
         assert stat.S_IMODE(copied.stat().st_mode) & 0o077 == 0
 
 
-def test_duplicate_secret_references_share_one_entry_and_restore(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_duplicate_secret_references_share_one_entry_and_restore(
+        tmp_path, include_managed):
     secret = tmp_path / "shared-secret.txt"
     secret.write_text("shared value", encoding="utf-8")
     secret.chmod(0o600)
@@ -1019,7 +1031,7 @@ to = ["security@example.com"]
 password_file = "shared-secret.txt"
 """
     config = write_config(tmp_path, inventory=False, channels=channels)
-    created = backup.create(config, include_secrets=True)
+    created = backup.create(config, include_secrets=True, include_managed=include_managed)
     data = manifest(created)
     assert len(data["secrets"]) == 1
     assert data["secrets"][0]["references"] == [
@@ -1033,9 +1045,10 @@ password_file = "shared-secret.txt"
     assert (safety.path / safety_secret["file"]).read_text(encoding="utf-8") == "live value"
 
 
-def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path, include_managed):
     data = tmp_path / "data"
-    data.mkdir(mode=0o700)
+    data.mkdir()
     secret = tmp_path / "secret.txt"
     secret.write_text("outside secret", encoding="utf-8")
     secret.chmod(0o600)
@@ -1063,7 +1076,7 @@ password_file = "secret.txt"
     path.chmod(0o600)
     from cvebeacon.config import load_config
     config = load_config(path)
-    created = backup.create(config, include_secrets=True)
+    created = backup.create(config, include_secrets=True, include_managed=include_managed)
     secret.unlink()
     path.write_text(path.read_text(encoding="utf-8").replace(
         '\n[watch.channels.mail]\ntype = "smtp"\nhost = "smtp.example.com"\nfrom = "alerts@example.com"\nto = ["security@example.com"]\npassword_file = "secret.txt"\n', "\n"
@@ -1153,12 +1166,13 @@ def test_discovery_skips_old_backup_directories(tmp_path):
     assert len(paths) == 4
 
 
-def test_backup_permissions_are_private(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_backup_permissions_are_private(tmp_path, include_managed):
     if os.name != "posix":
         pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config, include_secrets=False)
+    created = backup.create(config, include_secrets=False, include_managed=include_managed)
     assert stat.S_IMODE((tmp_path / "backups").stat().st_mode) == 0o700
     assert stat.S_IMODE(created.path.stat().st_mode) == 0o700
     for path in created.path.rglob("*"):
@@ -1246,10 +1260,11 @@ def test_config_editor_saves_backup_settings(tmp_path):
     assert saved.backup.keep_min == 5
 
 
-def test_download_archive_manifest_has_no_absolute_paths(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_download_archive_manifest_has_no_absolute_paths(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     stream = backup.build_archive(config, created.id)
     try:
         with tarfile.open(fileobj=stream, mode="r:gz") as archive:
@@ -1264,16 +1279,17 @@ def test_download_archive_manifest_has_no_absolute_paths(tmp_path):
     assert all(not Path(row["path"]).is_absolute() for row in archived["databases"])
 
 
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 @pytest.mark.parametrize("change", [
     lambda value: value["databases"][0].__setitem__("path", "relative.db"),
     lambda value: value["databases"][0].__setitem__("role", ["state"]),
     lambda value: value["config"].__setitem__("name", "../config.toml"),
     lambda value: value["files"][0].__setitem__("name", "../escape"),
 ])
-def test_malformed_manifests_are_refused(tmp_path, change):
+def test_malformed_manifests_are_refused(tmp_path, change, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     value = manifest(created)
     change(value)
     write_manifest(created, value)
@@ -1422,12 +1438,16 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert visible.count("verify checks every file in the manifest, including managed data, not separate copies") == 1
     assert visible.count("restores leave live managed files in place") >= 1
     assert visible.index("how long backups are kept") < visible.index(
-        "restores replace databases and configuration only") < visible.index(
+        "restores replace the databases, the configuration and any password and key files "
+        "included in the backup only") < visible.index(
         created.id.casefold())
     assert "dashboard restore keeps the live account database and job-history database" in visible
     assert "command-line restore with the service stopped" in visible
     assert "only the databases recorded as present in the backup" in visible
-    assert "host lookups stay off after any restore, even a failed one" in visible
+    assert (
+        "host lookups stay off after a restore that starts, even if it later fails; "
+        "a restore refused before it starts leaves them unchanged"
+    ) in visible
     assert "review the disclosure and enable a client again only if you choose" in visible
     assert "restore generation" not in visible
     assert "downloads are for export only" in visible

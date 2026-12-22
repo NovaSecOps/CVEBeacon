@@ -18,7 +18,7 @@
 <li>managed inventories, Web assets data and archived clients. These are included by default. Backups now hold client data and are larger;</li>
 <li>password and key files the configuration refers to, only when you choose to include them. Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.</li>
 </ul>
-<p>If managed data cannot be captured, the backup still saves the databases and configuration. It records that managed data is missing and reports a failure.</p>
+<p>If managed data cannot be captured, the backup still saves the databases and configuration. It records that managed data is missing and reports a failure. Entries with unknown names are skipped; copy the configured inventory file, CA files, <code>web-fingerprints/</code> and custom snapshot files separately, wherever they are stored.</p>
 <p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks every file in the manifest, including managed data, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -30,24 +30,24 @@
 </form>
 {% endcall %}
 {% call card('How long backups are kept', 'Old backups are deleted after the retention period.') %}
-<p>Backups older than {{ retention_days }} day(s) are deleted, but the newest {{ keep_min }} readable backups are always kept.</p>
+<p>Backups older than {{ retention_days }} day(s) are deleted, but the newest {{ keep_min }} readable backups, and the newest {{ keep_min }} backups whose managed data did not fail, are always kept. Format 1 and opted-out backups count as not failed; with zero nothing extra is kept.</p>
 <form method="post" action="{{ url_for('backups.prune_backups') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="form-actions">{{ button('Delete expired backups', kind='secondary', confirm='Delete backups older than ' ~ retention_days ~ ' day(s)? The newest ' ~ keep_min ~ ' readable backups are always kept.') }}</div>
+<div class="form-actions">{{ button('Delete expired backups', kind='secondary', confirm='Delete backups older than ' ~ retention_days ~ ' day(s)? The newest ' ~ keep_min ~ ' readable backups and the newest ' ~ keep_min ~ ' backups whose managed data did not fail are always kept.') }}</div>
 </form>
 {% endcall %}
 {% if active %}{% call callout('warning', 'A backup job is running') %}<p>A job is queued or running; wait for it to finish before restoring.</p>{% endcall %}{% endif %}
 <h2>Retained backups</h2>
 {% if backups %}
-<p class="muted">Restores replace databases and configuration only. Restores leave live managed files in place. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after any restore, even a failed one. Review the disclosure and enable a client again only if you choose.</p>
+<p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup only. Restores leave live managed files in place. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
 {% call table_wrap('Retained backups') %}
-<table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Managed data</th><th>Files</th><th>Passwords and keys</th><th>Format version</th><th>State</th><th>Actions</th></tr></thead><tbody>
+<table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>Database versions</th><th>State</th><th>Actions</th></tr></thead><tbody>
 {% for backup in backups %}
 <tr>
 <td><code>{{ backup.id }}</code></td>
 <td>{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
 <td>{{ backup.size_label }}</td>
-<td>{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% endif %}</td>
+<td>{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
 <td class="num">{{ backup.databases }}</td>
 <td>{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
 <td>{% for name, value in backup.schema_versions.items()|sort %}{{ {'state': 'Monitoring data', 'watch': 'Watch data'}.get(name, 'Other data') }} version {{ value }}{% if not loop.last %}, {% endif %}{% else %}{{ 'unknown' if backup.databases else 'no files' }}{% endfor %}</td>
@@ -57,7 +57,7 @@
 <form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary') }}</form>
 <form method="post" action="{{ url_for('backups.download_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Download', kind='secondary') }}</form>
 <form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}"><label>Type {{ backup.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="24"></label>{{ button('Restore', kind='danger') }}</form>
-<p class="muted">Restore checks every recorded checksum, keeps a safety backup first, and is refused while another task is running. Restore leaves live managed files in place.</p>
+<p class="muted">Restore checks every recorded checksum, keeps a safety backup first, and is refused while another task is running. Restore leaves live managed files in place and replaces any password and key files included in the backup.</p>
 {% endif %}
 </td>
 </tr>
@@ -68,7 +68,7 @@
 {% else %}
 {{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
 {% endif %}
-<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. Deleting expired backups never removes the newest readable backups.</p>
+<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. Deleting expired backups never removes the newest readable backups or the newest backups whose managed data did not fail.</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}
