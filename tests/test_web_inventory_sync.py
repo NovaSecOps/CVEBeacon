@@ -2752,7 +2752,15 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
             swapped.append(True)
 
     monkeypatch.setattr(managed_inventory, "sync_directory", swap)
-    worker = threading.Thread(target=complete, args=(config, 1, [product("sample", "1")]), daemon=True)
+    errors = []
+
+    def run_complete():
+        try:
+            complete(config, 1, [product("sample", "1")])
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_complete, daemon=True)
     worker.start()
     worker.join(20)
     if worker.is_alive():
@@ -2760,6 +2768,7 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
         os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
         worker.join(20)
         pytest.fail("the settings check waited on a pipe")
+    assert not errors, repr(errors[0])
     assert swapped and not auto_events(users)
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     assert not inventory_journal.pending_exists(config.inventory_directory)
