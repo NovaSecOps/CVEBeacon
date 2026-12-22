@@ -50,6 +50,8 @@ def _unescape(value: str) -> str:
 def split_cpe23(value: str, *, keep_escapes: bool = False) -> tuple[str, ...]:
     if not value.startswith("cpe:2.3:"):
         return ()
+    if "\\" not in value:
+        return tuple(value[8:].split(":"))
     fields: list[str] = []
     current: list[str] = []
     escaped = False

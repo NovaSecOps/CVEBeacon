@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 import html
 import os
 import re
+import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -19,6 +22,7 @@ import pytest
 from cvebeacon import cli, dashboard, dashboard_ops, scheduling
 from cvebeacon.config import UpdateConfig, load_config
 from cvebeacon.dashboard_jobs import (
+    JobHistoryUnavailable,
     MAX_LOG_BYTES,
     MAX_LOG_TAIL,
     JobStore,
@@ -571,6 +575,143 @@ def wait_for(predicate, timeout=5.0):
             return value
         time.sleep(0.01)
     raise AssertionError("condition was not reached in time")
+
+
+@pytest.mark.parametrize("route", [
+    "/", "/operations/", "/operations/jobs", "/operations/jobs/1",
+    "/operations/channels/sink/test/1", "/backups/", "/web-assets?client=Acme",
+    "/web-assets/sites?client=Acme", "/web-assets/changes?client=Acme", "/web-assets/products?client=Acme",
+    "/web-assets/detection?client=Acme", "/web-assets/{key}/exposure",
+])
+def test_pages_leave_missing_job_history_unavailable(ops, route, monkeypatch):
+    from cvebeacon import web_assets
+
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    login(client, "viewer" if route == "/backups/" else "admin")
+    allowlist, _ = web_assets.paths(config, "Acme")
+    web_assets.save_allowlist(allowlist, {"client": "Acme", "assets": []})
+    route = route.format(key=web_assets.client_key("Acme"))
+    store = app.extensions["dashboard_jobs"].store
+    no_history = route.partition("?")[0] in {
+        "/web-assets", "/web-assets/sites", "/web-assets/products", "/web-assets/changes",
+    }
+    if no_history:
+        monkeypatch.setattr(store, "recent", lambda *args: pytest.fail("unexpected job history lookup"))
+    shutil.rmtree(store.directory)
+    for method in ("HEAD", "GET"):
+        response = client.open(route, method=method)
+        assert not store.directory.exists()
+        assert response.status_code == (503 if route.endswith("/1") else 200)
+    message = "Test history could not be read." if route == "/" else "Job history is unavailable"
+    assert (message in response.text) == (not no_history)
+    assert "No detection job recorded yet" not in response.text
+
+
+def leave_hot_journal(path):
+    # Spill an uncommitted update to disk, then exit without closing SQLite.
+    subprocess.run([sys.executable, "-c", textwrap.dedent("""
+        import os, sqlite3, sys
+        db = sqlite3.connect(sys.argv[1])
+        db.execute("PRAGMA cache_size=2")
+        db.execute("UPDATE dashboard_job SET message=zeroblob(262144)")
+        os._exit(0)
+    """), str(path)], check=True)
+    assert Path(str(path) + "-journal").stat().st_size > 512
+
+
+@pytest.mark.parametrize("history", ["older", "hot", "empty"])
+def test_job_pages_read_existing_history_without_initializing(ops, monkeypatch, history):
+    _, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    login(client)
+    store = app.extensions["dashboard_jobs"].store
+    job = store.create("scan", "admin", ["scan"])
+    if history == "older":
+        with closing(sqlite3.connect(store.path)) as db:
+            db.execute("ALTER TABLE dashboard_job DROP COLUMN audit_pending")
+            db.execute("ALTER TABLE dashboard_job DROP COLUMN cancelled_by")
+    elif history == "hot":
+        leave_hot_journal(store.path)
+    else:
+        store.path.write_bytes(b"")
+    for route in ("/operations/jobs/1", "/", "/operations/", "/operations/jobs", "/backups/"):
+        response = client.get(route)
+        assert response.status_code == (404 if history == "empty" and route.endswith("/1") else 200)
+        assert "Job history is unavailable" not in response.text
+        assert "Test history could not be read" not in response.text
+    if history == "empty":
+        assert store.path.stat().st_size == 0
+    else:
+        assert store.get(job.id) == job
+    if history == "older":
+        with closing(sqlite3.connect(store.path)) as db:
+            assert "audit_pending" not in {row[1] for row in db.execute("PRAGMA table_info(dashboard_job)")}
+
+
+@pytest.mark.parametrize("action", ["submit", "cancel"])
+def test_job_writes_initialize_empty_history(ops, monkeypatch, action):
+    manager = ops[2].extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    manager.store.path.write_bytes(b"")
+    if action == "submit":
+        job = manager.submit("scan", started_by="admin", argv=["scan"])
+        assert manager.store.get(job.id) == job
+    else:
+        assert not manager.cancel(1)
+    assert manager.store.path.stat().st_size > 0
+
+
+def test_locked_job_history_is_not_queried_again(tmp_path, monkeypatch):
+    store, statements = JobStore(tmp_path / "jobs"), []
+
+    class Locked:
+        def execute(self, sql, *values):
+            statements.append(sql)
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(store, "_connect", lambda **kwargs: Locked())
+    with pytest.raises(JobHistoryUnavailable):
+        store.active()
+    assert len(statements) == 1
+
+
+def test_job_history_reads_are_query_only(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    store.initialize()
+    with closing(store._connect(readonly=True)) as db:
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError):
+            db.execute("DELETE FROM dashboard_job")
+
+
+def test_job_log_read_does_not_recreate_missing_storage(ops):
+    store = ops[2].extensions["dashboard_jobs"].store
+    job = store.create("scan", "admin", ["scan"])
+    shutil.rmtree(store.directory)
+    assert store.log_tail(job) == ""
+    assert not store.directory.exists()
+
+
+@pytest.mark.parametrize("missing", ["database", "directory"])
+def test_job_read_skips_missing_database_but_submission_initializes_it(ops, monkeypatch, missing):
+    _, _, app, client = ops
+    login(client)
+    manager = app.extensions["dashboard_jobs"]
+    if missing == "directory":
+        shutil.rmtree(manager.store.directory)
+    else:
+        manager.store.path.unlink()
+    response = client.get("/operations/jobs")
+    assert not manager.store.path.exists()
+    assert "Job history is unavailable" in response.text
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    job = manager.submit("scan", started_by="admin", argv=["scan"])
+    assert manager.store.get(job.id) == job
+    assert "Job history is unavailable" not in client.get("/operations/jobs").text
 
 
 def test_operations_page_and_job_history_are_visible_with_view(ops):

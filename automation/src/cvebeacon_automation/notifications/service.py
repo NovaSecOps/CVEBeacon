@@ -98,16 +98,16 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
     vulncheck, cvedb = vulncheck_active(core_config), cvedb_active(core_config)
     position = (cursor["cursor_id"], cursor["cursor_run"])
     resume = None
-    individual, groups = [], {}
+    confirmed, other, groups = [], [], {}
     remaining = 10_000
     failure = None
     try:
-        while remaining and len(individual) < channel.batch_size:
+        while remaining and len(confirmed) + len(other) < channel.batch_size:
             rows = event_batch(reader, *position, min(remaining, 256 if groups else channel.batch_size))
             if not rows:
                 break
             for row in rows:
-                key, payload = decode_event(row)
+                key, row, payload = decode_event(row)
                 previous = position
                 position = (row["event_id"], row["run_id"])
                 remaining -= 1
@@ -132,21 +132,24 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
                 else:
                     clients = affected_clients_on_connection(reader, (row["cve_id"],))
                     text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
-                    individual.append((payload["applicability"] != "affected", key, text))
-                    if len(individual) == channel.batch_size:
+                    queue = confirmed if payload["applicability"] == "affected" else other
+                    queue.append((key, split_message(text, channel)))
+                    if len(confirmed) + len(other) == channel.batch_size:
                         break
     except (ValueError, TypeError) as exc:
         # Keep the valid prefix, but never move the cursor beyond a damaged event.
         failure = exc
 
-    for other, key, text in sorted(individual, key=lambda item: item[0]):
-        prepare(connection, target, key, split_message(text, channel), _timestamp(clock), other=other)
+    for key, parts in confirmed:
+        prepare(connection, target, key, parts, _timestamp(clock))
     for summary, members in sorted(groups.values(), key=lambda pair: not pair[0].exploited):
         if not members:
             continue
         key = digest("".join(members).encode("ascii"))
         prepare(connection, target, key, split_message(summary.text(), channel), _timestamp(clock),
                 members=members, exploited=bool(summary.exploited))
+    for key, parts in other:
+        prepare(connection, target, key, parts, _timestamp(clock), other=True)
     if failure:
         raise failure
     # Advance only after every message is durable. A restart during preparation

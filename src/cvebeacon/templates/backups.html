@@ -4,6 +4,7 @@
 {% block content %}
 {{ page_header('Backups', 'Keep restorable copies of the CVEBeacon data files and configuration so you can recover after a failure.') }}
 {% if error %}{% call callout('danger', 'The backup action was not completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
+{% if active is none %}{% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}{% endif %}
 {% call card('Status', 'How many backups are kept and when the last one was taken.') %}
 <dl><dt>Retained backups</dt><dd>{{ stats.count }}</dd><dt>Last backup</dt><dd>{{ watch_stamp(stats.last) or 'Never' }}</dd>{% if can_admin %}<dt>Retention</dt><dd>{{ retention_days }} day(s), keeping at least {{ keep_min }}</dd>{% endif %}</dl>
 {% if not can_admin %}<p class="muted">Backups are managed by an administrator. This page shows when the last backup was taken and how many are retained.</p>{% endif %}

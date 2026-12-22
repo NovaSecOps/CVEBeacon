@@ -128,7 +128,7 @@ def enforce_replay_scope(connection, bound, timestamp):
             AND attempts=0 AND state='pending'""", (bound.replay_scope, bound.channel.id, bound.destination))
 
 
-def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event", *,
+def prepare(connection, bound, event_key, parts, timestamp, *, purpose="event",
             members=(), exploited=False, other=False):
     if purpose not in {"event", "operational", "test"}:
         raise AutomationError("invalid_notification_purpose")
@@ -148,9 +148,6 @@ def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose
                 VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
                 ((key, bound.channel.id, bound.destination, bound.channel.provider, purpose, index, text, transaction,
                   bound.replay_scope, timestamp) for key in keys))
-        if cursor:
-            connection.execute("UPDATE destinations SET cursor_id=?,cursor_run=? WHERE channel=? AND destination=?",
-                               (cursor[0], cursor[1], bound.channel.id, bound.destination))
 
 
 def recover(connection, timestamp):

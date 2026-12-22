@@ -41,7 +41,7 @@ def create_blueprint(config):
         try:
             active = _manager().store.active()
         except Exception:
-            active = ()
+            active = None
         return render_template(
             "backups.html",
             backups=backups,

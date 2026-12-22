@@ -51,18 +51,18 @@
 {% if clients %}
 {% call card('Clients in the latest scan') %}
 {% for client in clients %}
-{% set detail = url_for('client_inventory.detail', key=client_links[client.name], name=client.name) %}
+{% set detail = url_for('client_inventory.detail', key=client_links[client.name], name=client.name) if client.name in client_links else none %}
 <article class="client-row">
   <div>
-    <h3><a href="{{ detail }}">{{ client.name }}</a></h3>
+    <h3>{% if detail %}<a href="{{ detail }}">{{ client.name }}</a>{% else %}No client{% endif %}</h3>
     <span class="muted">{{ client.assets }} asset{{ '' if client.assets == 1 else 's' }} scanned</span>
   </div>
   {% for status, label, anchor, count in [('affected', 'Currently affected', 'affected', client.affected), ('needs_review', 'Needs review', 'needs-review', client.needs_review)] %}
   <div>
-    <strong>{{ label }} · <a href="{{ detail }}#{{ anchor }}">{{ count }}</a></strong>
+    <strong>{{ label }} · {% if detail %}<a href="{{ detail }}#{{ anchor }}">{{ count }}</a>{% else %}{{ count }}{% endif %}</strong>
     {% set items = client.findings|selectattr('status', 'equalto', status)|list %}
     {% if items %}
-    <details><summary>Show findings<span class="visually-hidden"> for {{ client.name }} · {{ label }}</span></summary>
+    <details><summary>Show findings<span class="visually-hidden"> for {{ client.name if detail else 'No client' }} · {{ label }}</span></summary>
     {% for finding in items %}
     {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id) }}">{{ finding.cve_id }}</a>{% else %}{{ finding.cve_id }}{% endif %}
     {% if not loop.last %} · {% endif %}
@@ -71,8 +71,8 @@
     {% endif %}
   </div>
   {% endfor %}
-  <div><a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a><br>
-    <a href="{{ url_for('web.index', client=client.name) }}">Web assets</a></div>
+  {% if detail %}<div><a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a><br>
+    <a href="{{ url_for('web.index', client=client.name) }}">Web assets</a></div>{% endif %}
   {% if client.omitted_findings %}<p class="muted">{{ client.findings|length }} findings shown and {{ client.omitted_findings }} more.</p>{% endif %}
 </article>
 {% endfor %}

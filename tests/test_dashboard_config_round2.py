@@ -1544,3 +1544,34 @@ def test_whitespace_environment_reference_keeps_a_channel_editable(accounts):
 def test_whitespace_environment_does_not_block_file_rotation(accounts):
     assert dc.effective_environment({"a": {"b_env": "   "}}, ("a", "b_env")) is None
     assert dc.effective_environment_row({"b_env": " X "}, "b_env", ("watch",)) == "X"
+
+
+@pytest.mark.parametrize(("document", "message", "expected"), [
+    ({"watch": {"channels": {"host": {"type": "smtp"}}}},
+     "watch channel 'host' requires host", "watch channel [value] requires host"),
+    ({"watch": {"rules": [{"name": "inventory"}]}},
+     'watch rule "inventory" requires inventory', "watch rule [value] requires inventory"),
+    ({"watch": {"rules": [{"name": "duplicate"}]}},
+     "watch.rules[1] duplicate watch rule name 'duplicate'",
+     "watch.rules[1] duplicate watch rule name [value]"),
+    ({"roles": {"port": {}}}, "role 'port' requires port",
+     "role [value] requires port"),
+    ({"watch": {"rules": [{"name": "cat"}]}},
+     "watch rule 'cat' requires a category", "watch rule [value] requires a category"),
+    ({"watch": {"rules": [{"name": "a"}]}},
+     "watch rule 'a' needs a condition", "watch rule [value] needs a condition"),
+    ({"watch": {"rules": [{"name": "in"}]}},
+     "watch rule 'in' is in the rule list", "watch rule [value] is in the rule list"),
+    ({"watch": {"rules": [{"name": "a'\"b"}]}},
+     "watch rule " + repr("a'\"b") + " needs a condition",
+     "watch rule [value] needs a condition"),
+])
+def test_safe_error_removes_quoted_labels_while_preserving_guidance(
+        tmp_path, document, message, expected):
+    address = "alerts@example.com"
+    url = "https://example.com/hooks/alerts"
+    secret = "synthetic-passphrase"
+    error = ConfigurationError(f"{message}; rejected {address}, {url}, {secret}")
+    assert dc.safe_error(error, [document, [address, url, secret]], tmp_path / "config.toml") == (
+        expected + "; rejected [value], [value], [value]"
+    )

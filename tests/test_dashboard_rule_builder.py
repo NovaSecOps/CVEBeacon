@@ -1586,3 +1586,25 @@ def test_criteria_labels_and_optional_rule_round_trip(tmp_path):
     assert confirm(client, review).status_code == 303
     saved = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
     assert saved["watch"]["rules"] == [dict(rule, enabled=False)]
+
+
+def test_rule_builder_error_has_no_link_when_directory_becomes_read_only(tmp_path, monkeypatch):
+    _, app, client = write_app(tmp_path)
+    page = client.get("/config/rules")
+    editor = app.extensions["dashboard_config"]
+    checks = iter((False, False, True))
+    monkeypatch.setattr(editor, "read_only", lambda: next(checks, True))
+
+    data = page_form(page.text)
+    data["g0_name"] = "test-rule"
+    data["b0_channels"] = "email"
+    data["b0_events"] = "match"
+    data["b0_cvss_min_use"] = "include"
+    data["b0_cvss_min_value"] = "11"
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert "Read-only configuration" in response.text
+    assert 'id="b0_cvss_min_value"' in response.text
+    assert "The rule was not saved" in response.text
+    assert 'href="#b0_cvss_min_value"' not in response.text

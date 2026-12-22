@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import unicodedata
 
 from .applicability import VERSION_UNKNOWN_REASON, known_version
-from .identity import parse_purl, purl_string
+from .identity import PURL_ECOSYSTEMS, name_key, package_name, parse_purl, purl_string
 from .sources.nvd import split_cpe23
 
 
@@ -21,23 +21,31 @@ def version_product(asset: dict) -> tuple[str, ...] | None:
     if any(not isinstance(asset.get(name, ""), str)
            for name in ("client", "vendor", "product", "version", "ecosystem", "purl", "cpe", "repository")):
         raise ValueError("Invalid version review identity")
-    if known_version(asset.get("version", "")) or asset.get("commit") or not asset.get("product"):
+    if known_version(asset.get("version", "")) or asset.get("commit"):
         return None
-    product = asset["product"]
-    ecosystem = asset.get("ecosystem", "")
-    purl = asset.get("purl", "")
-    if "@" in purl:
-        purl = purl_string(parse_purl(purl)._replace(version=None))
+    client = asset.get("client", "").strip().casefold()
+    repository = asset.get("repository", "")
     cpe = asset.get("cpe", "")
     if cpe:
         fields = split_cpe23(cpe, keep_escapes=True)
-        if len(fields) != 11:
-            raise ValueError("Invalid version review CPE")
+        if len(fields) != 11 or fields[0] not in {"a", "o", "h"} or not all(fields):
+            return None
         # Keep every component except version and update.
         cpe = ":".join(fields[:3] + fields[5:])
-    return (asset.get("client", "").strip().casefold(), asset.get("vendor", "").casefold(),
-            ecosystem, product if ecosystem or purl or cpe else product.casefold(),
-            purl, cpe, asset.get("repository", ""))
+    if asset.get("purl"):
+        try:
+            package = parse_purl(asset["purl"])
+            name = name_key(PURL_ECOSYSTEMS.get(package.type, ""), package.name)
+            purl = purl_string(package._replace(name=name, version=None))
+        except ValueError:
+            return None
+        return client, repository, cpe, "purl", purl
+    product = asset.get("product")
+    if not product:
+        return None
+    if ecosystem := asset.get("ecosystem"):
+        return client, repository, cpe, "ecosystem", ecosystem, name_key(ecosystem, product)
+    return client, repository, cpe, "product", asset.get("vendor", "").casefold(), product if cpe else product.casefold()
 
 
 def risk(vuln: dict, *, vulncheck: bool, cvedb: bool) -> tuple[bool, float]:
@@ -69,7 +77,7 @@ class VersionSummary:
         if not qualifier and asset.get("purl"):
             qualifier = asset["purl"].removeprefix("pkg:").partition("/")[0]
         # Leave space for the client and three examples even on short channels.
-        product = display_label(asset["product"], 120)
+        product = display_label(asset.get("product") or package_name(parse_purl(asset["purl"])), 120)
         if qualifier:
             product = f"{display_label(qualifier, 40)} / {product}"
         if asset.get("cpe"):
