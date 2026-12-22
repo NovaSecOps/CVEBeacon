@@ -757,6 +757,19 @@ password_file = "dashboard-secrets/mail-password"
 
 
 @pytest.mark.parametrize("bad_field,bad_value,kind", [
+    ("host", "a" * 254, "smtp"),
+    ("username", "a" * 321, "smtp"),
+    ("from", "a" * 321, "smtp"),
+    ("tenant_id", "a" * 201, "graph"),
+    ("client_id", "a" * 201, "graph"),
+    ("sender", "a" * 321, "graph"),
+    ("room_id", "bad", "matrix"),
+    ("topic", "bad topic", "ntfy"),
+    ("server", "invalid", "ntfy"),
+    ("server", "invalid", "gotify"),
+    ("webhook_url_file_new", "not a URL", "teams"),
+    ("webhook_url_file_new", "not a URL", "slack"),
+    ("webhook_url_file_new", "not a URL", "discord"),
     ("port", "70000", "smtp"),
     ("chat_id", "not-a-chat!", "telegram"),
     ("homeserver", "https://matrix.example.org/path", "matrix"),
@@ -774,8 +787,30 @@ def test_loader_field_errors_are_linked_to_the_wizard_control(wizard, bad_field,
     control = re.search(rf'<input\b[^>]*name="{re.escape(field_name)}"[^>]*>', response.text)
     assert control and 'aria-invalid="true"' in control[0]
     assert f'aria-describedby="f-{field_name}-help f-{field_name}-error"' in control[0]
-    if kind == "webhook":
+    if bad_field.endswith("_new"):
         assert bad_value not in response.text
+    if kind == "smtp":
+        assert values["g0_to"] in response.text
+
+
+@pytest.mark.parametrize("detail", ["hostname is invalid", "room_id is invalid", "unexpected host value"])
+def test_unavailable_loader_fields_stay_at_page_level(wizard, monkeypatch, detail):
+    from cvebeacon.errors import ConfigurationError
+
+    config, _, _, client = wizard
+    login(client)
+    original_load = config_module.load_config
+
+    def load_candidate(path):
+        if path != config.config_path:
+            raise ConfigurationError(f"watch channel 'mail' {detail}")
+        return original_load(path)
+
+    monkeypatch.setattr(config_module, "load_config", load_candidate)
+    response = post_preview(client, "smtp", **required_values("smtp", name="mail"))
+    assert response.status_code == 400
+    assert 'href="#f-' not in response.text
+    assert f"watch channel [value] {detail}" in response.text
 
 
 def test_repeated_wizard_field_is_rejected_before_staging_a_secret(wizard):
@@ -1232,3 +1267,31 @@ def test_guided_and_full_forms_stay_in_one_column(wizard):
     assert 'class="stack channel-setup"' in wizard_page(client, "smtp").text
     css = client.get("/static/dashboard.css").text
     assert re.search(r"form\.configuration-form, form\.channel-setup\s*\{[^}]*flex-wrap: nowrap", css)
+
+
+def test_existing_channel_loader_error_stays_page_level(tmp_path, monkeypatch):
+    from cvebeacon.errors import ConfigurationError
+
+    config = make_config(tmp_path, """
+[watch.channels.existing]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["security@example.com"]
+""")
+    make_accounts(config)
+    client = dashboard.create_app(config).test_client()
+    login(client)
+    original_load = config_module.load_config
+
+    def load_candidate(path):
+        if path != config.config_path:
+            raise ConfigurationError("watch channel 'existing' port must be between 1 and 65535")
+        return original_load(path)
+
+    monkeypatch.setattr(config_module, "load_config", load_candidate)
+    response = post_preview(client, "smtp", **required_values("smtp", name="new-mail", index=1))
+
+    assert response.status_code == 400
+    assert 'href="#f-g1_port"' not in response.text
+    assert "watch channel [value] port must be between 1 and 65535" in response.text
