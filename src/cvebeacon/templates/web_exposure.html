@@ -12,7 +12,8 @@
 
 {% if notice %}{% call callout('success') %}<p>{{ notice }}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Host lookup action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
-{% if active_job %}
+{% if history_unavailable %}{% call callout('warning') %}<p>Job history is unavailable. Lookup status could not be checked.</p>{% endcall %}
+{% elif active_job %}
 {% call callout('info', 'Lookup running') %}
 <p>The host lookup job is queued or running. This page refreshes every three seconds; the stored result appears below when it finishes. <a href="{{ url_for('operations.job_detail', job_id=active_job.id) }}">Open job {{ active_job.id }}</a>.</p>
 {% endcall %}

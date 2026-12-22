@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import html
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -571,6 +572,58 @@ def wait_for(predicate, timeout=5.0):
             return value
         time.sleep(0.01)
     raise AssertionError("condition was not reached in time")
+
+
+@pytest.mark.parametrize("route", [
+    "/", "/operations/", "/operations/jobs", "/operations/jobs/1",
+    "/operations/channels/sink/test/1", "/backups/", "/web-assets?client=Acme",
+    "/web-assets/changes?client=Acme", "/web-assets/products?client=Acme",
+    "/web-assets/detection?client=Acme", "/web-assets/{key}/exposure",
+])
+def test_pages_leave_missing_job_history_unavailable(ops, route, monkeypatch):
+    from cvebeacon import web_assets
+
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    login(client, "viewer" if route == "/backups/" else "admin")
+    allowlist, _ = web_assets.paths(config, "Acme")
+    web_assets.save_allowlist(allowlist, {"client": "Acme", "assets": []})
+    route = route.format(key=web_assets.client_key("Acme"))
+    store = app.extensions["dashboard_jobs"].store
+    shutil.rmtree(store.directory)
+    for method in ("HEAD", "GET"):
+        response = client.open(route, method=method)
+        assert not store.directory.exists()
+        assert response.status_code == (503 if route.endswith("/1") else 200)
+    message = "Test history could not be read." if route == "/" else "Job history is unavailable"
+    assert message in response.text
+    assert "No detection job recorded yet" not in response.text
+
+
+def test_job_log_read_does_not_recreate_missing_storage(ops):
+    store = ops[2].extensions["dashboard_jobs"].store
+    job = store.create("scan", "admin", ["scan"])
+    shutil.rmtree(store.directory)
+    assert store.log_tail(job) == ""
+    assert not store.directory.exists()
+
+
+@pytest.mark.parametrize("missing", ["database", "directory"])
+def test_job_read_skips_missing_database_but_submission_initializes_it(ops, monkeypatch, missing):
+    _, _, app, client = ops
+    login(client)
+    manager = app.extensions["dashboard_jobs"]
+    if missing == "directory":
+        shutil.rmtree(manager.store.directory)
+    else:
+        manager.store.path.unlink()
+    response = client.get("/operations/jobs")
+    assert not manager.store.path.exists()
+    assert "Job history is unavailable" in response.text
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    job = manager.submit("scan", started_by="admin", argv=["scan"])
+    assert manager.store.get(job.id) == job
+    assert "Job history is unavailable" not in client.get("/operations/jobs").text
 
 
 def test_operations_page_and_job_history_are_visible_with_view(ops):

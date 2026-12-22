@@ -100,7 +100,9 @@
 {% endif %}
 
 {% call card('Current and recent jobs', 'Jobs that are queued or running now. Open the job history for earlier results.') %}
-{% if active %}
+{% if active is none %}
+{% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}
+{% elif active %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 {% call table_wrap('Jobs in progress') %}<table>
