@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from itertools import islice
@@ -2254,7 +2254,7 @@ class WatchStore:
         return tuple(output)
 
     def event_deliveries(
-        self, event_ids: Iterable[int], *, per_event: int = 20
+        self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None
     ) -> dict[int, EventDeliveries]:
         """Return capped per-channel deliveries for the selected events.
 
@@ -2270,7 +2270,7 @@ class WatchStore:
         if len(identifiers) > 500:
             raise StateError("too many delivery events selected")
         marks = ",".join("?" for _ in identifiers)
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
                 "row_number FROM ("
@@ -2802,10 +2802,10 @@ class WatchStore:
         return output
 
     def reported_marks(
-        self, identifiers: Iterable[str]
+        self, identifiers: Iterable[str], *, db: sqlite3.Connection | None = None
     ) -> dict[str, ReportedMark]:
         """Return the current mark for each of ``identifiers`` that has one."""
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             db.text_factory = decode_text
             return self._reported_marks_in(db, identifiers)
 

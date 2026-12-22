@@ -36,8 +36,8 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ### Set up from the dashboard
 
-If you use the dashboard, start on **Home** and follow its **Getting started**
-checklist. It guides you through turning on watch data and completing the first
+On **Home**, follow the next step to the **Getting started** checklist
+at the bottom of the page. It guides you through turning on watch data and completing the first
 sync, setting up and testing an alert channel, choosing a rule, adding an
 inventory, installing a schedule, and making a backup. Inventory comes before
 client setup, and its client assignment is optional. The list reflects recorded
@@ -375,6 +375,22 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 
 ## 10. Degraded sources and diagnostics
 
+On **Home**, check the last successful scan and the latest attempt first.
+After an old, unfinished, incomplete or failed scan, Home shows a warning and
+the last known counts. A scan count that would be zero says **Not known**,
+including in the severity breakdown.
+In **Findings**, the totals include every page matching your filters. Use
+**Switch to** to change a filter. The coverage links above the list count
+assets with unresolved coverage separately from findings.
+
+**Notification delivery** separates scan alerts from CVE watch alerts by
+channel. Scan totals count findings, including those grouped into one row.
+Open **Alerts** to see each alert's delivery status. Mixed outcomes show
+channel counts. **Waiting** means queued and **Sending** means delivery is
+underway. A report mark records a separate action. Open the CVE for recent
+channel details or expand its highest score to compare versions and vectors.
+Select a filter chip to remove it.
+
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
@@ -443,9 +459,44 @@ cvebeacon notify test --channel email
 
 Graph HTTP 202 means Microsoft accepted the request for processing; it is not proof of final recipient delivery.
 
-Enable both channel tables to send one consolidated alert independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
+Enable both channel tables to send scan alerts independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
 
-Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database. Large notifications summarize the first 50 Teams items or 100 email items and direct the operator to history for the remaining changes.
+Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database.
+
+A scan sends at most five messages per channel. A Teams card holds up to
+50 lines and an email up to 100. Long labels may be shortened and messages
+may split earlier to fit. Confirmed findings come first, with known exploited
+vulnerabilities ahead of the rest and higher CVSS scores first within each
+set. Product summaries follow, starting with those that include known
+exploitation. Other findings needing review come last.
+
+When the backlog exceeds five messages, the fifth makes room for up to 20
+product summaries and one other review item. It lists separate counts for
+omitted confirmed and review events. Acceptance of that message also clears
+the events counted as omitted. If a message fails, the next scan retries
+the failed and unsent events. Open **History** for individual details.
+
+### Products without a version
+
+When a missing version is the only reason for review, each product and client
+gets one summary line. Unassigned assets appear under **No client**. A
+summary might read
+
+> No client · Acme / Widget, no version: 1,234 possible CVEs, 12 known exploited · CVE-2026-0005, CVE-2026-0004, CVE-2026-0003
+
+The counts cover distinct IDs across the product’s assets. Up to three examples
+appear, with known exploited vulnerabilities first and higher CVSS scores
+first within each set. The known exploited count includes every match in the
+group, even when its ID is outside the examples. Disabled optional sources
+contribute no flags. Confirm the installed version to narrow the results.
+
+Later alerts cover new or materially changed findings and any outstanding
+delivery work. Other review reasons keep individual lines. The dashboard’s
+**Recent changes** and **Recent scan deliveries** link each summary
+to matching **Findings**. Each list examines up to 2,000 recent events or
+deliveries and displays up to 20 lines. At the limit, “at least” means the
+count covers only the records examined. **History** retains every event
+and delivery totals still count events. Watch rules and single-CVE statements are independent.
 
 ## 13. Automatic scheduling
 

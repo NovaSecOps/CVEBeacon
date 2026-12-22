@@ -35,7 +35,7 @@ from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Asset, HealthStatus
-from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels
+from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
 from .scheduling import default_command, describe, install, make_plan, remove, status
 from .sources import CVEListSource, EPSSSource, KEVSource
@@ -244,24 +244,27 @@ def _parser() -> argparse.ArgumentParser:
 def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, channel: str) -> int:
     rows = store.pending_events(channel)
     if not rows: return 0
-    items = alert_items(rows, vulncheck=config.vulncheck_active())
-    ids = [item.event_id for item in items]
-    try:
-        if channel == "teams":
-            TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(items)
-        else:
-            GraphMailNotifier(
-                http,
-                tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
-                client_id=config.secret(config.email.client_id_env, required=True) or "",
-                client_secret=config.secret(config.email.client_secret_env, required=True) or "",
-                sender=config.email.sender, recipients=config.email.recipients,
-            ).send(items)
-    except CVEBeaconError as exc:
-        store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
-        raise
-    store.mark_delivery(channel, ids, accepted=True)
-    return len(items)
+    items = alert_items(rows, vulncheck=config.vulncheck_active(), cvedb=config.cvedb_active())
+    delivered = 0
+    for batch in message_batches(items, channel):
+        ids = [identifier for item in batch for identifier in item.event_ids]
+        try:
+            if channel == "teams":
+                TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(batch)
+            else:
+                GraphMailNotifier(
+                    http,
+                    tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
+                    client_id=config.secret(config.email.client_id_env, required=True) or "",
+                    client_secret=config.secret(config.email.client_secret_env, required=True) or "",
+                    sender=config.email.sender, recipients=config.email.recipients,
+                ).send(batch)
+        except CVEBeaconError as exc:
+            store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
+            raise
+        store.mark_delivery(channel, ids, accepted=True)
+        delivered += len(ids)
+    return delivered
 
 
 def _print_sync_report(report) -> None:

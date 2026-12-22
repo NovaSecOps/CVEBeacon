@@ -8,6 +8,7 @@ set of queries or a second identity system.
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from datetime import date
 from io import BytesIO, StringIO
@@ -59,7 +60,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -159,6 +160,7 @@ def register_watch(app, config: AppConfig) -> None:
     }
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["watch_identity"] = identity_label
+    app.jinja_env.globals["delivery_label"] = _delivery_label
     app.register_blueprint(bp)
 
 
@@ -288,7 +290,7 @@ def _cve_context(
         event_rows=[
             {
                 "event": row,
-                "deliveries": deliveries.get(row.id, EventDeliveries()),
+                "deliveries": deliveries[row.id],
             }
             for row in events
         ],
@@ -365,6 +367,33 @@ def overview():
         last_sync_at=_stamp(meta.get("last_sync_at")),
         failures=meta.get("last_sync_failures", ""),
         watch_enabled=config.watch.enabled,
+    )
+
+
+_DELIVERY_LABELS = {
+    "failed": "Failed", "given_up": "Gave up", "ambiguous": "Unsure",
+    "sending": "Sending", "pending": "Waiting", "sent": "Sent",
+    "accepted": "Accepted by the service",
+}
+
+
+def _delivery_label(status: str, attempts: int = 0) -> str:
+    if status == "failed" and attempts >= DELIVERY_MAX_ATTEMPTS:
+        status = "given_up"
+    return _DELIVERY_LABELS.get(status, "Unsure")
+
+
+def _delivery_summary(bundle: EventDeliveries) -> str:
+    if bundle.truncated:
+        return "Unsure. Additional channel deliveries are not shown."
+    if not bundle.rows:
+        return "No deliveries recorded."
+    counts = Counter(_delivery_label(row.status, row.attempts) for row in bundle.rows)
+    if len(counts) == 1:
+        return next(iter(counts))
+    return " · ".join(
+        f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
+        for label in _DELIVERY_LABELS.values() if counts[label]
     )
 
 
@@ -446,9 +475,17 @@ def events():
     )
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
-    marks = store.reported_marks({row.cve_id for row in rows})
+    with store.read() as db:
+        deliveries = store.event_deliveries((row.id for row in rows), db=db)
+        marks = store.reported_marks({row.cve_id for row in rows}, db=db)
+    active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
+        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
+        remove_urls={
+            key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
+            for key in active
+        },
         rows=rows,
         marks=marks,
         filters=filters,

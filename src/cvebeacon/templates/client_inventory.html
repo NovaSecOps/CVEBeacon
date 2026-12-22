@@ -92,11 +92,11 @@
 <summary>Show assets · rows {{ row_start }}–{{ row_end }} of {{ count }}</summary>
 <div>
 {% call table_wrap('Saved assets') %}
-<table>
-  <thead><tr><th scope="col">Asset ID</th><th scope="col">Vendor</th><th scope="col">Product</th><th scope="col">Version</th><th scope="col">Client</th></tr></thead>
-  <tbody>{% for asset in assets %}
-  <tr><th scope="row" class="break">{{ asset.asset_id }}</th><td>{{ asset.vendor }}</td><td>{{ asset.product }}</td><td>{{ asset.version }}</td><td>{{ asset.client or 'No client' }}</td></tr>
-  {% else %}<tr><td colspan="5">No rows are saved in this inventory.</td></tr>{% endfor %}</tbody>
+<table class="table-dense review-table" role="table">
+  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset ID</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Client</th></tr></thead>
+  <tbody role="rowgroup">{% for asset in assets %}
+  <tr role="row"><th role="rowheader" data-label="Asset ID" scope="row" class="break">{{ asset.asset_id }}</th><td role="cell" data-label="Vendor">{{ asset.vendor }}</td><td role="cell" data-label="Product">{{ asset.product }}</td><td role="cell" data-label="Version">{{ asset.version }}</td><td role="cell" data-label="Client">{{ asset.client or 'No client' }}</td></tr>
+  {% else %}<tr role="row"><td role="cell" colspan="5">No rows are saved in this inventory.</td></tr>{% endfor %}</tbody>
 </table>
 {% endcall %}
 {% if row_pages > 1 %}{{ pagination(row_page, row_previous ~ '#saved-inventory' if row_previous else none, row_next ~ '#saved-inventory' if row_next else none, noun='saved assets') }}{% endif %}

@@ -172,7 +172,7 @@ def test_cve_findings_label_empty_client_as_no_client(tmp_path):
     login(client, "reader")
     response = client.get("/watch/cve/CVE-2026-0001")
     assert response.status_code == 200
-    assert "<td>No client</td>" in response.text
+    assert '<td role="cell" data-label="Client">No client</td>' in response.text
     assert "Unassigned" not in response.text
 
 
@@ -370,7 +370,7 @@ def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
     assert 'CVE-2026-0001' in clients.text
     cve = client.get("/watch/cve/CVE-2026-0001")
     assert cve.status_code == 200
-    assert '<td>No client</td>' in cve.text
+    assert '<td role="cell" data-label="Client">No client</td>' in cve.text
     web = client.get("/web-assets")
     assert web.status_code == 200
     assert '<option value="Example">' in web.text
