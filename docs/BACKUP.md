@@ -38,9 +38,10 @@ databases, even after `backup.directory` changes.
 ### Files to copy separately
 
 A backup contains only the databases, the configuration file and, when selected,
-referenced secret files. It does not contain inventory files or Web assets data.
-For a complete copy, stop writers and copy these alongside the backup, keeping
-their owner-only permissions:
+referenced secret files. It does not contain managed inventory files, archived
+clients or Web assets data. For a complete copy, pause all writes while taking
+the backup and copying the files. Copy these alongside a backup taken at the
+same point in time, keeping their owner-only permissions.
 
 - the configured inventory file named by `[inventory].path`;
 - the `inventories/` directory beside the state database;
@@ -51,14 +52,42 @@ their owner-only permissions:
   Wappalyzer-format fingerprints;
 - any Web allowlist CA bundle file that is stored outside the copied folders.
 
+Copy the whole `inventories/` directory, including hidden entries. It holds the
+hidden `.archive/` directory of completed client deletion archives, inventory
+history files and Web sync state files. The `web-inventory/` directory also
+holds saved review metadata and reporting marks. Verify checks only the files in
+the manifest, so it does not check these separate copies.
+
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
 names those same paths, for example on the same machine and folder layout.
 
 The no-client inventory and client-assigned inventories share the private
-`inventories/` directory. A command-line restore of the account database should
-use the matching inventory directory copy. The administrator updater takes its
-own snapshots of the managed inventory files.
+`inventories/` directory. Keep its copy with the matching original account
+database copy from the same point in time. The account database records the
+audit trail that resolves managed inventory changes. A command-line restore
+replaces only the databases recorded as present in the backup, so restore the
+account database with the matching inventory directory copy. A dashboard
+restore keeps its live account database and job-history database, so keep the
+inventory directory matched to that live account database instead. The
+administrator updater takes its own snapshots of the managed inventory files.
+
+Before copying, finish unfinished inventory operations with the supported
+commands. `cvebeacon inventory archives` lists archives as complete, unfinished
+or invalid. `cvebeacon inventory restore-client ARCHIVE` restores an unfinished
+archive. Invalid archive entries need investigation before copying. A pending
+inventory change is resolved by running `cvebeacon inventory validate` without
+an input path, using `--config` when needed. Passing a file path does not
+resolve a pending change. Copy only when no inventory change or client archive
+is pending, unfinished or invalid.
+
+Host-exposure consent is inactive after any restore, including a dashboard
+restore that keeps the live account database and a failed restore after the
+restore generation is written. Review the disclosure and enable a client again
+only if you choose to. A dashboard download is a tar archive for export only.
+Restore uses the original local backup directory, which is the configured
+`[backup].directory` or the default `backups` directory beside the state
+database. Keep that directory and not only a downloaded archive.
 
 Each SQLite file is copied with SQLite's online backup API, integrity-checked,
 and hashed. A normal file copy is not sufficient while a database is using WAL.
@@ -169,8 +198,8 @@ in the data directory. That private file is not part of any backup, so a
 restore or rollback cannot bring an older generation back. Every host-exposure
 consent recorded before the restore is inactive afterwards, including one
 restored from the backup or from the safety rollback, and it stays inactive if
-the restore fails. Review the disclosure and enable the client again after a
-restore.
+the restore fails. Review the disclosure and enable the client again only if
+you choose to.
 
 Absent records are not destructive: if the backup recorded a database or secret
 as absent and live data now exists at that path, restore leaves it in place and
