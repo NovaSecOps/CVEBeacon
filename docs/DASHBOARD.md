@@ -436,6 +436,10 @@ detection or a service restart. Background checks use local files only and
 never run detection or send notifications. They need a configuration file owned
 by the service account or root that no other account can change.
 
+Older confirmations may lack the configuration revision required for Auto.
+If **Changes** asks for a new scan, open **Detection** for that client and
+complete a scan so Auto can apply additions or version changes.
+
 An interrupted inventory transaction is recovered against its audit record at
 startup or by a writer. Pages show data as unavailable while a transaction is
 pending or storage changes during a read. A retry requires the current Auto

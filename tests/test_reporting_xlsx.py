@@ -92,6 +92,22 @@ def test_report_formats_and_source_order(tmp_path, vulncheck, cvedb):
     assert book["Uncertainty"]["B3"].value == "CVE-2026-1234"
 
 
+@pytest.mark.parametrize("count", [0, 7, 201])
+def test_read_only_inspection_sees_report_dimensions(tmp_path, count):
+    from cvebeacon.inventory import inspect_inventory
+
+    path = reporting.write_xlsx((_result(str(i), {}) for i in range(count)),
+                                tmp_path / "report.xlsx", cvedb=True, vulncheck=True)
+    sizes = {sheet["name"]: (sheet["max_row"], sheet["max_column"])
+             for sheet in inspect_inventory(path)["sheets"]}
+    assert sizes == {
+        "Summary": (count + 1, 11), "Findings": (count + 1, 29),
+        "Uncertainty": (2 * count + 1, 5), "Evidence": (4 * count + 1, 9),
+        "Source Health": (3 * count + 1, 6), "Identities": (count + 1, 9),
+        "Advisory Details": (count + 1, 6),
+    }
+
+
 def test_empty_report_has_only_filtered_headers(tmp_path):
     book = load_workbook(reporting.write_xlsx(iter(()), tmp_path / "empty.xlsx"))
     assert len(book.worksheets) == 7

@@ -29,6 +29,8 @@ python3 -m venv .venv
 ```
 
 Show the installed Core version with `cvebeacon --version`.
+Use `--verbose` before the command for detailed logging. The short forms
+`--v`, `--ve` and `--ver` also enable verbose logging.
 
 A platform-specific standalone executable needs no separate Python installation. Keep the executable, configuration, and inventory in operator-controlled locations. Windows and Linux executables must be built on their respective operating systems; see [packaging](PACKAGING.md).
 
@@ -343,6 +345,8 @@ cvebeacon export --format json --output report.json
 ```
 
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
+Each sheet records its row and column counts for read-only readers, including
+`inventory inspect`. Row counts include the header.
 
 An optional STIX 2.1 export is also available for OpenCTI, a SIEM or a data lake. It reads findings without changing them; its created-timestamp ledger is the only state write:
 
