@@ -2618,6 +2618,142 @@ def test_exposure_page_does_not_write_the_account_database(blank):
         assert config.watch.users_database.read_bytes() == before
 
 
+def test_older_state_without_confirmed_does_not_count_standalone_misses(blank):
+    config, _, _ = setup(blank, "review")
+    write_managed(config, [row("missing", "1")])
+    state = sync._empty_state("Acme")
+    state.pop("confirmed")
+    web_assets.replace_bytes(sync.state_path(config, "Acme"), json.dumps(state).encode("utf-8"))
+    run(config, 1)
+    identity = web_asset_id("Acme", *BASE_SITE, "missing", "missing")
+    current = sync.inspect(config, "Acme")
+    assert current.state["confirmed"] == ""
+    assert current.state["entries"][identity]["misses"] == 0
+    complete(config, 2)
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][identity]["misses"] == 1
+
+
+def test_standalone_miss_does_not_count_for_another_product_after_keep(blank, monkeypatch):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    wordpress, nginx = product("wordpress", "1"), product("nginx", "1")
+    complete(config, 1, [wordpress, nginx])
+    assert {asset.product for asset in managed_rows(config)} == {"wordpress", "nginx"}
+    for number in (2, 3):
+        complete(config, number, [nginx])
+    assert "Pending removal from" in card(page(client))
+    run(config, 4)
+    assert post(client, "keep-removal", **selection(page(client), wordpress)).status_code == 303
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][nginx["asset_id"]]["misses"] == 0
+    assert saved["entries"][nginx["asset_id"]]["since"] is None
+    complete(config, 5)
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][nginx["asset_id"]]["misses"] == 1
+    assert saved["entries"][nginx["asset_id"]]["since"] is None
+    clock[0] += timedelta(days=31)
+    clock_for(blank).tick()
+    assert {asset.product for asset in managed_rows(config)} == {"wordpress", "nginx"}
+
+
+def test_standalone_miss_is_not_saved_by_ignore(blank, monkeypatch):
+    config, _, client = setup(blank, "review")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    write_managed(config, [row("nginx", "1")])
+    fresh = product("fresh", "1")
+    complete(config, 1, [product("nginx", "1")])
+    run(config, 2, [fresh])
+    assert post(client, "ignore", **selection(page(client), fresh)).status_code == 303
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][fresh["asset_id"]]["decision"] == "ignore"
+    nginx_id = web_asset_id("Acme", *BASE_SITE, "nginx", "nginx")
+    assert saved["entries"][nginx_id]["misses"] == 0
+    assert saved["entries"][nginx_id]["since"] is None
+    complete(config, 3, [fresh])
+    assert "Not detected since" not in card(page(client))
+    assert managed_rows(config) == [row("nginx", "1")]
+
+
+def test_standalone_miss_is_not_saved_by_undo_keep(blank, monkeypatch):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    victim, kept = row("victim", "1"), row("kept", "1")
+    write_managed(config, [victim, kept])
+    for number in (1, 2):
+        complete(config, number, [product("victim", "1")])
+    assert post(client, "keep-removal", **selection(page(client), product("kept", "1"))).status_code == 303
+    run(config, 3)
+    assert post(client, "reconsider", **selection(page(client), product("kept", "1"))).status_code == 303
+    victim_id = web_asset_id("Acme", *BASE_SITE, "victim", "victim")
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][victim_id]["misses"] == 0
+    assert saved["entries"][victim_id]["since"] is None
+    complete(config, 4)
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][victim_id]["misses"] == 1
+    assert saved["entries"][victim_id]["since"] is None
+    clock[0] += timedelta(days=31)
+    clock_for(blank).tick()
+    assert {asset.product for asset in managed_rows(config)} == {"victim", "kept"}
+
+
+@pytest.mark.parametrize("action", ["remove", "keep-removal", "reconsider"])
+def test_open_page_cannot_act_on_a_newer_standalone_run(blank, monkeypatch, action):
+    config, _, client = setup(blank, "review")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    missing = product("missing", "1")
+    write_managed(config, [row("missing", "1")])
+    for number in (1, 2):
+        complete(config, number)
+    if action == "reconsider":
+        assert post(client, "keep-removal", **selection(page(client), missing)).status_code == 303
+    shown = selection(page(client), missing)
+    run(config, 3, [product("other", "2")])
+    before = read_bytes(sync.state_path(config, "Acme"))
+    assert post(client, action, **shown).status_code == 409
+    assert managed_rows(config) == [row("missing", "1")]
+    assert read_bytes(sync.state_path(config, "Acme")) == before
+    assert post(client, action, **selection(page(client), missing)).status_code == 303
+
+
+def test_two_confirmed_misses_still_flag_and_later_remove(blank, monkeypatch):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    write_managed(config, [row("missing", "1")])
+    for number in (1, 2):
+        complete(config, number)
+    assert "Pending removal from" in card(page(client))
+    clock[0] += timedelta(days=30)
+    clock_for(blank).tick()
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+
+
+def test_standalone_run_between_confirmed_misses_does_not_add_miss_or_remove_sooner(blank, monkeypatch):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+    run(config, 2)
+    current = sync.inspect(config, "Acme")
+    identity = web_asset_id("Acme", *BASE_SITE, "missing", "missing")
+    assert current.state["entries"][identity]["misses"] == 1
+    assert current.state["entries"][identity]["since"] is None
+    assert "Pending removal from" not in card(page(client))
+    complete(config, 3)
+    saved = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert saved["entries"][identity]["misses"] == 1
+    assert saved["entries"][identity]["since"] is None
+    clock[0] += timedelta(days=31)
+    clock_for(blank).tick()
+    assert managed_rows(config) == [old]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
 def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, monkeypatch):
     from cvebeacon import managed_inventory
@@ -2635,7 +2771,15 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
             swapped.append(True)
 
     monkeypatch.setattr(managed_inventory, "sync_directory", swap)
-    worker = threading.Thread(target=complete, args=(config, 1, [product("sample", "1")]), daemon=True)
+    errors = []
+
+    def run_complete():
+        try:
+            complete(config, 1, [product("sample", "1")])
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_complete, daemon=True)
     worker.start()
     worker.join(20)
     if worker.is_alive():
@@ -2643,6 +2787,7 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
         os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
         worker.join(20)
         pytest.fail("the settings check waited on a pipe")
+    assert not errors, repr(errors[0])
     assert swapped and not auto_events(users)
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     assert not inventory_journal.pending_exists(config.inventory_directory)
