@@ -30,8 +30,12 @@ def form_data(document, section, **changes):
     groups = config_module.groups_for(section, document)
     data = {"csrf": "a" * 64, "version": "test-version", "action": "preview",
             "row_count": str(len(groups))}
+    if section == "rules":
+        data["checkboxes"] = "1"
     for group in groups:
         for control in group["controls"]:
+            if section == "rules" and control["kind"] == "boolean" and control["checked"]:
+                data[control["id"] + "_on"] = "yes"
             structured = control.get("structured")
             if not structured or structured.get("kind") != "providers":
                 data[control["id"]] = control["value"]
@@ -334,4 +338,4 @@ def test_guided_setup_links_appear_when_the_wizard_exists(accounts):
     index = client.get("/config/")
     assert index.status_code == 200
     assert "Guided setup" in index.text
-    assert index.text.index("Guided setup") < index.text.index("Watch settings")
+    assert index.text.index(">Alerts</h2>") < index.text.index("Guided setup") < index.text.index("Alert channels")

@@ -654,7 +654,7 @@ def test_first_enabled_submitter_previews_without_a_preset(
     attrs, label = _first_enabled_submitter(page.text)
 
     assert "name" not in attrs
-    assert attrs.get("aria-hidden") == "true"
+    assert "aria-hidden" not in attrs and "tabindex" not in attrs
     assert label == "Validate and preview"
     if not previews:
         assert "Watch catalog list (TOML)" in page.text

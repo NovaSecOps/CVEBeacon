@@ -415,8 +415,9 @@ def test_structured_form_matches_plain_toml_form_for_the_same_values(accounts):
     for section in ("watch", "inventory"):
         page = client.get("/config/" + section)
         assert page.status_code == 200, page.text
-        structured = _browser_form(page.text)
-        plain = _browser_form(page.text)
+        groups = config_module.groups_for(section, current_document)
+        structured = config_module._checkbox_form(groups, _browser_form(page.text))
+        plain = config_module._checkbox_form(groups, _browser_form(page.text))
         if section == "watch":
             plain.pop("g0_sources_mode", None)
             for source in WATCH_SOURCES:
