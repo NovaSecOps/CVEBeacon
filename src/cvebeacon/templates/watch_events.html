@@ -3,7 +3,7 @@
 {% from 'ui.html' import page_header, field, button, link_button, callout, table_wrap, badge, empty_state, term, pagination %}
 {% block title %}Alerts · CVEBeacon{% endblock %}
 {% macro page_url(number) -%}
-{{ url_for('watch.events', page=number, rule=filters.rule, kind=filters.kind, initial=filters.initial, since=filters.since, until=filters.until, cve=filters.cve, pending=filters.pending, client=filters.client) }}
+{{ url_for('watch.events', page=number, rule=filters.rule, kind=filters.kind, initial=filters.initial, since=filters.since, until=filters.until, cve=filters.cve, pending=filters.pending, client=filters.client, state=filters.state, channel=filters.channel) }}
 {%- endmacro %}
 {% block content %}
 {{ page_header('Alerts', 'Open a CVE for recent channel details and reporting history.') }}
@@ -17,6 +17,8 @@
     <datalist id="watch-rule-names">{% for name in rule_names %}<option value="{{ name }}">{% endfor %}</datalist>
     <div class="field"><label for="event-kind">Type of alert</label><select id="event-kind" name="kind"><option value="">Any</option>{% for kind in kinds %}<option value="{{ kind }}" {% if filters.kind == kind %}selected{% endif %}>{{ event_kind(kind) }}</option>{% endfor %}</select></div>
     <div class="field"><label for="event-client">Client</label><select id="event-client" name="client"><option value="">Any</option>{% for name in client_names %}<option value="{{ name }}" {% if filters.client == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="event-state">Delivery state</label><select id="event-state" name="state"><option value="">Any</option>{% for value, label in states.items() %}<option value="{{ value }}" {% if filters.state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    {{ field('Channel', 'channel', value=filters.channel, maxlength=256) }}
     {{ field('CVE', 'cve', value=filters.cve, maxlength=32, placeholder='CVE-2026-1234') }}
     {{ field('From date', 'since', type='date', value=filters.since) }}
     {{ field('To date', 'until', type='date', value=filters.until) }}
@@ -38,6 +40,8 @@
 <li><a class="filter-chip" href="{{ url }}">
 {% if key == 'kind' %}Type: {{ event_kind(filters.kind) }}
 {% elif key == 'initial' %}{{ 'from the first check only' if filters.initial == 'yes' else 'not from the first check' }}
+{% elif key == 'state' %}Delivery: {{ states[filters.state] }}
+{% elif key == 'channel' %}Channel: {{ filters.channel }}
 {% elif key == 'pending' %}{{ 'with queued delivery' if filters.pending == 'yes' else 'with no queued delivery' }}
 {% else %}{{ {'rule':'Rule', 'client':'Client', 'since':'From', 'until':'Through', 'cve':'CVE'}[key] }}: {{ filters[key] }}
 {% endif %}<span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>
@@ -47,7 +51,7 @@
 {% endif %}
 
 {% if rows %}
-<p class="help">Newest alerts are shown first.</p>
+<p class="help">Newest alerts are shown first.{% if filters.state or filters.channel %} Each alert shows only matching deliveries. Several deliveries can share one alert.{% endif %}</p>
 {% call table_wrap('Matching alerts') %}
 <table class="table-dense review-table alert-table" role="table">
 <thead role="rowgroup"><tr role="row">

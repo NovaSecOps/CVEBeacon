@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,7 +21,7 @@ from .client_archive import (
     ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
 )
 from .clients import client_name, client_page
-from .dashboard import _text, requires
+from .dashboard import _old, _report_inventory_stamp, _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -215,8 +215,36 @@ def _require_writer(db):
         abort(403)
 
 
+def client_results(config, **selection):
+    """Keep live asset counts separate from the last successful scan."""
+    status = {}
+    scan, summaries, total = client_page(
+        config.database_path, include_cvedb_only=config.cvedb_active(), scan_status=status, **selection,
+    )
+    status["stale"] = bool(scan and _old(scan.completed_at, datetime.now(timezone.utc)))
+    try:
+        inventory = config.effective_inventory
+        if inventory is None:
+            counts = Counter()
+        else:
+            snapshots = config.database_path.parent / "web-inventory"
+            stamp = _report_inventory_stamp(inventory, snapshots)
+
+            def read_counts():
+                warnings = []
+                assets = load_inventory(inventory, snapshot_directory=snapshots, managed_warnings=warnings)
+                return None if warnings else Counter(asset.client.casefold() for asset in assets)
+
+            counts = current_app.extensions["client_asset_counts"].get(stamp, read_counts)
+    except (OSError, CVEBeaconError, UnicodeError):
+        counts = None
+    status["inventory_error"] = counts is None
+    return scan, summaries, total, status, counts
+
+
 def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
+
     pending_uploads = PendingUploads()
     directory = config.inventory_directory
 
@@ -312,12 +340,9 @@ def create_blueprint(config):
         except (OSError, ValueError, InventoryValidationError, StateError):
             warning = "The current inventory could not be read. Upload a replacement or ask an administrator to check storage."
         if unassigned:
-            scan, summaries = None, ()
+            scan, summaries, status_info, counts = None, (), {}, None
         else:
-            scan, summaries, _ = client_page(
-                config.database_path, limit=1, name=profile["name"],
-                include_cvedb_only=config.cvedb_active(),
-            )
+            scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
         upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"])
                   if data is not None and g.accounts else None)
         if unassigned:
@@ -363,7 +388,8 @@ def create_blueprint(config):
                         continue
                 history.append(item.name.split(".")[1])
         return render_template(
-            "client_inventory.html", key=key, profile=profile, scan=scan,
+            "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
+            current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             last_saved=upload[1] if upload else _saved_at(path) if count is not None else None,
             web_asset_count=web_asset_count,
@@ -484,7 +510,7 @@ def create_blueprint(config):
                     except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                         storage_warning = True
                         continue
-        if config.inventory and config.inventory.path is not None and config.inventory.path.is_file():
+        if config.inventory and config.inventory.path is not None:
             try:
                 from dataclasses import replace as replace_dataclass
                 configured_inventory = replace_dataclass(

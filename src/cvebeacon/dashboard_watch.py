@@ -39,7 +39,6 @@ from .clients import (
     client_cve_filter,
     client_name,
     client_options,
-    client_page,
     explorer_cve_filter,
     impacts_for,
     latest_successful_scan,
@@ -250,7 +249,11 @@ def _cve_context(
     config, store = _state()
     view = store.view(identifier, catalogs=config.watch.sources)
     if view is None:
-        return render_template("watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier)), 404 if status == 200 else status
+        return render_template(
+            "watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier),
+            client=_text(request.args, "client"),
+            stored_findings=bool(cve_findings(config.database_path, identifier, limit=1)),
+        ), 404 if status == 200 else status
     events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
     trail_page = _page_number("trail_page")
     trail = store.report_trail(
@@ -411,12 +414,18 @@ def events():
             "until",
             "cve",
             "pending",
+            "state",
+            "channel",
             "client",
         )
     }
     if filters["kind"] and filters["kind"] not in EVENT_KINDS:
         abort(400)
     if filters["initial"] not in {"", "yes", "no"}:
+        abort(400)
+    states = {"attention": "Needs attention", **_DELIVERY_LABELS}
+    del states["accepted"]  # Scan deliveries only.
+    if filters["state"] and filters["state"] not in states:
         abort(400)
     if filters["pending"] not in {"", "yes", "no"}:
         abort(400)
@@ -463,6 +472,8 @@ def events():
             limit=EVENT_PAGE_SIZE + 1,
             rule=filters["rule"] or None,
             pending=pending,
+            state=filters["state"],
+            channel=filters["channel"],
             kind=filters["kind"] or None,
             initial=initial,
             cve=cve,
@@ -476,11 +487,13 @@ def events():
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
     with store.read() as db:
-        deliveries = store.event_deliveries((row.id for row in rows), db=db)
+        deliveries = store.event_deliveries(
+            (row.id for row in rows), db=db, state=filters["state"], channel=filters["channel"],
+        )
         marks = store.reported_marks({row.cve_id for row in rows}, db=db)
     active = {key: value for key, value in filters.items() if value}
     return render_template(
-        "watch_events.html",
+        "watch_events.html", states=states,
         delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
@@ -506,12 +519,8 @@ def clients():
     config, _ = _state()
     page = _page_number()
     limit = 50
-    scan, summaries, total = client_page(
-        config.database_path,
-        limit=limit,
-        offset=(page - 1) * limit,
-        include_cvedb_only=config.cvedb_active(),
-    )
+    from .dashboard_inventory import client_results
+    scan, summaries, total, status, counts = client_results(config, limit=limit, offset=(page - 1) * limit)
     from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
     managed = {}
@@ -527,11 +536,21 @@ def clients():
                     config.database_path, scan.run_id, [item["name"] for item in managed.values()],
                 ))
             managed = {key: item for key, item in managed.items() if item["name"].casefold() not in scanned}
+    # Several clients can share the same CVE. Build each path once per page.
+    cve_paths = {}
+    findings = {}
+    for client in summaries:
+        groups = {"affected": [], "needs_review": []}
+        for item in client.findings:
+            groups[item.status].append(item.cve_id)
+            if item.is_cve and item.cve_id not in cve_paths:
+                cve_paths[item.cve_id] = url_for("watch.cve", cve_id=item.cve_id)
+        findings[client.name] = groups
     deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
-        scan=scan,
-        clients=summaries,
+        scan=scan, scan_status=status, current_counts=counts, expanded=request.args.get("expand") == "yes",
+        clients=summaries, findings=findings, cve_paths=cve_paths,
         managed_clients=managed,
         deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
         managed_enabled=config.managed_inventory,

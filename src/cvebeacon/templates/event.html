@@ -6,7 +6,7 @@
 {% block content %}
 {{ page_header('Historical event ' ~ event.event_id, 'A stored observation from one past scan. It is not a current assessment.') }}
 {% call callout('warning', 'Historical observation') %}
-<p>From {{ watch_stamp(event.occurred_at) }}. This is not a current assessment. Open <a href="{{ url_for('findings') }}">Findings</a> for the current view of this asset.</p>
+<p>From {{ watch_stamp(event.occurred_at) }}. This is not a current assessment. Open <a href="{{ url_for('findings', exact_asset=event.finding.asset.asset_id, exact_advisory=event.finding.vulnerability.advisory_id or event.finding.vulnerability.cve_id) }}">Findings</a> for the current view of this asset.</p>
 {% endcall %}
 
 {% call card('What this event records', 'The asset, CVE and change type stored with this observation.') %}

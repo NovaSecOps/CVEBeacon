@@ -9,7 +9,7 @@ import uuid
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from itertools import islice
+from itertools import groupby, islice
 from pathlib import Path
 from typing import Collection, Iterator, Sequence
 
@@ -73,15 +73,18 @@ _SUMMARY_FIELDS = (
 _SUMMARY_PATHS = ("$.applicability", "$.reason", "$.asset", *(f"$.vulnerability.{name}" for name in _SUMMARY_FIELDS))
 
 
-def _finding_summary(encoded: str) -> dict:
+def _finding_summary(encoded: str | None) -> dict | None:
+    if encoded is None:
+        return None
     applicability, reason, asset, *values = json.loads(encoded)
-    return {
-        "applicability": applicability, "reason": reason, "asset": asset,
-        "vulnerability": {
-            name: value for name, value in zip(_SUMMARY_FIELDS, values)
-            if value is not None or name == "cvss_score"
-        },
-    }
+    if not isinstance(asset, dict) or not asset.get("asset_id") or not applicability:
+        return None
+    vulnerability = {name: value for name, value in zip(_SUMMARY_FIELDS, values)
+                     if value is not None or name == "cvss_score"}
+    if not (vulnerability.get("advisory_id") or vulnerability.get("cve_id")
+            or vulnerability.get("aliases") or vulnerability.get("source_ids")):
+        return None
+    return {"applicability": applicability, "reason": reason, "asset": asset, "vulnerability": vulnerability}
 
 
 def _payload_fingerprint(finding: dict) -> str:
@@ -122,10 +125,24 @@ def _canonical(value):
     return value
 
 
-def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
+def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool, newest_scan_first: bool) -> list[dict]:
     """Rank the latest bounded sample, with separate totals for each scan and outcome."""
+    sample = list(islice(rows, RECENT_ROW_LIMIT))
+    truncated = next(rows, None) is not None
+    # Events arrive in descending event order, with each scan written atomically.
+    # Delivery updates can span many scans and retain their existing priority.
+    batches = groupby(sample, lambda row: row["run_id"]) if newest_scan_first else [(None, sample)]
+    result = []
+    for _, batch in batches:
+        result.extend(_rank_alerts(batch, truncated=truncated, vulncheck=vulncheck, cvedb=cvedb))
+        if len(result) >= 20:
+            break
+    return result[:20]
+
+
+def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list[dict]:
     confirmed, other, groups = [], [], {}
-    for row in islice(rows, RECENT_ROW_LIMIT):
+    for row in rows:
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
         vuln = dict(zip(_RECENT_VULN_FIELDS, values))
@@ -139,7 +156,6 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
             confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
         elif len(other) < 20:
             other.append(item)
-    truncated = next(rows, None) is not None
     confirmed.sort(key=lambda pair: pair[0], reverse=True)
     result = [item for _, item in confirmed[:20]]
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
@@ -661,17 +677,17 @@ class StateStore:
                 if part not in parts:
                     return []
                 return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
-                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only)
+                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only,
+                                      newest_scan_first=part == "events")
 
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
             if summarize_findings:
-                # A damaged finding stays NULL here, so that decoding fails as it does for a complete one.
+                # Guard JSON extraction so one truncated record cannot abort the list.
                 payload = (
-                    "CASE WHEN json_type(payload_json,'$.asset')='object' "
-                    "AND json_type(payload_json,'$.vulnerability')='object' "
+                    "CASE WHEN json_valid(payload_json) "
                     f"THEN json_extract(payload_json,{','.join('?' * len(_SUMMARY_PATHS))}) END"
                 )
                 payload_values, decode = _SUMMARY_PATHS, _finding_summary
@@ -698,15 +714,25 @@ class StateStore:
             def read(part, sql, values=()):
                 return db.execute(sql, values) if part in parts else ()
 
+            findings = []
+            incomplete = False
+            for row in read("findings", findings_sql, (*payload_values, *asset_values)):
+                finding = decode(row["payload"])
+                if summarize_findings and finding is None:
+                    incomplete = True
+                    continue
+                findings.append({
+                    "key": (row["asset_id"], row["cve_id"]), "finding": finding,
+                    "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+                })
+            if incomplete and not findings:
+                raise StateError("No readable findings")
             snapshot = {
                 "latest": latest,
                 "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC LIMIT 1"),
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
-                "findings": [
-                    {"key": (row["asset_id"], row["cve_id"]), "finding": decode(row["payload"]),
-                     "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
-                    for row in read("findings", findings_sql, (*payload_values, *asset_values))
-                ],
+                "findings": findings,
+                "findings_incomplete": incomplete,
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""
