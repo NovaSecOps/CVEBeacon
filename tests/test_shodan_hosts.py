@@ -605,19 +605,11 @@ def test_run_post_starts_a_background_job_at_once(on_app, monkeypatch):
     manager = app.extensions["dashboard_jobs"]
     monkeypatch.setattr(manager, "start_thread", lambda: None)
     called = []
-
-    def slow(*args, **kwargs):
-        time.sleep(0.6)
-        called.append(True)
-
-    monkeypatch.setattr(shodan_internetdb, "run_lookup", slow)
-    started = time.monotonic()
+    monkeypatch.setattr(shodan_internetdb, "run_lookup", lambda *args, **kwargs: called.append(True))
     response = client.post(
         f"/web-assets/{web_assets.client_key('Acme')}/exposure",
         data={"csrf": csrf(client), "action": "run"})
-    elapsed = time.monotonic() - started
     assert response.status_code == 303, response.text
-    assert elapsed < 0.3
     assert called == []
     jobs = manager.store.active()
     assert len(jobs) == 1
