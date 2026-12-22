@@ -415,13 +415,42 @@ mode** for a client or set the global `inventory_auto_remove` option, and use
 **Auto** mode. Eligible products then show **Pending removal from** with the
 grace date. The grace period starts when the product is first flagged and
 defaults to 30 days. A delay of zero allows removal as soon as the flag is set.
-Due removals are checked when a detection finishes and when the Web assets page
-opens. When a detected product relies on a saved web snapshot for monitoring,
+Detection completion records observations and checks for automatic changes,
+including due removals. A settings change saved while a detection is running
+means that detection's results are recorded but not applied automatically; run
+detection again. When a detected product relies on a saved web snapshot for monitoring,
 automatic removal waits until the snapshot can be read and confirms coverage
 of the detected version. Inventory sync touches only rows added from Web assets
 for this client.
+
+Opening a Web assets page never applies changes or triggers a retry. The running
+dashboard service checks for confirmed changes that failed to publish and for
+removals whose grace period has expired. It starts after binding the listening
+address, checks up to 16 directory entries at a time and waits 15 seconds
+between batches. It yields between clients after a quarter of a second of work.
+Large lists, busy storage, configuration changes and pending updates can delay
+the next check. While the service is stopped, due removals wait for another
+detection or a service restart. Background checks use local files only and
+never run detection or send notifications.
+
+An interrupted inventory transaction is recovered against its audit record at
+startup or by a writer. Pages show data as unavailable while a transaction is
+pending or storage changes during a read. A retry requires the current Auto
+setting and matching confirmation, detection results, allowlist, inventory and
+configuration file revision. Run detection again after editing or replacing
+the configuration file, even if you restore the previous settings. Switching
+a client out of Auto and back also requires fresh detection. Existing flags
+and Keep decisions remain visible. Saved results alone cannot recreate an
+archived inventory.
+
+The service can retry with a read-only configuration directory on POSIX.
+It still checks the configuration file and honors an existing writer lock.
+An unsafe lock, configuration drift or a pending update defers maintenance.
+If sync state is corrupt, you can still turn off Auto. Changing the mode
+leaves the damaged state in place for recovery.
+
 Use **Previous** and **Next** when the changes span several pages.
-It records inventory changes in the audit log and saves the previous inventory
+Inventory sync records changes in the audit log and saves the previous inventory
 for restore. Changing sync settings or acting on a proposal requires
 `manage_inventory`. Unreadable inventory or sync state stops sync and displays
 a warning.

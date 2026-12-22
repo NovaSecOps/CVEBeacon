@@ -29,6 +29,10 @@
 {% if sync_view and sync_view.evidence and not sync_view.evidence.complete %}
 {% call callout('warning') %}<p>Detection was incomplete. Automatic updates and removals wait for a complete scan.</p>{% endcall %}
 {% endif %}
+{% set pending = sync_view and sync_view.bound and not sync_view.state.applied %}
+{% if pending %}
+{% call callout('warning', 'Automatic inventory changes are pending') %}<p>The dashboard retries confirmed changes in the background. Opening this page does not apply them.</p>{% endcall %}
+{% endif %}
 
 {% if not managed_enabled %}
 {{ empty_state('Inventory sync is unavailable', 'Managed inventories are turned off, so detection cannot propose inventory changes.', url_for('config_editor.inventory'), 'Inventory settings') }}
@@ -39,7 +43,9 @@
 {{ empty_state('No inventory changes yet', sync_waiting, url_for('web.detection', client=client), 'Open Detection') }}
 {% elif not sync_view.evidence.complete %}
 {{ empty_state('No inventory changes in the checked sites', 'Detection was incomplete, so this is not a full check. It found no additions, version changes or missing products in the sites it could check.', url_for('web.detection', client=client), 'Open Detection') }}
-{% else %}
+{% elif sync_settings.mode == 'auto' and not sync_view.bound %}
+{{ empty_state('Run detection to check for automatic changes', 'The saved results cannot be applied automatically.', url_for('web.detection', client=client), 'Open Detection') }}
+{% elif not pending %}
 {{ empty_state('No inventory changes to review', 'Detection found no additions, version changes or missing products for this client. A complete scan is not proof of what is installed.', url_for('web.detection', client=client), 'Open Detection') }}
 {% endif %}
 {% else %}

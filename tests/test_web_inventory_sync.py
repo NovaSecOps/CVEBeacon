@@ -53,7 +53,7 @@ def row(name, version, *, client="Acme", site=BASE_SITE, npm=False, manual=True)
 
 
 def run(config, number, products=(), *, sites=None, status="success", started=True, stopped=0,
-        client="Acme", sync_schema=True, run_id=None):
+        client="Acme", sync_schema=True, run_id=None, previous=None):
     allowlist, output = web_assets.paths(config, client)
     _, revision = web_assets.read_allowlist(allowlist, client)
     sites = {BASE_SITE: True} if sites is None else sites
@@ -64,7 +64,8 @@ def run(config, number, products=(), *, sites=None, status="success", started=Tr
                     review_truncated=False)
     if started:
         metadata["inventory_sync"] = {"id": run_id or f"{number:032x}",
-                                      "previous": f"{number - 1:032x}" if number > 1 else "",
+                                      "previous": (previous if previous is not None else
+                                                   f"{number - 1:032x}" if number > 1 else ""),
                                       "allowlist": revision,
                                       "sites": {web_asset_id(client, *site): [*site, complete]
                                                 for site, complete in sites.items()}}
@@ -103,6 +104,38 @@ def setup(env, mode="review", *, auto_remove="default"):
     assert save(client).status_code == 303
     assert post(client, "mode", mode=mode, auto_remove=auto_remove).status_code == 303
     return config, users, client
+
+
+def global_auto(env, *, auto_remove=False):
+    config, users, app, client = env
+    assert save(client).status_code == 303
+    path = config.config_path
+    text = path.read_text(encoding="utf-8")
+    assert "[web]" not in text
+    path.write_text(
+        text + '\n[web]\ninventory_sync = "auto"\nremoval_grace_days = 30\n'
+        f'inventory_auto_remove = {"true" if auto_remove else "false"}\n',
+        encoding="utf-8", newline="\n",
+    )
+    loaded = load_config(path)
+    app.extensions["dashboard_jobs"].reconfigure(loaded, users)
+    return loaded, users, client
+
+
+def write_web_config(env, config, web):
+    path = config.config_path
+    text = path.read_text(encoding="utf-8")
+    assert "[web]" not in text
+    path.write_text(
+        text + f'\n[web]\ninventory_sync = "{web.inventory_sync}"\n'
+        f'removal_grace_days = {web.removal_grace_days}\n'
+        f'inventory_auto_remove = {"true" if web.inventory_auto_remove else "false"}\n',
+        encoding="utf-8", newline="\n",
+    )
+    loaded = load_config(path)
+    app = env[2]
+    app.extensions["dashboard_jobs"].reconfigure(loaded, env[1])
+    return loaded
 
 
 def selection_any(text, item):
@@ -175,8 +208,8 @@ def test_off_preserves_inventory_and_override_is_validated(blank):
     config, users, client = setup(blank, "off")
     old = row("older", "1")
     write_managed(config, [old])
-    run(config, 1, [product("fresh", "2")])
-    run(config, 2, [product("fresh", "2")])
+    complete(config, 1, [product("fresh", "2")])
+    complete(config, 2, [product("fresh", "2")])
     text = page(client)
     assert "Rescans flag missing products. Additions and version updates are manual." in text
     assert "New ·" not in text
@@ -194,7 +227,7 @@ def test_off_changes_serves_settings_only_and_overview_keeps_manual_decisions(bl
     config, _, client = setup(blank, "off")
     write_managed(config, [row("missing", "1")])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     changes = page(client, sync_page=2)
     assert "Inventory sync is off" in changes
@@ -214,7 +247,7 @@ def test_switching_sync_off_moves_proposals_to_overview(blank):
     config, _, client = setup(blank)
     write_managed(config, [row("missing", "1")])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     assert "Not detected since" in page(client)
     response = post(client, "mode", mode="off")
@@ -235,7 +268,7 @@ def test_off_overview_keeps_decisions_and_bookmark_without_sites(blank):
     config, _, client = setup(blank, "off")
     write_managed(config, [row("missing", "1")])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     assert save(client, action="remove", index="0").status_code == 303
     landing = overview(client)
@@ -252,7 +285,7 @@ def test_off_manual_remove_keep_and_undo_keep_stay_reachable(blank):
     missing = row("missing", "1")
     write_managed(config, [missing])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     landing = overview(client)
     kept = post(client, "keep-removal", **selection_any(landing, product("missing", "1")))
@@ -279,7 +312,7 @@ def test_off_overview_pages_missing_products_without_redirecting(blank):
     config, _, client = setup(blank, "off")
     write_managed(config, [row(f"sample-{index:03}", "1") for index in range(501)])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     response = client.get("/web-assets", query_string={"client": "Acme", "sync_page": "2"})
     assert response.status_code == 200
@@ -295,9 +328,9 @@ def test_review_add_update_remove_ignore_and_keep(blank):
     old = [row("missing", "1"), row("changed", "1", npm=True), row("kept", "7")]
     write_managed(config, old)
     observations = [newest, ignored, changed, kept]
-    run(config, 1, observations)
+    complete(config, 1, observations)
     assert "Not detected since" not in card(page(client))
-    run(config, 2, observations)
+    complete(config, 2, observations)
     text = page(client)
     assert "New · 3" in card(text) and "Version changed · 1 → 2" in card(text)
     assert "Not detected since" in card(text) and managed_rows(config) == old
@@ -351,7 +384,7 @@ def test_review_add_update_remove_ignore_and_keep(blank):
         "kept": ("7", ""), "fresh": ("3", ""),
     }
 
-    run(config, 3, observations)
+    complete(config, 3, observations)
     text = page(client)
     assert "Kept in inventory." in card(text) and "Undo keep" in card(text)
     assert ">ignored</th>" not in card(text) and ">kept</th>" not in card(text)
@@ -362,7 +395,7 @@ def test_review_add_update_remove_ignore_and_keep(blank):
     audit(users, '"mode":"web-sync-remove"')
     assert not users.verify_audit()
 
-    run(config, 4, [newest, product("ignored", "5"), changed, product("kept", "9")])
+    complete(config, 4, [newest, product("ignored", "5"), changed, product("kept", "9")])
     text = card(page(client))
     assert "New · 5" in text and "Version changed · 7 → 9" in text
 
@@ -370,7 +403,7 @@ def test_review_add_update_remove_ignore_and_keep(blank):
 def test_sync_add_keeps_the_proposal_page_on_back_and_save(blank):
     config, _, client = setup(blank)
     products = [product(f"sample-{index:03}", "1") for index in range(502)]
-    run(config, 1, products)
+    complete(config, 1, products)
     second = page(client, sync_page=2)
     assert "Page 2 of 2 · 500 changes per page · 502 changes waiting" in second
     pick = selection(second, products[-1])
@@ -397,18 +430,24 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     missing, kept = product("missing", "1"), product("kept", "1")
     write_managed(config, [row("missing", "1"), row("kept", "1"), row("changed", "1", npm=True)])
     detected = [product("fresh", "3"), product("changed", "2", npm=True)]
-    run(config, 1, detected)
+    complete(config, 1, detected)
     first = card(page(client))
     assert "1 added · 1 updated · 0 removed." in first
     assert next(asset for asset in managed_rows(config) if asset.product == "changed").purl == "pkg:npm/changed@2"
-    run(config, 2, detected)
+    complete(config, 2, detected)
     text = page(client)
     assert card(text).count("Pending removal from") == 2
     assert post(client, "keep-removal", **selection(text, kept)).status_code == 303
+    maintenance = clock_for(blank)
     clock[0] += timedelta(days=29)
+    maintenance.tick()
     assert "Pending removal from" in card(page(client))
     assert {asset.product for asset in managed_rows(config)} >= {"missing", "kept"}
     clock[0] += timedelta(days=1)
+    before = inventory_tree(config)
+    assert "Pending removal from" in card(page(client))
+    assert inventory_tree(config) == before
+    maintenance.tick()
     text = page(client)
     assert "0 added · 0 updated · 1 removed." in card(text)
     assert "Kept in inventory." in card(text)
@@ -416,6 +455,8 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     audit(users, '"mode":"web-sync-auto"', actor="system (inventory sync)")
     assert post(client, "reconsider", **selection(text, kept)).status_code == 303
     page(client)
+    assert {asset.product for asset in managed_rows(config)} == {"kept", "fresh", "changed"}
+    maintenance.tick()
     assert {asset.product for asset in managed_rows(config)} == {"fresh", "changed"}
     assert not users.verify_audit()
 
@@ -424,7 +465,7 @@ def test_version_update_keeps_an_exact_cpe_consistent(blank):
     config, _, client = setup(blank, "auto")
     cpe = "cpe:2.3:a:example:sample:1:*:*:*:*:*:*:*"
     write_managed(config, [replace(row("sample", "1"), cpe=cpe)])
-    run(config, 1, [product("sample", "2")])
+    complete(config, 1, [product("sample", "2")])
     page(client)
     (updated,) = managed_rows(config)
     assert updated.version == "2"
@@ -436,12 +477,12 @@ def test_partial_failed_duplicate_and_returned_runs_break_the_miss_streak(blank)
     write_managed(config, [row("missing", "1", site=PATH_SITE)])
     assert save(client, path="/about").status_code == 303
     partial = {BASE_SITE: True, PATH_SITE: False}
-    complete = {BASE_SITE: True, PATH_SITE: True}
-    for number, flags in enumerate([complete, partial, complete, complete, complete, complete,
-                                    {BASE_SITE: False, PATH_SITE: False}, complete], 1):
+    full = {BASE_SITE: True, PATH_SITE: True}
+    for number, flags in enumerate([full, partial, full, full, full, full,
+                                    {BASE_SITE: False, PATH_SITE: False}, full], 1):
         items = [product("missing", "1", site=PATH_SITE)] if number == 5 else []
-        run(config, number, items, sites=flags, status="failed" if number == 7 else "success",
-            stopped=1 if number == 2 else 0)
+        complete(config, number, items, sites=flags, status="failed" if number == 7 else "success",
+                 stopped=1 if number == 2 else 0)
         for _ in range(2):
             text = card(page(client))
             assert ("Not detected since" in text) == (number == 4)
@@ -450,7 +491,7 @@ def test_partial_failed_duplicate_and_returned_runs_break_the_miss_streak(blank)
 def test_changes_warn_about_incomplete_evidence_without_proposals(blank):
     config, _, client = setup(blank)
     assert save(client, path="/about").status_code == 303
-    run(config, 1, sites={BASE_SITE: True, PATH_SITE: False})
+    complete(config, 1, sites={BASE_SITE: True, PATH_SITE: False})
     text = page(client)
     warning = "Detection was incomplete. Automatic updates and removals wait for a complete scan."
     assert warning in text
@@ -463,7 +504,7 @@ def test_changes_show_waiting_explanation_above_retained_flags(blank):
     config, _, client = setup(blank)
     write_managed(config, [row("missing", "1")])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     run(config, 3, started=False)
     text = page(client)
@@ -480,7 +521,7 @@ def test_unfinished_result_keeps_a_flag_visible_but_cannot_remove(blank, monkeyp
     old = row("missing", "1")
     write_managed(config, [old])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     clock[0] += timedelta(days=31)
     run(config, 3, started=False)
@@ -493,7 +534,8 @@ def test_unfinished_result_keeps_a_flag_visible_but_cannot_remove(blank, monkeyp
 
 def test_auto_zero_grace_publishes_on_detection_completion_and_restores(blank, monkeypatch):
     config, users, client = setup(blank, "auto")
-    config = replace(config, web=WebConfig(removal_grace_days=0, inventory_auto_remove=True))
+    config = write_web_config(blank, config,
+                              WebConfig(removal_grace_days=0, inventory_auto_remove=True))
     gone = row("gone", "1")
     other = row("other", "1", client="Other")
     unsuffixed = row("unsuffixed", "1", manual=False)
@@ -501,8 +543,7 @@ def test_auto_zero_grace_publishes_on_detection_completion_and_restores(blank, m
     wrong_client = replace(row("foreign", "1", client="Other"), client="Acme")
     write_managed(config, [gone, unsuffixed, unrelated, wrong_client])
     write_managed(config, [other], "Other")
-    run(config, 1)
-    sync.inspect(config, "Acme")
+    complete(config, 1)
 
     class Child:
         def __init__(self, run_id):
@@ -537,7 +578,7 @@ def test_auto_zero_grace_publishes_on_detection_completion_and_restores(blank, m
 def test_requests_fail_closed_on_csrf_permission_stale_or_corrupt_state(blank):
     config, _, client = setup(blank)
     item = product("fresh", "2")
-    run(config, 1, [item])
+    complete(config, 1, [item])
     selected = selection(page(client), item)
     denied = client.post("/web-assets/inventory/sync", data={**selected, "client": "Acme", "action": "ignore"})
     assert denied.status_code == 400
@@ -545,7 +586,7 @@ def test_requests_fail_closed_on_csrf_permission_stale_or_corrupt_state(blank):
     login(other, "webonly")
     assert post(other, "ignore", **selected).status_code == 403
     assert post(other, "mode", mode="auto").status_code == 403
-    run(config, 2, [item])
+    complete(config, 2, [item])
     assert post(client, "ignore", **selected).status_code == 409
     assert post(client, "mode", mode="auto").status_code == 303
     saved = sync.state_path(config, "Acme")
@@ -560,7 +601,7 @@ def test_auto_leaves_unreadable_inventory_untouched(blank):
     write_managed(config, [row("missing", "1")])
     path = config.inventory_directory / f"{client_key('Acme')}.json"
     web_assets.replace_bytes(path, b"{")
-    run(config, 1, [product("fresh", "2")])
+    complete(config, 1, [product("fresh", "2")])
     assert "The saved inventory for this client could not be read." in page(client)
     assert read_bytes(path) == b"{"
     assert not versions(path)
@@ -578,9 +619,9 @@ def test_missing_products_stay_scanned_by_default_and_manual_remove_works(blank,
     def decisions():
         return overview(client) if mode == "off" else card(page(client))
 
-    run(config, 1)
+    complete(config, 1)
     assert "Not detected since" not in decisions()
-    run(config, 2)
+    complete(config, 2)
     assert decisions().count("Not detected since 2026-01-01") == 2
     clock[0] += timedelta(days=365)
     text = page(client)
@@ -592,7 +633,7 @@ def test_missing_products_stay_scanned_by_default_and_manual_remove_works(blank,
     assert post(client, "remove",
                 **selection_any(decisions(), product("missing", "1"))).status_code == 303
     audit(users, '"mode":"web-sync-remove"')
-    run(config, 3, [product("returned", "1")])
+    complete(config, 3, [product("returned", "1")])
     assert "Not detected since" not in decisions()
     assert managed_rows(config) == [returned]
 
@@ -603,10 +644,8 @@ def test_automatic_removal_requires_auto_mode(blank, mode):
     config = replace(config, web=WebConfig(removal_grace_days=0, inventory_auto_remove=True))
     old = row("missing", "1")
     write_managed(config, [old])
-    run(config, 1)
-    sync.inspect(config, "Acme")
-    run(config, 2)
-    sync.inspect(config, "Acme")
+    complete(config, 1)
+    complete(config, 2)
     assert managed_rows(config) == [old]
     assert "Not detected since" in (overview(client) if mode == "off" else card(page(client)))
 
@@ -618,7 +657,7 @@ def test_keep_on_second_proposal_page_survives_deadline(blank, monkeypatch):
     rows = [row(f"sample-{index:03}", "1") for index in range(501)]
     write_managed(config, rows)
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         first = page(client)
     last = product("sample-500", "1")
     assert "sync_page=2" in card(first) and last["asset_id"] not in card(first)
@@ -635,13 +674,15 @@ def test_keep_on_second_proposal_page_survives_deadline(blank, monkeypatch):
     assert parse_qs(location.query)["sync_result"] == ["keep-removal"]
     clock[0] += timedelta(days=30)
     page(client)
+    assert managed_rows(config) == rows
+    clock_for(blank).tick()
     assert managed_rows(config) == [rows[-1]]
 
 
 @pytest.mark.parametrize("update,grace", [(False, 0), (False, 30), (True, 0)])
 def test_auto_covers_detected_versions_after_selected_inventory_changes(blank, monkeypatch, update, grace):
     config, users, client = setup(blank, "auto", auto_remove="off" if update else "on")
-    config = replace(config, web=WebConfig(removal_grace_days=grace))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=grace))
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     assert save(client, path="/about").status_code == 303
@@ -652,12 +693,13 @@ def test_auto_covers_detected_versions_after_selected_inventory_changes(blank, m
     if update:
         detected.insert(0, product("sample", "2"))
     for number in range(1, 2 if update else 3):
-        run(config, number, detected if update or number == 2 else [],
-            sites={BASE_SITE: True, PATH_SITE: True})
-        sync.inspect(config, "Acme")
+        complete(config, number, detected if update or number == 2 else [],
+                 sites={BASE_SITE: True, PATH_SITE: True})
+
     if grace:
         assert managed_rows(config) == [original]
         clock[0] += timedelta(days=grace)
+        clock_for(blank).tick()
         page(client)
     expected = {replacement.asset_id: "1"}
     if update:
@@ -702,23 +744,23 @@ def test_incomplete_producer_observations_do_not_count_as_misses(blank, status, 
         def resolve(self, hostname, port):
             return ("93.184.216.34",)
 
-    def observe(body, code=200, fields=None, *, complete=True):
+    def observe(number, body, code=200, fields=None, *, complete=True):
         responses["/"] = _Response(code, fields or {}, body, body_complete=complete)
-        detect_web(allowlist, output, client="Acme", source_id="test-web",
-                   resolver=Resolver(), transport=Transport(),
-                   host_interval=0, max_workers=1, now=lambda: NOW + timedelta(days=1))
+        with detection(config, number) as run_id:
+            detect_web(allowlist, output, client="Acme", source_id="test-web", run_id=run_id,
+                       resolver=Resolver(), transport=Transport(),
+                       host_interval=0, max_workers=1, now=lambda: NOW + timedelta(days=1))
         return json.loads(read_bytes(output.with_name(output.name + ".review.json")))
 
     generator = b'<meta name="generator" content="WordPress 6.2">'
-    first = observe(generator)
+    first = observe(1, generator)
     (item,) = [item for item in first["products"] if item["product"] == "wordpress"]
     assert all(site[-1] for site in first["run"]["inventory_sync"]["sites"].values())
     old = Asset(item["asset_id"] + "-m", item["vendor"], item["product"], "6.2",
                 system_id="example.com", client="Acme")
     write_managed(config, [old])
-    sync.inspect(config, "Acme")
-    for _ in range(2):
-        detail = observe(padding + (generator if len(padding) > 6 else b""), status,
+    for number in (2, 3):
+        detail = observe(number, padding + (generator if len(padding) > 6 else b""), status,
                          {"server": ("nginx/1.25.3",), **headers}, complete=body_complete)
         assert any(item["product"] == "nginx" for item in detail["products"])
         current = sync.inspect(config, "Acme")
@@ -734,7 +776,7 @@ def test_foreign_product_ids_cannot_drive_sync(blank, inputs):
     foreign = web_asset_id("Other", *BASE_SITE, *inputs)
     imported = replace(row("sample", "1"), asset_id=foreign + "-m")
     write_managed(config, [imported])
-    run(config, 1, [item])
+    complete(config, 1, [item])
     assert "New · 2" in card(page(client))
     run(config, 2, [{**item, "asset_id": foreign}])
     text = page(client)
@@ -747,7 +789,7 @@ def test_review_only_product_keeps_its_identity_without_becoming_a_row(blank):
     config, _, client = setup(blank, "auto")
     review_only = product("cdn", "", identity=["cdn", ""])
     review_only.update(product="", name="CDN library", versions=[], inventory=False)
-    run(config, 1, [review_only, product("sample", "1")])
+    complete(config, 1, [review_only, product("sample", "1")])
     text = page(client)
     products = client.get("/web-assets/products", query_string={"client": "Acme"}).text
     assert "CDN library" in products and sync.RESULTS_WARNING not in text
@@ -762,12 +804,12 @@ def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
     sites = {BASE_SITE: True, PATH_SITE: True}
     old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m")
     write_managed(config, [old])
-    run(config, 1, [item], sites=sites)
+    complete(config, 1, [item], sites=sites)
     current = sync.inspect(config, "Acme")
     current.state["entries"][item["asset_id"]]["site"] = web_asset_id("Acme", *PATH_SITE)
     web_assets.replace_bytes(sync.state_path(config, "Acme"), sync._encoded(current.state))
     for number in (2, 3):
-        run(config, number, sites=sites)
+        complete(config, number, sites=sites)
         current = sync.inspect(config, "Acme")
         assert current.state["entries"][item["asset_id"]]["misses"] == 0
         assert old in managed_rows(config)
@@ -788,7 +830,7 @@ def test_unrepresentable_flag_deadline_warns_without_changing_inventory(blank):
     config, _, client = setup(blank, "auto", auto_remove="on")
     old = row("missing", "1")
     write_managed(config, [old])
-    run(config, 1)
+    complete(config, 1)
     current = sync.inspect(config, "Acme")
     current.state["entries"][old.asset_id[:-2]]["since"] = "9999-12-31T00:00:00Z"
     web_assets.replace_bytes(sync.state_path(config, "Acme"), sync._encoded(current.state))
@@ -805,7 +847,7 @@ def test_detection_requires_start_marker_and_blocks_unchanged_review_on_timeout(
     old = row("missing", "1")
     write_managed(config, [old])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     started = []
 
@@ -852,7 +894,7 @@ def test_idle_get_displays_flags_while_scan_holds_lock(blank):
     old = row("missing", "1")
     write_managed(config, [old])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     lock = OperationLock(config, "web-detect")
     assert lock.acquire()
@@ -862,6 +904,19 @@ def test_idle_get_displays_flags_while_scan_holds_lock(blank):
         assert "A scan or inventory change is in progress" not in text
     finally:
         lock.release()
+
+
+def test_review_with_unsaved_proposals_is_readable_while_locked(blank):
+    config, users, client = setup(blank)
+    item = product("sample", "1")
+    run(config, 1, [item])
+    with locked(config):
+        before = inventory_tree(config)
+        assert "1 new, 0 updated, 0 missing" in overview(client)
+        assert selection(page(client), item)["asset_id"] == item["asset_id"]
+        assert inventory_tree(config) == before
+    clock_for(blank).tick()
+    assert inventory_tree(config) == before and not auto_events(users)
 
 
 def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_owner(blank):
@@ -880,7 +935,7 @@ def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_ow
     old_path.parent.mkdir(mode=0o700, exist_ok=True)
     web_assets.replace_bytes(old_path, sync._encoded(state))
     for number, label in [(1, "Acme"), (2, legacy_label), (2, "Acme"), (3, legacy_label)]:
-        run(config, number, client=label)
+        complete(config, number, client=label)
         response = client.get("/web-assets/changes", query_string={"client": label})
         assert response.status_code == 200 and sync.STATE_WARNING not in response.text
     assert sync.state_path(config, "Acme") != sync.state_path(config, legacy_label)
@@ -898,7 +953,7 @@ def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_f
     old = row("missing", "1")
     write_managed(config, [old])
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     item = product("missing", "1")
     assert post(client, "keep-removal", **selection(page(client), item)).status_code == 303
@@ -908,12 +963,13 @@ def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_f
     update_state.backup(config, data, snapshot)
     assert post(client, "reconsider", **selection(page(client), item)).status_code == 303
     page(client)
+    clock_for(blank).tick()
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     update_state.restore(config, data, snapshot)
     update_state.verify_restore(config, data, snapshot)
     assert managed_rows(config) == [old]
     for number in (3, 4):
-        run(config, number)
+        complete(config, number)
         assert "Kept in inventory." in card(page(client))
         assert managed_rows(config) == [old]
 
@@ -929,7 +985,7 @@ def test_older_upgrade_manifest_preserves_live_sync_state(blank, tmp_path_factor
     assert manifest.pop("managed_web_sync") is True
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
     for number in (1, 2):
-        run(config, number)
+        complete(config, number)
         page(client)
     item = product("missing", "1")
     assert post(client, "keep-removal", **selection(page(client), item)).status_code == 303
@@ -1035,15 +1091,16 @@ def test_omitted_producer_evidence_cannot_count_as_absence(blank, monkeypatch, l
         def resolve(self, hostname, port):
             return ("203.0.113.10",)
 
-    def observe():
-        web.detect_web(allowlist, output, client="Acme", source_id="test-web",
-                       resolver=Resolver(), transport=Transport(), fingerprints=fingerprints,
-                       host_interval=0, max_workers=1, now=lambda: NOW + timedelta(days=1))
+    def observe(number):
+        with detection(config, number) as run_id:
+            web.detect_web(allowlist, output, client="Acme", source_id="test-web", run_id=run_id,
+                           resolver=Resolver(), transport=Transport(), fingerprints=fingerprints,
+                           host_interval=0, max_workers=1, now=lambda: NOW + timedelta(days=1))
         detail = json.loads(read_bytes(output.with_name(output.name + ".review.json")))
         return detail["run"]["inventory_sync"]["sites"], detail["products"]
 
     monkeypatch.setattr(web, "_detect_builtin", builtin)
-    sites, products = observe()
+    sites, products = observe(1)
     assert all(site[-1] for site in sites.values())
     name = "Demo" if external else "bootstrap"
     detected = [item for item in products if item.get("name") == name or item["product"] == name]
@@ -1051,14 +1108,13 @@ def test_omitted_producer_evidence_cannot_count_as_absence(blank, monkeypatch, l
     old = [Asset(item["asset_id"] + "-m", item["vendor"], item["product"], item["versions"][0],
                  system_id=item["hostname"], client="Acme") for item in detected]
     write_managed(config, old)
-    sync.inspect(config, "Acme")
     if prefix:
         actual_page = prefix + (root if external else b"")
     if limit == "chunk-map":
         loader = b'__vite__mapDeps=[' + b'"/empty.css",' * web.RESOURCE_MAX_REFERENCES + b'"/framework.css"];'
     fail_resource = cached
-    for _ in range(2):
-        sites, products = observe()
+    for number in (2, 3):
+        sites, products = observe(number)
         assert any(item["product"] == "nginx" for item in products)
         assert not {item["asset_id"] for item in detected} & {item["asset_id"] for item in products}
         current = sync.inspect(config, "Acme")
@@ -1089,7 +1145,7 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
 
     publish(detected_version)
     for number in (1, 2):
-        run(config, number, [other], sites={BASE_SITE: True, PATH_SITE: True})
+        complete(config, number, [other], sites={BASE_SITE: True, PATH_SITE: True})
         page(client)
     assert managed_rows(config) == [old]
     if snapshot == "missing":
@@ -1100,7 +1156,9 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
         publish("9")
     clock[0] += timedelta(days=30)
     count = len(users.audit_entries())
+    maintenance = clock_for(snapshots_on)
     for _ in range(2):
+        maintenance.tick()
         text = page(client)
         assert (sync.COVERAGE_WARNING in text) == (snapshot != "valid")
         if snapshot == "valid":
@@ -1116,7 +1174,7 @@ def test_conflicting_scoped_product_identity_cannot_update_same_site_row(blank):
     item = product("sample", "1", identity=SCOPED_IDENTITY)
     old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m", cpe=SAMPLE_CPE)
     write_managed(config, [old])
-    run(config, 1, [item])
+    complete(config, 1, [item])
     assert sync.RESULTS_WARNING not in page(client)
     run(config, 2, [dict(item, vendor="wrong", product="wrong", versions=["9"],
                          cpe=SAMPLE_CPE.replace(":sample:sample:", ":wrong:wrong:"))])
@@ -1154,10 +1212,10 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
         }[conflict])
     write_managed(config, [old])
     sites = {BASE_SITE: True, PATH_SITE: True}
-    run(config, 1, [original], sites=sites)
+    complete(config, 1, [original], sites=sites)
     page(client)
     for number in (2, 3):
-        run(config, number, [detected], sites=sites)
+        complete(config, number, [detected], sites=sites)
         text = page(client)
         assert ("Not detected since" in card(text)) == (number == 3)
 
@@ -1174,11 +1232,18 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
     before = managed_rows(config)
     count = len(users.audit_entries())
     clock[0] += timedelta(days=30)
+    maintenance = clock_for(snapshots_on)
+    maintenance.tick()
     assert sync.COVERAGE_WARNING in page(client)
     assert managed_rows(config) == before
     assert len(users.audit_entries()) == count
 
     publish(matching)
+    maintenance.tick()
+    if source == "managed":
+        # The manual edit invalidates the old publication. Reconfirm the coverage.
+        assert len(users.audit_entries()) == count
+        complete(config, 4, [detected], sites=sites)
     assert sync.COVERAGE_WARNING not in page(client)
     assert len(users.audit_entries()) == count + 1
     if source == "managed":
@@ -1198,7 +1263,7 @@ def test_review_cannot_substitute_another_path_at_the_same_origin(blank):
     entry.pop("hostname")
     entry["url"] = "HTTPS://EXAMPLE.INVALID./"
     web_assets.save_allowlist(allowlist, document)
-    run(config, 1)
+    complete(config, 1)
     assert sync.RESULTS_WARNING not in page(client)
     for number in (2, 3):
         run(config, number, sites={PATH_SITE: True})
@@ -1213,7 +1278,7 @@ def test_invalid_old_review_can_be_replaced_but_timeout_still_blocks_evidence(bl
                                                                              unconfirmed_review):
     config, _, client = setup(blank, "auto")
     _, output = web_assets.paths(config, "Acme")
-    run(config, 1)
+    complete(config, 1)
     page(client)
     web_assets.replace_bytes(output.with_name(output.name + ".review.json"), b'{"run":')
     item = product("sample", "1")
@@ -1266,7 +1331,544 @@ def test_invalid_old_review_can_be_replaced_but_timeout_still_blocks_evidence(bl
     assert managed_rows(config) == [row("sample", "1")]
 
 
-def test_successful_detection_can_retry_inventory_publication_on_get(blank, monkeypatch, caplog):
+def inventory_tree(config):
+    root = config.database_path.parent
+    return {path.relative_to(root): (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for name in ("web-assets", "web-inventory", "inventories")
+            for path in (root / name, *(root / name).rglob("*")) if path.exists()}
+
+
+def test_web_reads_leave_storage_untouched(blank):
+    config, users, app, client = blank
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role("no-view", set(), authorization=proof)
+    users.edit_user("webonly", role="no-view", disabled=False, authorization=proof)
+    other = app.test_client()
+    login(other, "webonly")
+    directory = config.inventory_directory
+    directory.mkdir(mode=0o700, exist_ok=True)
+    web_assets.replace_bytes(directory / inventory_journal.PARTS["current"], b"orphan")
+    before = inventory_tree(config)
+    for method in ("GET", "HEAD", "OPTIONS"):
+        for suffix in ("", "/sites", "/products", "/detection", "/changes", "/overview"):
+            for query in ("", "?client=Acme"):
+                response = client.open("/web-assets" + suffix + query, method=method)
+                assert response.status_code in {200, 302}
+                assert inventory_tree(config) == before
+    assert client.get("/web-assets?client=Acme&sync_page=2").status_code == 200
+    assert client.get("/web-assets?client=Acme&view=tech").status_code == 302
+    assert client.get("/web-assets?client=A&client=B").status_code == 400
+    assert client.get("/web-assets/unknown").status_code == 404
+    assert app.test_client().get("/web-assets").status_code == 303
+    assert other.get("/web-assets/changes?client=Acme").status_code == 403
+    assert inventory_tree(config) == before
+
+
+@pytest.mark.parametrize("when", ["before", "during", "changed", "in-place"])
+def test_web_reads_reject_pending_or_inconsistent_inventory(blank, monkeypatch, when):
+    from cvebeacon import dashboard_web
+
+    config, _, client = setup(blank)
+    if when == "in-place":
+        write_managed(config, [row("other", "1")])
+    complete(config, 1, [product("sample", "1")])
+    marker = config.inventory_directory / inventory_journal.MARKER
+    if when == "before":
+        web_assets.replace_bytes(marker, b"{}")
+    else:
+        original = dashboard_web._read_managed
+
+        def read(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if when == "during":
+                web_assets.replace_bytes(marker, b"{}")
+            elif when == "in-place":
+                path = config.inventory_directory / f"{client_key('Acme')}.json"
+                path.write_bytes(read_bytes(path) + b"\n")
+            else:
+                write_managed(config, [row("sample", "1")])
+            return result
+
+        monkeypatch.setattr(dashboard_web, "_read_managed", read)
+    response = client.get("/web-assets/changes?client=Acme")
+    assert response.status_code == 503 and "not available" in response.text
+    assert "No inventory changes" not in response.text and "New ·" not in response.text
+    if when in {"before", "during"}:
+        for suffix in ("", "/sites", "/detection", "/products", "/changes"):
+            assert client.head("/web-assets" + suffix + "?client=Acme").status_code == 503
+        assert read_bytes(marker) == b"{}"
+
+
+@pytest.mark.parametrize("target", ["state", "marks"])
+def test_web_reads_check_canonical_inputs_once(blank, monkeypatch, target):
+    from cvebeacon import dashboard_web, web_reported
+
+    config, _, client = setup(blank)
+    write_managed(config, [row("old", "1")])
+    complete(config, 1, [product("sample", "1")])
+    path = sync.state_path(config, "Acme")
+    if target == "marks":
+        path = web_reported.marks_path(web_assets.read_paths(config, "Acme")[1])
+        web_assets.replace_bytes(path, b'{"client":"Acme","marks":{}}')
+    read = dashboard_web._read_managed
+    canonical = dashboard_web._canonical_client
+    calls = []
+
+    def resolve(*args, **kwargs):
+        calls.append(canonical(*args, **kwargs))
+        return calls[-1]
+
+    def change(*args, **kwargs):
+        result = read(*args, **kwargs)
+        path.write_bytes(read_bytes(path) + b"\n")
+        return result
+
+    monkeypatch.setattr(dashboard_web, "_canonical_client", resolve)
+    monkeypatch.setattr(dashboard_web, "_read_managed", change)
+    route = "products" if target == "marks" else "changes"
+    response = client.get("/web-assets/" + route, query_string={"client": "Ａcme"})
+    assert response.status_code == 503 and "not available" in response.text
+    assert calls == ["Acme"]
+
+
+def test_web_reads_and_clock_leave_retained_review_after_archive_alone(blank):
+    config, users, client = setup(blank, "auto")
+    complete(config, 1, [product("sample", "1")])
+    client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    assert not sync.state_path(config, "Acme").exists()
+    before = inventory_tree(config)
+    for suffix in ("", "/changes", "/products", "/detection", "/sites"):
+        for method in ("GET", "HEAD"):
+            assert client.open("/web-assets" + suffix + "?client=Acme", method=method).status_code == 200
+            assert inventory_tree(config) == before
+    clock_for(blank).tick()
+    assert inventory_tree(config) == before and len(auto_events(users)) == 1
+
+
+def clock_for(env):
+    from cvebeacon.web_sync_maintenance import Maintenance
+
+    return Maintenance(env[2].extensions["dashboard_jobs"])
+
+
+@pytest.mark.parametrize("mode", ["off", "review"])
+def test_disabling_auto_leaves_corrupt_sync_state_intact(blank, mode):
+    config, users, client = setup(blank, "auto")
+    complete(config, 1)
+    path = sync.state_path(config, "Acme")
+    web_assets.replace_bytes(path, b"{corrupt")
+    assert post(client, "mode", mode=mode).status_code == 303
+    assert sync.mode(config, web_assets.read_paths(config, "Acme")[0]).mode == mode
+    assert sync.STATE_WARNING in page(client)
+    assert post(client, "mode", mode="auto").status_code == 409
+    assert read_bytes(path) == b"{corrupt"
+    audit(users, f'"mode": "{mode}"')
+    assert not users.verify_audit()
+
+
+@pytest.mark.parametrize("mode", ["off", "review"])
+def test_global_mode_round_trip_requires_fresh_confirmation(blank, monkeypatch, mode):
+    config, users, _ = setup(blank, "default")
+    manager = blank[2].extensions["dashboard_jobs"]
+    path = config.config_path
+    original = path.read_text(encoding="utf-8")
+
+    def reload(value):
+        text = original + f'\n[web]\ninventory_sync = "{value}"\n'
+        path.write_text(text, encoding="utf-8", newline="\n")
+        manager.reconfigure(load_config(path), users)
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    reload("auto")
+    items = [product("sample", "1")]
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(manager.config, 1, items)
+    state = sync.state_path(config, "Acme")
+    before = read_bytes(state)
+    assert json.loads(before)["binding"]
+    reload(mode)
+    clock_for(blank).tick()
+    reload("auto")
+    clock_for(blank).tick()
+    assert not auto_events(users) and read_bytes(state) == before
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    complete(manager.config, 2, items)
+    assert len(auto_events(users)) == 1 and managed_rows(config) == [row("sample", "1")]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX read-only configuration directory")
+@pytest.mark.parametrize("existing", [False, True])
+def test_maintenance_read_only_config_requires_safe_absent_or_free_lock(blank, monkeypatch, existing):
+    from cvebeacon.dashboard_config import _config_writer_lock
+
+    config, users, _ = setup(blank, "auto")
+    folder = config.config_path.parent / "settings"
+    folder.mkdir(mode=0o700)
+    path = folder / "config.toml"
+    text = config.config_path.read_text(encoding="utf-8")
+    text = text.replace('"state.db"', '"../state.db"').replace('"watch.db"', '"../watch.db"')
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.chmod(0o600)
+    config = load_config(path)
+    blank[2].extensions["dashboard_jobs"].reconfigure(config, users)
+    maintenance = clock_for(blank)
+    lock = folder / ".config-config.toml.lock"
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, [product("sample", "1")])
+    assert not inventory.exists()
+    with _config_writer_lock(path):
+        lock.chmod(0o400)
+        folder.chmod(0o500)
+        try:
+            maintenance.tick()
+            assert not inventory.exists()
+        finally:
+            folder.chmod(0o700)
+    try:
+        folder.chmod(0o500)
+        if os.access(folder, os.W_OK):
+            pytest.skip("directory remains writable by this account")
+        lock.chmod(0o444)
+        maintenance.tick()
+        assert not inventory.exists()
+        folder.chmod(0o700)
+        lock.unlink()
+        lock.symlink_to(path)
+        folder.chmod(0o500)
+        maintenance.tick()
+        assert not inventory.exists()
+        folder.chmod(0o700)
+        lock.unlink()
+        if existing:
+            lock.touch(mode=0o400)
+        folder.chmod(0o500)
+        maintenance.tick()
+        assert lock.exists() == existing
+        assert managed_rows(config) == [row("sample", "1")]
+        assert len(auto_events(users)) == 1
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("change", ["disabled", "drift", "missing"])
+def test_maintenance_closes_stale_iterator(blank, monkeypatch, change):
+    from cvebeacon import web_sync_maintenance
+
+    config, users, app, _ = blank
+    monkeypatch.setattr(web_sync_maintenance, "BATCH_SIZE", 1)
+    for name in ("One", "Two"):
+        web_assets.save_allowlist(web_assets.paths(config, name)[0], {"client": name, "assets": [{}]})
+    clock = clock_for(blank)
+    clock.tick()
+    assert clock.entries is not None
+    if change == "disabled":
+        app.extensions["dashboard_jobs"].reconfigure(replace(config, managed_inventory=False), users)
+    elif change == "missing":
+        config.config_path.unlink()
+    else:
+        with config.config_path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write('\n[web]\ninventory_sync = "review"\n')
+    clock.tick()
+    assert clock.entries is None
+
+
+def test_failed_publication_keeps_miss_before_next_detection(blank, monkeypatch):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    old = row("missing", "1")
+    write_managed(config, [old])
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, [product("sample", "1")])
+    assert managed_rows(config) == [old] and not auto_events(users)
+    pending = page(client)
+    complete(config, 2, [product("sample", "1")])
+    assert "Pending removal from" in page(client)
+    assert "Automatic inventory changes are pending" in pending
+    assert len(auto_events(users)) == 1
+    now += timedelta(days=30)
+    clock_for(blank).tick()
+    assert managed_rows(config) == [row("sample", "1")]
+    assert len(auto_events(users)) == 2
+
+
+@pytest.mark.parametrize("failure", ["mode", "state"])
+def test_failed_mode_edit_preserves_confirmation(blank, monkeypatch, failure):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    write_managed(config, [row("missing", "1")])
+    complete(config, 1)
+    complete(config, 2)
+    state = sync.state_path(config, "Acme")
+    before = read_bytes(state)
+    assert json.loads(before)["binding"]
+    allowlist, _ = web_assets.read_paths(config, "Acme")
+    mode = sync.mode_path(allowlist)
+    original = web_assets.replace_bytes
+
+    def fail_after_replace(path, data):
+        original(path, data)
+        if ((failure == "mode" and path == mode and json.loads(data)["mode"] == "off")
+                or (failure == "state" and path == state and not json.loads(data)["binding"])):
+            raise OSError("mode change interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web_assets, "replace_bytes", fail_after_replace)
+        assert post(client, "mode", mode="off").status_code == 503
+    assert sync.mode(config, allowlist).mode == "auto"
+    assert read_bytes(state) == before
+    now += timedelta(days=30)
+    clock_for(blank).tick()
+    assert len(auto_events(users)) == 1
+
+
+def test_maintenance_yields_between_expensive_entries(blank, monkeypatch):
+    from cvebeacon import web_sync_maintenance as maintenance
+
+    config = blank[0]
+    clock = clock_for(blank)
+    for name in ("One", "Two", "Three"):
+        web_assets.save_allowlist(web_assets.paths(config, name)[0], {"client": name, "assets": [{}]})
+    calls = []
+
+    def visit(live, client):
+        calls.append(client)
+
+    monkeypatch.setattr(sync, "reconcile_locked", visit)
+    monkeypatch.setattr(maintenance, "monotonic", lambda: 10 * len(calls))
+    for count in (1, 2, 3):
+        clock.tick()
+        assert len(set(calls)) == count
+        with locked(config):
+            pass
+    clock.shutdown()
+
+
+def test_maintenance_config_and_manager_unavailable(blank, monkeypatch, caplog):
+    from cvebeacon import dashboard_config, web_sync_maintenance
+
+    config, users, app, _ = blank
+    manager = app.extensions["dashboard_jobs"]
+    clock = clock_for(blank)
+    path = config.config_path
+    text = path.read_text(encoding="utf-8") + """
+[inventory]
+path = "assets.csv"
+web_snapshots = true
+columns = { asset_id = "ID", product = "Product" }
+[backup]
+directory = "retained"
+[[product_mappings]]
+vendor = "sample"
+product = "sample"
+cpe = "cpe:2.3:a:sample:sample:*:*:*:*:*:*:*:*"
+[notifications.email]
+recipients = ["alerts@example.com"]
+"""
+    path.write_text(text, encoding="utf-8", newline="\n")
+    loaded = load_config(path)
+    manager.reconfigure(loaded, users)
+    assert manager.config == load_config(path)
+    web_assets.save_allowlist(web_assets.paths(loaded, "Acme")[0], {"client": "Acme", "assets": [{}]})
+    calls = []
+    monkeypatch.setattr(sync, "reconcile_locked", lambda *args: calls.append(args))
+    with manager.maintenance_lock:
+        clock.tick()
+    with monkeypatch.context() as patch:
+        def busy(*, blocking):
+            assert not blocking
+            return False
+
+        patch.setattr(manager._condition, "acquire", busy)
+        clock.tick()
+    assert not calls
+    path.unlink()
+    clock.tick()
+    assert not calls and web_sync_maintenance.WARNING in caplog.text
+    path.write_text(text, encoding="utf-8", newline="\n")
+    if os.name == "posix":
+        path.chmod(0o664)
+        clock.tick()
+        assert not calls
+    path.chmod(0o600)
+    original = os.open
+
+    def read_only(target, *args, **kwargs):
+        if target == path.with_name(".config-" + path.name + ".lock"):
+            raise PermissionError("private error")
+        return original(target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard_config.os, "open", read_only)
+        clock.tick()
+    assert not calls and "private error" not in caplog.text
+    clock.tick()
+    assert calls == [(loaded, "Acme")]
+
+
+def test_maintenance_obeys_live_configuration_reservations_and_update_fence(blank, monkeypatch):
+    from cvebeacon import update_transaction
+    from cvebeacon.dashboard_config import _config_writer_lock
+
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    manager = blank[2].extensions["dashboard_jobs"]
+    maintenance = clock_for(blank)
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+    complete(config, 2)
+    now += timedelta(days=30)
+    original = config.config_path.read_text(encoding="utf-8")
+    config.config_path.write_text(original + "\n[web]\nremoval_grace_days = 31\n",
+                                  encoding="utf-8", newline="\n")
+    maintenance.tick()
+    assert managed_rows(config) == [old]
+    config.config_path.write_text(original, encoding="utf-8", newline="\n")
+    # The file revision changed. Establish fresh authority before testing contention.
+    assert post(client, "mode", mode="auto", auto_remove="off").status_code == 303
+    complete(config, 3)
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    assert sync.inspect(config, "Acme").bound
+    with _config_writer_lock(config.config_path):
+        maintenance.tick()
+    assert managed_rows(config) == [old]
+    transition = manager.reserve_reconfigure(config, users)
+    maintenance.tick()
+    assert managed_rows(config) == [old]
+    transition.abort()
+
+    def blocked(command):
+        raise ConfigurationError("update pending")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_transaction, "ensure_ready", blocked)
+        maintenance.tick()
+    assert managed_rows(config) == [old]
+    reviewed = preview(client, "inventory", g1_removal_grace_days="31")
+    assert confirm(client, reviewed, "inventory").status_code == 303
+    assert manager.config.web.removal_grace_days == 31
+    assert manager.config == load_config(config.config_path)
+    assert not sync.inspect(manager.config, "Acme").bound
+    complete(manager.config, 4)
+    assert sync.inspect(manager.config, "Acme").bound
+    maintenance.tick()
+    assert managed_rows(config) == [old] and not auto_events(users)
+    now += timedelta(days=1)
+    maintenance.tick()
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    assert len(auto_events(users)) == 1
+
+
+def test_maintenance_rotates_bounded_entries_and_switches_storage(blank, monkeypatch, caplog):
+    from cvebeacon import web_sync_maintenance as maintenance
+
+    config, users, app, _ = blank
+    manager = app.extensions["dashboard_jobs"]
+    clock = clock_for(blank)
+    directory, _ = web_assets.directories(config)
+    monkeypatch.setattr(maintenance, "monotonic", lambda: 0)
+    names = {f"Client {i}" for i in range(1005)}
+    for name in names:
+        web_assets.save_allowlist(directory / f"{web_assets.client_key(name)}.json",
+                                  {"client": name, "assets": [{}]})
+    for i, bad in enumerate((b"{", b"[]", b'{"client":"wrong","assets":[{}]}')):
+        web_assets.replace_bytes(directory / f"{i:064x}.json", bad)
+    calls = []
+
+    def visit(live, client):
+        assert live is manager.config
+        assert not OperationLock(live, "client-inventory").acquire()
+        calls.append(client)
+        if client == "Client 5":
+            raise ValueError("private failure")
+
+    monkeypatch.setattr(sync, "reconcile_locked", visit)
+    for _ in range(1008 // maintenance.BATCH_SIZE + 1):
+        start = len(calls)
+        clock.tick()
+        assert len(calls) - start <= maintenance.BATCH_SIZE
+    assert set(calls) == names and len(calls) == len(names)
+    assert "private failure" not in caplog.text
+    assert caplog.text.count(maintenance.WARNING) == 1
+    clock.tick()
+    assert len(calls) > len(names)
+    text = config.config_path.read_text(encoding="utf-8").replace('"state.db"', '"second/state.db"')
+    config.config_path.write_text(text, encoding="utf-8", newline="\n")
+    moved = load_config(config.config_path)
+    manager.reconfigure(moved, users)
+    web_assets.save_allowlist(web_assets.paths(moved, "New")[0], {"client": "New", "assets": [{}]})
+    calls.clear()
+    clock.tick()
+    assert calls == ["New"]
+    clock.shutdown()
+
+
+def test_maintenance_starts_only_after_bind_and_stops_without_requests(blank, monkeypatch):
+    import waitress
+    from cvebeacon import dashboard, web_sync_maintenance
+
+    events = []
+    config, _, _, _ = blank
+
+    class Thread:
+        def __init__(self, *, target, **kwargs):
+            self.target = target
+
+        def start(self):
+            events.append("start")
+            self.target.__self__.stop.wait = lambda delay: events.append(delay) or True
+            self.target()
+            assert not self.target.__self__.stop.is_set()
+
+        def join(self):
+            assert self.target.__self__.stop.is_set()
+            events.append("join")
+
+    class Server:
+        def run(self):
+            events.append("run")
+
+        def close(self):
+            events.append("close")
+
+    def bind(app, **kwargs):
+        events.append("bind")
+        if len(events) == 1:
+            raise OSError
+        return Server()
+
+    def tick(self):
+        events.append("tick")
+
+    monkeypatch.setattr(web_sync_maintenance, "Thread", Thread)
+    monkeypatch.setattr(web_sync_maintenance.Maintenance, "tick", tick)
+    monkeypatch.setattr(waitress, "create_server", bind)
+    from cvebeacon.errors import CVEBeaconError
+    with pytest.raises(CVEBeaconError, match="bind"):
+        dashboard.serve(config)
+    assert events == ["bind"]
+    dashboard.serve(config)
+    assert events == ["bind", "bind", "start", "tick", web_sync_maintenance.INTERVAL, "run", "close", "join"]
+
+
+def test_independent_tick_retries_inventory_publication_and_reads_never_do(blank, monkeypatch, caplog):
     config, users, client = setup(blank, "auto")
     item = product("sample", "1")
     published = sync._publish
@@ -1298,9 +1900,29 @@ def test_successful_detection_can_retry_inventory_publication_on_get(blank, monk
     assert sync.WRITE_WARNING in caplog.text
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     assert attempts == [True]
-    page(client)
+    before = inventory_tree(config)
+    for _ in range(2):
+        page(client)
+        overview(client)
+        assert client.head("/web-assets/changes?client=Acme").status_code == 200
+        assert inventory_tree(config) == before
+        assert attempts == [True] and not auto_events(users)
+    from cvebeacon.dashboard_jobs import JobManager
+    from cvebeacon.web_sync_maintenance import Maintenance
+
+    restarted = JobManager(load_config(config.config_path), users)
+    try:
+        clock = Maintenance(restarted)
+        with locked(config):
+            clock.tick()
+            assert attempts == [True] and inventory_tree(config) == before
+        clock.tick()
+        clock.tick()
+    finally:
+        restarted.shutdown()
     assert managed_rows(config) == [row("sample", "1")]
     audit(users, '"added":1', actor="system (inventory sync)")
+    assert len(auto_events(users)) == 1 and not users.verify_audit()
     count = len(users.audit_entries())
     page(client)
     assert attempts == [True, True]
@@ -1317,12 +1939,18 @@ def locked(config):
         lock.release()
 
 
-def complete(config, number, products=(), **kwargs):
+@contextmanager
+def detection(config, number, client="Acme"):
     with locked(config):
         run_id = f"{number:032x}"
-        sync.detection_started(config, "Acme", run_id)
+        revision = sync.detection_started(config, client, run_id)
+        yield run_id
+        sync.detection_finished(config, client, run_id, revision)
+
+
+def complete(config, number, products=(), **kwargs):
+    with detection(config, number, kwargs.get("client", "Acme")):
         run(config, number, products, **kwargs)
-        sync.detection_finished(config, "Acme", run_id)
 
 
 def reconcile(config):
@@ -1335,9 +1963,9 @@ def auto_events(users):
             if entry.actor == "system (inventory sync)" and '"mode":"web-sync-auto"' in entry.action]
 
 
-@pytest.mark.parametrize("failure", ["none", "before-audit", "after-audit"])
+@pytest.mark.parametrize("failure", ["none", "before-audit", "after-audit", "startup", "tick"])
 def test_confirmed_publication_survives_restart_once(blank, monkeypatch, failure):
-    config, users, _ = setup(blank, "auto")
+    config, users, client = setup(blank, "auto")
     monkeypatch.setattr(sync, "_now", lambda: NOW)
     path = config.inventory_directory / f"{client_key('Acme')}.json"
     publish = sync._publish
@@ -1355,14 +1983,29 @@ def test_confirmed_publication_survives_restart_once(blank, monkeypatch, failure
         web_assets.replace_bytes(target, data)
 
     monkeypatch.setattr(sync, "_publish", publish_once)
+    interrupted = failure in {"after-audit", "startup", "tick"}
     with monkeypatch.context() as patch:
-        if failure == "after-audit":
+        if interrupted:
             patch.setattr(inventory_journal, "replace_bytes", interrupt_current)
         complete(config, 1, [product("sample", "1")])
     assert path.exists() == (failure == "none")
-    assert inventory_journal.pending_exists(path.parent) == (failure == "after-audit")
+    assert inventory_journal.pending_exists(path.parent) == interrupted
     assert len(auto_events(users)) == (0 if failure == "before-audit" else 1)
     restarted = load_config(config.config_path)
+    if interrupted:
+        before = inventory_tree(config)
+        assert client.get("/web-assets/changes?client=Acme").status_code == 503
+        assert inventory_tree(config) == before
+    if failure == "startup":
+        from cvebeacon.dashboard import create_app
+
+        app = create_app(restarted)
+        app.extensions["dashboard_jobs"].shutdown()
+        assert path.exists() and not inventory_journal.pending_exists(path.parent)
+    elif failure == "tick":
+        web_assets.read_paths(config, "Acme")[0].unlink()
+        clock_for(blank).tick()
+        assert path.exists() and not inventory_journal.pending_exists(path.parent)
     reconcile(restarted)
     assert managed_rows(restarted) == [row("sample", "1")]
     assert not inventory_journal.pending_exists(path.parent)
@@ -1379,7 +2022,7 @@ def test_confirmed_publication_survives_restart_once(blank, monkeypatch, failure
     "interrupted", "newer", "off", "disabled", "profile", "state", "inspect-off", "inspect-review",
 ])
 def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
-    config, users, _ = setup(blank, "auto")
+    config, users, client = setup(blank, "auto")
     monkeypatch.setattr(sync, "_now", lambda: NOW)
     state = sync.state_path(config, "Acme")
     inventory = config.inventory_directory / f"{client_key('Acme')}.json"
@@ -1425,10 +2068,9 @@ def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
     elif change == "off":
         web_assets.replace_bytes(sync.mode_path(allowlist), b'{"mode":"off"}')
     elif change.startswith("inspect-"):
-        setting = {"mode": change.removeprefix("inspect-")}
-        web_assets.replace_bytes(sync.mode_path(allowlist), json.dumps(setting).encode("ascii"))
-        sync.inspect(config, "Acme")
-        web_assets.replace_bytes(sync.mode_path(allowlist), b'{"mode":"auto"}')
+        assert post(client, "mode", mode=change.removeprefix("inspect-")).status_code == 303
+        page(client)
+        assert post(client, "mode", mode="auto").status_code == 303
         assert not json.loads(read_bytes(state))["binding"]
     elif change == "disabled":
         config = replace(config, managed_inventory=False)
@@ -1498,14 +2140,14 @@ def test_confirmed_run_requires_completion_metadata(blank, monkeypatch):
     monkeypatch.setattr(sync, "_now", lambda: NOW)
     with locked(config):
         run_id = f"{1:032x}"
-        sync.detection_started(config, "Acme", run_id)
+        revision = sync.detection_started(config, "Acme", run_id)
         run(config, 1, [product("sample", "1")])
         _, output = web_assets.paths(config, "Acme")
         review = output.with_name(output.name + ".review.json")
         detail = json.loads(read_bytes(review))
         del detail["run"]["ended_at"]
         web_assets.replace_bytes(review, json.dumps(detail).encode("utf-8"))
-        sync.detection_finished(config, "Acme", run_id)
+        sync.detection_finished(config, "Acme", run_id, revision)
     assert not auto_events(users)
     reconcile(config)
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
@@ -1530,15 +2172,18 @@ def test_confirmed_removal_rechecks_streak_grace_keep_and_inventory(blank, monke
         assert len(auto_events(users)) == 1
     if change == "unconfirmed":
         with locked(config):
-            sync.detection_started(config, "Acme", f"{3:032x}")
+            revision = sync.detection_started(config, "Acme", f"{3:032x}")
             run(config, 3)
-            sync.detection_finished(config, "Acme", f"{2:032x}")
+            sync.detection_finished(config, "Acme", f"{2:032x}", revision)
     elif change == "edited":
         write_managed(config, [replace(missing, version="9"), kept])
     elif change == "migrated":
         state.rename(state.parent / f"{client_key('Acme')}.web-sync")
         current = sync.inspect(config, "Acme")
-        assert current.proposals[missing.asset_id[:-2]].since == NOW and state.exists()
+        assert current.proposals[missing.asset_id[:-2]].since == NOW and not state.exists()
+        with locked(config):
+            current.save_observations()
+        assert state.exists() and not json.loads(read_bytes(state))["binding"]
     elif change == "due":
         assert post(client, "keep-removal", **selection(page(client), product("kept", "1"))).status_code == 303
     before = managed_rows(config)
@@ -1583,3 +2228,293 @@ def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
     reconcile(config)
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     assert len(auto_events(users)) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX configuration ownership and permissions")
+@pytest.mark.parametrize("change", ["foreign-owner", "group-writable"])
+def test_auto_detection_records_and_publishes_with_restricted_config_policy(blank, monkeypatch,
+                                                                            change, caplog):
+    from cvebeacon import dashboard_config
+
+    config, users, _ = global_auto(blank)
+    if change == "foreign-owner":
+        class OSProxy:
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def geteuid(self):
+                return os.geteuid() + 1
+
+        monkeypatch.setattr(dashboard_config, "os", OSProxy())
+    else:
+        config.config_path.chmod(0o664)
+    complete(config, 1, [product("sample", "1")])
+    state = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert state["run"] == f"{1:032x}" and not state["detecting"]
+    assert state["applied"] is True and state["binding"]
+    assert managed_rows(config) == [row("sample", "1")]
+    assert len(auto_events(users)) == 1
+    assert sync.WRITE_WARNING not in caplog.text
+    reconcile(config)
+    assert managed_rows(config) == [row("sample", "1")]
+    assert len(auto_events(users)) == 1 and not users.verify_audit()
+
+
+@pytest.mark.parametrize("kind", ["removal", "addition"])
+@pytest.mark.parametrize("change", ["off", "review", "off-restored"])
+def test_detection_records_but_does_not_apply_settings_changed_during_run(blank, monkeypatch,
+                                                                           kind, change):
+    config, users, _ = global_auto(blank, auto_remove=kind == "removal")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    old = row("missing", "1")
+    write_managed(config, [old])
+    for number in (1, 2):
+        complete(config, number)
+    state_file = sync.state_path(config, "Acme")
+    saved = json.loads(read_bytes(state_file))
+    entry = saved["entries"][old.asset_id[:-2]]
+    assert entry["misses"] == 2 and entry["since"] == NOW.isoformat()
+    clock[0] += timedelta(days=30)
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+    before_inventory = read_bytes(inventory)
+    original = config.config_path.read_bytes()
+    item = product("sample", "1")
+    numbers = iter((3, 4))
+    run_ids = []
+
+    def launch(command, *, env, **kwargs):
+        number = next(numbers)
+        run_id = env["CVEBEACON_WEB_RUN_ID"]
+        run_ids.append(run_id)
+
+        class Child:
+            def wait(self, *, timeout):
+                if number == 3:
+                    run(config, 3, [item] if kind == "addition" else [], run_id=run_id)
+                    path = config.config_path
+                    original_text = original.decode("utf-8")
+                    target = "review" if change == "review" else "off"
+                    path.write_text(original_text.replace('inventory_sync = "auto"',
+                                                          f'inventory_sync = "{target}"'),
+                                    encoding="utf-8", newline="\n")
+                    if change == "off-restored":
+                        path.write_bytes(original)
+                else:
+                    run(config, 4, [item] if kind == "addition" else [], run_id=run_id,
+                        previous=run_ids[0])
+                return 0
+
+        return Child()
+
+    monkeypatch.setattr(web_assets.subprocess, "Popen", launch)
+    lock = OperationLock(config, "web-detect")
+    assert lock.acquire()
+    try:
+        assert web_assets.run_detection(config, "Acme") == 0
+    finally:
+        lock.release()
+    assert read_bytes(inventory) == before_inventory
+    assert managed_rows(config) == [old] and not auto_events(users)
+    saved = json.loads(read_bytes(state_file))
+    assert saved["run"] == run_ids[0] and not saved["detecting"] and saved["blocked"] == ""
+    assert saved["binding"] == "" and saved["applied"] is False
+    entry = saved["entries"][old.asset_id[:-2]]
+    assert entry["misses"] == 2 and entry["since"] == NOW.isoformat()
+    recorded = read_bytes(state_file)
+    maintenance = clock_for(blank)
+    for _ in range(2):
+        maintenance.tick()
+        assert read_bytes(inventory) == before_inventory
+        assert managed_rows(config) == [old] and not auto_events(users)
+        assert read_bytes(state_file) == recorded
+    config.config_path.write_bytes(original)
+    fresh = load_config(config.config_path)
+    blank[2].extensions["dashboard_jobs"].reconfigure(fresh, users)
+    lock = OperationLock(config, "web-detect")
+    assert lock.acquire()
+    try:
+        assert web_assets.run_detection(fresh, "Acme") == 0
+    finally:
+        lock.release()
+    if kind == "removal":
+        assert not inventory.exists()
+    else:
+        assert {asset.product for asset in managed_rows(config)} == {"missing", "sample"}
+    assert len(auto_events(users)) == 1 and not users.verify_audit()
+    maintenance = clock_for(blank)
+    maintenance.tick()
+    if kind == "removal":
+        assert not inventory.exists()
+    else:
+        assert {asset.product for asset in managed_rows(config)} == {"missing", "sample"}
+    assert len(auto_events(users)) == 1
+
+
+def test_detection_does_not_apply_settings_changed_before_start(blank, monkeypatch):
+    config, users, _ = global_auto(blank)
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    path = config.config_path
+    text = path.read_text(encoding="utf-8")
+    assert text.count("removal_grace_days = 30") == 1
+    path.write_text(text.replace("removal_grace_days = 30", "removal_grace_days = 31"),
+                    encoding="utf-8", newline="\n")
+    complete(config, 1, [product("sample", "1")])
+    state = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert state["run"] == f"{1:032x}" and not state["detecting"]
+    assert state["binding"] == "" and state["applied"] is False
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+    assert not inventory.exists() and not auto_events(users)
+    reconcile(config)
+    assert not inventory.exists() and not auto_events(users)
+
+
+def test_auto_commit_rechecks_config_revision_before_publishing(blank, monkeypatch):
+    config, users, _ = global_auto(blank)
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    item = product("sample", "1")
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+    state = sync.state_path(config, "Acme")
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, [item])
+    assert not inventory.exists() and not auto_events(users)
+    before = read_bytes(state)
+    assert json.loads(before)["binding"] and not json.loads(before)["applied"]
+    original_changes = sync.Session.automatic_changes
+    edits = []
+
+    def select_then_edit(self):
+        selected = original_changes(self)
+        if selected and not edits:
+            path = config.config_path
+            text = path.read_text(encoding="utf-8")
+            assert text.count('inventory_sync = "auto"') == 1
+            path.write_text(text.replace('inventory_sync = "auto"', 'inventory_sync = "review"'),
+                            encoding="utf-8", newline="\n")
+            edits.append(True)
+        return selected
+
+    monkeypatch.setattr(sync.Session, "automatic_changes", select_then_edit)
+    with pytest.raises(ConfigurationError, match=re.escape(sync.STALE)):
+        reconcile(config)
+    assert not inventory.exists() and not auto_events(users)
+    assert read_bytes(state) == before
+    assert edits == [True]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX configuration ownership and permissions")
+@pytest.mark.parametrize("owner,mode,accepted", [
+    ("root", 0o644, True),
+    ("other", 0o644, False),
+    ("self", 0o664, False),
+])
+def test_maintenance_config_owner_and_mode_policy(blank, monkeypatch, caplog, owner, mode, accepted):
+    from cvebeacon import dashboard_config, web_sync_maintenance
+
+    config, users, _ = global_auto(blank)
+    if owner != "self":
+        target = config.config_path.stat()
+        target_identity = target.st_dev, target.st_ino
+
+        class Stat:
+            def __init__(self, info):
+                self._info = info
+                self.st_uid = 0 if owner == "root" else os.geteuid() + 1
+
+            def __getattr__(self, name):
+                return getattr(self._info, name)
+
+        class OSProxy:
+            def __getattr__(self, name):
+                return getattr(os, name)
+
+            def fstat(self, fd):
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) == target_identity:
+                    return Stat(info)
+                return info
+
+        monkeypatch.setattr(dashboard_config, "os", OSProxy())
+    config.config_path.chmod(mode)
+    item = product("sample", "1")
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, [item])
+    assert not inventory.exists() and not auto_events(users)
+    state = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert state["binding"] and not state["applied"]
+    caplog.clear()
+    clock_for(blank).tick()
+    if accepted:
+        assert managed_rows(config) == [row("sample", "1")]
+        assert len(auto_events(users)) == 1 and not users.verify_audit()
+        assert web_sync_maintenance.WARNING not in caplog.text
+    else:
+        assert not inventory.exists() and not auto_events(users)
+        assert web_sync_maintenance.WARNING in caplog.text
+
+
+def test_serve_shuts_down_jobs_when_maintenance_shutdown_fails(blank, monkeypatch):
+    import waitress
+    from cvebeacon import dashboard, web_sync_maintenance
+    from cvebeacon.dashboard_jobs import JobManager
+
+    config = blank[0]
+    events = []
+
+    class Server:
+        def run(self):
+            events.append("run")
+
+        def close(self):
+            events.append("close")
+
+    def fail_shutdown(self):
+        events.append("maintenance-stop")
+        raise OSError("maintenance shutdown failure")
+
+    original = JobManager.shutdown
+
+    def record_shutdown(self):
+        events.append("jobs-stop")
+        return original(self)
+
+    monkeypatch.setattr(waitress, "create_server", lambda app, **kwargs: Server())
+    monkeypatch.setattr(web_sync_maintenance.Maintenance, "start",
+                        lambda self: events.append("start"))
+    monkeypatch.setattr(web_sync_maintenance.Maintenance, "shutdown", fail_shutdown)
+    monkeypatch.setattr(JobManager, "shutdown", record_shutdown)
+    with pytest.raises(OSError, match="maintenance shutdown failure"):
+        dashboard.serve(config)
+    assert events == ["start", "run", "close", "maintenance-stop", "jobs-stop"]
+
+
+def test_command_line_detection_applies_automatic_changes(blank, monkeypatch):
+    from cvebeacon import cli
+
+    config, users, _ = global_auto(blank)
+
+    def launch(command, *, env, **kwargs):
+        class Child:
+            def wait(self, *, timeout):
+                run(config, 1, [product("sample", "1")], run_id=env["CVEBEACON_WEB_RUN_ID"])
+                return 0
+
+        return Child()
+
+    monkeypatch.setattr(web_assets.subprocess, "Popen", launch)
+    monkeypatch.chdir(config.config_path.parent)
+    # A relative path must still match the settings read again by the detection.
+    assert cli.main(["--config", config.config_path.name, "web-detect", "Acme"]) == 0
+    assert managed_rows(config) == [row("sample", "1")]
+    assert len(auto_events(users)) == 1 and not users.verify_audit()

@@ -11,8 +11,8 @@ import re
 from . import web_assets
 from . import web_inventory_actions as actions
 from .applicability import exact_cpe_version
-from .config import WEB_SYNC_MODES, AppConfig
-from .dashboard_inventory import _commit_change, _current, _publish, _revision, inventory_lock
+from .config import WEB_SYNC_MODES, AppConfig, load_config
+from .dashboard_inventory import _commit_change, _current, _publish, _revision
 from .errors import CVEBeaconError, ConfigurationError
 from .identity import identity_conflict, normalize_asset, package_name, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
@@ -108,6 +108,7 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
             remove_file(path)
 
     changed = False
+    previous_state = None
     try:
         with users.transaction() as db:
             try:
@@ -120,9 +121,26 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
                                 _now().isoformat(), actor=actor.username)
             changed = True
             write(value, removal)
+            new_mode = config.web.inventory_sync if value == "default" else value
+            if old.mode != new_mode:
+                # Returning to Auto must not revive work from a previous mode.
+                state_file = state_path(config, client)
+                try:
+                    state = _read_state(state_file, client)
+                except ConfigurationError:
+                    if new_mode == "auto":
+                        raise
+                    # Corrupt state cannot authorize retries. Leave it for recovery
+                    # without preventing the operator from disabling Auto.
+                    state = None
+                if state and state["binding"]:
+                    previous_state = read_bytes(state_file)
+                    web_assets.replace_bytes(state_file, _encoded({**state, "binding": ""}))
     except BaseException:
         if changed:
             write(old.mode_override, old.removal_override)
+        if previous_state is not None:
+            web_assets.replace_bytes(state_file, previous_state)
         raise
 
 
@@ -313,11 +331,39 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
         raise ConfigurationError(RESULTS_WARNING) from None
 
 
-def _binding(state, observation, inventory, profile):
+def _config_revision(config):
+    from .dashboard_config import read_regular
+
+    # Include file identity and edit time, so restoring the same settings after
+    # a mode change does not restore permission to publish an older detection.
+    _, info, version = read_regular(config.config_path, trusted=False)
+    return f"{version}:{info.st_ctime_ns}"
+
+
+def settled_revision(config):
+    """Return the revision of the settings on disk, or "" if they differ from the loaded ones."""
+    from .dashboard_config import _VALIDATING
+
+    try:
+        revision = _config_revision(config)
+        token = _VALIDATING.set(True)
+        try:
+            current = load_config(config.config_path)
+        finally:
+            _VALIDATING.reset(token)
+        if current != config or _config_revision(config) != revision:
+            return ""
+        return revision
+    except (CVEBeaconError, OSError, ValueError):
+        return ""
+
+
+def _binding(state, observation, inventory, profile, config_revision):
     """Bind the parent decision to the exact review, inventory (including absence) and sync state."""
     digest = hashlib.sha256(_encoded({**state, "binding": ""}))
     digest.update(observation.revision.encode("ascii"))
     digest.update(_revision(inventory).encode("ascii"))
+    digest.update(config_revision.encode("ascii"))
     digest.update(profile["name"].encode("utf-8"))
     return digest.hexdigest()
 
@@ -560,10 +606,12 @@ class Session:
     now: datetime
     removal_deferred: bool = False
     bound: bool = False
+    config_revision: str = ""
 
     def _refresh_binding(self):
         self.state["binding"] = (
-            _binding(self.state, self.evidence, self.previous, self.profile) if self.bound else "")
+            _binding(self.state, self.evidence, self.previous, self.profile, self.config_revision)
+            if self.bound else "")
 
     def save_observations(self):
         self._refresh_binding()
@@ -581,11 +629,6 @@ class Session:
     def removal_due(self, change):
         return (self.settings.auto_remove and change.kind == "remove" and change.can_remove
                 and not change.kept and change.due <= self.now)
-
-    def needs_write(self):
-        return (self.legacy_path is not None or self.before != _encoded(self.state)
-                or (self.settings.mode == "auto" and self.evidence is not None and self.evidence.complete
-                    and (not self.state["applied"] or any(map(self.removal_due, self.proposals.values())))))
 
     def require(self, identity, token):
         proposal = self.proposals.get(identity)
@@ -616,21 +659,36 @@ class Session:
         self.state["binding"] = ""
         if automatic and self.bound:
             data = encode_records(current.values()) if current else None
-            self.state["binding"] = _binding(self.state, self.evidence, data, self.profile)
+            self.state["binding"] = _binding(self.state, self.evidence, data, self.profile, self.config_revision)
+        if automatic:
+            try:
+                current_revision = _config_revision(self.config)
+            except (CVEBeaconError, OSError, ValueError):
+                current_revision = ""
+            if not self.config_revision or current_revision != self.config_revision:
+                raise ConfigurationError(STALE)
         private_directory(self.path.parent, owner_only=True)
         _publish(self.config, self.path, self.profile, self.previous, list(current.values()), operation,
                  sync=(self.state_file, _encoded(self.state)), sync_client=self.client,
                  detail=detail, system=automatic)
         self.finish_migration()
 
-    def apply_auto(self):
-        if self.evidence is None or not self.evidence.complete:
-            self.save_observations()
-            return
+    def automatic_changes(self):
+        """Project coverage and eligible changes without publishing them."""
         selected = {identity: change for identity, change in self.proposals.items()
                     if self.removal_due(change) or (change.kind == "update" and not self.state["applied"])}
         if selected or not self.state["applied"]:
             self.select_additions(selected)
+        return selected
+
+    def apply_auto(self):
+        if not self.bound or self.evidence is None or not self.evidence.complete:
+            raise ConfigurationError(STALE)
+        selected = self.automatic_changes()
+        if selected and not self.state["applied"]:
+            # A newer detection may start before a failed publication can retry.
+            # Keep this observation and its original grace date across that gap.
+            self.save_observations()
         self.state["applied"] = True
         if selected:
             self.commit(selected, "web-sync-auto", automatic=True)
@@ -665,7 +723,7 @@ class Session:
             if change.kind == "add":
                 projected[change.new.asset_id] = change.new
         managed_coverage = {_row_coverage(asset) for asset in projected.values()}
-        _, output = web_assets.paths(self.config, self.client)
+        _, output = web_assets.read_paths(self.config, self.client)
         try:
             rows, _ = read_web_snapshot(output)
         except (CVEBeaconError, OSError, ValueError):
@@ -727,9 +785,7 @@ def session(config, client, *, confirmed_only=False):
         if not state or not state["binding"] or state["detecting"] or state["blocked"]:
             return None
         legacy_path = None
-        allowlist, output = web_assets.read_paths(config, client)
-    else:
-        allowlist, output = web_assets.paths(config, client)
+    allowlist, output = web_assets.read_paths(config, client)
     document, revision = web_assets.read_allowlist(allowlist, client)
     client = document["client"]
     settings = mode(config, allowlist)
@@ -753,10 +809,11 @@ def session(config, client, *, confirmed_only=False):
     if observation is not None and (observation.id == state["blocked"]
                                     or (state["confirmed"] and observation.id != state["confirmed"])):
         observation = None
-    bound = bool(settings.mode == "auto" and state["binding"] and not legacy_path and not state["blocked"]
+    config_revision = _config_revision(config) if settings.mode == "auto" and state["binding"] else ""
+    bound = bool(config_revision and not legacy_path and not state["blocked"]
                  and observation and observation.complete
                  and observation.id == (state["confirmed"] or state["run"])
-                 and state["binding"] == _binding(state, observation, previous, profile))
+                 and state["binding"] == _binding(state, observation, previous, profile, config_revision))
     if confirmed_only and not bound:
         return None
     if observation is not None:
@@ -766,25 +823,19 @@ def session(config, client, *, confirmed_only=False):
             proposals = _product_changes(observation, state["entries"], profile, assets, web_rows, snapshots_on)
     proposals.update(_missing_products(observation, state, web_rows, config.web.removal_grace_days, client))
     return Session(config, settings, client, path, state_file, legacy_path, profile, previous, assets,
-                   state, observation, proposals, before, now, bound=bound)
+                   state, observation, proposals, before, now, bound=bound, config_revision=config_revision)
 
 
 def inspect(config, client):
-    if not pending_exists(config.inventory_directory):
-        current = session(config, client)
-        if current is None or not current.needs_write():
-            return current
-    lock = inventory_lock(config)
-    try:
-        current = session(config, client)
-        if current is not None:
-            if current.settings.mode == "auto":
-                current.apply_auto()
-            else:
-                current.save_observations()
-        return current
-    finally:
-        lock.release()
+    """Project saved evidence for display, including deferred snapshot coverage."""
+    if pending_exists(config.inventory_directory):
+        raise ConfigurationError(STATE_WARNING)
+    current = session(config, client)
+    if current and any(map(current.removal_due, current.proposals.values())):
+        current.automatic_changes()
+    if pending_exists(config.inventory_directory):
+        raise ConfigurationError(STATE_WARNING)
+    return current
 
 
 def detection_started(config, client, run_id):
@@ -797,11 +848,13 @@ def detection_started(config, client, run_id):
         if state["detecting"] or state["blocked"] or state["confirmed"]:
             for entry in state["entries"].values():
                 entry["misses"] = 0
+        revision = settled_revision(config)
         state.update(detecting=True, blocked=run_id, confirmed="", binding="")
         private_directory(path.parent, owner_only=True)
         web_assets.replace_bytes(path, _encoded(state))
         if legacy_path is not None:
             remove_file(legacy_path)
+        return revision
     except (CVEBeaconError, OSError, ValueError):
         raise ConfigurationError(WRITE_WARNING) from None
 
@@ -818,7 +871,7 @@ def reconcile_locked(config, client):
         current.apply_auto()
 
 
-def detection_finished(config, client, run_id):
+def detection_finished(config, client, run_id, revision):
     """Record detection completion while the caller holds the inventory operation lock."""
     from .dashboard_web import _client_profile
 
@@ -826,8 +879,8 @@ def detection_finished(config, client, run_id):
     try:
         recover(config.inventory_directory, config.watch.users_database)
         allowlist, output = web_assets.paths(config, client)
-        document, revision = web_assets.read_allowlist(allowlist, client)
-        observation = _observation(output, client, revision, document["assets"], require_completion=True)
+        document, allowlist_revision = web_assets.read_allowlist(allowlist, client)
+        observation = _observation(output, client, allowlist_revision, document["assets"], require_completion=True)
         path = state_path(config, client)
         state = _read_state(path, client)
         if not (state and state["detecting"] and state["blocked"] == run_id and state["run"] != run_id
@@ -835,10 +888,16 @@ def detection_finished(config, client, run_id):
             raise ConfigurationError(RESULTS_WARNING)
         # Save the parent-confirmed review before attempting the separate inventory transaction.
         state.update(detecting=False, blocked="", confirmed=run_id, binding="")
-        if config.managed_inventory and observation.complete and mode(config, allowlist).mode == "auto":
-            inventory = _inventory_path(config, client)
-            profile = _client_profile(config, client)
-            state["binding"] = _binding(state, observation, _current(inventory), profile)
+        if (config.managed_inventory and observation.complete and revision
+                and mode(config, allowlist).mode == "auto"):
+            try:
+                current_revision = _config_revision(config)
+            except (CVEBeaconError, OSError, ValueError):
+                current_revision = ""
+            if current_revision == revision:
+                inventory = _inventory_path(config, client)
+                profile = _client_profile(config, client)
+                state["binding"] = _binding(state, observation, _current(inventory), profile, revision)
         web_assets.replace_bytes(path, _encoded(state))
         if state["binding"]:
             reconcile_locked(config, client)

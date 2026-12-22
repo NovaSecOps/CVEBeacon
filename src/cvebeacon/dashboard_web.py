@@ -9,7 +9,7 @@ import stat
 import unicodedata
 from urllib.parse import urlsplit
 
-from flask import Blueprint, abort, current_app, g, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, g, has_request_context, redirect, render_template, request, url_for
 
 from .clients import client_name, client_page
 from .dashboard import _text, requires
@@ -18,6 +18,7 @@ from .dashboard_jobs import JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import MAX_CONTRACT_ROWS
+from .inventory_journal import pending_exists
 from .locking import OperationLock, RunInProgress
 from .managed_inventory import (
     ManagedInventoryCollision, client_key as inventory_client_key, normalized_client, profiles,
@@ -31,7 +32,7 @@ from . import web_assets
 from . import web_inventory_actions as actions
 from . import web_inventory_sync as sync
 from . import web_reported
-from .web_assets import (COMPANION_NOTICE, client_label, directories,
+from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
 from .web_inventory import decode_json, read_bytes, read_web_snapshot
@@ -92,7 +93,7 @@ def _sync_page_number(values):
 def _client_sync_mode(config, client):
     """The client's effective sync mode, or an empty string when it cannot be read."""
     try:
-        path, _ = paths(config, client)
+        path, _ = read_paths(config, client)
         return sync.mode(config, path).mode
     except (CVEBeaconError, OSError, ValueError):
         return ""
@@ -711,6 +712,8 @@ def _review_metadata(detail, client):
 
 def _inventory_clients(config, *, replay=True):
     """Use the names shown on Clients, including dashboard-managed profiles."""
+    if has_request_context() and getattr(g, "read_only_storage", False):
+        replay = False
     names = {}
     if config.managed_inventory:
         try:
@@ -782,6 +785,61 @@ def _prefill_entry(value):
 def create_web_blueprint(config):
     blueprint = Blueprint("web", __name__, url_prefix="/web-assets")
 
+    def storage_revision():
+        # Directory changes catch a complete journal cycle. Check the selected
+        # client's inputs too, including edits in place, without listing other files.
+        revision = []
+        try:
+            for path in g.web_inputs:
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    revision.append(None)
+                else:
+                    revision.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            if not pending_exists(config.inventory_directory):
+                return revision
+        except OSError:
+            pass
+        return None
+
+    @blueprint.before_request
+    def begin_read():
+        if request.method in {"GET", "HEAD"}:
+            directory = config.inventory_directory
+            try:
+                if pending_exists(directory):
+                    abort(503)
+                g.web_inputs = [directory, *web_assets.read_directories(config)]
+                label = _text(request.args, "client", limit=256)
+                g.web_client = _canonical_client(config, client_label(label)) if label else ""
+                if g.web_client:
+                    client = g.web_client
+                    allowlist, output = read_paths(config, client)
+                    key = inventory_client_key(client)
+                    g.web_inputs.extend((
+                        allowlist, sync.mode_path(allowlist), output,
+                        output.with_name(output.name + ".review.json"),
+                        output.with_name(output.name + ".manifest.json"),
+                        web_reported.marks_path(output), output.with_name(output.name + ".removed"),
+                        directory / f"{key}.client", directory / f"{key}.json",
+                        directory / f"{key}.web-sync", sync.state_path(config, client),
+                    ))
+            except (ConfigurationError, ValueError):
+                abort(400)
+            except (CVEBeaconError, OSError):
+                abort(503)
+            g.web_revision = storage_revision()
+            if g.web_revision is None:
+                abort(503)
+
+    @blueprint.after_request
+    def finish_read(response):
+        if (response.status_code < 400 and getattr(g, "web_revision", None) is not None
+                and storage_revision() != g.web_revision):
+            return current_app.make_response((render_template("error.html", code=503), 503))
+        return response
+
     def manager():
         return current_app.extensions["dashboard_jobs"]
 
@@ -791,6 +849,7 @@ def create_web_blueprint(config):
 
     def render(client="", *, page="overview", error=None, status=200, prefill_url="", added=0, marked=None,
                withdrawn=None, sync_notice=None):
+        g.read_only_storage = True
         clients, document, version = [], None, "new"
         products, reviews, run, snapshot, snapshot_rows = [], [], None, None, []
         reason_counts = []
@@ -804,17 +863,17 @@ def create_web_blueprint(config):
         sync_settings, sync_view, sync_warning = None, None, None
         now = datetime.now(timezone.utc)
         try:
-            assets_dir, _ = directories(config)
+            assets_dir, _ = web_assets.read_directories(config)
             for path in sorted(assets_dir.glob("*.json"))[:1000]:
                 try:
                     item = decode_json(read_bytes(path))
                     name = client_label(item["client"])
-                    if paths(config, name)[0] == path:
+                    if read_paths(config, name)[0] == path:
                         clients.append(name)
                 except (CVEBeaconError, ValueError, OSError, KeyError, TypeError):
                     error = error or "A saved allowlist could not be read; review the local file"
             if client:
-                path, output = paths(config, client)
+                path, output = read_paths(config, client)
                 document, version = read_allowlist(path, client)
                 client = document["client"]
                 try:
@@ -905,7 +964,7 @@ def create_web_blueprint(config):
         marks, reported_warning = {}, None
         if client and products:
             try:
-                marks = read_marks(paths(config, client)[1], client)
+                marks = read_marks(read_paths(config, client)[1], client)
             except FileNotFoundError:
                 pass
             except (CVEBeaconError, ValueError, OSError):
@@ -1201,6 +1260,11 @@ def create_web_blueprint(config):
                         "detail": "Detection proposes additions, updates or removals in the inventory.",
                         "url": url_for("web.changes", client=client),
                         "action_label": "Open"})
+            if not next_steps and sync_warning:
+                next_steps.append({
+                    "state": "attention", "title": "Inventory sync unavailable",
+                    "detail": sync_warning, "url": url_for("web.changes", client=client),
+                    "action_label": "Open Changes"})
             if not next_steps:
                 next_steps.append({
                     "state": "done", "title": "Open the technology report",
@@ -1274,7 +1338,7 @@ def create_web_blueprint(config):
         output = None
         removed = saved_results = False
         sync_settings = None
-        inventory_clients = _inventory_clients(config, replay=False)
+        inventory_clients = _inventory_clients(config)
         prefill_entry = _prefill_entry(prefill_url) if prefill_url else {}
         available = web_assets.companion_available()
         now = datetime.now(timezone.utc)
@@ -1346,13 +1410,12 @@ def create_web_blueprint(config):
     @blueprint.get("")
     @requires("view")
     def index():
-        label = _text(request.args, "client", limit=256)
+        client = g.web_client
         prefill_url = _text(request.args, "prefill_url", limit=2048)
         def count(name):
             value = _text(request.args, name, limit=6)
             return int(value) if value.isascii() and value.isdecimal() else None
         try:
-            client = _canonical_client(config, client_label(label)) if label else ""
             _prefill_entry(prefill_url)
         except (ConfigurationError, ValueError):
             abort(400)
@@ -1383,11 +1446,7 @@ def create_web_blueprint(config):
     @blueprint.get("/overview")
     @requires("view")
     def overview():
-        label = _text(request.args, "client", limit=256)
-        try:
-            client = _canonical_client(config, client_label(label)) if label else ""
-        except (ConfigurationError, ValueError):
-            abort(400)
+        client = g.web_client
         params = _passthrough_query(request.args)
         params.pop("client", None)
         return redirect(url_for("web.index", client=client, **params) if client
@@ -1396,38 +1455,29 @@ def create_web_blueprint(config):
     @blueprint.get("/sites")
     @requires("view")
     def sites():
-        label = _text(request.args, "client", limit=256)
         prefill_url = _text(request.args, "prefill_url", limit=2048)
         try:
-            return render_sites(
-                _canonical_client(config, client_label(label),
-                                  candidates=_inventory_clients(config, replay=False)) if label else "",
-                prefill_url=prefill_url)
+            return render_sites(g.web_client, prefill_url=prefill_url)
         except (ConfigurationError, ValueError):
             abort(400)
 
     @blueprint.get("/detection")
     @requires("view")
     def detection():
-        label = _text(request.args, "client", limit=256)
         try:
-            return render(_canonical_client(config, client_label(label)) if label else "",
-                          page="detection")
+            return render(g.web_client, page="detection")
         except (ConfigurationError, ValueError):
             abort(400)
 
     @blueprint.get("/products")
     @requires("view")
     def products():
-        label = _text(request.args, "client", limit=256)
-
         def count(name):
             value = _text(request.args, name, limit=6)
             return int(value) if value.isascii() and value.isdecimal() else None
 
         try:
-            return render(_canonical_client(config, client_label(label)) if label else "",
-                          page="products", added=count("added") or 0,
+            return render(g.web_client, page="products", added=count("added") or 0,
                           marked=count("marked"), withdrawn=count("withdrawn"))
         except (ConfigurationError, ValueError):
             abort(400)
@@ -1435,15 +1485,12 @@ def create_web_blueprint(config):
     @blueprint.get("/changes")
     @requires("view")
     def changes():
-        label = _text(request.args, "client", limit=256)
-
         def count(name):
             value = _text(request.args, name, limit=6)
             return int(value) if value.isascii() and value.isdecimal() else None
 
         try:
-            return render(_canonical_client(config, client_label(label)) if label else "",
-                          page="changes", added=count("added") or 0,
+            return render(g.web_client, page="changes", added=count("added") or 0,
                           sync_notice=_SYNC_MESSAGES.get(
                               _text(request.args, "sync_result", limit=20)))
         except (ConfigurationError, ValueError):

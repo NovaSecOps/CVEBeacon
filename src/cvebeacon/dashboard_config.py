@@ -8,6 +8,7 @@ from copy import deepcopy
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import date, datetime, time, timezone
 import difflib
+import errno
 import hashlib
 from importlib.util import find_spec
 import json
@@ -66,17 +67,33 @@ def _config_thread_lock(path):
 
 
 @contextmanager
-def _config_writer_lock(path):
+def _config_writer_lock(path, *, blocking=True, allow_read_only=False):
     """Serialize configuration writers in this process and across processes."""
     thread_lock = _config_thread_lock(path)
-    thread_lock.acquire()
+    if not thread_lock.acquire(blocking=blocking):
+        raise BlockingIOError
     descriptor = None
     acquired = False
     try:
+        if allow_read_only and path.resolve(strict=True) != path:
+            raise ConfigurationError("Configuration path changed")
         lock_path = path.with_name(".config-" + path.name + ".lock")
         flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
         try:
             descriptor = os.open(lock_path, flags | os.O_CREAT, 0o600)
+        except OSError as exc:
+            if not (allow_read_only and os.name == "posix" and exc.errno in {errno.EROFS, errno.EACCES}
+                    and not os.access(path.parent, os.W_OK)):
+                raise ConfigurationError("Cannot acquire the configuration writer lock") from exc
+            # The editor cannot replace configuration here. Keep its process
+            # mutex and still validate and lock any existing regular lock file.
+            UserStore._trusted_directory_chain(path.parent)
+            try:
+                descriptor = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                yield
+                return
+        try:
             details = os.fstat(descriptor)
             if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
                 raise ConfigurationError("Configuration writer lock is unsafe")
@@ -95,15 +112,22 @@ def _config_writer_lock(path):
                 raise ConfigurationError("Configuration writer lock must not be the configuration file")
             if os.name == "posix":
                 import fcntl
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                fcntl.flock(descriptor, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             else:
                 import msvcrt
                 os.lseek(descriptor, 0, os.SEEK_SET)
-                msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+                try:
+                    msvcrt.locking(descriptor, msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+                except PermissionError as exc:
+                    if not blocking:
+                        raise BlockingIOError from exc
+                    raise
             acquired = True
         except ConfigurationError:
             raise
         except OSError as exc:
+            if not blocking and isinstance(exc, BlockingIOError):
+                raise
             raise ConfigurationError("Cannot acquire the configuration writer lock") from exc
         yield
     finally:
@@ -761,7 +785,7 @@ def _private_directory(path):
     return path
 
 
-def read_regular(path, *, private=False):
+def read_regular(path, *, private=False, trusted=True):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
@@ -774,7 +798,7 @@ def read_regular(path, *, private=False):
                 or getattr(current, "st_file_attributes", 0) & 0x400
                 or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino)):
             raise ConfigurationError("Configuration must be a regular file with one link")
-        if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022)):
+        if trusted and os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022)):
             raise ConfigurationError("Unsafe configuration ownership or permissions")
         with os.fdopen(fd, "rb", closefd=False) as handle:
             content = handle.read(MAX_CONFIG + 1)
