@@ -8,6 +8,8 @@ from typing import Iterable
 from .applicability import Decision
 from .models import Applicability, Asset, Evidence, Finding, Vulnerability
 
+CVSS_CONFLICT = "CVSS claims differ; the highest reported base score is displayed; see source evidence"
+
 
 def merge_vulnerabilities(values: Iterable[Vulnerability]) -> Vulnerability:
     items = list(values)

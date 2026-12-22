@@ -24,6 +24,8 @@ from .optional_sources import (
     OPTIONAL_SOURCES,
     VULNCHECK_FIELDS,
 )
+from .reconcile import CVSS_CONFLICT
+from .sources.common import as_float
 from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
@@ -120,6 +122,87 @@ def _canonical(value):
     if isinstance(value, list):
         return sorted((_canonical(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
     return value
+
+
+def _score_metrics(item: dict) -> Iterator[tuple[dict, dict]]:
+    """Yield only score evidence, apart from the provider's applicability claims."""
+    details = item["details"]
+    metrics = details.get("metrics")
+    if item["source"] == "nvd" and isinstance(metrics, dict):
+        for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+            entries = metrics.get(key)
+            if entries:
+                if isinstance(entries, list) and isinstance(entries[0], dict) and isinstance(entries[0].get("cvssData"), dict):
+                    yield entries[0]["cvssData"], {"metrics": {key: [entries[0]]}}
+                break
+    elif item["source"] == "cve_list" and isinstance(metrics, list):
+        for metric in metrics:
+            if isinstance(metric, dict):
+                for key, data in metric.items():
+                    if key.startswith("cvss") and isinstance(data, dict):
+                        yield data, {"metrics": [{key: data}], "provider": details.get("provider")}
+    elif item["source"] == "euvd" and isinstance(details.get("cvss"), dict):
+        yield details["cvss"], {"cvss": details["cvss"], "euvd_id": details.get("euvd_id")}
+
+
+def _higher_score(old: dict, current: dict, failures: dict[str, HealthStatus]) -> dict | None:
+    # Reconciliation has already selected the winner. Never take a larger raw
+    # metric it skipped, or compare scores across different CVSS versions.
+    vuln = current["vulnerability"]
+    score, version, vector = vuln["cvss_score"], vuln["cvss_version"], vuln["cvss_vector"]
+    if score is None or not 0 < score <= 10:
+        return None
+    if old["cvss_score"] is not None and (score <= old["cvss_score"] or version != old["cvss_version"]):
+        return None
+    if isinstance(vector, str) and vector.startswith("CVSS:") and vector.partition("/")[0] != f"CVSS:{version}":
+        return None
+    # A truncated search or a failed lookup for a different CVE can still
+    # supply a complete metric for this one.
+    for item in current["evidence"]:
+        if failures.get(item["source"]) in {HealthStatus.FAILED, HealthStatus.DISABLED}:
+            continue
+        for data, details in _score_metrics(item):
+            if (as_float(data.get("baseScore")) == score
+                    and str(data.get("version", data.get("baseScoreVersion"))) == str(version)
+                    and data.get("vectorString", data.get("baseScoreVector")) == vector):
+                return {**item, "role": "cvss", "statement": "Reported CVSS base score", "details": details}
+    return None
+
+
+def _refresh_risk(retained: dict, current: dict, failures: dict[str, HealthStatus]) -> bool:
+    """Keep the previous judgement and only advance confirmed risk indicators."""
+    old, new = retained["vulnerability"], current["vulnerability"]
+    listed = {key for key in ("cisa_kev", "eu_kev")
+              if key not in failures and new[key] is True and old[key] is not True}
+    for key in listed:
+        old[key] = True
+    score = _higher_score(old, current, failures)
+    if score:
+        for key in ("cvss_score", "cvss_version", "cvss_vector"):
+            old[key] = new[key]
+        # A confirmed score disagreement is material too. Leave applicability
+        # conflicts alone and never clear a disagreement on incomplete data.
+        if CVSS_CONFLICT in current["conflicts"] and CVSS_CONFLICT not in retained["conflicts"]:
+            retained["conflicts"].append(CVSS_CONFLICT)
+    if (listed or score) and new["cve_id"] and new["source_ids"]:
+        # Preserve the alias that supplied the risk for subsequent OSV lookups.
+        old["cve_id"] = old["cve_id"] or new["cve_id"]
+        aliases = set(old.get("aliases", ())) | set(new["aliases"]) | {new["cve_id"]}
+        old["aliases"] = sorted(aliases - {old["cve_id"], new["advisory_id"]})
+    # Optional badges always reflect this scan, even when nothing material changed.
+    for key in (*VULNCHECK_FIELDS, *CVEDB_FIELDS):
+        if key in new:
+            old[key] = new[key]
+        else:
+            old.pop(key, None)
+    replace_sources = OPTIONAL_SOURCES | listed
+    retained["evidence"] = [
+        item for item in retained["evidence"]
+        if item["source"] not in replace_sources and not (score and item["role"] == "cvss")
+    ] + [item for item in current["evidence"] if item["source"] in replace_sources]
+    if score:
+        retained["evidence"].append(score)
+    return bool(listed or score)
 
 
 def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
@@ -435,6 +518,12 @@ class StateStore:
                         (run_id, result.asset.asset_id, health.source, health.status.value, health.checked_at.isoformat(), health.message, health.freshness_at.isoformat() if health.freshness_at else None)
                         for health in result.source_health
                     )
+                    failures = {h.source: h.status for h in result.source_health if h.status != HealthStatus.OK}
+                    failed_sources = set(failures)
+                    package = result.asset.identity_path in {"purl", "ecosystem", "commit"}
+                    core_sources = {"osv"} if package else {"nvd", "cve_list", "euvd"}
+                    core_incomplete = any(failures.get(source) in {HealthStatus.FAILED, HealthStatus.DEGRADED}
+                                          for source in core_sources)
                     for finding in result.findings:
                         identifiers = finding.vulnerability.identifiers
                         if not identifiers:
@@ -491,43 +580,17 @@ class StateStore:
                                 primary_id,
                                 finding.applicability.value,
                             ))
-                        failed_sources = {health.source for health in result.source_health if health.status != HealthStatus.OK}
-                        core_sources = {"osv"} if result.asset.identity_path in {"purl", "ecosystem", "commit"} else {"nvd", "cve_list", "euvd"}
-                        core_incomplete = any(health.source in core_sources and health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for health in result.source_health)
+                        payload_dict = None
                         if previous and core_incomplete and not finding.vulnerability.rejected:
-                            # Retain the last observation rather than turn a failed
-                            # applicability refresh into a resolution or new baseline.
-                            # Optional fields and evidence are not authoritative, so
-                            # replace only those in the current row with this scan's
-                            # view; an empty result clears them.
-                            retained = json.loads(previous["payload_json"])
-                            current = json.loads(json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False))
-                            retained_vulnerability = retained.get("vulnerability")
-                            current_vulnerability = current.get("vulnerability", {})
-                            if isinstance(retained_vulnerability, dict):
-                                for field in (*VULNCHECK_FIELDS, *CVEDB_FIELDS):
-                                    value = current_vulnerability.get(field)
-                                    if value is None:
-                                        retained_vulnerability.pop(field, None)
-                                    else:
-                                        retained_vulnerability[field] = value
-                            retained["evidence"] = [
-                                item for item in retained.get("evidence", ())
-                                if not (isinstance(item, dict) and item.get("source") in OPTIONAL_SOURCES)
-                            ] + [
-                                item for item in current.get("evidence", ())
-                                if isinstance(item, dict) and item.get("source") in OPTIONAL_SOURCES
-                            ]
-                            db.execute(
-                                "UPDATE current_findings SET payload_json=? WHERE asset_id=? AND cve_id=?",
-                                (
-                                    json.dumps(retained, sort_keys=True, ensure_ascii=False),
-                                    finding.asset.asset_id,
-                                    primary,
-                                ),
-                            )
-                            continue
-                        if previous and failed_sources.intersection({"cisa_kev", "eu_kev", "epss"}):
+                            payload_dict = json.loads(previous["payload_json"])
+                            if not _refresh_risk(payload_dict, finding.to_dict(), failures):
+                                db.execute(
+                                    "UPDATE current_findings SET payload_json=? WHERE asset_id=? AND cve_id=?",
+                                    (json.dumps(payload_dict, sort_keys=True, ensure_ascii=False),
+                                     finding.asset.asset_id, primary),
+                                )
+                                continue
+                        elif previous and failed_sources.intersection({"cisa_kev", "eu_kev", "epss"}):
                             old = json.loads(previous["payload_json"])
                             old_vuln = old["vulnerability"]
                             updates = {}
@@ -539,7 +602,8 @@ class StateStore:
                             from .models import Evidence
                             old_evidence = tuple(Evidence(**{**item, "retrieved_at": datetime.fromisoformat(item["retrieved_at"])}) for item in old["evidence"] if item["source"] in failed_sources.intersection({"cisa_kev", "eu_kev"}))
                             finding = replace(finding, vulnerability=replace(finding.vulnerability, **updates), evidence=tuple(item for item in finding.evidence if item.source not in failed_sources.intersection({"cisa_kev", "eu_kev"})) + old_evidence)
-                        payload_dict = finding.to_dict()
+                        if payload_dict is None:
+                            payload_dict = finding.to_dict()
                         payload = json.dumps(payload_dict, sort_keys=True, ensure_ascii=False)
                         fingerprint = _payload_fingerprint(payload_dict)
                         # Recompute existing enrichment-bearing observations

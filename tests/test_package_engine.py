@@ -186,6 +186,34 @@ def test_state_required_source_failure_is_identity_aware(tmp_path):
     assert store.latest_findings()[0]["applicability"] == "not_affected"
 
 
+def test_partial_osv_refresh_links_new_alias_and_alerts_once(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    cve = "CVE-2026-7654"
+    original = record(aliases=[])
+    with engine(tmp_path, [original]) as value:
+        store.record_scan(value.scan([package()]))
+    with engine(tmp_path, [record(aliases=[cve])], error="one lookup failed") as value:
+        value.config = replace(value.config, sources=replace(
+            value.config.sources, cve_enabled=True, cisa_kev_enabled=True, eu_kev_enabled=True))
+        value._catalog = lambda source: {cve: Evidence(source, "known_exploitation", "listed")}
+        value._official_evidence = lambda identifier: (Evidence(
+            "cve_list", "cna", "test", details={"metrics": [{"cvssV3_1": {
+                "version": "3.1", "baseScore": 8.5, "vectorString": "CVSS:3.1/AV:N"}}]}),)
+        partial = value.scan([package()], known_findings=store.latest_findings())
+        assert partial[0].source_health[0].status == H.DEGRADED
+        assert len(store.record_scan(partial)[1]) == 1
+        assert len(store.history(cve_id=cve)) == 2
+        saved, = store.latest_findings()
+        vuln = saved["vulnerability"]
+        assert vuln["advisory_id"] == original["id"]
+        assert vuln["cve_id"] == cve
+        assert vuln["cisa_kev"] and vuln["eu_kev"] and vuln["cvss_score"] == 8.5
+        assert {e["source"] for e in saved["evidence"]} == {"osv", "cve_list", "cisa_kev", "eu_kev"}
+        # A later record can omit the alias. The next scan still needs that link.
+        value.osv.query_many = lambda assets: {a.target_key: OSVResult((original,)) for a in assets}
+        assert not store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]
+
+
 def test_schema2_upgrade_preserves_all_rows_and_no_alert_storm(tmp_path):
     store = StateStore(tmp_path / "s.db")
     legacy = Finding(Asset("a", "Acme", "Widget", "1"), Vulnerability("CVE-2026-1234"), A.AFFECTED, "high", "test")

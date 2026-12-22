@@ -1,6 +1,7 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from contextlib import closing
+import json
 import sqlite3
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability, utc_now
 from cvebeacon.state import StateStore, material_fingerprint
 from cvebeacon.errors import StateError
+from cvebeacon.notifications import alert_items
 
 
 def finding():
@@ -48,6 +50,121 @@ def test_kev_failure_does_not_remove_known_membership_or_alert(tmp_path):
     _, events = store.record_scan([QueryResult(item.asset, (degraded,), health)])
     assert events == []
     assert store.latest_findings()[0]["vulnerability"]["cisa_kev"]
+
+
+@pytest.mark.parametrize("source", ["nvd", "cve_list", "euvd", "osv"])
+@pytest.mark.parametrize("status", [HealthStatus.FAILED, HealthStatus.DEGRADED])
+def test_incomplete_refresh_alerts_on_new_kev_only_once(tmp_path, source, status):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    if source == "osv":
+        item = replace(item, asset=Asset("a", ecosystem="PyPI", product="widget", version="1"))
+    original = replace(item, vulnerability=replace(item.vulnerability, eu_kev=False, cvss_score=8.0))
+    store.record_scan([QueryResult(item.asset, (original,), ())])
+    old = store.latest_findings()[0]
+    eu = Evidence("eu_kev", "known_exploitation", "listed", details={"sources": ["eukev_kev"]})
+    partial = replace(item, applicability=A.NOT_AFFECTED, reason="partial", conflicts=("new",),
+                      vulnerability=replace(item.vulnerability, cisa_kev=False, eu_kev=True,
+                                            cvss_score=3.0, epss_score=.9, vulncheck_kev=True),
+                      evidence=(eu, Evidence("vulncheck", "independent_enrichment", "listed")))
+    health = (SourceHealth(source, status, utc_now(), "offline"),)
+    result = QueryResult(item.asset, (partial,), health)
+    channels = ("teams", "email")
+    run, ids = store.record_scan([result], channels=channels)
+    assert len(ids) == 1
+    expected = {**old, "vulnerability": {**old["vulnerability"], "eu_kev": True, "vulncheck_kev": True},
+                "evidence": old["evidence"] + list(partial.to_dict()["evidence"])}
+    assert store.latest_findings() == [expected]
+    event, = store.pending_events("teams")
+    assert event["run_id"] == run and event["event_type"] == "changed"
+    assert json.loads(event["payload_json"]) == expected
+    assert store.dashboard_snapshot()["latest"]["status"] == "failed"
+    store.mark_delivery("teams", ids, accepted=True)
+    store.mark_delivery("email", ids, accepted=False)
+    assert not store.record_scan([result], channels=channels)[1]
+    recovered = replace(original, vulnerability=replace(original.vulnerability, eu_kev=True),
+                        evidence=original.evidence + (eu,))
+    assert not store.record_scan([QueryResult(item.asset, (recovered,), ())], channels=channels)[1]
+    assert not store.pending_events("teams")
+    retry, = store.pending_events("email")
+    assert retry["event_id"] == ids[0] and retry["attempts"] == 1
+    assert retry["payload_json"] == event["payload_json"]
+    store.mark_delivery("email", ids, accepted=True)
+    assert not store.pending_events("email")
+    assert len(store.record_scan([QueryResult(item.asset, (original,), ())])[1]) == 1
+
+
+def test_alternating_outage_keeps_versionless_alerts_grouped(tmp_path, monkeypatch):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    store = StateStore(tmp_path / "s.db")
+    asset = Asset("a", "Acme", "Widget")
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    for day in range(31):
+        now = start + timedelta(days=day)
+        monkeypatch.setattr("cvebeacon.state._timestamp", now.isoformat)
+        health = (SourceHealth("euvd", HealthStatus.FAILED, now, "offline"),) if day % 2 else ()
+        evidence = (Evidence("cisa_kev", "known_exploitation", "listed", retrieved_at=now),) if day else ()
+        items = tuple(Finding(asset, Vulnerability(cve, cisa_kev=True if day else None),
+                              A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON, evidence)
+                      for cve in ("CVE-2026-1234", "CVE-2026-1235"))
+        _, ids = store.record_scan([QueryResult(asset, items, health)], channels=("teams",) if day else ())
+        assert len(ids) == (2 if day < 2 else 0)
+    group, = alert_items(store.pending_events("teams"))
+    assert len(group.event_ids) == group.summary.exploited == 2
+    assert "2 possible CVEs" in group.summary.text()
+
+
+@pytest.mark.parametrize("version,score,vector", [
+    ("2.0", 10, "AV:N"), ("3.0", 9, "CVSS:3.0/AV:N"), ("4.0", 9, "CVSS:4.0/AV:N"),
+    ("3.1", 6, "CVSS:3.1/AV:N"), ("3.1", 9, "CVSS:4.0/AV:N"),
+])
+def test_incomplete_refresh_defers_incomparable_scores_and_failed_catalog(tmp_path, version, score, vector):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    initial = replace(item, vulnerability=replace(item.vulnerability, cvss_version="3.1", cvss_score=6))
+    store.record_scan([QueryResult(item.asset, (initial,), ())])
+    old = store.latest_findings()
+    metric = {"baseScoreVersion": version, "baseScore": score, "baseScoreVector": vector}
+    changed = replace(item, vulnerability=replace(item.vulnerability, cvss_version=version, cvss_score=score,
+                                                 cvss_vector=vector, eu_kev=True),
+                      evidence=(Evidence("euvd", "independent_enrichment", "test", details={"cvss": metric}),
+                                Evidence("eu_kev", "known_exploitation", "listed")))
+    health = tuple(SourceHealth(source, HealthStatus.FAILED, utc_now(), "offline") for source in ("nvd", "eu_kev"))
+    assert not store.record_scan([QueryResult(item.asset, (changed,), health)])[1]
+    assert store.latest_findings() == old
+    assert len(store.record_scan([QueryResult(item.asset, (changed,), ())])[1]) == 1
+
+
+def test_incomplete_refresh_still_records_new_and_rejected_findings(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    health = (SourceHealth("euvd", HealthStatus.DEGRADED, utc_now(), "incomplete"),)
+    rejected = replace(item, vulnerability=replace(item.vulnerability, rejected=True),
+                       applicability=A.NEEDS_REVIEW)
+    for current in (item, rejected, rejected):
+        store.record_scan([QueryResult(item.asset, (current,), health)])
+    assert [row["event_type"] for row in store.history()] == ["changed", "new"]
+    assert store.latest_findings()[0]["vulnerability"]["rejected"]
+
+
+def test_truncated_search_can_supply_a_score_but_failed_lookup_cannot(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    store.record_scan([QueryResult(item.asset, (item,), ())])
+    for status, score, expected in ((HealthStatus.FAILED, 10, 0), (HealthStatus.DEGRADED, 7, 1),
+                                    (HealthStatus.DEGRADED, 9, 1), (HealthStatus.OK, 9, 0)):
+        metric = {"cvssData": {"baseScore": score, "version": "3.1"}}
+        evidence = Evidence("nvd", "applicability_and_enrichment", "test",
+                            details={"metrics": {"cvssMetricV31": [metric]}})
+        current = replace(item, evidence=item.evidence + (evidence,),
+                          vulnerability=replace(item.vulnerability, cvss_version="3.1", cvss_score=score))
+        health = (SourceHealth("nvd", status, utc_now(), "test"),)
+        assert len(store.record_scan([QueryResult(item.asset, (current,), health)])[1]) == expected
+        if status == HealthStatus.DEGRADED:
+            saved, = store.latest_findings()
+            assert saved["vulnerability"]["cvss_score"] == score
+            assert len(saved["evidence"]) == len(item.evidence) + 1
 
 
 @pytest.mark.parametrize("accepted_teams,accepted_email", [(True, True), (True, False), (False, True), (False, False)])

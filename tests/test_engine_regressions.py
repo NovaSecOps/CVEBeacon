@@ -7,7 +7,9 @@ from cvebeacon.config import AppConfig, InventoryConfig, SourceConfig
 from cvebeacon.engine import QueryEngine
 from cvebeacon.errors import SourceError
 from cvebeacon.models import Applicability as A, Asset, Evidence, HealthStatus, Vulnerability
-from cvebeacon.sources.nvd import NVDResult
+from cvebeacon.sources.euvd import EUVDSource
+from cvebeacon.sources.nvd import NVDResult, NVDSource
+from cvebeacon.state import StateStore
 
 
 ASSET = Asset("a", "Acme", "Widget", "1.0.0")
@@ -56,6 +58,66 @@ def test_monitoring_refreshes_rejected_cve_no_longer_in_discovery(tmp_path):
     result = value.scan([ASSET], known_findings=[known])[0]
     assert result.findings[0].vulnerability.rejected
     assert result.findings[0].applicability == A.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider,version", [
+    ("nvd", "4.0"), ("cve_list", "3.1"), ("cve_list", "3.0"), ("euvd", "2.0"),
+])
+def test_incomplete_scan_uses_the_selected_score_and_its_evidence(tmp_path, provider, version):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    official, = value._official_evidence(ID)
+    vector = "AV:N" if version == "2.0" else f"CVSS:{version}/AV:N"
+
+    def scan(score, incomplete=False):
+        metric = {"version": version, "baseScore": score, "vectorString": vector}
+        if provider == "nvd":
+            # NVD uses the first entry for the preferred version, not the maximum.
+            metrics = {"cvssMetricV40": [{"cvssData": metric}, {"cvssData": dict(metric, baseScore=10)}],
+                       "cvssMetricV31": [{"cvssData": dict(metric, version="3.1", baseScore=10)}]}
+            parsed = NVDSource.parse_cve({"id": ID, "metrics": metrics})
+            value.nvd.vulnerabilities = lambda **kw: NVDResult((parsed,))
+        elif provider == "cve_list":
+            # A present NVD entry without a score does not supply the winner.
+            unscored = NVDSource.parse_cve({"id": ID, "metrics": {"cvssMetricV31": [{}]}})
+            value.nvd.vulnerabilities = lambda **kw: NVDResult((unscored,))
+            metrics = [{"cvssV" + version.replace(".", "_"): metric}]
+            if score > 5:
+                metrics.insert(0, {"cvssV2_0": {"version": "2.0", "baseScore": 4.0}})
+            value._official_evidence = lambda identifier: (replace(
+                official, details={"affected": [] if incomplete else official.details["affected"],
+                                   "metrics": metrics}),)
+        else:
+            parsed = EUVDSource.parse_item({"id": ID, "baseScore": score, "baseScoreVersion": version,
+                                            "baseScoreVector": vector})
+            value.euvd.search = lambda *a: [parsed]
+        if incomplete:
+            if provider == "euvd":
+                value._resolve_cpe = lambda asset: (None, "offline")
+            else:
+                value.euvd.search = lambda *a: []
+        return value.scan([ASSET], known_findings=store.latest_findings())
+
+    store.record_scan(scan(5.0))
+    complete = scan(9.0)
+    partial = scan(9.0, incomplete=True)
+    assert partial[0].coverage == A.COVERAGE_UNKNOWN
+    before, = store.latest_findings()
+    assert len(store.record_scan(partial)[1]) == 1
+    saved, = store.latest_findings()
+    vuln = saved["vulnerability"]
+    assert (vuln["cvss_score"], vuln["cvss_version"], vuln["cvss_vector"]) == (9.0, version, vector)
+    assert saved["applicability"] == before["applicability"]
+    assert saved["conflicts"] == list(complete[0].findings[0].conflicts)
+    assert saved["evidence"][:len(before["evidence"])] == before["evidence"]
+    evidence, = saved["evidence"][len(before["evidence"]):]
+    assert evidence["source"] == provider and "affected" not in evidence["details"]
+    if provider == "nvd":
+        assert evidence["details"]["metrics"] == {"cvssMetricV40": [{"cvssData": {
+            "baseScore": 9.0, "version": version, "vectorString": vector}}]}
+    assert evidence["retrieved_at"] == next(item.retrieved_at.isoformat()
+                                            for item in partial[0].findings[0].evidence if item.source == provider)
+    assert not store.record_scan(complete)[1]
 
 
 def test_version_case_is_not_deduplicated():
