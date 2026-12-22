@@ -34,7 +34,7 @@ def form_data(document, section, **changes):
         data["checkboxes"] = "1"
     for group in groups:
         for control in group["controls"]:
-            if control["kind"] == "boolean" and control["checked"]:
+            if section == "rules" and control["kind"] == "boolean" and control["checked"]:
                 data[control["id"] + "_on"] = "yes"
             structured = control.get("structured")
             if not structured or structured.get("kind") != "providers":

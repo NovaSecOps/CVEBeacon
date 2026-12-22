@@ -906,6 +906,36 @@ def test_checkbox_edit_survives_validation_and_correction(accounts):
     assert "osv_enabled" not in path.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("preset", ["inventory-required-columns", "inventory-general-inventory"])
+def test_checkbox_edits_survive_a_preset_with_an_unfinished_mapping(accounts, preset):
+    _write_config(accounts)
+    client = accounts[3]
+    login(client, "admin")
+    data = _form_data(client.get("/config/inventory").text)
+    assert data.pop("g0_managed_on") == "yes" and "g0_web_snapshots_on" not in data
+    for name, value in (("g0_web_snapshots_on", "yes"), ("g0_column_add_key", "vendor"),
+                        ("g0_column_add_heading", ""), ("preset", preset)):
+        data.setlist(name, [value])
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 400
+    retry = _form_data(response.text)
+    assert retry["g0_managed"] == "false" and "g0_managed_on" not in retry
+    assert retry["g0_web_snapshots"] == "true" and retry["g0_web_snapshots_on"] == "yes"
+
+
+def test_locked_boolean_cannot_be_checked_by_a_forged_form(accounts):
+    from cvebeacon import dashboard
+
+    path = _write_config(accounts)
+    client = dashboard.create_app(load_config(path)).test_client()
+    set_role(accounts[1], "dashboard-editor", {"view", "edit_dashboard"})
+    login(client)
+    data = _form_data(client.get("/config/dashboard").text)
+    assert "g0_secure_cookie_on" not in data
+    data["g0_secure_cookie_on"] = "yes"
+    assert client.post("/config/dashboard", data=data).status_code == 403
+
+
 def test_disabled_checked_boolean_is_preserved_when_absent(accounts):
     from cvebeacon import dashboard
 

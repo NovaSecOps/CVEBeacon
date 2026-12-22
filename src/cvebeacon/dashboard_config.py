@@ -2913,7 +2913,7 @@ def _checkbox_form(groups, form):
             if original not in {"", "true", "false"}:
                 raise FieldValidationError(control, "value")
             if control["readonly"]:
-                if original != control["value"]:
+                if original != control["value"] or checked and not control["checked"]:
                     abort(403)
                 continue
             # An error page may show a pending edit instead of the disk value.
@@ -3851,6 +3851,7 @@ def register_config(app, config, *, host):
         structured_values = {}
         field_error_control = None
         preset_definition = None
+        posted = None
         preset_form = None
         rules_over_limit = False
         status = 400
@@ -4029,7 +4030,7 @@ def register_config(app, config, *, host):
                 retained_form is not None or status == 400 and request.form.get("action") == "preview"):
             if retained_form is not None:
                 from .watch.rules import NAME_PATTERN
-            form = retained_form if retained_form is not None else preset_form or request.form
+            form = retained_form if retained_form is not None else preset_form or posted or request.form
             for index, group in enumerate(groups):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
