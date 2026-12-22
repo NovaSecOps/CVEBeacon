@@ -238,6 +238,8 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
         elif title != "Assets" and (inventory_state == "no_scan_recorded"
                                     or inventory_state == "uncertain" and not value):
             value = "Not known"
+        if isinstance(value, int) and count_key in data.get("kev_unknown", {}):
+            description = f"confirmed · {data['kev_unknown'][count_key]} unknown. {description}"
         result.append({"title": title, "help": description, "value": value})
     return result
 

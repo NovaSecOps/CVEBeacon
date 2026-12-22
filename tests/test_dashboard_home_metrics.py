@@ -897,3 +897,13 @@ def test_watch_only_starts_with_inventory_notice_and_keeps_watch_counts(tmp_path
     assert text.index("No inventory is set up yet.") < text.index('id="home-kpis"') < text.index('id="getting-started"')
     assert "mail · Waiting" in text
     assert "Add inventory to see" not in text and "No scan recorded" not in text
+
+
+def test_unknown_catalog_totals(tmp_path):
+    config, _, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (finding(asset, "CVE-2026-0001", A.AFFECTED),), ()),
+    ])
+    assert client.get("/").text.count("confirmed · 1 unknown") >= 2
+    assert "confirmed · 1 unknown" in client.get("/findings").text

@@ -1218,6 +1218,11 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   body { background: #ffffff; color: #000000; }
 }
 
+/* During recovery only the restore form and sign-in controls can submit changes. */
+.restore-pending form[method="post" i]:not([action$="/backups/restore"]) :is(button:not([type]), [type="submit"]) {
+  display: none;
+}
+
 /* Watch filter forms */
 form.explorer-filters { display: grid; grid-template-columns: minmax(0, 1fr); max-width: none; }
 .explorer-fields {

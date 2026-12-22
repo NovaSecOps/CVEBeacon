@@ -48,11 +48,12 @@
 <form method="post" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="save">
 <div class="field"><label for="f-new-name">Name</label>
-<input id="f-new-name" name="name" required maxlength="32" pattern="[a-z][a-z0-9_-]*" autocomplete="off" aria-describedby="f-new-name-help">
+{% set creating = error and request.form.get('action') == 'save' %}
+<input id="f-new-name" name="name" value="{{ request.form.get('name', '') if creating else '' }}" required maxlength="32" pattern="[a-z][a-z0-9_\-]*" autocomplete="off" aria-describedby="f-new-name-help">
 <p class="help" id="f-new-name-help">Lowercase letters, digits, dashes and underscores, starting with a letter. For example: reporting-team.</p></div>
 {% call table_wrap('Permissions for the new role') %}
 <table><thead><tr><th>Permission</th><th>Allowed</th></tr></thead><tbody>
-{% for capability in capabilities %}<tr><td>{{ capability_help.get(capability, capability) }}<br><code class="muted">{{ capability }}</code></td><td><input type="checkbox" aria-label="new role: {{ capability_help.get(capability, capability) }}" name="permission" value="{{ capability }}"></td></tr>{% endfor %}
+{% for capability in capabilities %}<tr><td>{{ capability_help.get(capability, capability) }}<br><code class="muted">{{ capability }}</code></td><td><input type="checkbox" aria-label="new role: {{ capability_help.get(capability, capability) }}" name="permission" value="{{ capability }}"{% if creating and capability in request.form.getlist('permission') %} checked{% endif %}></td></tr>{% endfor %}
 </tbody></table>
 {% endcall %}
 <div class="form-actions">{{ button('Create role') }}</div>

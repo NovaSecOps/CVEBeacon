@@ -307,9 +307,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            if g.restore_warning and request.endpoint not in {"login", "logout", "backups.restore_backup"}:
-                return "A restore did not finish. An administrator has to finish a restore.", 503
+        writing = request.method not in {"GET", "HEAD", "OPTIONS"}
+        restore_blocked = g.restore_warning and request.endpoint not in {"login", "logout", "backups.restore_backup"}
+        if writing and not restore_blocked:
             from .update_transaction import ensure_ready
             try:
                 ensure_ready("dashboard-write")
@@ -350,11 +350,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if not auth.valid(session.get("auth_id")):
                     session.clear()
                     return redirect(url_for("login"), code=303)
+        if writing and restore_blocked:
+            return render_template("error.html", code=503, restore_blocked=True), 503
         if request.endpoint in {"client_inventory.upload", "client_inventory.inventory_upload"} and (
             not g.accounts or not {"view", "manage_inventory"} <= g.permissions
         ):
             abort(403)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if writing:
             token = _text(request.form, "csrf", required=True)
             if account_mode:
                 expected = g.entry.csrf if g.entry else ""
@@ -591,6 +593,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cisa_kev = set()
         eu_kev = set()
         vulncheck_kev = set()
+        unknown_cisa, unknown_eu, unknown_vulncheck = set(), set(), set()
         for row in data["findings"] if home else ():
             if matches_inventory(row["finding"]["asset"]):
                 finding = row["finding"]
@@ -605,10 +608,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     cve_id = cve_id.strip()
                     if vulnerability.get("cisa_kev") is True:
                         cisa_kev.add(cve_id)
+                    elif vulnerability.get("cisa_kev") is None:
+                        unknown_cisa.add(cve_id)
                     if vulnerability.get("eu_kev") is True:
                         eu_kev.add(cve_id)
+                    elif vulnerability.get("eu_kev") is None:
+                        unknown_eu.add(cve_id)
                     if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
                         vulncheck_kev.add(cve_id)
+                    elif vulncheck_on and vulnerability.get("vulncheck_kev") is None:
+                        unknown_vulncheck.add(cve_id)
         for row in data["health"] if not home else ():
             row["freshness"] = "stale" if _old(row["checked_at"], now) else "cached observation"
         data["vulncheck_on"] = vulncheck_on
@@ -619,6 +628,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "CISA KEV CVEs": len(cisa_kev),
             "EU KEV CVEs": len(eu_kev)}
         data["affected_severity"] = dict(affected_severity)
+        data["kev_unknown"] = {
+            "CISA KEV CVEs": len(unknown_cisa - cisa_kev),
+            "EU KEV CVEs": len(unknown_eu - eu_kev),
+            "VulnCheck KEV CVEs": len(unknown_vulncheck - vulncheck_kev),
+        }
         if vulncheck_on:
             data["counts"]["VulnCheck KEV CVEs"] = len(vulncheck_kev)
         if home:
@@ -800,7 +814,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
         mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in rows)
-        summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in rows)
+        cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in rows)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             (review_key is None or version_product(row["asset"]) == review_key) and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
@@ -829,8 +843,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             {"label": "Coverage unknown", "value": summary_counts["coverage_unknown"],
              "help": "The scan could not check these", "tone": "warning",
              "url": findings_url(applicability="coverage_unknown")},
-            {"label": "KEV", "value": summary_counts["cisa"],
-             "help": "CISA known exploited", "tone": None,
+            {"label": "KEV", "value": cisa[True],
+             "help": f"CISA known exploited · confirmed · {cisa[None]} unknown", "tone": None,
              "url": findings_url(cisa="yes")},
             {"label": "Not affected", "value": summary_counts["not_affected"],
              "help": "No match found", "tone": "success",
@@ -994,18 +1008,26 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             abort(400)
         keys = {"product": ("vendor", "product", "version"), "package": ("ecosystem", "product", "version"), "purl": ("purl",)}[mode]
         values = {key: "" for key in keys}
+        error = None
         if request.method == "POST":
-            values = {key: _text(request.form, key, required=True, limit=2048 if key == "purl" else 256) for key in values}
-            try:
-                target = normalize_asset(Asset("manual-query", **values))
-            except ValueError:
-                abort(400)
-            from .cli import _run_query
-            result = _run_query(config, [target])[0].to_dict()
-            for health in result["source_health"]:
-                health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode,
-                               vulncheck_on=config.vulncheck_active())
+            values = {key: _text(request.form, key, limit=2048 if key == "purl" else 256) for key in values}
+            prompts = {"vendor": "a vendor", "product": "a package name" if mode == "package" else "a product",
+                       "version": "a version", "ecosystem": "an ecosystem", "purl": "a valid package URL"}
+            missing = next((key for key, value in values.items() if not value), None)
+            if missing:
+                error = f"Enter {prompts[missing]}."
+            else:
+                try:
+                    target = normalize_asset(Asset("manual-query", **values))
+                except ValueError:
+                    error = "Enter a valid package URL, for example pkg:pypi/requests@2.31.0."
+                else:
+                    from .cli import _run_query
+                    result = _run_query(config, [target])[0].to_dict()
+                    for health in result["source_health"]:
+                        health["asset_id"] = result["asset"]["asset_id"]
+        return render_template("query.html", result=result, values=values, mode=mode, error=error,
+                               vulncheck_on=config.vulncheck_active()), 400 if error else 200
 
     report_cache = None
     report_cache_lock = Lock()
@@ -1162,8 +1184,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         account_required()
         error = None
         if request.method == "POST":
-            name = _text(request.form, "name", required=True, limit=32)
             action = _text(request.form, "action", required=True)
+            name = _text(request.form, "name", required=action != "save", limit=32)
             try:
                 if action == "save":
                     users.save_role(name, request.form.getlist("permission"), authorization=g.entry.proof)

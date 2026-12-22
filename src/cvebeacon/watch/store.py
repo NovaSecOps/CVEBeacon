@@ -3911,8 +3911,9 @@ class WatchStore:
                 (attempts, following, error[:500], identifier),
             )
 
-    def view(self, identifier: str, *, catalogs: Sequence[str] = ()) -> Any | None:
-        with self.read() as db:
+    def view(self, identifier: str, *, catalogs: Sequence[str] = (),
+             db: sqlite3.Connection | None = None) -> Any | None:
+        with self.read() if db is None else nullcontext(db) as db:
             return self._view(db, identifier, catalogs)
 
     def status(self, *, catalogs: Sequence[str] = ()) -> dict[str, Any]:
