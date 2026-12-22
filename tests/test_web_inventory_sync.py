@@ -641,7 +641,7 @@ def test_missing_products_stay_scanned_by_default_and_manual_remove_works(blank,
 @pytest.mark.parametrize("mode", ["off", "review"])
 def test_automatic_removal_requires_auto_mode(blank, mode):
     config, _, client = setup(blank, mode, auto_remove="on")
-    config = replace(config, web=WebConfig(removal_grace_days=0, inventory_auto_remove=True))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0, inventory_auto_remove=True))
     old = row("missing", "1")
     write_managed(config, [old])
     complete(config, 1)
@@ -725,7 +725,7 @@ def test_incomplete_producer_observations_do_not_count_as_misses(blank, status, 
     from cvebeacon_extensions.web import _Response, detect_web
 
     config, _, _ = setup(blank, "auto", auto_remove="on")
-    config = replace(config, web=WebConfig(removal_grace_days=0))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
     allowlist, output = web_assets.paths(config, "Acme")
     document, _ = web_assets.read_allowlist(allowlist, "Acme")
     document["assets"][0].update(hostname="example.com", authorized_at="2026-01-01T00:00:00Z",
@@ -798,7 +798,7 @@ def test_review_only_product_keeps_its_identity_without_becoming_a_row(blank):
 
 def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
     config, _, client = setup(blank, "auto", auto_remove="on")
-    config = replace(config, web=WebConfig(removal_grace_days=0))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
     assert save(client, path="/about").status_code == 303
     item = product("sample", "1", identity=SCOPED_IDENTITY)
     sites = {BASE_SITE: True, PATH_SITE: True}
@@ -1005,7 +1005,7 @@ def test_omitted_producer_evidence_cannot_count_as_absence(blank, monkeypatch, l
     from cvebeacon_extensions import web, webfingerprints
 
     config, _, client = setup(blank, "auto", auto_remove="on")
-    config = replace(config, web=WebConfig(removal_grace_days=0))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
     cached = limit == "cached-error"
     if cached:
         assert save(client, path="/about").status_code == 303
@@ -1254,7 +1254,7 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
 
 def test_review_cannot_substitute_another_path_at_the_same_origin(blank):
     config, _, client = setup(blank, "auto", auto_remove="on")
-    config = replace(config, web=WebConfig(removal_grace_days=0))
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
     old = row("sample", "1", site=PATH_SITE)
     write_managed(config, [old])
     allowlist, _ = web_assets.paths(config, "Acme")
@@ -2099,6 +2099,8 @@ def test_confirmed_completion_excludes_configured_input_before_read(blank, monke
     configured = replace(config, inventory=InventoryConfig(path=path))
     with monkeypatch.context() as patch:
         patch.setattr(sync, "_current", lambda path: pytest.fail("read configured inventory"))
+        # Reach the inventory check itself, not the earlier settings comparison.
+        patch.setattr(sync, "settled_revision", sync._config_revision)
         complete(configured, 1, [product("sample", "1")])
     assert not json.loads(read_bytes(sync.state_path(config, "Acme")))["binding"]
     reconcile(config)
@@ -2231,9 +2233,8 @@ def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX configuration ownership and permissions")
-@pytest.mark.parametrize("change", ["foreign-owner", "group-writable"])
-def test_auto_detection_records_and_publishes_with_restricted_config_policy(blank, monkeypatch,
-                                                                            change, caplog):
+@pytest.mark.parametrize("change", ["foreign-owner", "group-writable", "hard-linked", "large"])
+def test_auto_detection_accepts_settings_files_the_editor_refuses(blank, monkeypatch, change, caplog):
     from cvebeacon import dashboard_config
 
     config, users, _ = global_auto(blank)
@@ -2246,8 +2247,13 @@ def test_auto_detection_records_and_publishes_with_restricted_config_policy(blan
                 return os.geteuid() + 1
 
         monkeypatch.setattr(dashboard_config, "os", OSProxy())
-    else:
+    elif change == "group-writable":
         config.config_path.chmod(0o664)
+    elif change == "hard-linked":
+        os.link(config.config_path, config.config_path.with_name("second-name.toml"))
+    else:
+        with config.config_path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("# " + "x" * dashboard_config.MAX_CONFIG + "\n")
     complete(config, 1, [product("sample", "1")])
     state = json.loads(read_bytes(sync.state_path(config, "Acme")))
     assert state["run"] == f"{1:032x}" and not state["detecting"]
@@ -2414,13 +2420,10 @@ def test_auto_commit_rechecks_config_revision_before_publishing(blank, monkeypat
     ("self", 0o664, False),
 ])
 def test_maintenance_config_owner_and_mode_policy(blank, monkeypatch, caplog, owner, mode, accepted):
-    from cvebeacon import dashboard_config, web_sync_maintenance
+    from cvebeacon import web_sync_maintenance
 
     config, users, _ = global_auto(blank)
     if owner != "self":
-        target = config.config_path.stat()
-        target_identity = target.st_dev, target.st_ino
-
         class Stat:
             def __init__(self, info):
                 self._info = info
@@ -2433,13 +2436,11 @@ def test_maintenance_config_owner_and_mode_policy(blank, monkeypatch, caplog, ow
             def __getattr__(self, name):
                 return getattr(os, name)
 
-            def fstat(self, fd):
-                info = os.fstat(fd)
-                if (info.st_dev, info.st_ino) == target_identity:
-                    return Stat(info)
-                return info
+            def stat(self, path):
+                assert path == config.config_path
+                return Stat(os.stat(path))
 
-        monkeypatch.setattr(dashboard_config, "os", OSProxy())
+        monkeypatch.setattr(web_sync_maintenance, "os", OSProxy())
     config.config_path.chmod(mode)
     item = product("sample", "1")
     inventory = config.inventory_directory / f"{client_key('Acme')}.json"
@@ -2518,3 +2519,84 @@ def test_command_line_detection_applies_automatic_changes(blank, monkeypatch):
     assert cli.main(["--config", config.config_path.name, "web-detect", "Acme"]) == 0
     assert managed_rows(config) == [row("sample", "1")]
     assert len(auto_events(users)) == 1 and not users.verify_audit()
+
+
+@pytest.mark.parametrize("kind", ["removal", "addition"])
+@pytest.mark.parametrize("target", ["off", "review"])
+def test_settings_saved_just_before_the_change_is_audited_win(blank, monkeypatch, kind, target):
+    from cvebeacon import managed_inventory
+
+    config, users, _ = global_auto(blank, auto_remove=kind == "removal")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    old = row("missing", "1")
+    write_managed(config, [old])
+    for number in (1, 2):
+        complete(config, number)
+    clock[0] += timedelta(days=30)
+    path = config.config_path
+    text = path.read_text(encoding="utf-8")
+    original = managed_inventory.sync_directory
+    saves = []
+
+    def save_settings(directory):
+        original(directory)
+        if not saves:
+            # The last step before the account transaction that audits the change.
+            path.write_text(text.replace('inventory_sync = "auto"', f'inventory_sync = "{target}"'),
+                            encoding="utf-8", newline="\n")
+            saves.append(target)
+
+    monkeypatch.setattr(managed_inventory, "sync_directory", save_settings)
+    complete(config, 3, [product("sample", "1")] if kind == "addition" else [])
+    assert saves == [target]
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert not inventory_journal.pending_exists(config.inventory_directory)
+    assert json.loads(read_bytes(sync.state_path(config, "Acme")))["run"] == f"{3:032x}"
+    clock_for(blank).tick()
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert not users.verify_audit()
+
+
+@pytest.mark.parametrize("stage", ["committed", "orphan"])
+def test_every_web_page_leaves_an_interrupted_change_alone(blank, monkeypatch, stage):
+    config, _, client = setup(blank, "auto")
+    inventory = config.inventory_directory / f"{client_key('Acme')}.json"
+    if stage == "committed":
+        replace_bytes = inventory_journal.replace_bytes
+
+        def interrupted(path, data):
+            if path == inventory:
+                raise OSError("publication interrupted")
+            replace_bytes(path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(inventory_journal, "replace_bytes", interrupted)
+            complete(config, 1, [product("sample", "1")])
+        assert inventory_journal.pending_exists(config.inventory_directory) and not inventory.exists()
+    else:
+        config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
+        web_assets.replace_bytes(config.inventory_directory / inventory_journal.PARTS["current"], b"orphan")
+    before = inventory_tree(config)
+    exposure = f"/web-assets/{web_assets.client_key('Acme')}/exposure"
+    targets = [f"/web-assets{suffix}?client=Acme" for suffix in
+               ("", "/sites", "/detection", "/products", "/changes", "/overview", "/report")]
+    targets += ["/web-assets/report", "/web-assets/report/export?client=Acme&format=json",
+                "/web-assets/report/export?client=Other&format=json", exposure,
+                "/web-assets/" + "0" * 64 + "/exposure"]
+    with locked(config):
+        for target in targets:
+            for method in ("GET", "HEAD"):
+                response = client.open(target, method=method)
+                assert response.status_code in {200, 302, 404, 503}, target
+                assert inventory_tree(config) == before, (method, target)
+        assert client.get(exposure).status_code == 200
+
+
+def test_exposure_page_does_not_create_web_storage(blank):
+    config, _, _, client = blank
+    root = config.database_path.parent
+    present = {name for name in ("web-assets", "web-inventory") if (root / name).exists()}
+    for method in ("GET", "HEAD"):
+        assert client.open("/web-assets/" + "0" * 64 + "/exposure", method=method).status_code == 404
+    assert {name for name in ("web-assets", "web-inventory") if (root / name).exists()} == present

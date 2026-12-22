@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import re
 
@@ -332,12 +333,13 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
 
 
 def _config_revision(config):
-    from .dashboard_config import read_regular
-
     # Include file identity and edit time, so restoring the same settings after
     # a mode change does not restore permission to publish an older detection.
-    _, info, version = read_regular(config.config_path, trusted=False)
-    return f"{version}:{info.st_ctime_ns}"
+    # Accept every file load_config accepts. The settings editor is stricter.
+    with config.config_path.open("rb") as handle:
+        info = os.fstat(handle.fileno())
+        content = hashlib.sha256(handle.read()).hexdigest()
+    return f"{content}:{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
 def settled_revision(config):
@@ -636,6 +638,19 @@ class Session:
             raise ConfigurationError(STALE)
         return proposal
 
+    def _require_current_settings(self):
+        """Refuse an automatic change once other settings have been saved.
+
+        This runs inside the account transaction that also covers a settings
+        save, so either the save or this change comes first, never both at once.
+        """
+        try:
+            current = _config_revision(self.config)
+        except OSError:
+            current = ""
+        if not self.config_revision or current != self.config_revision:
+            raise ConfigurationError(STALE)
+
     def commit(self, selected, operation, *, automatic=False):
         """Publish selected inventory changes and their state in the same journal."""
         current = {asset.asset_id: asset for asset in self.assets}
@@ -660,17 +675,11 @@ class Session:
         if automatic and self.bound:
             data = encode_records(current.values()) if current else None
             self.state["binding"] = _binding(self.state, self.evidence, data, self.profile, self.config_revision)
-        if automatic:
-            try:
-                current_revision = _config_revision(self.config)
-            except (CVEBeaconError, OSError, ValueError):
-                current_revision = ""
-            if not self.config_revision or current_revision != self.config_revision:
-                raise ConfigurationError(STALE)
         private_directory(self.path.parent, owner_only=True)
         _publish(self.config, self.path, self.profile, self.previous, list(current.values()), operation,
                  sync=(self.state_file, _encoded(self.state)), sync_client=self.client,
-                 detail=detail, system=automatic)
+                 detail=detail, system=automatic,
+                 before_commit=self._require_current_settings if automatic else None)
         self.finish_migration()
 
     def automatic_changes(self):

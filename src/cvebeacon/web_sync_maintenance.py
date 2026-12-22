@@ -7,7 +7,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from . import inventory_journal, update_transaction, web_assets, web_inventory_sync
-from .dashboard_config import _config_writer_lock, read_regular
+from .dashboard_config import _config_writer_lock
 from .locking import OperationLock
 from .managed_inventory import KEY
 from .web_inventory import decode_json, read_bytes
@@ -82,7 +82,7 @@ class Maintenance:
 
     def _maintain(self, config):
         if os.name == "posix":
-            _, info, _ = read_regular(config.config_path, trusted=False)
+            info = os.stat(config.config_path)
             # A root-owned file is supported. Anyone else who can write it could change what applies.
             if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
                 self._close()

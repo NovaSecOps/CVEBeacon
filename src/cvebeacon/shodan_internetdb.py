@@ -27,7 +27,7 @@ from .errors import CVEBeaconError, ConfigurationError, SourceError
 from .http import HttpClient
 from .locking import RunLock
 from .private_storage import private_directory
-from .web_assets import client_key, directories, read_allowlist, replace_bytes
+from .web_assets import client_key, directories, read_allowlist, read_directories, replace_bytes
 from .web_attestation import validate_attestation
 from .web_endpoints import canonical_endpoint
 from .web_inventory import decode_json, read_bytes
@@ -725,10 +725,10 @@ def _allowlist_path(config: AppConfig, client: str) -> Path:
 
 
 def resolve_client(config: AppConfig, key: str) -> str:
-    """Return the client label for a web-assets key, from the allowlist or profiles."""
+    """Return the client label for a web-assets key, from the allowlist or profiles, changing nothing."""
     if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
         raise KeyError(key)
-    assets, _ = directories(config)
+    assets, _ = read_directories(config)
     path = assets / f"{key}.json"
     if path.exists() or path.is_symlink():
         document = decode_json(read_bytes(path))
@@ -736,8 +736,8 @@ def resolve_client(config: AppConfig, key: str) -> str:
                 and client_key(document["client"]) == key):
             from .web_assets import client_label
             return client_label(document["client"])
-    from .managed_inventory import profiles
-    for profile in profiles(config.inventory_directory, config.watch.users_database):
+    from .managed_inventory import read_profiles
+    for profile in read_profiles(config.inventory_directory):
         if client_key(profile["name"]) == key:
             return profile["name"]
     raise KeyError(key)

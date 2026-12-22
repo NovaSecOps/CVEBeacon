@@ -431,7 +431,8 @@ between batches. It yields between clients after a quarter of a second of work.
 Large lists, busy storage, configuration changes and pending updates can delay
 the next check. While the service is stopped, due removals wait for another
 detection or a service restart. Background checks use local files only and
-never run detection or send notifications.
+never run detection or send notifications. They need a configuration file owned
+by the service account or root that no other account can change.
 
 An interrupted inventory transaction is recovered against its audit record at
 startup or by a writer. Pages show data as unavailable while a transaction is

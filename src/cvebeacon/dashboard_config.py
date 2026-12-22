@@ -805,7 +805,7 @@ def _private_directory(path):
     return path
 
 
-def read_regular(path, *, private=False, trusted=True):
+def read_regular(path, *, private=False):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
@@ -818,7 +818,7 @@ def read_regular(path, *, private=False, trusted=True):
                 or getattr(current, "st_file_attributes", 0) & 0x400
                 or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino)):
             raise ConfigurationError("Configuration must be a regular file with one link")
-        if trusted and os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022)):
+        if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022)):
             raise ConfigurationError("Unsafe configuration ownership or permissions")
         with os.fdopen(fd, "rb", closefd=False) as handle:
             content = handle.read(MAX_CONFIG + 1)
