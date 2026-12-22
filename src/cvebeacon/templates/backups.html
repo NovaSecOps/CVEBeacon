@@ -23,7 +23,7 @@
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="f-omit-managed"><input id="f-omit-managed" type="checkbox" name="omit_managed" value="yes" aria-describedby="f-omit-managed-help"> Leave out managed inventories, Web assets data and archived clients</label>
-<p class="help" id="f-omit-managed-help">Leave this unticked to include managed data. It is included by default.</p></div>
+<p class="help" id="f-omit-managed-help">Leave this unticked to include managed data. It is included by default. A backup without managed data also counts for retention.</p></div>
 <div class="field"><label for="f-include-secrets"><input id="f-include-secrets" type="checkbox" name="include_secrets" value="yes" aria-describedby="f-include-secrets-help"> Include referenced password and key files</label>
 <p class="help" id="f-include-secrets-help">These files are left out by default. Include them only when the backup will be stored with the same access controls as the originals.</p></div>
 <div class="form-actions">{{ button('Create backup') }}</div>
@@ -68,7 +68,7 @@
 {% else %}
 {{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
 {% endif %}
-<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. Deleting expired backups never removes the newest readable backups or the newest backups whose managed data did not fail.</p>
+<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. {% if keep_min > 0 %}Deleting expired backups never removes the newest readable backups or the newest backups whose managed data did not fail.{% else %}Deleting expired backups removes backups older than {{ retention_days }} day(s); with a minimum of zero nothing extra is kept.{% endif %}</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}

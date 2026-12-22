@@ -1,6 +1,6 @@
 """Flat managed payloads for a caller holding the operation lock.
 
-The caller owns a fresh private backup folder and removes it on failure.
+The caller owns a fresh private backup folder.
 Verification checks backup integrity and membership, not fitness for activation.
 """
 
@@ -195,32 +195,6 @@ def stage(config: AppConfig, destination: Path) -> dict:
             raise managed.ManagedSourceError(
                 "the managed files could not be copied; a file left in the backup folder could not be removed")
     raise failure
-
-
-def check_staged(config: AppConfig, destination: Path, section: dict) -> None:
-    """Check staged blobs exactly match the included section and are private."""
-    rows = section.get("files") if isinstance(section, dict) else None
-    archive_hint = ""
-    if isinstance(rows, list) and any(
-            isinstance(row, dict) and row.get("role") == managed.ARCHIVES for row in rows):
-        archive_hint = f"; {managed.ARCHIVE_HINT}"
-    problem = (
-        "the managed files in the backup do not match their list; create the backup again"
-        + archive_hint
-    )
-    try:
-        directory = managed._absolute(destination)
-        chain = _private_chain(directory)
-        expected, _ = _section(section)
-        blobs = _blobs(directory, chain)
-        _require(blobs.keys() == expected.keys())
-        _require(len({value[:2] for value in blobs.values()}) == len(blobs))
-        for name, (size, _digest) in expected.items():
-            _require(blobs[name][2] == size)
-    except managed.ManagedSourceError:
-        raise managed.ManagedSourceError(problem) from None
-    except (OSError, CVEBeaconError, ValueError):
-        raise managed.ManagedSourceError(problem) from None
 
 
 def _fields(value, keys):

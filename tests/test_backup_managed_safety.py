@@ -17,7 +17,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import time
 from unittest.mock import Mock
 
 import pytest
@@ -297,7 +296,7 @@ def test_manifest_fsync_failure_keeps_baseline_manifest(tmp_path, monkeypatch, p
     assert values(config.database_path) == ["state original"]
 
 
-def test_manifest_size_failure_keeps_backup_and_never_unlinks_blobs(
+def test_manifest_size_failure_keeps_backup_when_blob_cleanup_fails(
         tmp_path, monkeypatch):
     config = write_config(tmp_path, inventory=False)
     seed(config)
@@ -321,7 +320,9 @@ def test_manifest_size_failure_keeps_backup_and_never_unlinks_blobs(
     monkeypatch.setattr(os, "unlink", busy)
     created = backup.create(config)
     assert created.valid and created.managed == "failed"
+    assert created.managed_residual
     assert created.managed_reason
+    assert list(created.path.glob("m*.bin"))
     assert backup.verify(config, created.id).managed == "failed"
     stream = backup.build_archive(config, created.id, compress=False)
     try:
@@ -377,25 +378,33 @@ def test_keyboard_interrupt_during_copy_keeps_baseline_and_names_backup(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM")
-def test_sigterm_child_keeps_verifiable_backup(tmp_path):
+def test_sigterm_during_second_read_keeps_verifiable_backup(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    write(config.inventory_directory / CURRENT, b"managed bytes")
+    write(config.inventory_directory / CURRENT, b"x" * (2 * backup_managed_payload._CHUNK + 1))
     script = """
-import sys, time
+import os, sys
 from cvebeacon import backup, backup_managed_payload
 from cvebeacon.config import load_config
 
 config = load_config(sys.argv[1])
+real_read = os.read
+calls = 0
 
-def slow_stage(config, destination):
-    path = destination / "m000001.bin"
-    with open(path, "wb") as stream:
-        stream.write(b"partial managed blob")
-    print("READY", flush=True)
-    time.sleep(60)
+class OsProxy:
+    def __getattr__(self, name):
+        return getattr(os, name)
 
-backup_managed_payload.stage = slow_stage
+    def read(self, descriptor, count):
+        global calls
+        calls += 1
+        if calls == 2:
+            print("READY", flush=True)
+            read_fd, write_fd = os.pipe()
+            return real_read(read_fd, count)
+        return real_read(descriptor, count)
+
+backup_managed_payload.os = OsProxy()
 backup.create(config)
 """
     child = subprocess.Popen(
@@ -415,7 +424,9 @@ backup.create(config)
     assert len(saved) == 1
     created = saved[0]
     assert created.valid and created.managed == "failed"
-    assert list(created.path.glob("m*.bin"))
+    leftovers = list(created.path.glob("m*.bin"))
+    assert len(leftovers) == 1
+    assert leftovers[0].stat().st_size == backup_managed_payload._CHUNK
     assert backup.verify(config, created.id).managed == "failed"
     with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
@@ -883,13 +894,15 @@ def test_cli_help_does_not_promise_a_verified_copy(tmp_path, capsys):
     assert "create a backup" in output
 
 
-def test_schedule_using_and_and_skips_prune_after_partial_backup():
+def test_schedule_examples_run_prune_on_its_own_schedule():
     text = " ".join(
         (Path(__file__).resolve().parents[1] / "docs" / "BACKUP.md")
         .read_text(encoding="utf-8").split())
     lowered = text.casefold()
-    assert "&&" in lowered
-    assert "skips `backup prune` when `backup create` exits 1" in lowered
+    assert "backup create &&" not in lowered
+    assert "skips `backup prune`" not in lowered
+    assert "backup prune" in lowered
+    assert "own schedule" in lowered
     assert "partial backup" in lowered
 
 

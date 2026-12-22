@@ -103,8 +103,10 @@ def _parser() -> argparse.ArgumentParser:
     backup_create = backup_sub.add_parser(
         "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
-    backup_create.add_argument("--no-managed", action="store_true",
-                               help="Leave out managed inventories, Web assets data and archived clients")
+    backup_create.add_argument(
+        "--no-managed", action="store_true",
+        help="Leave out managed inventories, Web assets data and archived clients; "
+             "a backup without managed data also counts for retention")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")

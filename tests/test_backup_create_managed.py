@@ -521,10 +521,7 @@ def test_every_failed_managed_backup_verifies_and_restores(tmp_path, case, monke
         assert "run cvebeacon inventory archives" in data["managed"]["reason"]
     assert "cannot stage managed backup data" not in data["managed"]["reason"]
     assert "private sentinel" not in data["managed"]["reason"]
-    if case == "manifest":
-        assert list(created.path.glob("m*.bin"))
-    else:
-        assert not list(created.path.glob("m*.bin"))
+    assert not list(created.path.glob("m*.bin"))
     write(created.path / "m000001.bin", b"leftover managed blob")
     altered = replace(config, config_path=created.path / "manifest.json")
     if os.name == "posix":

@@ -57,7 +57,8 @@ Managed data is part of every new backup, including backups taken by existing
 scheduled commands with no command change. To leave it out, pass `--no-managed`
 to `backup create` or tick **Leave out managed inventories, Web assets data and
 archived clients** on the dashboard create form. A backup taken with managed
-data left out keeps the version 1 manifest.
+data left out keeps the version 1 manifest and still counts as not failed for
+retention.
 
 If managed data cannot be captured, for example because an inventory change is
 unfinished, a client archive is unfinished or invalid, or a managed file changed
@@ -65,13 +66,24 @@ during the copy, the backup still saves the databases and configuration. Its
 manifest records `"managed": {"status": "failed", "reason": ...}`, the command
 prints a clear reason naming the saved backup and `--no-managed`, and the process
 exits with status 1 so a job or schedule shows a failure. A backup never resolves
-an inventory change or changes live files: if a pending marker or staged part is
-present, managed data is recorded as missing and every live file stays as it was.
-Open the dashboard's Inventory page or run `cvebeacon inventory validate` without
-an input path (with managed inventory enabled) to finish the change, then back up
-again; if the account database was replaced or restored, use the matching account
-database first. Run `cvebeacon inventory archives` to inspect an unfinished or
-invalid client archive; every archive problem names that command.
+an inventory change or changes live files; see
+[Unfinished inventory changes](#unfinished-inventory-changes).
+
+### Unfinished inventory changes
+
+Check first that managed inventory is on and that the matching account database
+is in use, especially if the account database was replaced or restored. Then run
+`cvebeacon inventory validate` without an input path or open the dashboard's
+Inventory page; passing a file path does not resolve a pending change. The next
+backup shows managed data `included` when the change is complete. If it keeps saying `failed`, keep the inventory files, staged files and
+matching account database unchanged and investigate before relying on the backup.
+
+For each client archive, run `cvebeacon inventory archives` to list whether it is
+complete, unfinished or invalid, and `cvebeacon inventory restore-client ARCHIVE`
+restores an unfinished one. The command checks recognized archive folders and
+their listed members only: an unexpected entry can still make the backup reject
+an archive it calls complete, and an unrecognized folder is not listed. Invalid
+archive entries need investigation before copying.
 
 State that optional automation keeps outside the core data directory is not
 discovered automatically; back it up with the automation guide's procedure.
@@ -123,19 +135,6 @@ in a dashboard restore, the live account database and job-history database in
 place, keep the live inventory directory matched to the account database in
 use. The administrator updater takes its own snapshots of the managed inventory
 files.
-
-Before copying, finish unfinished inventory operations with the supported
-commands. `cvebeacon inventory archives` lists archives as complete, unfinished
-or invalid. `cvebeacon inventory restore-client ARCHIVE` restores an unfinished
-archive. Invalid archive entries need investigation before copying. A pending
-inventory change is never resolved by a backup; run `cvebeacon inventory validate`
-without an input path (with managed inventory enabled), or open the dashboard's
-Inventory page, to finish it. Passing a file path does not
-resolve a pending change. If the account database was replaced or restored, use
-the matching one first. With managed inventory off and no configured inventory,
-`inventory validate` cannot finish it; restore the matching account database
-before recovery. An unfinished or invalid archive is reported as a
-managed-data failure naming `cvebeacon inventory archives`.
 
 Host-exposure consent is inactive after a restore that starts, including a dashboard
 restore that keeps the live account database and a failed restore after the
@@ -219,10 +218,12 @@ compress = true            # applies to dashboard downloads only
   therefore needs an explicit, service-writable location if the default is not
   wanted.
 - `retention_days` must be from 1 to 3650.
-- `keep_min` must be from 0 to 1000. Pruning never removes the newest `keep_min`
-  readable backups and also keeps the newest `keep_min` readable backups whose
-  managed data did not fail (version 1 and opted-out backups count as not failed);
-  with `keep_min = 0` nothing extra is protected.
+- `keep_min` must be from 0 to 1000. Pruning keeps the newest `keep_min` backups
+  that verify and contain at least one database, and the newest `keep_min` of
+  those whose managed data did not fail (version 1 and opted-out backups count as
+  not failed); with `keep_min = 0` nothing extra is protected. An unverifiable
+  backup ages out as before, but the last backup holding a database is kept when
+  no verified backup exists.
 - `compress` selects gzip for downloads. Stored backups are always plain files.
 
 Old configurations without a `[backup]` section keep working with these
@@ -324,9 +325,10 @@ relative backup names instead of local filesystem paths. The configuration file
 itself is included verbatim, including any legacy inline endpoint values, so
 protect downloaded archives accordingly.
 
-Pruning applies the configured retention and keeps both protected sets described
-under `keep_min`. A crashed or unreadable backup directory is aged by its
-timestamp and removed once past retention and never consumes a slot.
+Pruning applies the configured retention and keeps the verified protected sets
+described under `keep_min`. A backup that cannot be verified is aged by its
+timestamp and removed once past retention without consuming a slot, unless it is
+the last backup holding a database and no verified backup exists.
 
 ## Scheduling
 
@@ -334,10 +336,11 @@ Backups do not need a new scheduler. Use the existing cron or systemd timer
 mechanism with the service account. For example, a daily cron entry:
 
 ```cron
-17 3 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create && /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
+17 3 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+17 4 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 ```
 
-Or a systemd timer for a native Linux install:
+Or systemd services and a timer for a native Linux install:
 
 ```ini
 # /etc/systemd/system/cvebeacon-backup.service
@@ -349,6 +352,15 @@ Type=oneshot
 User=cvebeacon
 UMask=0077
 ExecStart=/opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+
+# /etc/systemd/system/cvebeacon-backup-prune.service
+[Unit]
+Description=CVEBeacon local backup cleanup
+
+[Service]
+Type=oneshot
+User=cvebeacon
+UMask=0077
 ExecStart=/opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 ```
 
@@ -365,13 +377,25 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-A schedule using `&&` skips `backup prune` when `backup create` exits 1 after
-saving a partial backup without managed data; the systemd unit above likewise
-skips later `ExecStart=` lines after a failed command. Run prune separately, or
-change the schedule if pruning is still wanted after a partial backup. Repeated
-partial backups can fill the disk.
+```ini
+# /etc/systemd/system/cvebeacon-backup-prune.timer
+[Unit]
+Description=Daily CVEBeacon backup cleanup
 
-Enable the timer with `sudo systemctl enable --now cvebeacon-backup.timer`.
+[Timer]
+OnCalendar=*-*-* 04:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`backup prune` runs on its own schedule in the examples above, so a partial
+backup from a failed `backup create` does not skip pruning. Repeated partial
+backups can fill the disk.
+
+Enable the timers with
+`sudo systemctl enable --now cvebeacon-backup.timer cvebeacon-backup-prune.timer`.
 Adjust paths and times for the installation. Keep backups on storage with the
 same access controls as the live data, and copy them off the host only with an
 equally protected transport.

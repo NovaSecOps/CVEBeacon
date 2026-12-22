@@ -139,9 +139,10 @@ def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
 
 def _pending_change_error() -> ManagedSourceError:
     return ManagedSourceError(
-        "an inventory change is unfinished; open the dashboard's Inventory page "
-        "or run cvebeacon inventory validate without a file path (managed inventory on), "
-        "then back up again. If the account database was replaced or restored, use the matching one first")
+        "Use the matching account database first if replaced or restored; "
+        "an inventory change is unfinished: run cvebeacon inventory validate without a "
+        "file path (managed inventory on) or open Inventory page; check the next backup "
+        "says included")
 
 
 def _pending_change(directory: Path) -> bool:
@@ -150,8 +151,6 @@ def _pending_change(directory: Path) -> bool:
             (directory / name).lstat()
         except FileNotFoundError:
             continue
-        except OSError:
-            raise
         return True
     return False
 
