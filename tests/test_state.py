@@ -206,7 +206,7 @@ def test_hidden_events_do_not_use_recent_slots_or_count_as_waiting(tmp_path, mon
 
 
 @pytest.mark.parametrize("limit", [2, 3])
-def test_recent_lower_bound_only_for_a_run_split_by_the_limit(tmp_path, monkeypatch, limit):
+def test_truncated_recent_lists_mark_all_summary_counts_as_lower_bounds(tmp_path, monkeypatch, limit):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 
     monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", limit)
@@ -219,5 +219,6 @@ def test_recent_lower_bound_only_for_a_run_split_by_the_limit(tmp_path, monkeypa
     data = store.dashboard_snapshot()
     for name in ("events", "deliveries"):
         newest, older = data[name]
-        assert "Newest, no version: 1 possible CVE" in newest["summary"]
-        assert ("at least" in older["summary"]) == (limit == 2)
+        assert "Newest, no version:" in newest["summary"] and "1 possible CVE" in newest["summary"]
+        for item in (newest, older):
+            assert item["summary"].count("at least") == (2 if limit == 2 else 0)

@@ -459,6 +459,40 @@ def test_version_product_preserves_qualified_identity_and_labels():
     assert version_product(dict(packages[2], purl="pkg:pypi/widget@latest?repo=a")) == version_product(packages[2])
 
 
+@pytest.mark.parametrize("first,second", [
+    ({"purl": "pkg:pypi/foo-bar", "vendor": "Acme"}, {"purl": "pkg:pypi/foo-bar"}),
+    ({"purl": "pkg:pypi/foo-bar", "product": "Foo_Bar"}, {"purl": "pkg:pypi/foo-bar"}),
+    ({"purl": "pkg:nuget/Example.Lib"}, {"purl": "pkg:nuget/example.lib@unknown"}),
+    ({"ecosystem": "PyPI", "product": "Foo_Bar", "vendor": "Acme"}, {"ecosystem": "PyPI", "product": "foo-bar"}),
+    ({"ecosystem": "NuGet", "product": "Example.Lib"}, {"ecosystem": "NuGet", "product": "example.lib"}),
+])
+def test_version_product_uses_package_identity_without_optional_labels(first, second):
+    from dataclasses import asdict
+    from cvebeacon.alert_groups import version_product
+    from cvebeacon.identity import normalize_asset
+
+    a, b = [asdict(normalize_asset(Asset("a", client="Alpha", **fields))) for fields in (first, second)]
+    key = version_product(a)
+    assert key is not None and key == version_product(b)
+    assert key != version_product(dict(b, client="Beta"))
+    assert key != version_product(dict(b, repository="https://example.com/other"))
+
+
+def test_version_product_can_use_a_purl_without_a_product_label():
+    from cvebeacon.alert_groups import VersionSummary, version_product
+
+    asset = {"purl": "pkg:pypi/foo-bar", "client": "Alpha"}
+    assert version_product(asset) == version_product(dict(asset, ecosystem="PyPI", product="Foo_Bar"))
+    assert "foo-bar" in VersionSummary.from_asset(asset).product
+
+
+def test_version_product_preserves_npm_case():
+    from cvebeacon.alert_groups import version_product
+
+    assert version_product({"product": "Foo", "purl": "pkg:npm/Foo"}) != version_product(
+        {"product": "Foo", "purl": "pkg:npm/foo"})
+
+
 def test_version_product_separates_cpe_parts_and_editions_but_ignores_updates():
     from dataclasses import asdict
     from cvebeacon.alert_groups import VersionSummary, version_product

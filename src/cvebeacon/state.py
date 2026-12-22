@@ -138,13 +138,13 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
             confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
         elif len(other) < 20:
             other.append(item)
-    extra = next(rows, None)
+    truncated = next(rows, None) is not None
     confirmed.sort(key=lambda pair: pair[0], reverse=True)
     result = [item for _, item in confirmed[:20]]
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
         if len(result) == 20:
             break
-        item["summary"] = summary.text(at_least=extra is not None and item["run_id"] == extra["run_id"])
+        item["summary"] = summary.text(at_least=truncated)
         result.append(item)
     return (result + other)[:20]
 

@@ -462,9 +462,8 @@ def test_render_event_includes_affected_clients(tmp_path):
     )
     with core_reader(path) as db:
         row = event_batch(db)[0]
-        impacts = affected_clients_on_connection(
-            db, (row["cve_id"],)
-        ).get(str(row["cve_id"]).strip().upper())
+        cve_id = row["cve_id"].decode("utf-8")
+        impacts = affected_clients_on_connection(db, (cve_id,)).get(cve_id.strip().upper())
         _, text = render_event(row, impacts)
     assert "Affected clients: Acme, Globex (review)" in text
 
@@ -512,7 +511,8 @@ def test_maximum_client_name_keeps_status_through_render_and_dispatch(tmp_path, 
     expected = "Affected clients: " + name + suffix
     with core_reader(path) as db:
         row = event_batch(db)[0]
-        impacts = affected_clients_on_connection(db, (row["cve_id"],))[row["cve_id"]]
+        cve_id = row["cve_id"].decode("utf-8")
+        impacts = affected_clients_on_connection(db, (cve_id,))[cve_id]
         assert render_event(row, impacts)[1].endswith(expected)
     wire = Wire()
     assert dispatch(cfg, path, wire, Clock())["attempted"] == 1
@@ -773,6 +773,69 @@ def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(
     assert f"{4 - expected} possible CVEs" in json.loads(wire.calls[-1][3])["text"]
 
 
+def test_unparseable_package_sends_individual_review(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = core(tmp_path, payload={
+        "asset": {"product": "Widget", "purl": "pkg:pypi/%ZZ@unknown"}, "vulnerability": {},
+        "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+    })
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 1
+    assert "Asset: asset-a" in json.loads(wire.calls[0][3])["text"]
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+
+
+@pytest.mark.parametrize("column", ["asset_id", "cve_id", "event_type", "run_id"])
+def test_invalid_event_text_preserves_retry_and_valid_prefix(tmp_path, secrets, column):
+    cfg, clock = config(tmp_path, ("matrix",)), Clock()
+    wire = Wire((TransportError("offline", True),))
+    path = core(tmp_path)
+    assert dispatch(cfg, path, wire, clock)["channels"]["matrix"]["states"]["retryable"] == 1
+    clock.value += 31
+    with sqlite3.connect(path) as db:
+        db.executemany("INSERT INTO events SELECT ?,run_id,occurred_at,asset_id,cve_id,event_type,fingerprint,"
+                       "payload_json FROM events WHERE event_id=1", [(2,), (3,), (4,)])
+        db.execute(f"UPDATE events SET {column}=CAST(? AS TEXT) WHERE event_id=3",
+                   (b"\xff" * (36 if column == "run_id" else 1),))
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"matrix": "event_preparation_failed"}
+    assert result["attempted"] == result["channels"]["matrix"]["states"]["accepted"] == 2
+    with ledger(cfg, readonly=True) as db:
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+    with sqlite3.connect(path) as db:
+        db.execute(f"UPDATE events SET {column}=(SELECT {column} FROM events WHERE event_id=1) WHERE event_id=3")
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 2
+    assert result["channels"]["matrix"]["states"]["accepted"] == 4
+
+
+def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    clock, wire = Clock(), Wire()
+    path = core(tmp_path, count=3)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET payload_json=? WHERE event_id=1", (json.dumps({
+            "asset": {"product": "Widget"}, "vulnerability": {"cisa_kev": True},
+            "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+        }),))
+        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') WHERE event_id=2")
+        db.execute("UPDATE events SET asset_id=?,cve_id=?,payload_json=json_set(payload_json,'$.asset.product',?) "
+                   "WHERE event_id=3", ("🌏" * 160,) * 3)
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"discord": "event_preparation_failed"} and result["attempted"] == 2
+    assert b"Applicability: affected" in wire.calls[0][3] and b"1 known exploited" in wire.calls[1][3]
+    with ledger(cfg, readonly=True) as db:
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+    result = dispatch(config(tmp_path, ("discord",)), path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 2
+    assert result["channels"]["discord"]["states"]["accepted"] == 4
+
+
 def test_version_advisories_count_full_identifiers(tmp_path, secrets):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 
@@ -786,8 +849,10 @@ def test_version_advisories_count_full_identifiers(tmp_path, secrets):
     assert "2 possible advisories" in json.loads(wire.calls[0][3])["text"]
 
 
-def test_confirmed_then_exploited_groups_then_plain_groups_then_other_reviews(tmp_path, secrets):
+@pytest.mark.parametrize("capacity", [2, 3, 4])
+def test_confirmed_then_exploited_groups_then_plain_groups_then_other_reviews(tmp_path, secrets, monkeypatch, capacity):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon_automation.notifications import ledger as ledger_module
 
     cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
     path = tmp_path / "core.db"
@@ -799,6 +864,10 @@ def test_confirmed_then_exploited_groups_then_plain_groups_then_other_reviews(tm
                           "limited", VERSION_UNKNOWN_REASON if product in ("Plain", "Exploited") else "other")
         results.append(QueryResult(asset, (finding,), ()))
     StateStore(path).record_scan(results)
-    assert dispatch(cfg, path, wire, clock)["attempted"] == 4
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_module, "MAX_ROWS", capacity)
+        result = dispatch(cfg, path, wire, clock)
+        assert result["attempted"] == capacity and bool(result["errors"]) == (capacity < 4)
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 4 - capacity
     texts = [json.loads(call[3])["text"] for call in wire.calls]
     assert "Confirmed" in texts[0] and "Exploited" in texts[1] and "Plain" in texts[2] and "Other" in texts[3]

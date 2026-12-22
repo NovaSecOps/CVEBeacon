@@ -585,6 +585,36 @@ def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
     assert store.dashboard_snapshot()["delivery_counts"][0]["count"] == 34
 
 
+@pytest.mark.parametrize("identity", [
+    {"purl": "pkg:pypi/%ZZ@unknown"}, {"purl": "not-a-purl"}, {"cpe": "cpe:2.3:a:acme"},
+    {"cpe": "cpe:2.3:x:acme:widget:*:*:*:*:*:*:*:*"},
+])
+def test_unparseable_review_identity_stays_individual(setup, identity):
+    from cvebeacon.notifications import AlertItem, GroupedAlert, alert_items
+
+    _, store, client = setup
+    asset = Asset("a", "Acme", "Widget")
+    review = Finding(asset, Vulnerability("CVE-2026-1111"), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+    other = replace(review, vulnerability=Vulnerability("CVE-2026-2222"))
+    _, ids = store.record_scan([QueryResult(asset, (review, other), ())], channels=("teams",))
+    with store.transaction() as db:
+        for table in ("events", "current_findings"):
+            db.execute(f"UPDATE {table} SET payload_json=json_patch(payload_json, ?) WHERE cve_id=?",
+                       (json.dumps({"asset": identity}), "CVE-2026-2222"))
+    group, single = alert_items(store.pending_events("teams"))
+    assert isinstance(group, GroupedAlert) and group.event_ids == ids[:1]
+    assert isinstance(single, AlertItem) and single.event_id == ids[1]
+    snapshot = store.dashboard_snapshot()
+    for name in ("events", "deliveries"):
+        grouped, individual = snapshot[name]
+        assert "1 possible CVE" in grouped["summary"]
+        assert individual["event_id"] == ids[1] and "summary" not in individual
+    assert client.get(f"/findings?review_event={ids[1]}").status_code == 404
+    page = client.get(f"/findings?review_event={ids[0]}")
+    assert page.status_code == 200 and "CVE-2026-1111" in page.text and "CVE-2026-2222" not in page.text
+    assert client.get(f"/findings?review_event={ids[0]}&view=coverage").status_code == 200
+
+
 def test_recent_product_groups_do_not_displace_a_confirmed_change(setup):
     _, store, client = setup
     store.record_scan([result()], channels=("teams",))
