@@ -16,6 +16,7 @@ from .errors import CVEBeaconError
 from .private_storage import private_directory, private_file
 from .snapshot import digest, sync_directory
 from .watch.users import UserStore
+from .web_inventory_sync import clear_restored_binding
 
 ROOTS = (managed.INVENTORIES, managed.ASSETS, managed.WEB)
 PENDING = (inventory_journal.MARKER, *inventory_journal.PARTS.values())
@@ -228,7 +229,7 @@ class Folders:
                 _directory(target.parent)
             _copy(self.saved.path / row["name"], target, row["sha256"])
             if target.suffix == ".web-sync":
-                self._unbind(target)
+                clear_restored_binding(target)
         for role in ROOTS:
             live = self.data / role
             if managed._directory_chain(live):
@@ -268,19 +269,6 @@ class Folders:
                 self._copy_local(child, target / child.name)
         else:
             self.warnings.append(f"Skipped linked or special file {path.name!r}. Check the kept folder.")
-
-    def _unbind(self, path):
-        try:
-            state = web_inventory.decode_json(path.read_bytes(), max_items=1_000_032)
-            if isinstance(state, dict) and state.get("binding"):
-                state["binding"] = ""
-                raw = json.dumps(state, ensure_ascii=True, separators=(",", ":")).encode()
-                web_assets.replace_bytes(path, raw)
-                if digest(path) != hashlib.sha256(raw).hexdigest():
-                    raise backup.BackupError("restored sync state checksum differs")
-        except ValueError:
-            # Opaque legacy bytes have no usable automatic-change binding.
-            return
 
     def mark(self):
         if self.section:

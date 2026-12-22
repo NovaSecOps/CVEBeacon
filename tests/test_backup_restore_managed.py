@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from cvebeacon import backup, backup_restore, cli, dashboard, inventory_journal, update_state, web_assets
+from cvebeacon import backup, backup_restore, cli, dashboard, inventory_journal, update_state, web_assets, web_inventory_sync
 from cvebeacon.dashboard_jobs import build_command
 from cvebeacon_extensions.contract import output_lock
 from test_backup import _accounts, _login, _submit, _wait, _job_id, seed, values
@@ -47,7 +47,8 @@ def test_all_files_and_preview(tmp_path, surface, capsys, monkeypatch):
     seed(cfg)
     _accounts(cfg)
     populate_managed(cfg)
-    state = {"binding": "a" * 64, "decision": "keep"}
+    run = "b" * 32
+    state = {**web_inventory_sync._initial_state(KEY), "binding": "a" * 64, "run": run, "confirmed": run}
     for name in (f"{KEY}.web-sync", f"{KEY}.{KEY}.web-sync"):
         write(cfg.inventory_directory / name, json.dumps(state).encode())
     write(cfg.inventory_directory / f"{KEY}.client", b'{"name":"Example client","contact":"","notes":""}')
@@ -82,7 +83,8 @@ def test_all_files_and_preview(tmp_path, surface, capsys, monkeypatch):
     assert actual.keys() == expected.keys()
     for name, data in actual.items():
         if name.endswith(".web-sync") and ".archive" not in name:
-            assert json.loads(data) == {**state, "binding": ""}
+            restored = json.loads(data)
+            assert restored.pop("confirmed_at") and restored == {**state, "binding": ""}
         else:
             assert data == expected[name]
     assert backup.verify(cfg, saved.id).valid
