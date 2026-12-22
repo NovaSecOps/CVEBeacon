@@ -533,7 +533,8 @@ to = ["soc@example.invalid"]
     page = client.get("/config/channels")
     base = form(page.text)
     before = config.config_path.read_bytes()
-    data = {key: base[key] for key in ("csrf", "version", "action", "row_count")}
+    data = {key: base[key] for key in ("csrf", "version", "action", "row_count", "checkboxes",
+                                       "g0_allow_insecure", "g0_enabled", "g0_enabled_on", "g0_notify_reported")}
     data.update(row_count="1", g0_name="mail", g0_type="webhook",
                 g0_url="https://example.invalid/new-inline-secret",
                 g0_url_env="", g0_url_file="", g0_header_name="")

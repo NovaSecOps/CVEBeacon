@@ -232,6 +232,9 @@ def test_boolean_field_error_links_to_the_checkbox(accounts):
     _assert_linked_error(response, "g0_osv_enabled")
     _assert_exact_error_text(response, "sources.osv_enabled must be true or false")
     assert 'type="checkbox"' in _control_tags(response.text, "g0_osv_enabled")[0]
+    corrected = _form_data(response.text)
+    assert corrected["g0_osv_enabled"] == "" and corrected["g0_osv_enabled_on"] == "yes"
+    assert client.post("/config/sources", data=corrected).status_code == 200
 
 
 def test_rule_textarea_error_links_to_the_text_mode_control(accounts):
@@ -883,3 +886,68 @@ cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
     _assert_exact_error_text(
         response, "inventory.header_row must be an integer of at least 1")
     assert heading_marker not in _error_text(response.text)
+
+
+def test_checkbox_edit_survives_validation_and_correction(accounts):
+    path = _write_config(accounts)
+    client = accounts[3]
+    login(client, "admin")
+    data = _form_data(client.get("/config/sources").text)
+    assert data["g0_osv_enabled"] == ""
+    assert data.pop("g0_osv_enabled_on") == "yes"
+    data["g0_minimum_request_interval"] = "bad"
+    response = client.post("/config/sources", data=data)
+    _assert_linked_error(response, "g0_minimum_request_interval")
+    retry = _form_data(response.text)
+    assert retry["g0_osv_enabled"] == "false" and "g0_osv_enabled_on" not in retry
+    retry["g0_minimum_request_interval"] = "3"
+    review = client.post("/config/sources", data=retry)
+    assert review.status_code == 200 and '+"osv_enabled" = false' in html.unescape(review.text)
+    assert "osv_enabled" not in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("preset", ["inventory-required-columns", "inventory-general-inventory"])
+def test_checkbox_edits_survive_a_preset_with_an_unfinished_mapping(accounts, preset):
+    _write_config(accounts)
+    client = accounts[3]
+    login(client, "admin")
+    data = _form_data(client.get("/config/inventory").text)
+    assert data.pop("g0_managed_on") == "yes" and "g0_web_snapshots_on" not in data
+    for name, value in (("g0_web_snapshots_on", "yes"), ("g0_column_add_key", "vendor"),
+                        ("g0_column_add_heading", ""), ("preset", preset)):
+        data.setlist(name, [value])
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 400
+    retry = _form_data(response.text)
+    assert retry["g0_managed"] == "false" and "g0_managed_on" not in retry
+    assert retry["g0_web_snapshots"] == "true" and retry["g0_web_snapshots_on"] == "yes"
+
+
+def test_locked_boolean_cannot_be_checked_by_a_forged_form(accounts):
+    from cvebeacon import dashboard
+
+    path = _write_config(accounts)
+    client = dashboard.create_app(load_config(path)).test_client()
+    set_role(accounts[1], "dashboard-editor", {"view", "edit_dashboard"})
+    login(client)
+    data = _form_data(client.get("/config/dashboard").text)
+    assert "g0_secure_cookie_on" not in data
+    data["g0_secure_cookie_on"] = "yes"
+    assert client.post("/config/dashboard", data=data).status_code == 403
+
+
+def test_disabled_checked_boolean_is_preserved_when_absent(accounts):
+    from cvebeacon import dashboard
+
+    path = _write_config(accounts, "[dashboard]\nsecure_cookie = true\n")
+    users = accounts[1]
+    client = dashboard.create_app(load_config(path)).test_client()
+    set_role(users, "dashboard-editor", {"view", "edit_dashboard"})
+    login(client)
+    page = client.get("/config/dashboard").text
+    tag = _control_tags(page, "g0_secure_cookie")[0]
+    assert 'name="g0_secure_cookie_on"' in tag and "disabled" in tag and "checked" in tag
+    data = _form_data(page)
+    data.pop("g0_secure_cookie_on", None)
+    review = client.post("/config/dashboard", data=data)
+    assert review.status_code == 200 and "Nothing has changed" in review.text
