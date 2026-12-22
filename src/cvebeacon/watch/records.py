@@ -17,8 +17,11 @@ EPSS_BANDS = (0.1, 0.5, 0.9)
 EUVD_TIMESTAMP_FORMATS = ("%b %d, %Y, %I:%M:%S %p",)
 
 
+_CANONICAL = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _CANONICAL.encode(value)
 
 
 def euvd_datetime(value: Any) -> str | None:
@@ -83,6 +86,8 @@ class CVSSEntry:
 
 
 def normalized_cvss(entries: Iterable[CVSSEntry]) -> tuple[CVSSEntry, ...]:
+    if isinstance(entries, tuple) and len(entries) <= 1:
+        return entries
     unique = {entry.sort_key(): entry for entry in entries}
     return tuple(unique[key] for key in sorted(unique))
 
@@ -192,16 +197,20 @@ class WatchRecord:
             object.__setattr__(self, "description", self.description[:1000])
         object.__setattr__(self, "cvss", normalized_cvss(self.cvss))
         object.__setattr__(self, "cwes", tuple(sorted({str(value) for value in self.cwes if value})))
-        products = {(item.vendor, item.product): item for item in self.products if item.vendor and item.product}
-        object.__setattr__(
-            self, "products", tuple(products[key] for key in sorted(products))[:1000]
-        )
-        references = {item.url: item for item in self.references if item.url}
-        object.__setattr__(
-            self,
-            "references",
-            tuple(sorted(references.values(), key=lambda item: item.url)[:30]),
-        )
+        if not (isinstance(self.products, tuple) and len(self.products) <= 1
+                and (not self.products or (self.products[0].vendor and self.products[0].product))):
+            products = {(item.vendor, item.product): item for item in self.products if item.vendor and item.product}
+            object.__setattr__(
+                self, "products", tuple(products[key] for key in sorted(products))[:1000]
+            )
+        if not (isinstance(self.references, tuple) and len(self.references) <= 1
+                and (not self.references or self.references[0].url)):
+            references = {item.url: item for item in self.references if item.url}
+            object.__setattr__(
+                self,
+                "references",
+                tuple(sorted(references.values(), key=lambda item: item.url)[:30]),
+            )
         if self.ssvc_exploitation not in SSVC_EXPLOITATION:
             object.__setattr__(self, "ssvc_exploitation", None)
 
