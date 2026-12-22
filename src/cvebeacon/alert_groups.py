@@ -86,7 +86,7 @@ class VersionSummary:
                 product += f" ({display_label(edition, 40)})"
         return cls(product, display_label(asset.get("client", "").strip(), 120))
 
-    def add(self, identifier: str, vuln: dict, *, vulncheck: bool = False, cvedb: bool = False) -> None:
+    def add(self, identifier: str, vuln: dict, *, vulncheck: bool = False, cvedb: bool = False) -> str:
         cve = vuln.get("cve_id") or identifier
         # Prefer the stored advisory identity to an oversized alias. Only
         # shorten the displayed example, never the key used for counting.
@@ -97,6 +97,7 @@ class VersionSummary:
         kev, score = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
         previous_kev, previous_score = self.priorities.get(cve, (False, -1))
         self.priorities[cve] = (kev or previous_kev, max(score, previous_score))
+        return cve
 
     @property
     def exploited(self) -> int:

@@ -72,9 +72,12 @@ def manual(config, record, reason):
             pass
     identifier = safety or "SAFETY_ID"
     paths = ", ".join(f"{kept / identifier / role} to {data / role}" for role in ROOTS)
-    return (f"{reason}. Stop writers. Locate the matching pre-restore safety backup at {store / identifier} "
+    again = "" if record.get("unreadable") else (
+        "Correct this first and run " + command(config, "backup", "restore", identifier) + " again. If that cannot work: ")
+    return (f"{reason}. {again}Stop writers. Locate the matching pre-restore safety backup at {store / identifier} "
             f"and kept folder at {kept / identifier}. Return missing copies to these paths. "
             f"Put the original folders back where applicable ({paths}), moving replacements aside first. "
+            "Also move aside any of these folders that has no original in the kept folder. "
             f"Check that the configured backup directory points to {store}. "
             f"Only once the folders are in place, remove {data / MARKER} by hand, then run "
             + command(config, "backup", "restore", identifier, "--no-managed"))

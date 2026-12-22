@@ -93,6 +93,9 @@ class _ReportSheet:
         sheet.sheet_view.showGridLines = False
         sheet.row_dimensions[1].height = 30
         self.headers = headers
+        # Reserve a fixed-width dimension in the XML header before streaming rows.
+        self.max_ref = f"A1:{get_column_letter(len(headers))}{MAX_ROW}"
+        sheet.calculate_dimension = lambda: self.max_ref
         self.sample = []
         self.row_count = 1
         # append serializes synchronously. Reuse a styled cell per column,
@@ -146,6 +149,14 @@ class _ReportSheet:
             self._start()
         self.sheet.auto_filter.ref = f"A1:{get_column_letter(len(self.headers))}{self.row_count}"
         self.sheet.close()
+        # Read-only readers need the final range before sheetData. Patch just
+        # the reserved attribute in openpyxl's closed file, before compression.
+        reserved = f'ref="{self.max_ref}"'.encode("ascii")
+        actual = f'ref="{self.sheet.auto_filter.ref}"'.encode("ascii")
+        with open(self.sheet._writer.out, "r+b") as stream:
+            offset = stream.read(4096).index(reserved)
+            stream.seek(offset)
+            stream.write(actual.ljust(len(reserved)))
 
 
 def _discard_worksheets(workbook) -> None:
