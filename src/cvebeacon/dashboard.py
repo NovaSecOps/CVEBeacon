@@ -20,6 +20,8 @@ from threading import Lock
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
+from . import restore_marker
+from .inventory_journal import InventoryUnavailable
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
@@ -252,7 +254,8 @@ def _report_inventory_stamp(inventory, snapshot_directory):
 
 def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session_app=None) -> Flask:
     running_version = package_version("cvebeacon")
-    if config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+    if (not restore_marker.present(config.database_path.parent) and config.effective_inventory is None
+            and not (config.watch.enabled or config.has_managed_dashboard)):
         raise CVEBeaconError(
             "the dashboard requires an inventory or watch mode; add [inventory] path or set [watch] enabled = true"
         )
@@ -294,12 +297,18 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.before_request
     def protect_request():
+        g.restore_record = restore_marker.pending_restore(config)
+        g.restore_warning = restore_marker.describe(config, g.restore_record)
+        if g.restore_warning:
+            g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if g.restore_warning and request.endpoint not in {"login", "logout", "backups.restore_backup"}:
+                return "A restore did not finish. An administrator has to finish a restore.", 503
             from .update_transaction import ensure_ready
             try:
                 ensure_ready("dashboard-write")
@@ -468,6 +477,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.errorhandler(InventoryUnavailable)
+    def unavailable_inventory(exc):
+        return render_template("error.html", code=503, message=str(exc)), 503
 
     @app.errorhandler(Exception)
     def error(exc):

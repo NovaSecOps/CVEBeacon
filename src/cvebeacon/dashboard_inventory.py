@@ -888,7 +888,9 @@ def create_blueprint(config):
             except (OSError, StateError):
                 abort(409)
         try:
-            private_directory(directory, owner_only=True)
+            if not directory.exists():
+                abort(404)
+            private_directory(directory, owner_only=True, create=False)
             data = _current(path)
             if data is None:
                 abort(404)

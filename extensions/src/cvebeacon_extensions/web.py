@@ -3084,6 +3084,49 @@ def _previous_sync_run(output):
     return ""
 
 
+def _inventory_folder(path):
+    if os.name != "nt":
+        path.mkdir(mode=0o700, exist_ok=True)
+        return
+    if path.is_dir():
+        return
+    # mkdir(0700) on Windows also grants access to administrators and SYSTEM.
+    # Give the process user sole access, inherited by files and subdirectories.
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class Attributes(c.Structure):
+        _fields_ = [("length", w.DWORD), ("descriptor", c.c_void_p), ("inherit", w.BOOL)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    security = c.WinDLL("advapi32", use_last_error=True)
+    token, text, descriptor = w.HANDLE(), c.c_void_p(), c.c_void_p()
+    if not security.OpenProcessToken(w.HANDLE(-1), 8, c.byref(token)):
+        raise c.WinError(c.get_last_error())
+    try:
+        size = w.DWORD()
+        security.GetTokenInformation(token, 1, None, 0, c.byref(size))
+        user = c.create_string_buffer(size.value)
+        if not security.GetTokenInformation(token, 1, user, size, c.byref(size)):
+            raise c.WinError(c.get_last_error())
+        sid = c.c_void_p.from_buffer(user)
+        if not security.ConvertSidToStringSidW(sid, c.byref(text)):
+            raise c.WinError(c.get_last_error())
+        owner = c.wstring_at(text)
+        acl = f"O:{owner}D:P(A;OICI;FA;;;{owner})"
+        if not security.ConvertStringSecurityDescriptorToSecurityDescriptorW(acl, 1, c.byref(descriptor), None):
+            raise c.WinError(c.get_last_error())
+        attributes = Attributes(c.sizeof(Attributes), descriptor, False)
+        if not kernel.CreateDirectoryW(str(path), c.byref(attributes)):
+            error = c.get_last_error()
+            if error != 183 or not path.is_dir():
+                raise c.WinError(error)
+    finally:
+        kernel.LocalFree(descriptor)
+        kernel.LocalFree(text)
+        kernel.CloseHandle(token)
+
+
 def detect_web(path: Path, output: Path, *, client: str, source_id: str,
                allow_partial: bool = False, plan: bool = False,
                resolver=None, transport=None, sleep: Callable[[float], None] = time.sleep,
@@ -3100,7 +3143,7 @@ def detect_web(path: Path, output: Path, *, client: str, source_id: str,
     if output.parent.name.casefold() == "web-inventory" and not plan:
         if os.path.lexists(output.parent.parent / ".restore-pending"):
             raise ExtensionError("A restore is in progress or unfinished. Retry after restore.")
-        output.parent.mkdir(mode=0o700, exist_ok=True)
+        _inventory_folder(output.parent)
         original_folder = output.parent.stat()
     destinations = {output.resolve(), Path(str(output) + ".manifest.json").resolve(),
                     _review_path(output).resolve(), Path(str(output) + ".lock").resolve()}

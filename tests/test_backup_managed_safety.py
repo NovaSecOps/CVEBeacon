@@ -839,7 +839,7 @@ def test_archive_reader_tolerates_extra_manifest_field_and_errors_name_archives(
             "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
         }],
     }
-    with pytest.raises(backup_managed.ManagedSourceError, match="cvebeacon inventory archives"):
+    with pytest.raises(backup_managed.ManagedSourceError, match="live client archives.*--config.*inventory archives"):
         backup_managed_payload.verify(config, destination, section)
 
 

@@ -6,7 +6,9 @@ the dashboard. Backups are administrator data: they contain monitoring history,
 watch state, account records, the configuration file and client data from
 managed inventories, archives and Web assets. Backups are larger when that
 managed data is present. Keep the backup directory writable only by the service
-account and trusted administrators.
+account and trusted administrators. Use one backup store per installation.
+Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
+`restore-kept/`. Two installations sharing a directory have independent locks.
 
 ## What a backup contains
 
@@ -78,7 +80,9 @@ Inventory page; passing a file path does not resolve a pending change. The next
 backup shows managed data `included` when the change is complete. If it keeps saying `failed`, keep the inventory files, staged files and
 matching account database unchanged and investigate before relying on the backup.
 
-For each client archive, run `cvebeacon inventory archives` to list whether it is
+Run `cvebeacon inventory archives` to check live client archives only. This
+cannot verify or repair a backup. If a saved archive is damaged, find another
+verified managed copy. For each live archive the command lists whether it is
 complete, unfinished or invalid, and `cvebeacon inventory restore-client ARCHIVE`
 restores an unfinished one. The command checks recognized archive folders and
 their listed members only: an unexpected entry can still make the backup reject
@@ -131,8 +135,12 @@ and both Web folders (`web-assets/` and `web-inventory/`) when the managed
 copy is included. This includes client archives and history. A folder recorded
 as absent moves aside without a replacement. For a folder being replaced,
 other regular files such as local CA bundles and custom snapshots are copied
-forward. If a configuration names a file inside a managed folder, move it
-out and change the setting before restoring, or use `--no-managed`. Clients present only in the live folders are kept aside and are no
+forward. If only the live configuration names an input inside a managed folder,
+move it out and update its setting before restoring. If the **saved** configuration
+also names an input there, changing the live setting alone cannot resolve the
+conflict. Use `--no-managed`, then return the separately saved input to the
+path in the restored configuration or reapply its new path. Validate the
+inventory before resuming work. Clients present only in the live folders are kept aside and are no
 longer active. Review the count and names before confirming. Run a new complete
 Web detection before expecting automatic changes, including overdue removals.
 
@@ -240,9 +248,18 @@ compress = true            # applies to dashboard downloads only
 - `keep_min` must be from 0 to 1000. A usable backup has at least one database,
   passes verification without managed files and has supported database versions.
   Pruning keeps the newest `keep_min` usable backups, plus the latest usable
-  copy of each database and the latest usable backup with complete managed files.
-  If fewer than `keep_min` can be verified, nothing is deleted. A read error
-  alone never proves a copy is damaged. With `keep_min = 0` nothing extra is protected.
+  copy of each database and the latest verified managed files, even in a backup
+  with no databases. An empty set of folders cannot displace the last saved files.
+  A stray SQLite database under the data directory can keep an old backup
+  indefinitely, one per distinct extra path. Review these files before backup.
+  If fewer than `keep_min` can be verified, nothing is deleted. Setting it to
+  zero turns off these minimums.
+- Prune uses the state database path in the manifest to identify this installation.
+  Backups from other installations, unreadable manifests and future dates do
+  not count and stay on disk. A matching `restore-kept/<ID>/` protects its
+  safety backup even with a zero minimum. Keep both until recovery is confirmed.
+  If verification fails, check owner-only permissions on the saved files and
+  directories before assuming data is damaged.
 - `compress` selects gzip for downloads. Stored backups are always plain files.
 
 Old configurations without a `[backup]` section keep working with these
@@ -313,19 +330,41 @@ Removing the marker completes the restore. Before then, an error or Ctrl+C
 rolls back databases, keys and configuration first, then the folders.
 A later cleanup error leaves the restored data in place.
 If rollback fails, check the reported safety ID and folder locations.
-After a forced stop or power loss, the Backups page, dashboard startup,
-`backup list` and `doctor` show “A restore did not finish.” Run the displayed
-command again, including `--no-managed` if shown. While the marker exists,
-creation and pruning stop and the dashboard accepts only restore jobs. A retry
-uses the original backup store and puts back the original folders before
-making its own safety copy. Keep the first safety backup for the original
-databases and the latest kept folder for the original files.
-Wait for any standalone Web detector to finish before retrying.
+### Finishing an interrupted restore
+
+After a forced stop or power loss, leave writers stopped and wait for any
+standalone Web detector to finish. While `.restore-pending` exists beside the
+state database, commands that change or evaluate state refuse to start.
+`backup list`, `backup verify`, `backup restore`, `doctor`, `serve` and
+read-only commands that need no inventory recovery remain available. The
+dashboard shows a warning and allows sign-in, sign-out and starting a restore.
+Background maintenance and inventory journal recovery wait. Inventory pages
+can be unavailable until the accounts and folders match again.
+
+Run the command shown to administrators, keeping any `--config` and
+`--no-managed` options. The first step always verifies the safety copy and
+locates every original folder. Undo restores the original databases, keys and
+configuration, removes files that were absent before the attempt, puts the
+folders back and clears the marker. If interrupted again, repeat that step.
+**Choose the safety backup ID for undo only.** Any other ID starts a fresh
+restore with its own checks and safety copy after undo finishes. A refusal at
+that point leaves the original state in place.
+
+If automatic undo cannot identify the originals, use the paths in the error.
+Return a moved backup store or kept folder to its recorded location. Move
+replacements aside and return the original folders to their live paths.
+For an unreadable marker, confirm the matching safety ID and paths from the
+restore log and the kept folders before proceeding. If any original is
+unaccounted for, leave the marker in place. Only after the folders are back,
+remove the named marker by hand and restore that safety ID with `--no-managed`.
+Check that the configured store contains that ID before running the command.
 
 From the dashboard, the
 running job preserves its own live account database and job-history database so
 the restore can report its outcome; the backup still contains both for a
-command-line restore with the service stopped. Restart or reload the dashboard
+command-line restore with the service stopped. Undo honors the interrupted
+job's exclusions even on the command line. A new command-line restore can
+replace accounts and job history. Restart or reload the dashboard
 after a restore that changes the configuration.
 
 An administrator updater snapshot does not include a recognized backup store,
@@ -339,12 +378,14 @@ of the pre-upgrade backup outside the data directory.
 
 The **Backups** page is available to signed-in users with `view`. It shows the
 retained count and the last backup time. Administrators can create a backup
-(with an optional include-managed checkbox, unticked to leave managed data out,
-and an optional include-secrets checkbox), verify one, download it, prune
+(leave **Leave out managed inventories, Web assets data and archived clients**
+unticked to include managed files
+and optionally include secrets), verify one, download it, prune
 expired backups, and choose **Restore** to review one backup above the table
 before typing its identifier. The table shows the
 managed-data status of each backup. Check the date, replacement scope, included
-keys and live-only clients before confirming. Job detail shows restore warnings.
+keys and live-only clients before confirming. Only administrators see backup
+and restore job output, including restore warnings.
 
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the

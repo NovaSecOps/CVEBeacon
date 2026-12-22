@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Collection, Iterator, Sequence
 
+from . import restore_marker
 from .errors import StateError
 from .identity import validate_client_name
 from .models import Applicability, Finding, QueryResult, HealthStatus
@@ -133,6 +134,18 @@ class StateStore:
     @contextmanager
     def reading(self) -> Iterator[sqlite3.Connection]:
         """Give several reads one consistent view while scans continue to write."""
+        if restore_marker.present(self.path.parent):
+            # A reader must never create or migrate a partially restored database.
+            missing = not self.path.exists()
+            uri = ":memory:" if missing else self.path.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                if missing:
+                    self._initialize(db)
+                db.execute("PRAGMA query_only = ON")
+                db.execute("BEGIN")
+                yield db
+            return
         self.initialize()
         with closing(self._connect()) as db:
             db.execute("BEGIN")
@@ -155,7 +168,11 @@ class StateStore:
             connection.close()
 
     def initialize(self) -> None:
-        with self.transaction() as db:
+        self._initialize(self.transaction())
+
+    @staticmethod
+    def _initialize(transaction):
+        with transaction as db:
             db.executescript(
                 """
                 BEGIN IMMEDIATE;
@@ -681,7 +698,6 @@ class StateStore:
                 )
 
     def history(self, *, asset_id: str | None = None, cve_id: str | None = None, limit: int = 100, before_event_id: int | None = None) -> list[dict[str, object]]:
-        self.initialize()
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
             raise StateError("history limit must be an integer from 1 through 10000")
         clauses, values = [], []
@@ -700,7 +716,7 @@ class StateStore:
                 raise StateError("history cursor must be a positive event ID")
             clauses.append("event_id<?"); values.append(before_event_id)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with closing(self._connect()) as db:
+        with self.reading() as db:
             rows = db.execute(f"SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type FROM events{where} ORDER BY event_id DESC LIMIT ?", (*values, limit)).fetchall()
             return [dict(row) for row in rows]
 
@@ -743,8 +759,7 @@ class StateStore:
         return summary
 
     def history_event(self, event_id: int) -> dict | None:
-        self.initialize()
-        with closing(self._connect()) as db:
+        with self.reading() as db:
             row = db.execute("SELECT event_id,occurred_at,event_type,payload_json FROM events WHERE event_id=?", (event_id,)).fetchone()
             return {"event_id": row["event_id"], "occurred_at": row["occurred_at"], "event_type": row["event_type"],
                     "finding": json.loads(row["payload_json"])} if row else None

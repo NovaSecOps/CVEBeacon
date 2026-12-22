@@ -78,7 +78,7 @@ def test_all_files_and_preview(tmp_path, surface, capsys, monkeypatch):
         preview = prompts[0]
         detail = capsys.readouterr().out
     assert "Other client" in preview and "Second client" in preview and "2 clients" in preview
-    assert "new detection" in preview and "restore-kept/" in detail and "4 carried over" in detail
+    assert "new detection" in preview and str(tmp_path / "restore-kept") in detail and "4 carried over" in detail
     actual = expected_sources(cfg)
     assert actual.keys() == expected.keys()
     for name, data in actual.items():
@@ -153,12 +153,13 @@ backup.restore(config, sys.argv[2])
             child.kill()
             child.wait(timeout=20)
     assert cli.main(["--config", str(cfg.config_path), "backup", "list"]) == 0
-    assert f"A restore did not finish. Run it again: cvebeacon backup restore {saved.id}" in "".join(capsys.readouterr()[:2])
+    warning = "".join(capsys.readouterr()[:2])
+    assert f"backup restore {saved.id}" in warning and str(cfg.config_path) in warning
     earlier = next((tmp_path / "restore-kept").iterdir())
     result = backup.restore(cfg, saved.id)
     check(cfg, True)
     assert local.read_bytes() == b"private input"
-    assert result["original"] == earlier.name
+    assert result["safety"] != earlier.name and backup.verify(cfg, earlier.name).valid
     assert (tmp_path / result["kept"] / role / CURRENT).read_bytes() == b"live"
     assert not backup_restore.warning(cfg)
 
@@ -193,9 +194,9 @@ def test_requests_during_restore(tmp_path, monkeypatch, surface, phase):
         seen.append(phase)
         assert [j["operation"] for j in backup._active_jobs(cfg)] == (["backup-restore"] if surface == "dashboard" else [])
         assert browser.get("/inventory").status_code == 200
-        assert browser.get("/inventory/unassigned/download").status_code == 404
+        assert browser.get("/inventory/unassigned/download").status_code == (409 if phase == "marker" else 404)
         assert browser.post("/web-assets/run", data={
-            "csrf": token, "client": CLIENT, "action": "web-plan"}).status_code == 400
+            "csrf": token, "client": CLIENT, "action": "web-plan"}).status_code == (400 if phase in ("prepare", "finish") else 503)
         assert [j["operation"] for j in backup._active_jobs(cfg)] == (["backup-restore"] if surface == "dashboard" else [])
 
     original = Path.rename
@@ -236,7 +237,7 @@ def test_requests_during_restore(tmp_path, monkeypatch, surface, phase):
     assert seen == [phase]
     check(cfg, True)
     kept = next((tmp_path / "restore-kept").iterdir()) / "inventories"
-    assert (kept / (current.name if phase in ("prepare", "marker") else part.name)).read_bytes() == data
+    assert (kept / (current.name if phase == "prepare" else part.name)).read_bytes() == data
 
 
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, OSError])
@@ -402,10 +403,12 @@ def test_restore_marker_on_status_surfaces_and_prune(tmp_path, monkeypatch, caps
     delay(saved, 30)
     delay(safety, 30)
     backup_restore.Folders(cfg, saved, safety, {"status": "included"}).mark()
-    expected = "A restore did not finish. Run it again: cvebeacon backup restore " + saved.id
+    from html import unescape
+    from cvebeacon.restore_marker import command
+    expected = "A restore did not finish. Run it again: " + command(cfg, "backup", "restore", saved.id)
     browser = dashboard.create_app(cfg).test_client()
     _login(browser, "admin")
-    assert expected in browser.get("/backups/").text
+    assert expected in unescape(browser.get("/backups/").text)
     monkeypatch.setattr(cli, "_schedule_check", lambda: "ok")
     monkeypatch.setattr(dashboard, "serve", lambda *args, **kwargs: None)
     for action in ("list", "doctor", "serve"):

@@ -5,7 +5,9 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
+import shlex
 import shutil
+import subprocess
 import sqlite3
 import stat
 
@@ -31,6 +33,7 @@ def interrupt(cfg, saved, monkeypatch, *, include=True, after=1):
     """Leave a real marker and renamed trees, as after process loss."""
     move = folders._move
     calls = []
+    undo = folders.Folders.undo
 
     def stop(source, target):
         move(source, target)
@@ -40,7 +43,13 @@ def interrupt(cfg, saved, monkeypatch, *, include=True, after=1):
 
     with monkeypatch.context() as patch:
         patch.setattr(folders, "_move", stop)
-        patch.setattr(folders.Folders, "undo", fail)
+        def fail_new_undo(plan, moves):
+            if len(calls) >= after:
+                fail()
+            undo(plan, moves)
+            calls.clear()
+
+        patch.setattr(folders.Folders, "undo", fail_new_undo)
         if not include:
             patch.setattr(update_state, "migrate", fail)
             patch.setattr(backup, "_rollback", fail)
@@ -66,7 +75,7 @@ def test_repeat_interruption_then_choose_scope(tmp_path, monkeypatch, include, c
         expected = b"saved" if include and choice == "same" else b"live"
         assert (tmp_path / role / CURRENT).read_bytes() == expected
     assert values(cfg.database_path) == (["state original"] if choice == "same" else [])
-    assert result["original"] == first
+    assert result["safety"] not in (first, latest) and backup.verify(cfg, first).valid
 
 
 def test_retry_failure_names_both_folders_and_keeps_marker(tmp_path, monkeypatch):
@@ -209,7 +218,7 @@ def test_late_errors_report_committed_restore(tmp_path, monkeypatch, boundary, e
     check(cfg, True)
     safety = backup.list_backups(cfg)[0]
     message = capsys.readouterr().err
-    assert f"restored {saved.id}" in message and f"restore-kept/{safety.id}" in message
+    assert f"restored {saved.id}" in message and str(Path(folders.KEPT) / safety.id) in message
     assert "before publication" not in message and not folders.warning(cfg)
 
 
@@ -235,8 +244,10 @@ def test_retry_mark_failure_does_not_claim_rollback(tmp_path, monkeypatch):
     monkeypatch.setattr(web_assets, "replace_bytes", fail)
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, saved.id)
-    assert "incomplete" not in str(error.value) and "restore-kept/" in str(error.value)
-    assert folders.pending_restore(cfg)["safety"] == first
+    assert "incomplete" not in str(error.value) and str(tmp_path / folders.KEPT) in str(error.value)
+    assert not folders.pending_restore(cfg) and first in str(error.value)
+    assert "original state is back" in str(error.value)
+    check(cfg, False)
 
 
 def test_refused_folder_explains_why(tmp_path):
@@ -492,6 +503,11 @@ def test_rollback_instructions_cover_old_stores_and_writers():
     guide = (Path(__file__).parents[1] / "docs" / "UPGRADING.md").read_text(encoding="utf-8")
     assert "old backup stores" in guide and "restore-kept/" in guide
     assert "stopped throughout the update" in guide
+    assert "finish any pending restore" in " ".join(guide.lower().split())
+    help_text = (Path(__file__).parents[1] / "docs" / "BACKUP.md").read_text(encoding="utf-8")
+    for term in ("one backup store per installation", "unticked to include", "live client archives",
+                 "reapply", "stray", "undo only"):
+        assert term in " ".join(help_text.lower().split())
 
 
 def test_rollback_sync_error_keeps_recovery_details(tmp_path, monkeypatch):
@@ -517,7 +533,7 @@ def test_rollback_sync_error_keeps_recovery_details(tmp_path, monkeypatch):
     monkeypatch.setattr(folders.Folders, "finish", unsynced)
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, saved.id)
-    assert f"restore-kept/{marks[0]}" in str(error.value)
+    assert str(Path(folders.KEPT) / marks[0]) in str(error.value)
     assert "incomplete" not in str(error.value)
     check(cfg, False)
 
@@ -567,8 +583,9 @@ def test_failed_retry_before_new_safety_names_original(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "copy_sqlite", fail)
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, saved.id)
-    assert first in str(error.value) and f"restore-kept/{first}" in str(error.value)
-    assert folders.pending_restore(cfg)["safety"] == first
+    assert first in str(error.value) and str(Path(folders.KEPT) / first) in str(error.value)
+    assert not folders.pending_restore(cfg) and "original state is back" in str(error.value)
+    check(cfg, False)
 
 
 def test_prune_does_not_remove_unreadable_copy_even_with_another_winner(tmp_path, monkeypatch):
@@ -639,5 +656,485 @@ def test_failure_at_saved_result_handoff(tmp_path, monkeypatch, capsys, operatio
     message = capsys.readouterr().err
     assert published[0].id in message
     if operation == "restore":
-        assert f"restore-kept/{published[0].id}" in message
+        assert str(Path(folders.KEPT) / published[0].id) in message
         check(cfg, False)
+
+
+def stop_after_publication(cfg, saved, monkeypatch, *, managed=True, dashboard_job=False):
+    with monkeypatch.context() as patch:
+        if dashboard_job:
+            patch.setenv("CVEBEACON_DASHBOARD_JOB", "42")
+        def interrupt(*args):
+            patch.setattr(backup, "_rollback", fail)
+            fail()
+
+        patch.setattr(update_state, "migrate", interrupt)
+        with pytest.raises(backup.BackupError, match="rollback"):
+            backup.restore(cfg, saved.id, include_managed=managed)
+    return folders.pending_restore(cfg)["safety"]
+
+
+@pytest.mark.parametrize("managed", [True, False])
+@pytest.mark.parametrize("dashboard_job", [True, False])
+def test_undo_first_even_if_next_choice_missing(tmp_path, monkeypatch, managed, dashboard_job):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    saved = backup.create(cfg)
+    cfg.database_path.unlink()
+    cfg.config_path.write_bytes(cfg.config_path.read_bytes() + b"# before\n")
+    for role in folders.ROOTS:
+        write(tmp_path / role / CURRENT, b"before")
+    safety = stop_after_publication(cfg, saved, monkeypatch, managed=managed, dashboard_job=dashboard_job)
+    if dashboard_job:
+        store = JobStore(backup.jobs_database(cfg).parent)
+        job = store.create("backup-verify", "admin", [])
+        store.finish(job.id, "failed", exit_code=2, message="test")
+    with pytest.raises(backup.BackupError, match="original state is back"):
+        backup.restore(cfg, "20200101T000000Z")
+    assert not folders.warning(cfg) and not cfg.database_path.exists()
+    assert cfg.config_path.read_bytes().endswith(b"# before\n")
+    assert all((tmp_path / role / CURRENT).read_bytes() == b"before" for role in folders.ROOTS)
+    assert backup.list_backups(cfg)[0].id == safety
+    if dashboard_job:
+        assert store.get(job.id).message == "test"
+
+
+def test_undo_only_reinstates_unreferenced_key_and_removes_new_files(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    key = tmp_path / "secret.txt"
+    key.unlink()
+    cfg = write_config(tmp_path, inventory=False)
+    cfg.watch.database.unlink()
+    safety = stop_after_publication(cfg, saved, monkeypatch)
+    assert key.exists() and cfg.watch.database.exists()
+    result = backup.restore(cfg, safety)
+    assert "undo" in backup._restore_message(result).lower()
+    assert not key.exists() and not cfg.watch.database.exists() and not folders.warning(cfg)
+    assert backup.list_backups(cfg)[0].id == safety
+
+
+@pytest.mark.parametrize("lost", ["child", "parent", "safety", "store", "marker", "substitute"])
+def test_check_every_original_before_undo(tmp_path, monkeypatch, lost):
+    cfg, saved = example(tmp_path)
+    safety = stop_after_publication(cfg, saved, monkeypatch)
+    kept = tmp_path / folders.KEPT / safety
+    copy = saved.path.parent / safety
+    marker = tmp_path / folders.MARKER
+    paths = dict(child=kept / "inventories", parent=kept, safety=copy,
+                 store=copy.parent, marker=marker, substitute=kept / "inventories")
+    missing = paths[lost]
+    missing.rename(tmp_path / "parked")
+    if lost == "marker":
+        write(marker, b"{")
+    if lost == "substitute":
+        missing.mkdir(mode=0o700)
+    before = marker.read_bytes()
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    check(cfg, True)
+    text = str(error.value)
+    for path in (marker, kept, copy, cfg.inventory_directory, missing):
+        assert str(path) in text
+    assert "remove" in text and "by hand" in text and "backup restore" in text
+    assert marker.read_bytes() == before
+    if lost == "substitute":
+        missing.rmdir()
+    if lost != "marker":
+        (tmp_path / "parked").rename(missing)
+    for role in folders.ROOTS:
+        (tmp_path / role).rename(tmp_path / ("aside-" + role))
+        (kept / role).rename(tmp_path / role)
+    marker.unlink()
+    args = ["cvebeacon", "--config", str(cfg.config_path), "backup", "restore", safety, "--no-managed"]
+    command = text.split("then run ")[-1]
+    if os.name == "nt":
+        assert command == subprocess.list2cmdline(args)
+    else:
+        assert shlex.split(command) == args
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    assert cli.main(args[1:]) == 0
+    check(cfg, False)
+
+
+def test_second_stop_never_saves_a_mixed_pair(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    before = stop_after_publication(cfg, saved, monkeypatch)
+    after = stop_after_publication(cfg, saved, monkeypatch)
+    assert before != after
+    for safety in (before, after):
+        item = backup.verify(cfg, safety)
+        row = next(r for r in manifest(item)["databases"] if r["role"] == "state")
+        assert values(item.path / row["backup"]) == []
+    result = backup.restore(cfg, saved.id)
+    assert any(str(tmp_path / folders.KEPT / after) in text for text in result["warnings"])
+    assert Path(result["safety_path"]) == saved.path.parent / result["safety"]
+    assert Path(result["kept"]) == tmp_path / folders.KEPT / result["safety"]
+    check(cfg, True)
+
+
+def test_all_pages_and_writes_during_pending_inventory_change(tmp_path, monkeypatch, capsys):
+    from test_backup_managed_safety import _stage_pending_change
+    from cvebeacon.web_sync_maintenance import Maintenance
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    app = dashboard.create_app(cfg)
+    app.extensions["dashboard_schedule_runner"] = fail
+    admin, viewer = app.test_client(), app.test_client()
+    _login(admin, "admin")
+    _login(viewer, "viewer")
+    _, part, journal, data = _stage_pending_change(cfg)
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    for rule in app.url_map.iter_rules():
+        if "POST" in rule.methods and rule.endpoint not in {"login", "logout", "backups.restore_backup"}:
+            import re
+            path = re.sub("<[^>]+>", "1", rule.rule)
+            response = admin.post(path)
+            assert response.status_code == 503 and "restore" in response.text, rule
+    for path in ("/", "/inventory", "/operations/", "/backups/", "/reports", "/assets", "/history"):
+        response = admin.get(path, follow_redirects=True)
+        unreadable = path == "/assets"
+        assert response.status_code == (503 if unreadable else 200), path
+        assert response.text.count("A restore did not finish") == 1, path
+        assert "--config" in response.text
+        text = viewer.get(path, follow_redirects=True).text
+        assert "An administrator has to finish a restore" in text and saved.id not in text
+    assert "checked" in admin.get(f"/backups/?restore={saved.id}").text.split("Skip managed files")[0].split("omit_managed")[-1]
+    manager = app.extensions["dashboard_jobs"]
+    maintenance = Maintenance(manager)
+    monkeypatch.setattr(maintenance, "_maintain", lambda *_: pytest.fail("maintenance ran"))
+    maintenance.tick()
+    for command in ("migrate", "run", "scan", "watch evaluate --all", "watch sync", "backup prune",
+                    "users disable viewer", "inventory validate", "inventory restore-client absent"):
+        assert cli.main(["--config", str(cfg.config_path), *command.split()]) == 2, command
+        assert "restore did not finish" in capsys.readouterr().err
+    monkeypatch.setattr(update_state, "migrate", lambda *_: pytest.fail("doctor migrated"))
+    assert cli.main(["--config", str(cfg.config_path), "doctor", "--allow-watch-only"]) == 0
+    assert journal.exists() and part.read_bytes() == data
+
+
+def test_recovery_waits_for_matching_accounts(tmp_path, monkeypatch):
+    from test_backup_managed_safety import _stage_pending_change
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    saved = backup.create(cfg)
+    current, part, journal, data = _stage_pending_change(cfg)
+    safety = stop_after_publication(cfg, saved, monkeypatch)
+    real = folders._move
+
+    def stop(source, target):
+        real(source, target)
+        if target == cfg.inventory_directory:
+            fail()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(folders, "_move", stop)
+        with pytest.raises(backup.BackupError):
+            backup.restore(cfg, saved.id)
+    try:
+        inventory_journal.recover(cfg.inventory_directory, cfg.watch.users_database)
+    except backup.CVEBeaconError as exc:
+        assert "restore" in str(exc)
+    assert part.read_bytes() == data and journal.exists()
+    backup.restore(cfg, safety)
+    inventory_journal.recover(cfg.inventory_directory, cfg.watch.users_database)
+    assert current.read_bytes() == data and not journal.exists()
+
+
+@pytest.mark.parametrize("issue", ["other", "future", "kept", "permissions", "zero"])
+def test_prune_protects_distinct_copies(tmp_path, issue):
+    root = tmp_path / "one"
+    root.mkdir(mode=0o700)
+    cfg = write_config(root, inventory=False)
+    write(cfg.inventory_directory / CURRENT, b"only")
+    if issue != "zero":
+        seed(cfg)
+    saved = backup.create(cfg)
+    delay(saved, 30)
+    if issue == "other":
+        second = tmp_path / "two"
+        second.mkdir(mode=0o700)
+        cfg = write_config(second, inventory=False)
+        cfg = replace(cfg, backup=replace(cfg.backup, directory=saved.path.parent))
+        seed(cfg)
+    if issue == "zero":
+        seed(cfg)
+    if issue == "kept":
+        (root / folders.KEPT / saved.id).mkdir(parents=True, mode=0o700)
+    if issue == "permissions":
+        if os.name == "nt":
+            pytest.skip("POSIX mode bits")
+        (saved.path / "m000001.bin").chmod(0o644)
+    new = backup.create(cfg, include_managed=issue not in ("permissions", "zero"))
+    if issue == "future":
+        delay(new, -30)
+    result = backup.prune(policy(cfg))
+    assert saved.path.is_dir() and new.path.is_dir()
+    if issue == "other":
+        assert "other installation" in result["warning"]
+    if issue == "permissions":
+        with pytest.raises(backup.BackupError, match="permissions"):
+            backup.verify(cfg, saved.id)
+
+
+def test_reserve_above_gaps_and_remove_private_staging(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 1, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(backup, "datetime", Fixed)
+    cfg, first = example(tmp_path)
+    second = backup.create(cfg)
+    first.path.rename(tmp_path / "parked")
+    obsolete = tmp_path / folders.KEPT / second.id / ".new"
+    validation = tmp_path / ".backup-validate-a1234567"
+    write(validation / "0", b"private")
+    write(obsolete / "inventories" / CURRENT, b"private")
+    unrelated = write(tmp_path / ".backup-validate-personal" / "note", b"local")
+    third = backup.create(cfg)
+    assert third.id == first.id + "-2"
+    assert not obsolete.exists() and not validation.exists() and unrelated.exists()
+
+
+def test_restore_storage_errors_and_validation_lifetime(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    seen = []
+
+    def full(self):
+        seen.extend(tmp_path.glob(".backup-validate-*"))
+        raise OSError(errno.ENOSPC, "disk full", str(self.stage))
+
+    monkeypatch.setattr(folders.Folders, "prepare", full)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert not seen and "disk full" in str(error.value) and ".new" in str(error.value)
+
+
+def test_web_reset_read_error_stops_before_swap(tmp_path, monkeypatch):
+    from cvebeacon import web_inventory_sync
+    from test_backup_create_managed import KEY
+    cfg, _ = example(tmp_path)
+    path = write(cfg.inventory_directory / f"{KEY}.web-sync", b"{}")
+    saved = backup.create(cfg)
+    path.write_bytes(b"live")
+    read = web_inventory_sync.read_bytes
+
+    def unreadable(source, *args):
+        if source.name == path.name and ".new" in source.parts:
+            raise OSError(errno.EIO, "cannot read state", str(source))
+        return read(source, *args)
+
+    monkeypatch.setattr(web_inventory_sync, "read_bytes", unreadable)
+    with pytest.raises(backup.BackupError, match="cannot read state"):
+        backup.restore(cfg, saved.id)
+    assert path.read_bytes() == b"live" and not folders.pending_restore(cfg)
+
+
+def test_preview_only_claims_known_clients_and_lists_external_databases(tmp_path):
+    cfg, saved = example(tmp_path)
+    other = replace(cfg, database_path=tmp_path / "elsewhere" / "state.db",
+                    backup=replace(cfg.backup, directory=saved.path.parent))
+    assert str(cfg.database_path) in backup.preview(other, saved.id)
+    write(cfg.inventory_directory / ".archive" / "example", b"local")
+    assert "Every current" not in backup.preview(cfg, saved.id)
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    assert "Every current" not in backup.preview(cfg, saved.id)
+
+
+def test_backup_directory_outside_managed_folders(tmp_path):
+    cfg, _ = example(tmp_path)
+    cfg = replace(cfg, backup=replace(cfg.backup, directory=cfg.inventory_directory / "store"))
+    with pytest.raises(backup.BackupError, match="managed"):
+        backup.create(cfg)
+    assert not cfg.backup.directory.exists()
+
+
+def test_job_log_number_after_restore_and_private_output(tmp_path):
+    cfg, _ = example(tmp_path)
+    _accounts(cfg)
+    store = JobStore(backup.jobs_database(cfg).parent)
+    store.initialize()
+    saved = backup.create(cfg)
+    write(store.log_directory / "job-75.log", b"old")
+    backup.restore(cfg, saved.id)
+    job = store.create("backup-restore", "admin", [])
+    assert job.id > 75
+    write(Path(job.log_path), b"private log")
+    store.finish(job.id, "failed", exit_code=2, message="private message")
+    app = dashboard.create_app(cfg)
+    for role in ("admin", "viewer"):
+        client = app.test_client()
+        _login(client, role)
+        for url in ("/operations/jobs", f"/operations/jobs/{job.id}"):
+            text = client.get(url, follow_redirects=True).text
+            assert ("private message" in text) == (role == "admin")
+            if url.endswith(str(job.id)):
+                assert ("private log" in text) == (role == "admin")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_restore_private_database_before_filling(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    cfg.database_path.unlink()
+    connect = sqlite3.connect
+    modes = []
+
+    def record(path, *args, **kwargs):
+        if path == cfg.database_path:
+            modes.append(stat.S_IMODE(path.stat().st_mode) if path.exists() else None)
+        return connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", record)
+    backup.restore(cfg, saved.id)
+    assert modes[0] == 0o600
+
+
+def test_restore_submission_cannot_cross_locked_publication(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    manager = JobManager(cfg, None)
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    with backup._locked(cfg, "backup-restore"):
+        with pytest.raises((backup.BackupBusy, backup.RunInProgress)):
+            manager.submit("backup-restore", started_by="admin", argv=[saved.id], audit=False)
+    assert not manager.store.active()
+
+
+def test_exclusive_second_reservation(tmp_path, monkeypatch):
+    cfg, _ = example(tmp_path)
+    create = backup._exclusive_directory
+    raced = []
+
+    def competing_create(path):
+        if path.parent == backup.backup_root(cfg) and not raced:
+            raced.append(path)
+            create(path)
+            write(path / "other", b"unrelated")
+        return create(path)
+
+    monkeypatch.setattr(backup, "_exclusive_directory", competing_create)
+    saved = backup.create(cfg)
+    assert saved.path != raced[0] and list(raced[0].iterdir()) == [raced[0] / "other"]
+
+
+def test_dashboard_finishes_interrupted_cli_restore_with_job_intact(tmp_path, monkeypatch):
+    cfg, _ = example(tmp_path)
+    store = JobStore(backup.jobs_database(cfg).parent)
+    store.initialize()
+    saved = backup.create(cfg)
+    stop_after_publication(cfg, saved, monkeypatch, managed=False)
+    job = store.create("backup-restore", "admin", [])
+    store.mark_running(job.id)
+    monkeypatch.setenv("CVEBEACON_DASHBOARD_JOB", str(job.id))
+    backup.restore(cfg, saved.id, include_managed=False)
+    assert store.get(job.id).status == "running"
+
+
+def test_empty_safety_does_not_replace_only_managed_inventory(tmp_path):
+    cfg = write_config(tmp_path, inventory=False)
+    path = write(cfg.inventory_directory / CURRENT)
+    saved = backup.create(cfg)
+    delay(saved, 30)
+    path.unlink()
+    backup.restore(cfg, saved.id)
+    path.unlink()
+    backup.create(cfg, include_managed=False)
+    assert saved.id not in backup.prune(policy(cfg))["removed"]
+    assert backup.verify(cfg, saved.id).managed == "included"
+
+
+def test_unverified_managed_files_survive_even_without_a_database_minimum(tmp_path):
+    cfg, saved = example(tmp_path)
+    delay(saved, 30)
+    (saved.path / "m000001.bin").unlink()
+    backup.prune(policy(cfg, 0))
+    assert saved.path.exists()
+
+
+def test_last_backup_ignores_future_dates_and_other_installations(tmp_path):
+    cfg, saved = example(tmp_path)
+    future = backup.create(cfg)
+    delay(future, -2)
+    assert backup.summary(cfg)["last_id"] == saved.id
+    other = replace(cfg, database_path=tmp_path / "second.db")
+    assert backup.summary(other)["last_id"] is None
+
+
+def test_read_only_start_does_not_initialize_job_or_user_storage(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    manager = JobManager(cfg, None)
+    assert not manager.store.path.exists()
+    from cvebeacon.watch.users import UserStore
+    monkeypatch.setattr(UserStore, "initialize", fail)
+    monkeypatch.setattr(cli.scheduling, "timer_control", lambda action: "disabled")
+    for args in (["users", "list"], ["schedule", "timer-control", "status"]):
+        assert cli.main(["--config", str(cfg.config_path), *args]) == 0
+
+
+@pytest.mark.parametrize("where", ["stage", "move", "safety"])
+def test_io_error_names_the_path_even_when_the_system_omits_it(tmp_path, monkeypatch, where):
+    cfg, saved = example(tmp_path)
+    original = {"stage": backup._stage_file, "safety": backup.copy_sqlite, "move": Path.rename}[where]
+    targets = []
+
+    def refuse(source, target, *args, **kwargs):
+        if not targets or where == "move":
+            targets.append(str(target if where != "move" else source))
+            fail()
+        return original(source, target, *args, **kwargs)
+
+    if where == "move":
+        monkeypatch.setattr(Path, "rename", refuse)
+        monkeypatch.setattr(folders.time, "sleep", lambda _: None)
+    else:
+        monkeypatch.setattr(backup, original.__name__, refuse)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert "full" in str(error.value) and targets[0] in str(error.value)
+
+
+def test_status_pages_and_commands_leave_absent_state_absent(tmp_path):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    cfg.database_path.unlink()
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    for command in ("source-status", "history"):
+        assert cli.main(["--config", str(cfg.config_path), command]) == 0
+        assert not cfg.database_path.exists()
+    browser = dashboard.create_app(cfg).test_client()
+    _login(browser, "admin")
+    for path in ("/", "/history"):
+        assert browser.get(path).status_code == 200 and not cfg.database_path.exists()
+
+
+def test_unreadable_marker_links_to_admin_instructions_only(tmp_path):
+    cfg, _ = example(tmp_path)
+    _accounts(cfg)
+    write(tmp_path / folders.MARKER, b"{")
+    app = dashboard.create_app(cfg)
+    admin, viewer = app.test_client(), app.test_client()
+    _login(admin, "admin")
+    _login(viewer, "viewer")
+    home = admin.get("/").text
+    assert "restore marker is unreadable" in home and "/backups/" in home
+    assert "Stop writers" not in home and "Stop writers" in admin.get("/backups/").text
+    assert "Stop writers" not in viewer.get("/backups/").text
+
+
+def test_cross_volume_move_names_failing_directory(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+
+    def wrong_volume(*args):
+        raise OSError(errno.EXDEV, "cross volume")
+
+    monkeypatch.setattr(folders, "_move", wrong_volume)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert "cross volume" in str(error.value) and str(cfg.inventory_directory) in str(error.value)

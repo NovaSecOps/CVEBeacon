@@ -219,7 +219,7 @@ def test_retention_keeps_the_minimum(tmp_path, include_managed):
     assert [item.id for item in backup.list_backups(config)] == [recent.id]
 
 
-def test_prune_ages_invalid_backups_without_consuming_keep_min(tmp_path):
+def test_prune_leaves_unknown_installations_without_consuming_keep_min(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     valid = backup.create(config)
@@ -227,7 +227,7 @@ def test_prune_ages_invalid_backups_without_consuming_keep_min(tmp_path):
     invalid = tmp_path / "backups" / "20250101T000000Z"
     invalid.mkdir(mode=0o700)
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=1, keep_min=1)))
-    assert "20250101T000000Z" in result["removed"]
+    assert invalid.exists() and "20250101T000000Z" not in result["removed"]
     assert valid.id not in result["removed"]
     assert valid.id in {item.id for item in backup.list_backups(config)}
 

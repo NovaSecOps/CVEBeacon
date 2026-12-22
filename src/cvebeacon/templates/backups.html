@@ -3,7 +3,6 @@
 {% block title %}Backups · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Backups', 'Keep restorable copies of the CVEBeacon data files and configuration so you can recover after a failure.') }}
-{% if restore_warning %}{% call callout('warning', 'Interrupted restore') %}<p>{{ restore_warning }}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'The backup action was not completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if active is none %}{% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}{% endif %}
 {% call card('Status', 'How many backups are kept and when the last one was taken.') %}
@@ -32,7 +31,7 @@
 </form>
 {% endcall %}
 {% call card('How long backups are kept', 'Old backups are deleted after the retention period.') %}
-{% set retention_rule %}{% if keep_min %}CVEBeacon keeps the newest {{ keep_min }} usable backups, the latest usable copy of each database and the latest complete set of managed files. If fewer than {{ keep_min }} backups can be verified, nothing is deleted.{% else %}With a minimum of zero nothing extra is kept.{% endif %}{% endset %}
+{% set retention_rule %}{% if keep_min %}CVEBeacon keeps the newest {{ keep_min }} usable backups, the latest usable copy of each database and the latest complete set of managed files. If fewer than {{ keep_min }} backups can be verified, nothing is deleted.{% else %}With a minimum of zero, expired backups can be deleted even if they are the last verified copy.{% endif %}{% endset %}
 <p>Backups expire after {{ retention_days }} day(s). {{ retention_rule }}</p>
 <form method="post" action="{{ url_for('backups.prune_backups') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -43,7 +42,7 @@
 {% if preview %}
 {% call card('Restore a backup', 'Check the files and confirm the backup ID.') %}
 <form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ preview.id }}"><p class="break">{{ preview.restore_preview }}</p>
-{% if preview.managed == 'included' %}<label><input type="checkbox" name="omit_managed" value="yes"> Skip managed files and keep current clients active</label>{% endif %}
+{% if preview.managed == 'included' %}<label><input type="checkbox" name="omit_managed" value="yes"{% if pending and pending.backup == preview.id and not pending.managed %} checked{% endif %}> Skip managed files and keep current clients active</label>{% endif %}
 <label>Type {{ preview.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="22"></label>{{ button('Restore', kind='danger') }}</form>
 <p class="muted">Restore checks the selected files and saves a safety backup first. If only managed data is damaged, select Skip managed files to restore the rest.</p>
 {% endcall %}

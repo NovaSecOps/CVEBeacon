@@ -15,14 +15,17 @@ default, so they hold client data and are larger. Leaving managed data out with
 `backup create --no-managed` or the dashboard checkbox keeps the version 1
 format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
 expired, so keep a verified copy elsewhere before going back to an older
-version. A version 2 backup can be verified, listed, downloaded and pruned by
+version. In particular, 0.3.0 can delete **every** expired version 2 backup
+during prune, including the last copy. Use a separate store for each installation.
+A version 2 backup can be verified, listed, downloaded and pruned by
 this version. Restore now replaces included managed folders by default. Use
 `backup restore ID --no-managed` to skip them. Check the private copies in
 `restore-kept/<safety ID>/` before removing them manually. Automatic changes
 wait for a new complete detection. Check that a backup shows managed data `included`;
 format 2 alone does not prove it.
 
-Keep CVEBeacon stopped throughout the update and any rollback, including
+Before going back to 0.3.0, finish any pending restore with the current
+version. The older version does not honor the restore marker. Keep CVEBeacon stopped throughout the update and any rollback, including
 scheduled runs and standalone detectors. Before going back to 0.3.0, move
 `restore-kept/` and old backup stores out of the data directory. The older
 updater can mistake their contents for live databases or refuse linked files.
@@ -311,6 +314,9 @@ fi
    own documented procedure. Keep backups and configuration copies private.
    SQLite files may have live WAL contents: a simple file copy is insufficient.
    Record all paths and ownership.
+
+   **For backups from 0.3.0 or earlier, or with managed data omitted**
+
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
    assets data. Also copy by hand the configured inventory file from `[inventory].path`,
@@ -319,10 +325,18 @@ fi
    allowlists and Web assets settings, the `web-fingerprints/`
    directory beside the state database, any Web allowlist CA bundle, and custom
    snapshot files, wherever they are stored, including inside the managed folders.
-   Keep their owner-only permissions and restore the inventory directory with the
-   matching account database. Backups made by a version with format 2 already
-   include the managed folders. Check that a backup shows managed data `included`;
-   format 2 alone does not prove it.
+
+   **For a backup with managed data included**
+
+   The backup already contains the managed folders. Still copy the configured
+   inventory file, local fingerprints, any Web allowlist CA bundle and custom
+   snapshots separately, even if they are inside those folders.
+
+   **For every backup**
+
+   Preserve owner-only permissions and keep the inventory directory with the
+   matching account database. Check the managed data status before relying on
+   the copy. A version 2 backup can record a failed attempt to save those files.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the

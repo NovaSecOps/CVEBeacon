@@ -23,6 +23,7 @@ from cvebeacon import (
     dashboard,
     inventory_journal,
     managed_inventory,
+    restore_marker,
     web_assets,
 )
 from cvebeacon.config import BackupConfig
@@ -242,7 +243,7 @@ def test_sync_failure_after_baseline_manifest_names_saved_backup(tmp_path, monke
     assert created.valid and created.managed == "failed"
     assert created.id in output.err
     assert "storage did not confirm it" in output.err.casefold()
-    assert f"cvebeacon backup verify {created.id}" in output.err
+    assert restore_marker.command(config, "backup", "verify", created.id) in output.err
     assert backup.verify(config, created.id).managed == "failed"
 
 
@@ -278,7 +279,7 @@ def test_included_sync_failure_is_not_downgraded_to_failed(tmp_path, monkeypatch
     assert created.valid and created.managed == "included"
     assert created.id in output.err
     assert "storage did not confirm it" in output.err.casefold()
-    assert f"cvebeacon backup verify {created.id}" in output.err
+    assert restore_marker.command(config, "backup", "verify", created.id) in output.err
     assert list(created.path.glob("m*.bin"))
     assert backup.verify(config, created.id).managed == "included"
 
@@ -309,7 +310,7 @@ def test_specific_failure_sync_failure_reports_saved_backup_not_baseline(
     assert created.valid and created.managed == "failed"
     assert created.id in output.err
     assert "storage did not confirm it" in output.err.casefold()
-    assert f"cvebeacon backup verify {created.id}" in output.err
+    assert restore_marker.command(config, "backup", "verify", created.id) in output.err
     on_disk = manifest(created)
     assert on_disk["managed"]["status"] == "failed"
     assert on_disk["managed"]["reason"] != backup.MANAGED_BASELINE_REASON
@@ -405,7 +406,7 @@ def test_keyboard_interrupt_with_unreadable_manifest_asks_for_verify_only(
     created = listed[0]
     assert not created.valid
     assert created.id.casefold() in lowered
-    assert f"cvebeacon backup verify {created.id}".casefold() in lowered
+    assert restore_marker.command(config, "backup", "verify", created.id).casefold() in lowered
     assert "included" not in lowered
     assert "failed" not in lowered
     assert "not included" not in lowered
@@ -427,8 +428,7 @@ def test_sync_failure_before_first_manifest_removes_new_folder(
     assert backup.list_backups(config) == []
     root = backup.backup_root(config)
     assert not root.exists() or not list(root.iterdir())
-    assert "sync failed" not in output.err
-    assert "OSError" in output.err
+    assert "sync failed" in output.err
 
 
 def test_lock_release_error_after_creation_names_saved_backup(tmp_path, monkeypatch, capsys):
@@ -452,7 +452,7 @@ def test_lock_release_error_after_creation_names_saved_backup(tmp_path, monkeypa
     assert created.valid and created.managed == "included"
     assert created.id in output.err
     assert "included" in output.err
-    assert f"cvebeacon backup verify {created.id}" in output.err
+    assert restore_marker.command(config, "backup", "verify", created.id) in output.err
     assert backup.verify(config, created.id).managed == "included"
 
 
@@ -577,8 +577,8 @@ def test_prune_does_not_let_zero_database_backup_displace_database_copy(tmp_path
     delay(newer, 30)
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=1))
     result = backup.prune(policy)
-    assert result["removed"] == [newer.id]
-    assert [item.id for item in backup.list_backups(config)] == [older.id]
+    assert result["removed"] == []
+    assert [item.id for item in backup.list_backups(config)] == [newer.id, older.id]
 
 
 def test_prune_does_no_hashing_when_nothing_is_old_enough(tmp_path, monkeypatch):
@@ -832,8 +832,8 @@ def test_zero_keep_min_footer_and_opt_out_help_are_accurate(tmp_path, capsys):
     assert response.status_code == 200
     visible = page_text(response.text).casefold()
     assert "deleting expired backups never removes" not in visible
-    assert "with a minimum of zero nothing extra is kept" in visible
-    assert ('data-confirm="Delete backups older than 1 day(s)? With a minimum of zero nothing extra is kept."'
+    assert "with a minimum of zero, expired backups can be deleted even if they are the last verified copy" in visible
+    assert ('data-confirm="Delete backups older than 1 day(s)? With a minimum of zero, expired backups can be deleted even if they are the last verified copy."'
             in response.text)
     assert "a backup without managed data also counts for retention" in visible
     with pytest.raises(SystemExit) as error:

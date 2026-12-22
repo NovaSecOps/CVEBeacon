@@ -1772,3 +1772,13 @@ def test_detector_handles_missing_inventory_directory(tmp_path):
                transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
                now=lambda: NOW, host_interval=0, max_workers=1)
     assert output.is_file()
+
+
+def test_detector_creates_private_inventory_folder(tmp_path):
+    from cvebeacon.private_storage import private_directory
+    path = write_allowlist(tmp_path, [asset()])
+    output = tmp_path / "web-inventory" / "snapshot.json"
+    detect_web(path, output, client="acme", source_id="acme-web", resolver=Resolver(),
+               transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+               now=lambda: NOW, host_interval=0, max_workers=1)
+    private_directory(output.parent, owner_only=True, create=False)

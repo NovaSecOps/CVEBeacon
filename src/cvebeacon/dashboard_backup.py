@@ -11,7 +11,6 @@ from .backup import (
     prune,
     summary,
 )
-from .backup_restore import warning as restore_warning
 from .dashboard_jobs import JobQueueFull
 from .dashboard_ops import _text, require_accounts, requires
 from .errors import ConfigurationError
@@ -52,7 +51,7 @@ def create_blueprint(config):
             active = None
         return render_template(
             "backups.html",
-            backups=backups, preview=preview, restore_warning=restore_warning(config) if _can_admin() else "",
+            backups=backups, preview=preview, pending=g.restore_record if _can_admin() else None,
             stats=stats,
             error=error,
             active=active,

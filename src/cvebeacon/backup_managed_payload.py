@@ -370,7 +370,10 @@ def verify(config: AppConfig, destination: Path, section: dict) -> dict[str, tup
         directory = managed._absolute(destination)
         chain = _private_chain(directory)
         return _verify(directory, chain, section)
-    except (OSError, CVEBeaconError, ValueError):
+    except (OSError, CVEBeaconError, ValueError) as exc:
+        from .restore_marker import command
+        detail = f" ({exc})" if isinstance(exc, OSError) else ""
         raise managed.ManagedSourceError(
-            "the managed backup data could not be verified; for a client archive "
-            "problem run cvebeacon inventory archives") from None
+            f"The managed backup data could not be verified{detail}. Check owner-only permissions "
+            "and find another verified managed copy. To check live client archives only, run "
+            + command(config, "inventory", "archives")) from None

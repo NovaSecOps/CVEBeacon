@@ -339,7 +339,8 @@ def _run_users(args, config: AppConfig) -> int:
 
     command = args.users_command
     if command == "list":
-        users = store.users()
+        from .restore_marker import present
+        users = store.users(readonly=present(config.database_path.parent))
         if not users:
             print("no CVEBeacon users")
             return 0
@@ -966,8 +967,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
-    store.initialize()
-    with closing(store._connect()) as db:
+    with store.reading() as db:
         row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
@@ -1383,7 +1383,39 @@ def _lock_required(args: argparse.Namespace) -> bool:
     )
 
 
+def _restore_reader(args, config):
+    if args.command == "backup":
+        return args.backup_command in {"list", "verify", "restore"}
+    if args.command == "inventory":
+        if args.inventory_command == "archives":
+            return True
+        if args.inventory_command in {"inspect", "validate"}:
+            from .backup_managed import _pending_change
+            return args.path or not config.managed_inventory or not _pending_change(config.inventory_directory)
+    if args.command == "watch":
+        return args.watch_command in {"status", "rules", "events", "reported"}
+    if args.command == "users":
+        return args.users_command in {"list", "verify"}
+    return args.command in {"doctor", "serve", "history", "source-status"}
+
+
 def run(args: argparse.Namespace) -> int:
+    from . import restore_marker
+
+    # Some administrative commands can also run before a configuration exists.
+    if args.command in {"update", "setup", "schedule"}:
+        path = getattr(args, "setup_config", None) or args.config
+        readonly = (args.command == "schedule" and (args.schedule_command == "status"
+                    or getattr(args, "action", None) == "status")
+                    or args.command == "update" and args.update_command == "guard")
+        if not readonly and Path(path).is_file():
+            try:
+                current = load_config(path, allow_state_only=True)
+            except ConfigurationError:
+                pass
+            else:
+                if message := restore_marker.warning(current):
+                    raise CVEBeaconError(message)
     if args.command == "update":
         from .updater import cli as update_cli
         return update_cli(args)
@@ -1430,14 +1462,19 @@ def run(args: argparse.Namespace) -> int:
     try:
         config = load_config(args.config)
     except ConfigurationError:
-        if not state_only and args.command not in {"doctor", "serve"}:
-            raise
         config = load_config(args.config, allow_state_only=True)
+        if not (state_only or args.command in {"doctor", "serve"} or restore_marker.present(config.database_path.parent)):
+            raise
+    warning = restore_marker.warning(config)
+    if warning and not _restore_reader(args, config):
+        raise CVEBeaconError(warning)
     if args.command in {"doctor", "serve"}:
-        from .backup_restore import warning as restore_warning
-        if warning := restore_warning(config):
+        if warning:
             print(warning, file=sys.stderr)
-        if not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+            if args.command == "doctor":
+                print(json.dumps({"configuration": "ok", "state": "not checked during restore"}))
+                return 0
+        elif not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
@@ -1463,6 +1500,8 @@ def run(args: argparse.Namespace) -> int:
             # so its manager can preserve the original queued wait budget.
             return DASHBOARD_LOCK_CONFLICT_EXIT if dashboard_job_id() is not None else 2
     try:
+        if lock is not None and (message := restore_marker.warning(config)):
+            raise CVEBeaconError(message)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label
@@ -1539,7 +1578,7 @@ def run(args: argparse.Namespace) -> int:
                 if name != "live_sources"
             )
             return 2 if failed_local or failed_live else 0
-        if args.command == "serve" and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+        if args.command == "serve" and not warning and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
             raise CVEBeaconError(
                 "serve requires an inventory or watch mode; add [inventory] path "
                 "or set [watch] enabled = true"
