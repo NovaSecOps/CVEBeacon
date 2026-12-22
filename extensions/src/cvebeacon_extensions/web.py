@@ -3095,8 +3095,13 @@ def detect_web(path: Path, output: Path, *, client: str, source_id: str,
     label(source_id)
     if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[0-9a-f]{32}", run_id)):
         raise ExtensionError("invalid detection run ID")
-    output = Path(output)
-    original_folder = output.parent.stat() if output.parent.name.casefold() == "web-inventory" and not plan else None
+    output = Path(output).absolute()
+    original_folder = None
+    if output.parent.name.casefold() == "web-inventory" and not plan:
+        if os.path.lexists(output.parent.parent / ".restore-pending"):
+            raise ExtensionError("A restore is in progress or unfinished. Retry after restore.")
+        output.parent.mkdir(mode=0o700, exist_ok=True)
+        original_folder = output.parent.stat()
     destinations = {output.resolve(), Path(str(output) + ".manifest.json").resolve(),
                     _review_path(output).resolve(), Path(str(output) + ".lock").resolve()}
     if Path(path).resolve() in destinations:

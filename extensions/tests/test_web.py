@@ -1753,3 +1753,22 @@ def test_detection_refuses_replaced_output_directory(tmp_path):
                    transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
                    now=lambda: NOW, host_interval=0, max_workers=1)
     assert not list(directory.glob("*.json"))
+
+
+def test_relative_inventory_output_respects_restore(tmp_path, monkeypatch):
+    directory = tmp_path / "web-inventory"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    (tmp_path / ".restore-pending").touch()
+    with pytest.raises(ExtensionError, match="restore"):
+        with contract.output_lock(Path("snapshot.json")):
+            pass
+
+
+def test_detector_handles_missing_inventory_directory(tmp_path):
+    path = write_allowlist(tmp_path, [asset()])
+    output = tmp_path / "web-inventory" / "snapshot.json"
+    detect_web(path, output, client="acme", source_id="acme-web", resolver=Resolver(),
+               transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+               now=lambda: NOW, host_interval=0, max_workers=1)
+    assert output.is_file()

@@ -57,8 +57,8 @@ Managed data is part of every new backup, including backups taken by existing
 scheduled commands with no command change. To leave it out, pass `--no-managed`
 to `backup create` or tick **Leave out managed inventories, Web assets data and
 archived clients** on the dashboard create form. A backup taken with managed
-data left out keeps the version 1 manifest and still counts as not failed for
-retention.
+data left out keeps the version 1 manifest and can still count toward the
+minimum number of usable backups.
 
 If managed data cannot be captured, for example because an inventory change is
 unfinished, a client archive is unfinished or invalid, or a managed file changed
@@ -130,9 +130,9 @@ The restore command and the Backups page replace the private `inventories/` dire
 and both Web folders (`web-assets/` and `web-inventory/`) when the managed
 copy is included. This includes client archives and history. A folder recorded
 as absent moves aside without a replacement. For a folder being replaced,
-unmanaged files such as a configured inventory, CA bundle or custom snapshot
-are copied forward unless the backup uses the same name. Check any reported
-conflicts. Clients present only in the live folders are kept aside and are no
+other regular files such as local CA bundles and custom snapshots are copied
+forward. If a configuration names a file inside a managed folder, move it
+out and change the setting before restoring, or use `--no-managed`. Clients present only in the live folders are kept aside and are no
 longer active. Review the count and names before confirming. Run a new complete
 Web detection before expecting automatic changes, including overdue removals.
 
@@ -237,12 +237,12 @@ compress = true            # applies to dashboard downloads only
   therefore needs an explicit, service-writable location if the default is not
   wanted.
 - `retention_days` must be from 1 to 3650.
-- `keep_min` must be from 0 to 1000. Pruning keeps the newest `keep_min` backups
-  that verify and contain at least one database, and the newest `keep_min` of
-  those whose managed data did not fail (version 1 and opted-out backups count as
-  not failed); with `keep_min = 0` nothing extra is protected. An unverifiable
-  backup ages out as before. When `keep_min` is 1 or more and no verified
-  backup exists, pruning keeps the last backup holding a database.
+- `keep_min` must be from 0 to 1000. A usable backup has at least one database,
+  passes verification without managed files and has supported database versions.
+  Pruning keeps the newest `keep_min` usable backups, plus the latest usable
+  copy of each database and the latest usable backup with complete managed files.
+  If fewer than `keep_min` can be verified, nothing is deleted. A read error
+  alone never proves a copy is damaged. With `keep_min = 0` nothing extra is protected.
 - `compress` selects gzip for downloads. Stored backups are always plain files.
 
 Old configurations without a `[backup]` section keep working with these
@@ -293,8 +293,8 @@ previous files are restored automatically from that safety backup and the
 safety identifier is reported. If automatic rollback itself fails, the error
 names the safety backup for manual recovery.
 
-As its first step under the shared lock, before verification, validation,
-staging or publication, restore writes a new host-exposure restore generation
+After validation and before replacing live files, restore writes a new
+host-exposure restore generation
 in the data directory. That private file is not part of any backup, so a
 restore or rollback cannot bring an older generation back. Every host-exposure
 consent recorded before the restore is inactive afterwards, including one
@@ -308,12 +308,18 @@ reports it as preserved. Use a matching backup or move the live data aside
 first if removal is intended.
 
 Restore prepares and verifies the new folders, writes a private marker, swaps
-the folders and then restores databases, configuration and keys. On an error
-or Ctrl+C it rolls back databases and configuration first, then the folders.
+the folders and then restores databases, keys and finally the configuration.
+Removing the marker completes the restore. Before then, an error or Ctrl+C
+rolls back databases, keys and configuration first, then the folders.
+A later cleanup error leaves the restored data in place.
 If rollback fails, check the reported safety ID and folder locations.
 After a forced stop or power loss, the Backups page, dashboard startup,
 `backup list` and `doctor` show “A restore did not finish.” Run the displayed
-`cvebeacon backup restore ID` again. Earlier kept folders remain available.
+command again, including `--no-managed` if shown. While the marker exists,
+creation and pruning stop and the dashboard accepts only restore jobs. A retry
+uses the original backup store and puts back the original folders before
+making its own safety copy. Keep the first safety backup for the original
+databases and the latest kept folder for the original files.
 Wait for any standalone Web detector to finish before retrying.
 
 From the dashboard, the
@@ -335,7 +341,8 @@ The **Backups** page is available to signed-in users with `view`. It shows the
 retained count and the last backup time. Administrators can create a backup
 (with an optional include-managed checkbox, unticked to leave managed data out,
 and an optional include-secrets checkbox), verify one, download it, prune
-expired backups, and restore one by typing its identifier. The table shows the
+expired backups, and choose **Restore** to review one backup above the table
+before typing its identifier. The table shows the
 managed-data status of each backup. Check the date, replacement scope, included
 keys and live-only clients before confirming. Job detail shows restore warnings.
 
@@ -348,10 +355,8 @@ relative backup names instead of local filesystem paths. The configuration file
 itself is included verbatim, including any legacy inline endpoint values, so
 protect downloaded archives accordingly.
 
-Pruning applies the configured retention and keeps the verified protected sets
-described under `keep_min`. A backup that cannot be verified is aged by its
-timestamp and removed once past retention without consuming a slot, unless it is
-the last backup holding a database, no verified backup exists and `keep_min` is 1 or more.
+Pruning checks the copies on disk before deleting expired backups.
+The same `keep_min` rules apply on the dashboard and the command line.
 
 ## Scheduling
 

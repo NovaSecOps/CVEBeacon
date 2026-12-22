@@ -508,7 +508,7 @@ def test_failed_managed_backup_cannot_displace_last_complete(tmp_path):
     assert {item.id for item in backup.list_backups(config)} == {complete.id, failed.id}
 
 
-def test_two_failures_cannot_displace_mixed_successes(tmp_path):
+def test_two_failures_protect_managed_files_but_release_redundant_legacy_copy(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     legacy = backup.create(config, include_managed=False)
@@ -524,9 +524,9 @@ def test_two_failures_cannot_displace_mixed_successes(tmp_path):
     assert failed_one.managed == failed_two.managed == "failed"
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=2))
     result = backup.prune(policy)
-    assert result["removed"] == []
+    assert result["removed"] == [legacy.id]
     assert {item.id for item in backup.list_backups(config)} == {
-        legacy.id, included.id, failed_one.id, failed_two.id}
+        included.id, failed_one.id, failed_two.id}
 
 
 def test_prune_after_later_success_releases_older_success(tmp_path):

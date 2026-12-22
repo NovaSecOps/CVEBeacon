@@ -706,8 +706,8 @@ def test_failed_restore_rollback_does_not_reactivate_consent(tmp_path, monkeypat
     assert shodan_internetdb.is_enabled(config, "Acme") is False
 
 
-@pytest.mark.parametrize("stage", ["_verify", "_stage_restore"])
-def test_restore_interruption_after_the_generation_write_keeps_consent_inactive(
+@pytest.mark.parametrize("stage", ["_verify", "_create", "_stage_restore"])
+def test_restore_interruption_rotates_consent_only_after_validation(
         tmp_path, monkeypatch, stage):
     config = write_config(
         tmp_path,
@@ -725,6 +725,10 @@ def test_restore_interruption_after_the_generation_write_keeps_consent_inactive(
     with pytest.raises(backup.BackupError):
         backup.restore(config, created.id)
     after = shodan_internetdb.restore_generation(config)
+    if stage == "_verify":
+        assert after == before
+        assert shodan_internetdb.is_enabled(config, "Acme") is True
+        return
     assert after and after != before
     restored = UserStore(config.watch.users_database).exposure_consent(key)
     assert restored["enabled"] is True

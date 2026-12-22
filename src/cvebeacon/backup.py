@@ -19,7 +19,7 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -55,6 +55,7 @@ BACKUP_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[0-9]{1,4})?")
 MAX_MANIFEST = 8 * 1024 * 1024
 MAX_ENTRIES = 20000
 MAX_DATABASES = 1000
+STAGING_FILE = re.compile(r"\.backup-(?:db|config|secret)-[a-z0-9_]{8}")
 HASH = re.compile(r"[0-9a-f]{64}")
 DATABASE_FILE = re.compile(r"[0-9]{1,4}\.db")
 MANAGED_BASELINE_REASON = "the managed files were not copied before the backup ended"
@@ -96,6 +97,8 @@ class Backup:
     valid: bool = True
     error: str | None = None
     managed_residual: bool = False
+    restore_preview: str | None = None
+    read_error: bool = False
 
     @property
     def size_label(self) -> str:
@@ -108,6 +111,9 @@ class Backup:
 
 
 def backup_root(config: AppConfig) -> Path:
+    pending = folders.pending_restore(config)
+    if pending and "store" in pending:
+        return Path(pending["store"])
     if config.backup.directory is not None:
         if Path(config.backup.directory).is_relative_to(config.database_path.parent / folders.KEPT):
             raise BackupError("the backup directory must be outside restore-kept")
@@ -176,13 +182,23 @@ def _configured_databases(config: AppConfig) -> list[tuple[Path, str | None, boo
     ]
 
 
-def _sqlite_files(root: Path, excluded) -> set[Path]:
+def _remove_staging(path, protected):
+    if path in protected:
+        return
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not managed.client_archive._reparse(info):
+            path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _sqlite_files(root: Path, excluded, protected) -> set[Path]:
     result: set[Path] = set()
     try:
         root = root.resolve(strict=True)
     except OSError:
         return result
-    excluded = tuple(excluded)
     managed_folders = {*folders.ROOTS, folders.KEPT}
     count = 0
     for parent, directories, files in os.walk(root, followlinks=False):
@@ -191,7 +207,7 @@ def _sqlite_files(root: Path, excluded) -> set[Path]:
             name for name in directories
             if not (here == root and name in managed_folders)
             and not (here / name).is_symlink()
-            and not any(_inside((here / name).resolve(), item) for item in excluded)
+            and not _inside((here / name).resolve(), excluded)
             and not _backup_store(here / name)
         ]
         for name in directories + files:
@@ -200,7 +216,10 @@ def _sqlite_files(root: Path, excluded) -> set[Path]:
                 raise BackupError("data directory exceeds the backup entry limit")
         for name in files:
             path = here / name
-            if path.is_symlink() or any(_inside(path.resolve(), item) for item in excluded):
+            if STAGING_FILE.fullmatch(name):
+                _remove_staging(path, protected)
+                continue
+            if path.is_symlink() or _inside(path.resolve(), excluded):
                 continue
             try:
                 if path.stat().st_size == 0:
@@ -254,22 +273,9 @@ def _backup_store(path: Path) -> bool:
         names = {entry.name for entry in path.iterdir()}
     except OSError:
         return False
-    if "manifest.json" in names:
-        return True
-    if "config.toml" in names and any(DATABASE_FILE.fullmatch(name) for name in names):
-        return True
-    manifest_path = path / BACKUP_MANIFEST
-    if not manifest_path.exists():
-        return False
-    try:
-        with manifest_path.open("rb") as stream:
-            raw = stream.read(65536)
-        value = json.loads(raw, object_pairs_hook=_unique_pairs)
-    except (OSError, ValueError, UnicodeError):
-        return False
-    return (isinstance(value, dict) and value.get("version") in (1, 2)
-            and value.get("id") == path.name
-            and isinstance(value.get("databases"), list))
+    return BACKUP_MANIFEST in names or (
+        "config.toml" in names and any(DATABASE_FILE.fullmatch(name) for name in names)
+    )
 
 
 def _file_size(path: Path) -> int:
@@ -338,7 +344,8 @@ def _managed_failure(exc: Exception) -> dict:
 
 
 def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
-            extra_databases=(), extra_secret_paths=(), include_managed: bool = True) -> Backup:
+            extra_databases=(), extra_secret_paths=(), protected_paths=(),
+            include_managed: bool = True, outcome=None) -> Backup:
     root = backup_root(config)
     private_directory(root, owner_only=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -351,7 +358,6 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
     destination = root / identifier
     private_directory(destination, owner_only=True)
     root = root.resolve()
-    excluded = root
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     entries: list[dict] = []
     files: list[dict] = []
@@ -367,8 +373,17 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             seen.add(path)
             targets.append((path, role, required))
         data = Path(config.database_path).parent
-        archive = (config.inventory_directory / ARCHIVE_DIRECTORY).resolve()
-        for path in sorted(_sqlite_files(data, (excluded, archive))):
+        protected = {*seen, config.config_path, *_secret_files(config), *extra_databases, *extra_secret_paths}
+        staging_directories = {path.parent for path in protected} - {data}
+        protected.update(protected_paths)
+        if config.inventory and config.inventory.path:
+            protected.add(config.inventory.path.resolve())
+        for directory in staging_directories:
+            if directory.is_dir() and not directory.is_symlink():
+                for path in directory.iterdir():
+                    if STAGING_FILE.fullmatch(path.name):
+                        _remove_staging(path, protected)
+        for path in sorted(_sqlite_files(data, root, protected)):
             if path in seen:
                 continue
             seen.add(path)
@@ -393,6 +408,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             if exists:
                 name = f"{index}.db"
                 target = destination / name
+                os.close(private_file(target, create=True, exclusive=True))
                 copy_sqlite(path, target)
                 _normalize_sqlite_copy(target)
                 schema = _schema_version(target, role)
@@ -411,6 +427,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                 raise BackupError("a configured state database is not a regular file")
             entries.append(entry)
         config_target = destination / "config.toml"
+        os.close(private_file(config_target, create=True, exclusive=True))
         shutil.copyfile(config.config_path, config_target)
         config_target.chmod(0o600)
         sync_file(config_target)
@@ -436,6 +453,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                 target = destination / name
                 target.parent.mkdir(mode=0o700, exist_ok=True)
                 secrets_directory = True
+                os.close(private_file(target, create=True, exclusive=True))
                 shutil.copyfile(path, target)
                 target.chmod(0o600)
                 sync_file(target)
@@ -502,12 +520,17 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
         saved = _saved(destination, identifier)
         if saved is None or not saved.valid:
             raise BackupError("backup manifest is unreadable")
+        # Keep the published ID available even if returning or unlocking is interrupted.
+        if outcome is not None:
+            outcome["saved"] = saved
         return saved
     except BaseException as exc:
         saved = _saved(destination, identifier)
         if saved is None:
             shutil.rmtree(destination, ignore_errors=True)
             raise
+        if outcome is not None:
+            outcome["saved"] = saved
         if isinstance(exc, Exception):
             raise BackupError(_unfinished(saved, "storage did not confirm it")) from None
         exc.saved_backup = _unfinished(saved, "the backup was interrupted")
@@ -612,7 +635,7 @@ def _backup_order(name: str) -> tuple[str, int]:
     return stamp, int(suffix) if suffix else 0
 
 
-def list_backups(config: AppConfig) -> list[Backup]:
+def list_backups(config: AppConfig, *, page=False, preview_id=None) -> list[Backup]:
     root = backup_root(config)
     if not root.is_dir() or root.is_symlink():
         return []
@@ -628,12 +651,16 @@ def list_backups(config: AppConfig) -> list[Backup]:
         raise BackupError("cannot read the backup directory") from None
     for name in names:
         try:
-            manifest = _load_manifest(root / name)
-        except BackupError as exc:
+            manifest = _load_manifest(root / name, summary_only=page and name != preview_id)
+        except (BackupError, OSError) as exc:
+            error = str(exc) if isinstance(exc, BackupError) else "backup manifest is unreadable"
             result.append(Backup(name, root / name, created_at=_backup_id_time(name),
-                                 valid=False, error=str(exc)))
+                                 valid=False, error=error, read_error=_read_failed(exc)))
             continue
-        result.append(_backup(name, root / name, manifest))
+        item = _backup(name, root / name, manifest)
+        if name == preview_id:
+            item = replace(item, restore_preview=_preview(config, manifest, True, dashboard=True))
+        result.append(item)
     return result
 
 
@@ -667,7 +694,7 @@ def _unique_pairs(items):
     return result
 
 
-def _load_manifest(source: Path) -> dict:
+def _load_manifest(source: Path, *, summary_only=False) -> dict:
     manifest = _read_manifest(source / BACKUP_MANIFEST)
     version = manifest.get("version")
     if type(version) is not int or version not in (1, 2) or manifest.get("id") != source.name:
@@ -728,7 +755,7 @@ def _load_manifest(source: Path) -> dict:
         raise BackupError("invalid backup configuration path")
     expected["config.toml"] = (config_row["size"], config_row["sha256"])
     secrets = manifest.get("secrets")
-    if not isinstance(secrets, list):
+    if not isinstance(secrets, list) or (secrets and not manifest["include_secrets"]):
         raise BackupError("invalid backup secret list")
     for row in secrets:
         if not isinstance(row, dict):
@@ -748,6 +775,27 @@ def _load_manifest(source: Path) -> dict:
         if not _valid_size(row.get("size")) or not _valid_hash(row.get("sha256")) or type(row.get("mode")) is not int:
             raise BackupError("invalid backup secret checksum")
         expected[name] = (row["size"], row["sha256"])
+    if manifest.get("schema_versions") != schema_versions:
+        raise BackupError("backup schema versions do not match its databases")
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        raise BackupError("invalid backup file list")
+    if summary_only and version == 2:
+        section = manifest["managed"]
+        if isinstance(section, dict) and section.get("status") == "included":
+            # The table needs only status and totals. Check every row on selection,
+            # verification, download, restore and prune.
+            rows = section.get("files")
+            try:
+                if (isinstance(rows, list) and len(rows) <= managed.MAX_ENTRIES
+                        and len(files) == len(expected) + len(rows)
+                        and type(section["excluded"]) is int and 0 <= section["excluded"] <= managed.MAX_ENTRIES
+                        and _valid_size(manifest["total_size"])
+                        and sum(row["size"] for row in files) == manifest["total_size"]):
+                    return manifest
+            except (TypeError, KeyError):
+                pass
+            raise BackupError("invalid backup managed data totals")
     if version == 2:
         try:
             managed_expected = managed_payload.validate_section(manifest["managed"])
@@ -757,11 +805,6 @@ def _load_manifest(source: Path) -> dict:
             if name in expected:
                 raise BackupError("invalid backup file name")
             expected[name] = checksum
-    if manifest.get("schema_versions") != schema_versions:
-        raise BackupError("backup schema versions do not match its databases")
-    files = manifest.get("files")
-    if not isinstance(files, list) or not files:
-        raise BackupError("invalid backup file list")
     listed: dict[str, tuple[int, str]] = {}
     total = 0
     for row in files:
@@ -858,22 +901,23 @@ def _failure(operation: str, exc: BaseException) -> BackupError:
 
 def create(config: AppConfig, *, include_secrets: bool = False, created_by: str = "cli",
            include_managed: bool = True) -> Backup:
-    backup = None
+    outcome = {}
     try:
         with _locked(config, "backup-create"):
-            backup = _create(config, include_secrets=include_secrets, created_by=created_by,
-                              include_managed=include_managed)
+            if warning := folders.warning(config):
+                raise BackupError(warning)
+            return _create(config, include_secrets=include_secrets, created_by=created_by,
+                           include_managed=include_managed, outcome=outcome)
     except KeyboardInterrupt as exc:
-        if backup is not None:
-            exc.saved_backup = _unfinished(backup, "the backup was interrupted")
+        if saved := outcome.get("saved"):
+            exc.saved_backup = _unfinished(saved, "the backup was interrupted")
         raise
-    except (CVEBeaconError, OSError, sqlite3.Error, shutil.Error) as exc:
-        if backup is not None:
-            raise BackupError(_unfinished(backup, "the backup did not end normally")) from None
-        if isinstance(exc, BackupError):
-            raise
+    except BackupError:
+        raise
+    except Exception as exc:
+        if saved := outcome.get("saved"):
+            raise BackupError(_unfinished(saved, "the backup did not end normally")) from None
         raise _failure("backup creation", exc) from None
-    return backup
 
 
 def verify(config: AppConfig, backup_id: str) -> Backup:
@@ -946,6 +990,7 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
             for index, row in enumerate(manifest["secrets"]):
                 target = Path(row["path"]).expanduser().resolve()
                 staged = Path(directory.name) / str(index)
+                os.close(private_file(staged, create=True, exclusive=True))
                 shutil.copyfile(source / row["file"], staged)
                 staged.chmod(0o600)
                 copies[target] = staged
@@ -976,7 +1021,7 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
 def _allowed_paths(config: AppConfig):
     data = Path(config.database_path).parent.resolve()
     configured = {path.expanduser().resolve() for path, _, _ in _configured_databases(config)}
-    secrets = set(_secret_files(config))
+    secrets = {path.resolve() for path in _secret_files(config)}
     return data, configured, secrets
 
 
@@ -989,7 +1034,7 @@ def _preserved_absent(manifest: dict) -> list[str]:
 
 
 def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
-                      validation_copies: dict[Path, Path]) -> None:
+                      validation_copies: dict[Path, Path], *, include_managed: bool) -> set[Path]:
     """Refuse every unsafe target before the first write."""
     current_data, current_configured, current_secrets = _allowed_paths(config)
     restored_data, restored_configured, restored_secrets_by_path = _allowed_paths(restored)
@@ -1003,9 +1048,9 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
         (Path(config.inventory_directory) / ARCHIVE_DIRECTORY).resolve(),
         (Path(restored.inventory_directory) / ARCHIVE_DIRECTORY).resolve(),
     }
-    for row in manifest["databases"]:
-        if not row["exists"]:
-            continue
+    exposure = {shodan_internetdb.exposure_directory(cfg).resolve() for cfg in (config, restored)}
+    databases = [row for row in manifest["databases"] if row["exists"]]
+    for index, row in enumerate(databases + manifest["secrets"]):
         raw = Path(row["path"])
         if raw.is_symlink():
             raise BackupError("restore target must not be a symbolic link")
@@ -1017,30 +1062,33 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
             raise BackupError("restore target must not be inside the backup store")
         if any(_inside(target, root) for root in archive_roots):
             raise BackupError("restore target must not be inside the client archive")
-        if not (_inside(target, current_data) or _inside(target, restored_data)
-                or target in current_configured or target in restored_configured):
+        if index >= len(databases):
+            # Version 1 safety copies also saved existing restore-only keys in the data tree.
+            legacy = (manifest["version"] == 1 and manifest["created_by"] == "pre-restore"
+                      and row["reference"] == "restore-target"
+                      and (_inside(target, current_data) or _inside(target, restored_data)))
+            if target not in current_secrets | restored_secrets and not legacy:
+                raise BackupError("restore target is outside the configured secret files")
+        elif not (_inside(target, current_data) or _inside(target, restored_data)
+                  or target in current_configured or target in restored_configured):
             raise BackupError("restore target is outside the configured state")
         if target.exists() and not target.is_file():
             raise BackupError("restore target is not a regular file")
-    for row in manifest["secrets"]:
-        raw = Path(row["path"])
-        if raw.is_symlink():
-            raise BackupError("restore target must not be a symbolic link")
-        target = raw.resolve()
-        if target in seen:
-            raise BackupError("backup contains duplicate restore targets")
-        seen.add(target)
-        if _inside(target, backup_directory):
-            raise BackupError("restore target must not be inside the backup store")
-        if any(_inside(target, root) for root in archive_roots):
-            raise BackupError("restore target must not be inside the client archive")
-        if not (_inside(target, current_data) or _inside(target, restored_data)
-                or target in current_secrets or target in restored_secrets):
-            raise BackupError("restore target is outside the configured secret files")
-        if target.exists() and not target.is_file():
-            raise BackupError("restore target is not a regular file")
+    if any(_inside(path, root) for path in seen for root in exposure):
+        raise BackupError("restore target must not be inside host exposure storage")
     if any(p.is_relative_to(current_data / folders.KEPT) or p == current_data / folders.MARKER for p in seen):
         raise BackupError("restore target overlaps restore storage")
+    inputs = seen | current_configured | restored_configured | current_secrets | restored_secrets
+    for cfg in (config, restored):
+        if cfg.inventory and cfg.inventory.path:
+            inputs.add(cfg.inventory.path.resolve())
+    if include_managed:
+        roots = [(current_data / role).resolve() for role in folders.ROOTS]
+        for path in inputs:
+            if any(path.is_relative_to(root) for root in roots):
+                raise BackupError(f"{path} overlaps managed folders. Please move it out and change "
+                                  "the setting, or use --no-managed")
+    return inputs
 
 
 def _check_layout(config: AppConfig, restored: AppConfig, manifest: dict) -> None:
@@ -1117,15 +1165,11 @@ def _stage_restore(source: Path, manifest: dict, config: AppConfig,
                 _stage_file(source / row["backup"], target, row["sha256"], prefix=".backup-db-"),
                 row.get("role"),
             ))
-        config_target = Path(config.config_path)
-        if not config_target.exists():
-            created.append(config_target)
-        items.append(_StagedFile(
-            "config", config_target,
-            _stage_file(source / manifest["config"]["name"], config_target,
-                        manifest["config"]["sha256"], prefix=".backup-config-"),
-            "config",
-        ))
+            if row["role"] == "jobs":
+                from .dashboard_jobs import interrupt_jobs
+
+                with closing(sqlite3.connect(items[-1].temporary)) as db, db:
+                    interrupt_jobs(db)
         for row in manifest["secrets"]:
             target = Path(row["path"]).resolve()
             if not target.exists():
@@ -1135,6 +1179,15 @@ def _stage_restore(source: Path, manifest: dict, config: AppConfig,
                 _stage_file(source / row["file"], target, row["sha256"], prefix=".backup-secret-"),
                 row["reference"],
             ))
+        config_target = Path(config.config_path)
+        if not config_target.exists():
+            created.append(config_target)
+        items.append(_StagedFile(
+            "config", config_target,
+            _stage_file(source / manifest["config"]["name"], config_target,
+                        manifest["config"]["sha256"], prefix=".backup-config-"),
+            "config",
+        ))
         return items, created
     except BaseException:
         for item in items:
@@ -1165,15 +1218,51 @@ def _rollback(config: AppConfig, safety: Backup, *, skip_roles: set[str],
             item.temporary.unlink(missing_ok=True)
 
 
+def _restore_message(result):
+    text = (f"restored {result['restored']}, safety backup {result['safety']}. "
+            f"Check {result['kept']} beside the state database.")
+    if result["original"] != result["safety"]:
+        text += f" The original state is in safety backup {result['original']}."
+    return text
+
+
 def restore(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
     """Verify, validate, snapshot, stage and atomically apply one backup."""
+    result, temporary = {}, []
     try:
-        with _locked(config, "backup-restore"):
-            return _restore_locked(config, backup_id, include_managed=include_managed)
-    except BackupError:
-        raise
-    except (CVEBeaconError, OSError, sqlite3.Error, shutil.Error) as exc:
-        raise _failure("backup restore", exc) from None
+        with _locked(config, "backup-restore"), ExitStack() as cleanup:
+            _restore_locked(config, backup_id, include_managed, cleanup, result, temporary)
+        return result
+    except BaseException as exc:
+        if "restored" in result:
+            message = _restore_message(result) + " Final sync or cleanup did not finish."
+            remaining = [str(path) for path in temporary if os.path.lexists(path)]
+            if remaining:
+                message += " Temporary files or folders left behind: " + ", ".join(remaining)
+        elif "safety" in result:
+            if isinstance(exc, BackupError) or hasattr(exc, "restore_result"):
+                raise
+            message = (f"Restore cleanup failed ({type(exc).__name__}). Check safety backup "
+                       f"{result['safety']}, {result['kept']}. " + folders.warning(config))
+        elif "saved" in result:
+            safety = result["saved"]
+            message = (f"Restore stopped before replacement. Check safety backup {safety.id}, "
+                       f"{folders.KEPT}/{safety.id} if present. " + _unfinished(safety, "restore stopped"))
+            if previous := result.get("previous"):
+                message += f" The original safety backup is {previous['original']}."
+        elif "previous" in result:
+            previous = result["previous"]
+            detail = str(exc) if isinstance(exc, (BackupError, managed.ManagedSourceError)) else type(exc).__name__
+            message = (f"Restore retry failed ({detail}). Check safety backup {previous['original']} "
+                       f"and {folders.KEPT}/{previous['safety']}.")
+        elif isinstance(exc, (BackupError, KeyboardInterrupt, SystemExit)):
+            raise
+        else:
+            raise _failure("backup restore", exc) from None
+        if isinstance(exc, KeyboardInterrupt):
+            exc.restore_result = message
+            raise
+        raise BackupError(message) from None
 
 
 def _acquire_consent_locks(configs) -> list:
@@ -1199,130 +1288,128 @@ def _acquire_consent_locks(configs) -> list:
     return locks
 
 
-def _restore_locked(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
-    locks = []
-    validation_directory = None
-    try:
-        # Hold the exposure consent lock from before the first generation write
-        # through publication and rollback, so a concurrent consent change
-        # cannot adopt the new generation.
-        locks.extend(_acquire_consent_locks([config]))
-        # Reset host-exposure consent before anything is staged or published. The
-        # new generation stays even if this restore fails or rolls back, so every
-        # earlier consent needs to be given again.
-        shodan_internetdb.reset_restore_generation(config)
-        backup, manifest = _verify(config, backup_id, include_managed=include_managed)
-        _refuse_newer(manifest)
-        restored, validation_directory, validation_copies = _validate_restored_config(
-            config, backup.path, manifest
+def _require_idle(config, own_job):
+    active = [job for job in _active_jobs(config) if job["id"] != own_job]
+    if active:
+        labels = ", ".join(
+            f"job {job['id']} ({job['operation']}, {job['status']})" for job in active
         )
-        try:
-            _validate_restore(config, restored, manifest, validation_copies)
-            section = manifest.get("managed") if include_managed and backup.managed == "included" else None
-            if section:
-                _check_layout(config, restored, manifest)
-            restored_generation = shodan_internetdb.restore_generation_path(restored)
-            current_generation = shodan_internetdb.restore_generation_path(config)
-            if restored_generation.resolve() != current_generation.resolve():
-                target = restored_generation.resolve()
-                if _inside(target, backup_root(config).resolve()):
-                    raise BackupError(
-                        "restore generation must not be inside the backup store"
-                    )
-                # Consent in another data folder needs its own new generation
-                # before the restored configuration starts to use it.
-                locks.extend(_acquire_consent_locks([restored]))
-                shodan_internetdb.reset_restore_generation(restored)
-            own_job = dashboard_job_id()
-            active = [job for job in _active_jobs(config) if job["id"] != own_job]
-            if active:
-                labels = ", ".join(
-                    f"job {job['id']} ({job['operation']}, {job['status']})" for job in active
-                )
-                raise BackupError(
-                    "restore refused while dashboard jobs are active: " + labels
-                    + "; wait for them to finish or cancel them from the Operations page"
-                )
-            skip_roles = {"users", "jobs"} if own_job is not None else set()
-            preserved = _preserved_absent(manifest)
-            if section:
-                for path in (config.config_path, *[Path(row["path"]) for row in manifest["databases"]]):
-                    if any(path.is_relative_to(config.database_path.parent / role) for role in folders.ROOTS):
-                        raise BackupError("database or configuration overlaps managed folders. Use --no-managed")
-            safety = _create(
-                config,
-                include_secrets=bool(manifest["secrets"]),
-                created_by="pre-restore",
-                extra_databases=[Path(row["path"]) for row in manifest["databases"] if row["exists"]],
-                extra_secret_paths=[Path(row["path"]) for row in manifest["secrets"]],
-            )
-            plan = folders.Folders(config, backup, safety, section)
-            items = []
-            applying = marked = False
-            location = f"safety backup {safety.id}, {folders.KEPT}/{safety.id}"
-            try:
-                plan.prepare()
-                marked = True
-                plan.mark()
-                plan.swap()
-                items, created = _stage_restore(backup.path, manifest, config, skip_roles)
-                applying = True
-                for item in items:
-                    _replace_staged(item)
-                from .update_state import migrate
+        raise BackupError(
+            "restore refused while dashboard jobs are active: " + labels
+            + ". Wait for them to finish or cancel them from the Operations page"
+        )
 
-                migrate(load_config(config.config_path, allow_state_only=True))
-                plan.finish()
-            except BaseException as exc:
-                detail = str(exc) if isinstance(exc, BackupError) else type(exc).__name__
-                try:
-                    if applying:
-                        _rollback(config, safety, skip_roles=skip_roles, created=created)
-                    plan.undo()
-                    if marked:
-                        plan.finish(rollback=True)
-                except BaseException as failure:
-                    if not plan.marker.exists():
-                        plan.mark()
-                    kept = ", ".join(role for role in folders.ROOTS if (plan.kept / role).exists())
-                    raise BackupError(
-                        f"restore failed ({detail}) and automatic rollback is incomplete "
-                        f"({type(failure).__name__}). Check {location}. Old folders there: {kept or 'none'}. "
-                        + folders.warning(config)
-                    ) from None
-                message = f"restore failed ({detail}), previous state restored. Check {location}."
-                if isinstance(exc, KeyboardInterrupt):
-                    exc.restore_result = message
-                    raise
-                raise BackupError(message) from None
-            finally:
-                for item in items:
-                    item.temporary.unlink(missing_ok=True)
-                plan.cleanup()
-            skipped = sorted({
-                row["role"] for row in manifest["databases"]
-                if row.get("role") in skip_roles and row["exists"]
-            })
-            return {
-                "restored": backup_id,
-                "safety": safety.id,
-                "databases": sum(1 for item in items if item.kind == "database"),
-                "secrets": [item.reference for item in items if item.kind == "secret"],
-                "managed": "restored" if section else "left in place",
-                "kept": f"{folders.KEPT}/{safety.id}",
-                "carried": plan.carried,
-                "warnings": plan.warnings,
-                "safety_managed": safety.managed,
-                **({"safety_reason": safety.managed_reason} if safety.managed == "failed" else {}),
-                **({"skipped": skipped} if skipped else {}),
-                **({"preserved": preserved} if preserved else {}),
-            }
-        finally:
-            if validation_directory is not None:
-                validation_directory.cleanup()
-    finally:
-        for lock in reversed(locks):
-            lock.release()
+
+def _restore_locked(config, backup_id, include_managed, cleanup, result, temporary):
+    previous = folders.pending_restore(config)
+    if previous and previous.get("unreadable"):
+        raise BackupError(folders.warning(config))
+    if previous:
+        result["previous"] = previous
+    # Keep consent changes out of verification, publication and rollback.
+    for lock in _acquire_consent_locks([config]):
+        cleanup.callback(lock.release)
+    backup, manifest = _verify(config, backup_id, include_managed=include_managed)
+    _refuse_newer(manifest)
+    restored, directory, copies = _validate_restored_config(config, backup.path, manifest)
+    if directory is not None:
+        temporary.append(Path(directory.name))
+        cleanup.callback(directory.cleanup)
+    section = manifest.get("managed") if include_managed and backup.managed == "included" else None
+    protected = _validate_restore(config, restored, manifest, copies, include_managed=bool(section))
+    if section:
+        _check_layout(config, restored, manifest)
+    own_job = dashboard_job_id()
+    _require_idle(config, own_job)
+    skip_roles = {"users", "jobs"} if own_job is not None else set()
+    target = shodan_internetdb.restore_generation_path(restored).resolve()
+    if target != shodan_internetdb.restore_generation_path(config).resolve():
+        if _inside(target, backup_root(config).resolve()):
+            raise BackupError("restore generation must not be inside the backup store")
+        for lock in _acquire_consent_locks([restored]):
+            cleanup.callback(lock.release)
+        shodan_internetdb.reset_restore_generation(restored)
+    shodan_internetdb.reset_restore_generation(config)
+    folders.recover(config, previous)
+    preserved = _preserved_absent(manifest)
+    safety = _create(
+        config,
+        include_secrets=bool(manifest["secrets"]),
+        created_by="pre-restore",
+        protected_paths=protected, outcome=result,
+        extra_databases=[Path(row["path"]) for row in manifest["databases"] if row["exists"]],
+        extra_secret_paths=[Path(row["path"]) for row in manifest["secrets"]],
+    )
+    plan = folders.Folders(config, backup, safety, section, previous)
+    result.update(safety=safety.id, kept=f"{folders.KEPT}/{safety.id}", original=plan.original)
+    result.pop("saved", None)
+    result.pop("previous", None)
+    location = f"safety backup {safety.id}, {result['kept']}"
+    if previous:
+        location += f", original safety backup {plan.original}"
+    temporary.append(plan.stage)
+    cleanup.callback(plan.cleanup)
+    applying = marked = False
+    try:
+        plan.prepare()
+        plan.mark()
+        marked = True
+        _require_idle(config, own_job)
+        plan.swap()
+        items, created = _stage_restore(backup.path, manifest, config, skip_roles)
+        for item in items:
+            temporary.append(item.temporary)
+            cleanup.callback(item.temporary.unlink, missing_ok=True)
+        applying = True
+        for item in items:
+            _replace_staged(item)
+        from .update_state import migrate
+
+        migrate(load_config(config.config_path, allow_state_only=True))
+        skipped = sorted({row["role"] for row in manifest["databases"]
+                          if row.get("role") in skip_roles and row["exists"]})
+        result.update(
+            databases=sum(1 for item in items if item.kind == "database"),
+            secrets=[item.reference for item in items if item.kind == "secret"],
+            managed="restored" if section else "left in place",
+            carried=plan.carried, warnings=plan.warnings, safety_managed=safety.managed,
+        )
+        if safety.managed == "failed":
+            result["safety_reason"] = safety.managed_reason
+        if skipped:
+            result["skipped"] = skipped
+        if preserved:
+            result["preserved"] = preserved
+        # The unlink commits the restore, even when its directory sync fails.
+        result["restored"] = backup_id
+        plan.finish()
+    except BaseException as exc:
+        if "restored" in result and not plan.marker.exists():
+            raise
+        result.pop("restored", None)
+        detail = str(exc) if isinstance(exc, (BackupError, managed.ManagedSourceError)) else type(exc).__name__
+        undone = False
+        try:
+            if applying:
+                _rollback(config, safety, skip_roles=skip_roles, created=created)
+            plan.undo()
+            undone = True
+            if marked or (folders.pending_restore(config) or {}).get("safety") == safety.id:
+                plan.finish(rollback=True)
+        except BaseException as failure:
+            kept = ", ".join(role for role in folders.ROOTS if (plan.kept / role).exists())
+            status = ("rollback restored the previous state but marker cleanup failed" if undone
+                      else "automatic rollback is incomplete")
+            reason = str(failure) if isinstance(failure, BackupError) else type(failure).__name__
+            raise BackupError(
+                f"restore failed ({detail}) and {status} ({reason}). Check {location}. "
+                f"Old folders there: {kept or 'none'}. " + folders.warning(config)
+            ) from None
+        message = f"restore failed ({detail}), previous state restored. Check {location}."
+        if isinstance(exc, KeyboardInterrupt):
+            exc.restore_result = message
+            raise
+        raise BackupError(message) from None
 
 
 def prune(config: AppConfig) -> dict:
@@ -1336,30 +1423,18 @@ def prune(config: AppConfig) -> dict:
         raise _failure("backup prune", exc) from None
 
 
-def _holds_database(backup: Backup) -> bool:
-    if backup.valid:
-        return backup.databases > 0
-    try:
-        with os.scandir(backup.path) as entries:
-            for entry in entries:
-                if DATABASE_FILE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
-                    return True
-    except OSError:
-        return False
+def _read_failed(exc):
+    # Verification wraps storage errors in user-facing messages.
+    while exc is not None:
+        if isinstance(exc, (OSError, sqlite3.OperationalError)) and not isinstance(exc, FileNotFoundError):
+            return True
+        exc = exc.__context__
     return False
 
 
-def _usable(config: AppConfig, backup: Backup) -> bool:
-    if not backup.valid or not backup.databases:
-        return False
-    try:
-        _verify(config, backup.id)
-    except (CVEBeaconError, OSError, sqlite3.Error, ValueError, shutil.Error):
-        return False
-    return True
-
-
 def _prune(config: AppConfig) -> dict:
+    if warning := folders.warning(config):
+        return {"removed": [], "kept": len(list_backups(config)), "warning": warning}
     root = backup_root(config)
     if root.is_symlink():
         raise BackupError("backup directory must not be a symbolic link")
@@ -1381,23 +1456,44 @@ def _prune(config: AppConfig) -> dict:
     if not expired:
         return {"removed": [], "kept": len(backups)}
     limit = policy.keep_min
-    newest: list[str] = []
-    complete: list[str] = []
-    for backup in backups:
-        if len(newest) >= limit and len(complete) >= limit:
-            break
-        if not _usable(config, backup):
-            continue
-        if len(newest) < limit:
-            newest.append(backup.id)
-        if len(complete) < limit and backup.managed != "failed":
-            complete.append(backup.id)
-    keep = {*newest, *complete}
-    if interrupted := folders.pending_restore(config):
-        keep.update((interrupted["backup"], interrupted["safety"]))
-    if limit and not newest:
-        # Nothing can be verified. Keep the newest folder that still has a database.
-        keep.update([backup.id for backup in backups if _holds_database(backup)][:1])
+    keep, roles = set(), set()
+    usable = 0
+    unverified = []
+    if limit:
+        for item in backups:
+            if not item.valid:
+                unverified.append(item.id)
+                if item.read_error:
+                    keep.add(item.id)
+                continue
+            try:
+                saved, manifest = _verify(config, item.id, include_managed=False)
+                _refuse_newer(manifest)
+                if not saved.databases:
+                    raise BackupError("no databases")
+            except (CVEBeaconError, OSError, sqlite3.Error, ValueError) as exc:
+                unverified.append(item.id)
+                if _read_failed(exc):
+                    keep.add(item.id)
+                continue
+            parts = {row["role"] or row["path"] for row in manifest["databases"] if row["exists"]}
+            if saved.managed == "included" and "managed" not in roles:
+                try:
+                    managed_payload.verify(config, saved.path, manifest["managed"])
+                except (CVEBeaconError, OSError, ValueError) as exc:
+                    if _read_failed(exc):
+                        keep.add(item.id)
+                else:
+                    parts.add("managed")
+            if usable < limit or parts - roles:
+                keep.add(item.id)
+            roles.update(parts)
+            usable += 1
+        if usable < limit:
+            message = f"Prune skipped. Only {usable} of {limit} required backups could be verified."
+            if unverified:
+                message += " Could not verify: " + ", ".join(unverified)
+            return {"removed": [], "kept": len(backups), "warning": message}
     to_delete = [
         backup for backup in backups
         if backup.id in expired and backup.id not in keep
@@ -1408,6 +1504,13 @@ def _prune(config: AppConfig) -> dict:
         try:
             shutil.rmtree(backup.path)
         except OSError:
+            try:
+                backup.path.lstat()
+            except FileNotFoundError:
+                removed.append(backup.id)
+                continue
+            except OSError:
+                pass
             failed.append(backup.id)
             continue
         removed.append(backup.id)
@@ -1478,12 +1581,21 @@ def _build_archive(config: AppConfig, backup_id: str, *, compress: bool | None =
 
 def preview(config, backup_id, include_managed=True, *, dashboard=False):
     manifest = _load_manifest(backup_path(config, backup_id))
+    return _preview(config, manifest, include_managed, dashboard=dashboard)
+
+
+def _preview(config, manifest, include_managed, *, dashboard):
+    backup_id = manifest["id"]
     section = manifest.get("managed", {})
     keys = f"{len(manifest['secrets'])} saved" if manifest["secrets"] else "none included"
     scope = "the saved databases and configuration"
     if dashboard:
         scope += " (preserving accounts and job history)"
     text = f"Restore {backup_id} from {manifest['created_at']}? Replace {scope} and any included password and key files ({keys})."
+    for row in manifest["secrets"]:
+        path = Path(row["path"]).resolve()
+        if not path.is_relative_to(config.database_path.parent.resolve()):
+            text += f" External password or key file: {path}."
     if include_managed and section.get("status") == "included":
         text += " Replace managed inventories, archives and Web files. Automatic changes wait for a new detection."
         text += folders.client_summary(config, section)
@@ -1492,8 +1604,9 @@ def preview(config, backup_id, include_managed=True, *, dashboard=False):
     return text
 
 
-def summary(config: AppConfig) -> dict:
-    backups = list_backups(config)
+def summary(config: AppConfig, *, backups=None) -> dict:
+    if backups is None:
+        backups = list_backups(config)
     valid = [backup for backup in backups if backup.valid]
     return {
         "count": len(backups),
@@ -1549,21 +1662,14 @@ def _cli(args, config: AppConfig) -> int:
             if saved := getattr(exc, "saved_backup", None):
                 print(saved, file=sys.stderr)
             raise
-        print(f"created {backup.id}: {backup.databases} database(s), {backup.size_label}")
-        if include_managed and backup.excluded:
-            print(f"warning: {backup.excluded} managed entries were skipped; {SKIPPED_HINT}.",
-                  file=sys.stderr)
-        if include_managed and backup.managed == "failed":
-            reason = backup.managed_reason or MANAGED_FAILED_REASON
-            warning = (
-                f"warning: backup {backup.id} was saved without managed data: {reason}. "
-                "Use --no-managed to leave managed data out."
-            )
-            if backup.managed_residual:
-                warning += f" Also, {RESIDUAL_HINT}."
-            print(warning, file=sys.stderr)
-            return 1
-        return 0
+        try:
+            return _print_create(backup, include_managed)
+        except (OSError, KeyboardInterrupt) as exc:
+            message = _unfinished(backup, "could not finish printing the result")
+            if isinstance(exc, KeyboardInterrupt):
+                print(message, file=sys.stderr)
+                raise
+            raise BackupError(message) from None
     if command == "verify":
         backup = verify(config, args.backup_id)
         detail = (
@@ -1591,24 +1697,55 @@ def _cli(args, config: AppConfig) -> int:
             print(getattr(exc, "restore_result", getattr(exc, "saved_backup", "Restore interrupted before publication.")),
                   file=sys.stderr)
             raise
-        print(f"restored {result['restored']}; safety backup {result['safety']}")
-        status = "restored" if result["managed"] == "restored" else "skipped"
-        print(f"Managed files {status}. {result['carried']} carried over. "
-              f"Check {result['kept']} beside the state database. Remove it by hand after checking the restore.")
-        for warning in result["warnings"]:
-            print("warning: " + warning, file=sys.stderr)
-        if result.get("safety_managed") == "failed":
-            reason = result.get("safety_reason") or MANAGED_FAILED_REASON
-            print(f"warning: safety backup {result['safety']} was saved without managed data: "
-                  f"{reason}", file=sys.stderr)
-        if result.get("skipped"):
-            print("preserved live dashboard job history and accounts: " + ", ".join(result["skipped"]))
-        if result.get("preserved"):
-            print("left live data in place for entries absent from the backup: "
-                  + ", ".join(result["preserved"]))
-        return 0
+        try:
+            return _print_restore(result)
+        except (OSError, KeyboardInterrupt) as exc:
+            message = _restore_message(result) + " Could not finish printing the result."
+            if isinstance(exc, KeyboardInterrupt):
+                print(message, file=sys.stderr)
+                raise
+            raise BackupError(message) from None
     if command == "prune":
         result = prune(config)
+        if result.get("warning"):
+            print(result["warning"], file=sys.stderr)
         print(f"removed {len(result['removed'])} backup(s); {result['kept']} retained")
         return 0
     raise BackupError("unsupported backup command")
+
+
+def _print_create(backup, include_managed):
+    print(f"created {backup.id}: {backup.databases} database(s), {backup.size_label}")
+    if include_managed and backup.excluded:
+        print(f"warning: {backup.excluded} managed entries were skipped; {SKIPPED_HINT}.",
+              file=sys.stderr)
+    if include_managed and backup.managed == "failed":
+        reason = backup.managed_reason or MANAGED_FAILED_REASON
+        warning = (
+            f"warning: backup {backup.id} was saved without managed data: {reason}. "
+            "Use --no-managed to leave managed data out."
+        )
+        if backup.managed_residual:
+            warning += f" Also, {RESIDUAL_HINT}."
+        print(warning, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _print_restore(result):
+    print(_restore_message(result))
+    status = "restored" if result["managed"] == "restored" else "skipped"
+    print(f"Managed files {status}. {result['carried']} carried over. "
+          "Remove the kept folder by hand after checking the restore.")
+    for warning in result["warnings"]:
+        print("warning: " + warning, file=sys.stderr)
+    if result.get("safety_managed") == "failed":
+        reason = result.get("safety_reason") or MANAGED_FAILED_REASON
+        print(f"warning: safety backup {result['safety']} was saved without managed data: "
+              f"{reason}", file=sys.stderr)
+    if result.get("skipped"):
+        print("preserved live dashboard job history and accounts: " + ", ".join(result["skipped"]))
+    if result.get("preserved"):
+        print("left live data in place for entries absent from the backup: "
+              + ", ".join(result["preserved"]))
+    return 0

@@ -66,7 +66,7 @@ def test_all_files_and_preview(tmp_path, surface, capsys, monkeypatch):
         app = dashboard.create_app(cfg)
         browser = app.test_client()
         _login(browser, "admin")
-        preview = browser.get("/backups/").text
+        preview = browser.get(f"/backups/?restore={saved.id}").text
         job_id = _job_id(_submit(browser, "/backups/restore", confirm=saved.id, backup_id=saved.id))
         _wait(app, job_id)
         detail = browser.get(f"/operations/jobs/{job_id}").text.split("<pre>")[0]
@@ -153,10 +153,11 @@ backup.restore(config, sys.argv[2])
     assert cli.main(["--config", str(cfg.config_path), "backup", "list"]) == 0
     assert f"A restore did not finish. Run it again: cvebeacon backup restore {saved.id}" in "".join(capsys.readouterr()[:2])
     earlier = next((tmp_path / "restore-kept").iterdir())
-    backup.restore(cfg, saved.id)
+    result = backup.restore(cfg, saved.id)
     check(cfg, True)
     assert local.read_bytes() == b"private input"
-    assert (earlier / role / CURRENT).read_bytes() == b"live"
+    assert result["original"] == earlier.name
+    assert (tmp_path / result["kept"] / role / CURRENT).read_bytes() == b"live"
     assert not backup_restore.warning(cfg)
 
 
@@ -260,7 +261,7 @@ def test_fault_at_publication(tmp_path, monkeypatch, phase, exception):
     monkeypatch.setattr(owner, method, interrupt)
     with pytest.raises(KeyboardInterrupt if exception is KeyboardInterrupt else backup.BackupError):
         backup.restore(cfg, saved.id)
-    check(cfg, False)
+    check(cfg, phase == "finish")
     assert not backup_restore.warning(cfg)
 
 
@@ -377,10 +378,13 @@ def test_local_input_conflict_and_nested_ca(tmp_path):
     live = write(cfg.inventory_directory / CURRENT, b"local")
     cfg = replace(cfg, inventory=InventoryConfig(live))
     ca = write(tmp_path / "web-assets" / "certs" / "ca.pem", b"ca")
-    result = backup.restore(cfg, saved.id)
+    with pytest.raises(backup.BackupError, match="move.*--no-managed"):
+        backup.restore(cfg, saved.id)
+    assert live.read_bytes() == b"local"
+    assert ca.read_bytes() == b"ca"
+    result = backup.restore(replace(cfg, inventory=None), saved.id)
     assert live.read_bytes() == b"saved"
     assert (tmp_path / result["kept"] / "inventories" / CURRENT).read_bytes() == b"local"
-    assert any(CURRENT in line for line in result["warnings"])
     assert ca.read_bytes() == b"ca"
 
 
@@ -395,7 +399,7 @@ def test_restore_marker_on_status_surfaces_and_prune(tmp_path, monkeypatch, caps
     safety = backup.create(cfg)
     delay(saved, 30)
     delay(safety, 30)
-    write(tmp_path / ".restore-pending", json.dumps(dict(backup=saved.id, safety=safety.id)).encode())
+    backup_restore.Folders(cfg, saved, safety, {"status": "included"}).mark()
     expected = "A restore did not finish. Run it again: cvebeacon backup restore " + saved.id
     browser = dashboard.create_app(cfg).test_client()
     _login(browser, "admin")

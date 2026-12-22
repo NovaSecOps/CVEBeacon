@@ -5,6 +5,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import shutil
 import stat
 import time
@@ -20,26 +21,38 @@ ROOTS = (managed.INVENTORIES, managed.ASSETS, managed.WEB)
 PENDING = (inventory_journal.MARKER, *inventory_journal.PARTS.values())
 KEPT = "restore-kept"
 MARKER = ".restore-pending"
+DETECTOR_LOCK = re.compile(r"[a-f0-9]{64}\.json\.lock")
+IMPORT_TEMP = re.compile(r"\.web-assets-[a-f0-9]{32}\.tmp")
 
 
 def pending_restore(config):
     path = config.database_path.parent / MARKER
     try:
         with os.fdopen(private_file(path, readonly=True), "rb") as stream:
-            record = json.loads(stream.read(1024))
-        if all(backup.BACKUP_ID.fullmatch(record[key]) for key in ("backup", "safety")):
+            record = json.loads(stream.read(65536), object_pairs_hook=backup._unique_pairs)
+        if (all(backup.BACKUP_ID.fullmatch(record[key]) for key in ("backup", "safety", "original"))
+                and type(record["managed"]) is bool and isinstance(record["absent"], list)
+                and set(record["absent"]) <= set(ROOTS)
+                and Path(record["store"]).is_absolute() and "\0" not in record["store"]
+                and datetime.fromisoformat(record["time"])):
             return record
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, KeyError, CVEBeaconError):
         pass
-    return {"backup": "ID", "safety": ""}
+    return {"unreadable": True}
 
 
 def warning(config):
     record = pending_restore(config)
-    return (f"A restore did not finish. Run it again: cvebeacon backup restore {record['backup']}"
-            if record else "")
+    if not record:
+        return ""
+    if record.get("unreadable"):
+        data = config.database_path.parent
+        return (f"The restore marker is unreadable. Check {data / KEPT} and recover the original "
+                f"folders and databases, then remove {data / MARKER}.")
+    option = "" if record["managed"] else " --no-managed"
+    return f"A restore did not finish. Run it again: cvebeacon backup restore {record['backup']}{option}"
 
 
 def _raise_io(error):
@@ -77,6 +90,11 @@ def _copy(source, target, expected=None):
 
 def save_pending(config, kept):
     directory = config.inventory_directory
+    if directory.is_symlink() or (directory.exists() and managed.client_archive._reparse(directory.lstat())):
+        if managed._pending_change(directory):
+            raise backup.BackupError("An inventory change is unfinished. Restore the real folder "
+                                     "and finish the change with the matching account database first.")
+        return False
     if managed._directory_chain(directory) is None:
         return False
     target = kept / managed.INVENTORIES
@@ -102,7 +120,7 @@ def _check_detector(directory):
     if not managed._directory_chain(directory):
         return
     for path in directory.iterdir():
-        if not path.name.endswith(".lock"):
+        if not DETECTOR_LOCK.fullmatch(path.name):
             continue
         try:
             with os.fdopen(private_file(path), "r+b") as handle:
@@ -133,14 +151,58 @@ def _move(source, target):
     sync_directory(target.parent)
 
 
+def _move_live(config, live, target):
+    users = config.watch.users_database
+    if live.name == managed.INVENTORIES and managed._pending_change(live) and users.is_file():
+        # Let any recovery already publishing under BEGIN IMMEDIATE finish first.
+        with UserStore(users).transaction():
+            _move(live, target)
+    else:
+        _move(live, target)
+
+
+def _put_back(config, kept, absent, roles):
+    for role in roles:
+        live, old = config.database_path.parent / role, kept / role
+        try:
+            if not managed._directory_chain(old) and role not in absent:
+                continue  # Not moved yet, or already back in place.
+            if managed._directory_chain(live):
+                aside = kept / ("replaced-" + role)
+                index = 0
+                while os.path.lexists(aside):
+                    index += 1
+                    aside = kept / f"replaced-{role}-{index}"
+                _move_live(config, live, aside)
+            if role not in absent:
+                _move(old, live)
+        except (OSError, CVEBeaconError) as exc:
+            detail = str(exc) if isinstance(exc, CVEBeaconError) else type(exc).__name__
+            raise backup.BackupError(f"Cannot put back {live} from {old} ({detail}). "
+                                     "Check both folders before retrying.") from None
+
+
+def recover(config, record):
+    if not record or not record["managed"]:
+        return
+    data = config.database_path.parent
+    kept = data / KEPT / record["safety"]
+    if not managed._directory_chain(kept):
+        raise backup.BackupError(f"Cannot put back folders from {kept}. Check {data} and {kept}.")
+    _check_detector(data / managed.WEB)
+    _put_back(config, kept, record["absent"], reversed(ROOTS))
+
+
 class Folders:
-    def __init__(self, config, saved, safety, section):
+    def __init__(self, config, saved, safety, section, previous=None):
         self.config, self.saved, self.section = config, saved, section
         self.data = config.database_path.parent
         self.kept = self.data / KEPT / safety.id
         self.stage = self.kept / ".new"
         self.marker = self.data / MARKER
-        self.previous = pending_restore(config)
+        self.previous = previous
+        self.original = previous["original"] if previous else safety.id
+        self.absent = []
         self.stage_chain, self.carried = None, 0
         self.attempted, self.warnings = [], []
 
@@ -159,7 +221,6 @@ class Folders:
         for role, present in self.section["roots"].items():
             if present:
                 _directory(self.stage / role)
-        reserved = managed._configured_paths(self.config)
         for row in self.section["files"]:
             relative = Path(row["role"]) / (row["archive"] or "") / row["basename"]
             target = self.stage / relative
@@ -176,38 +237,29 @@ class Folders:
                 self.warnings.append("The old inventories folder includes an unfinished change.")
             if not self.section["roots"][role]:
                 continue
-            self._carry(live, role, reserved)
-            if self.previous and self.previous["safety"] and self.previous["backup"] == self.saved.id:
-                old = self.kept.parent / self.previous["safety"] / role
-                if managed._directory_chain(old):
-                    self._carry(old, role, reserved)
+            self._carry(live, role)
         for directory, _, _ in os.walk(self.stage, topdown=False, onerror=_raise_io):
             sync_directory(Path(directory))
 
     def cleanup(self):
         if self.stage_chain and managed._directory_chain(self.stage) == self.stage_chain:
-            shutil.rmtree(self.stage, ignore_errors=True)
+            shutil.rmtree(self.stage)
 
-    def _carry(self, directory, role, reserved):
+    def _carry(self, directory, role):
         if not directory.exists():
             return
         for path in directory.iterdir():
             if role == managed.INVENTORIES and path.name in (*PENDING, backup.ARCHIVE_DIRECTORY):
                 continue
-            relative = Path(role) / path.name
             if (managed._limit(role, path.name) is not None
-                    and str(self.data / relative).casefold() not in reserved):
+                    or role == managed.ASSETS and IMPORT_TEMP.fullmatch(path.name)
+                    or role == managed.WEB and DETECTOR_LOCK.fullmatch(path.name)):
                 continue
-            target = self.stage / relative
-            if target.exists():
-                if directory.parent == self.data:
-                    self.warnings.append(f"{relative.as_posix()} is taken. The original is in the kept folder.")
-            elif role != managed.WEB or not path.name.endswith(".json.lock"):
-                self._copy_local(path, target)
+            self._copy_local(path, self.stage / role / path.name)
 
     def _copy_local(self, path, target):
         info = path.lstat()
-        if stat.S_ISREG(info.st_mode):
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
             _copy(path, target)
             self.carried += 1
         elif stat.S_ISDIR(info.st_mode) and not managed.client_archive._reparse(info):
@@ -231,7 +283,11 @@ class Folders:
             return
 
     def mark(self):
-        record = dict(backup=self.saved.id, safety=self.kept.name, time=datetime.now(timezone.utc).isoformat())
+        if self.section:
+            self.absent = [role for role in ROOTS if not managed._directory_chain(self.data / role)]
+        record = dict(backup=self.saved.id, safety=self.kept.name, original=self.original,
+                      managed=bool(self.section), absent=self.absent, store=str(self.saved.path.parent.absolute()),
+                      time=datetime.now(timezone.utc).isoformat())
         web_assets.replace_bytes(self.marker, json.dumps(record).encode())
 
     def swap(self):
@@ -241,26 +297,14 @@ class Folders:
         for role in ROOTS:
             live, old, new = self.data / role, self.kept / role, self.stage / role
             present = managed._directory_chain(live) is not None
-            self.attempted.append((role, present))
-            users = self.config.watch.users_database
-            if role == managed.INVENTORIES and managed._pending_change(live) and users.is_file():
-                # Let any recovery already publishing under BEGIN IMMEDIATE finish first.
-                with UserStore(users).transaction():
-                    _move(live, old)
-            elif present:
-                _move(live, old)
+            self.attempted.append(role)
+            if present:
+                _move_live(self.config, live, old)
             if new.exists():
                 _move(new, live)
 
     def undo(self):
-        for role, present in reversed(self.attempted):
-            live, old = self.data / role, self.kept / role
-            if present and not old.exists():
-                continue
-            if managed._directory_chain(live):
-                _move(live, self.kept / ("replaced-" + role))
-            if present:
-                _move(old, live)
+        _put_back(self.config, self.kept, self.absent, reversed(self.attempted))
 
     def finish(self, rollback=False):
         if rollback and self.previous:
@@ -280,19 +324,26 @@ def client_summary(config, section):
             directory = config.database_path.parent / role
             if managed._directory_chain(directory):
                 for path in directory.iterdir():
-                    if (path.suffix in (".client", ".json") and managed_inventory.KEY.fullmatch(path.stem)
+                    if ((path.name == "unassigned.json" and role == managed.INVENTORIES
+                         or path.suffix in (".client", ".json") and managed_inventory.KEY.fullmatch(path.stem))
                             and (path.suffix == ".client" or path.stem not in live)):
                         live[path.stem] = path
-        missing = sorted(live.keys() - saved)
-        labels = []
-        for key in missing[:10]:
+        missing = {}
+        for key in sorted(live.keys() - saved):
             path = live[key]
+            if key == "unassigned":
+                missing[key] = "No client"
+                continue
             try:
                 value = web_inventory.decode_json(web_inventory.read_bytes(path))
-                name = (value[0] if isinstance(value, list) else value)
-                labels.append(web_assets.client_label(name["name" if path.suffix == ".client" else "client"]))
+                name = value[0] if isinstance(value, list) else value
+                label = web_assets.client_label(name["name" if path.suffix == ".client" else "client"])
+                identity = managed_inventory.client_key(label)
+                if identity not in saved and web_assets.client_key(label) not in saved:
+                    missing.setdefault(identity, label)
             except (OSError, ValueError, TypeError, KeyError, IndexError, CVEBeaconError):
-                labels.append(key[:12])
+                missing.setdefault(key, key[:12])
+        labels = list(missing.values())[:10]
         if not missing:
             return " Every current client is in this backup."
         more = f" and {len(missing) - len(labels)} more" if len(missing) > len(labels) else ""

@@ -7,7 +7,7 @@ from .backup import (
     BackupError,
     build_archive,
     list_backups,
-    preview,
+    backup_path,
     prune,
     summary,
 )
@@ -37,12 +37,14 @@ def create_blueprint(config):
     def _render(error: str | None = None, status: int = 200):
         g.read_only_storage = True
         try:
-            backups = list_backups(config)
-            stats = summary(config)
-            previews = {item.id: preview(config, item.id, dashboard=True)
-                        for item in backups if item.valid and _can_admin()}
+            selected = request.args.get("restore") if _can_admin() else None
+            backups = list_backups(config, page=True, preview_id=selected)
+            stats = summary(config, backups=backups)
+            preview = next((item for item in backups if item.restore_preview), None)
+            if selected and preview is None:
+                error = error or "The selected backup is missing or unreadable."
         except BackupError as exc:
-            previews = {}
+            preview = None
             backups, stats, error = [], {"count": 0, "last": None, "last_id": None, "total_size": 0}, error or str(exc)
         try:
             active = _manager().store.active()
@@ -50,7 +52,7 @@ def create_blueprint(config):
             active = ()
         return render_template(
             "backups.html",
-            backups=backups, previews=previews, restore_warning=restore_warning(config),
+            backups=backups, preview=preview, restore_warning=restore_warning(config) if _can_admin() else "",
             stats=stats,
             error=error,
             active=active,
@@ -91,9 +93,10 @@ def create_blueprint(config):
 
     def _known(backup_id: str) -> bool:
         try:
-            return any(backup.id == backup_id for backup in list_backups(config))
-        except BackupError as exc:
-            abort(400, str(exc))
+            backup_path(config, backup_id)
+            return True
+        except BackupError:
+            return False
 
     @blueprint.post("/create")
     @requires("admin")
@@ -142,6 +145,8 @@ def create_blueprint(config):
         except BackupError as exc:
             return _render(str(exc), status=400)
         _record("backup_prune", f"removed={len(result['removed'])}")
+        if result.get("warning"):
+            return _render(result["warning"])
         return redirect(url_for("backups.index"), code=303)
 
     @blueprint.post("/download")

@@ -554,8 +554,13 @@ def test_prune_does_not_let_unverifiable_newer_backup_displace_older(tmp_path, d
         backup.verify(config, newer.id)
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=1))
     result = backup.prune(policy)
-    assert result["removed"] == [newer.id]
-    assert [item.id for item in backup.list_backups(config)] == [older.id]
+    if damage == "blob":
+        assert not result["removed"]
+        assert [item.id for item in backup.list_backups(config)] == [newer.id, older.id]
+        assert backup._verify(config, newer.id, include_managed=False)[0].valid
+    else:
+        assert result["removed"] == [newer.id]
+        assert [item.id for item in backup.list_backups(config)] == [older.id]
 
 
 def test_prune_does_not_let_zero_database_backup_displace_database_copy(tmp_path):
@@ -631,6 +636,8 @@ def test_prune_protects_the_last_unverifiable_database_backup_only_with_a_minimu
         backup.verify(config, created.id)
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=keep_min))
     result = backup.prune(policy)
+    if keep_min:
+        assert created.id in result.pop("warning")
     assert result == {"removed": [] if keep_min else [created.id], "kept": keep_min}
     assert created.path.exists() == bool(keep_min)
 
@@ -826,6 +833,8 @@ def test_zero_keep_min_footer_and_opt_out_help_are_accurate(tmp_path, capsys):
     visible = page_text(response.text).casefold()
     assert "deleting expired backups never removes" not in visible
     assert "with a minimum of zero nothing extra is kept" in visible
+    assert ('data-confirm="Delete backups older than 1 day(s)? With a minimum of zero nothing extra is kept."'
+            in response.text)
     assert "a backup without managed data also counts for retention" in visible
     with pytest.raises(SystemExit) as error:
         cli.main([

@@ -331,15 +331,11 @@ class JobStore:
     def fail_interrupted(self) -> int:
         """Mark jobs abandoned by a previous dashboard process as failed."""
         with closing(self._connect()) as db, db:
-            cursor = db.execute(
-                "UPDATE dashboard_job SET status='failed',ended_at=?,"
-                "message=?,audit_pending='job_failed' WHERE status IN ('queued','running')",
-                (
-                    _utc_now(),
-                    "The dashboard stopped before this job finished.",
-                ),
-            )
-            return cursor.rowcount
+            return interrupt_jobs(db)
+
+    def discard_queued(self, job_id: int) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM dashboard_job WHERE id=? AND status='queued'", (job_id,))
 
     def mark_running(self, job_id: int) -> bool:
         with closing(self._connect()) as db, db:
@@ -442,6 +438,19 @@ class JobStore:
     def clear_action(self, action_id: int) -> None:
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM dashboard_action WHERE id=?", (action_id,))
+
+
+def interrupt_jobs(db: sqlite3.Connection) -> int:
+    """Apply the same interrupted-job status at startup and to restored history."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(dashboard_job)")}
+    if not columns:
+        return 0
+    audit = ",audit_pending='job_failed'" if "audit_pending" in columns else ""
+    return db.execute(
+        "UPDATE dashboard_job SET status='failed',ended_at=?,message=?"
+        + audit + " WHERE status IN ('queued','running')",
+        (_utc_now(), "The dashboard stopped before this job finished."),
+    ).rowcount
 
 
 class _JobLog:
@@ -815,6 +824,12 @@ class JobManager(_JobLane):
                 if message:
                     raise JobConflict(message)
             job = self.store.create(operation, started_by, argv)
+            if operation != "backup-restore":
+                from .backup_restore import warning
+
+                if message := warning(self.config):
+                    self.store.discard_queued(job.id)
+                    raise ConfigurationError(message)
             try:
                 if audit:
                     self.users.record_action(

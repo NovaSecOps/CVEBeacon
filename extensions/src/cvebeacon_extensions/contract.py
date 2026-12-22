@@ -265,7 +265,7 @@ def _process_gone(pid: int) -> bool:
 @contextmanager
 def output_lock(path: Path):
     """Serialise publication and reclaim a recorded owner only after it exits."""
-    path = Path(path)
+    path = Path(path).absolute()
     lock = path.with_name(path.name + ".lock")
     try:
         _regular(lock)

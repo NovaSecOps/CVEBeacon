@@ -130,7 +130,7 @@ def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_S
 
 def databases(config, data, *, validate_known=True):
     from .backup import (
-        BACKUP_ID, BACKUP_MANIFEST, _load_manifest, backup_root, jobs_database,
+        BACKUP_ID, BACKUP_MANIFEST, STAGING_FILE, _load_manifest, backup_root, jobs_database,
     )
 
     data = Path(data).resolve(strict=True)
@@ -207,6 +207,8 @@ def databases(config, data, *, validate_known=True):
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise SnapshotError("data directory contains a non-regular or linked file")
+            if path not in live and STAGING_FILE.fullmatch(name):
+                continue
             if path in paths and not validate_known:
                 continue
             try:

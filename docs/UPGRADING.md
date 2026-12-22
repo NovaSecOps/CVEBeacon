@@ -22,6 +22,11 @@ this version. Restore now replaces included managed folders by default. Use
 wait for a new complete detection. Check that a backup shows managed data `included`;
 format 2 alone does not prove it.
 
+Keep CVEBeacon stopped throughout the update and any rollback, including
+scheduled runs and standalone detectors. Before going back to 0.3.0, move
+`restore-kept/` and old backup stores out of the data directory. The older
+updater can mistake their contents for live databases or refuse linked files.
+
 ## Upgrading from 0.2.x to 0.3.0
 
 No database migration is needed: the state and watch schemas are unchanged from

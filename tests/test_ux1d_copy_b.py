@@ -388,8 +388,9 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
     assert account.status_code == backups.status_code == updates.status_code == 200
     assert 'data-confirm="Log out everywhere, including this browser?"' in account.text
     assert (
-        'data-confirm="Delete backups older than 7 day(s)? The newest 3 readable backups '
-        'and the newest 3 backups whose managed data did not fail are always kept."'
+        'data-confirm="Delete backups older than 7 day(s)? CVEBeacon keeps the newest 3 usable backups, '
+        'the latest usable copy of each database and the latest complete set of managed files. '
+        'If fewer than 3 backups can be verified, nothing is deleted."'
         in backups.text
     )
     assert (
