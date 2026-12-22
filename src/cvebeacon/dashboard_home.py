@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
@@ -12,7 +13,7 @@ import time
 from .errors import CVEBeaconError
 from .state import coverage_week_keys
 from .watch.reported import NOTICE_KINDS
-from .watch.store import DELIVERY_MAX_ATTEMPTS
+from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_STATE_SQL
 
 HOME_CACHE_EXTENSION = "dashboard_home_metrics_cache"
 HOME_CACHE_SECONDS = 30
@@ -211,8 +212,7 @@ def _watch_delivery_counts(store) -> list[dict] | None:
     try:
         db = store._connect_readonly()
         rows = db.execute(
-            "SELECT d.channel, CASE WHEN d.status='failed' AND d.attempts >= ? "
-            "THEN 'given_up' ELSE d.status END AS state, COUNT(*) AS count "
+            f"SELECT d.channel, {DELIVERY_STATE_SQL} AS state, COUNT(*) AS count "
             "FROM watch_delivery d JOIN watch_event e ON e.id=d.event_id "
             "WHERE e.kind NOT IN (?, ?) GROUP BY d.channel, state",
             (DELIVERY_MAX_ATTEMPTS, *NOTICE_KINDS),
@@ -238,6 +238,8 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
         elif title != "Assets" and (inventory_state == "no_scan_recorded"
                                     or inventory_state == "uncertain" and not value):
             value = "Not known"
+        if isinstance(value, int) and count_key in data.get("kev_unknown", {}):
+            description = f"confirmed · {data['kev_unknown'][count_key]} unknown. {description}"
         result.append({"title": title, "help": description, "value": value})
     return result
 
@@ -517,7 +519,7 @@ def build_home_context(
     )
     if not inventory_configured:
         inventory_state = "not_configured"
-    elif scan_error or inventory_source_incomplete:
+    elif scan_error or inventory_source_incomplete or data.get("findings_incomplete"):
         inventory_state = "could_not_check"
     elif not latest:
         inventory_state = "no_scan_recorded"
@@ -579,7 +581,8 @@ def build_home_context(
         "watch_enabled": config.watch.enabled,
         "watch_counts": watch_counts,
         "scan_counts": sorted(data.get("delivery_counts", ()), key=_delivery_order),
-        "recent_failures": {row["channel"] for row in data.get("deliveries", ()) if row["state"] == "failed"},
+        "recent_failures": Counter(row["channel"] for row in data.get("deliveries", ())
+                                   if row["state"] == "failed" and not row.get("summary")),
     }
 
 

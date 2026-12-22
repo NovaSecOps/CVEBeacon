@@ -9,6 +9,7 @@
 </div>
 {% set description = 'Use a package URL (PURL): a standard name for a software package. Example: pkg:pypi/requests@2.31.0. Qualifiers and subpaths are preserved but may require review.' if mode == 'purl' else 'Use the source ecosystem name, such as PyPI, npm, Maven, Go, crates.io or NuGet, together with the package and version.' if mode == 'package' else 'Use the software vendor, product name and installed version as they appear in your inventory.' %}
 {% call card('Describe what to check', description) %}
+{% if error %}{% call callout('danger', 'Check your query') %}{{ error }}{% endcall %}{% endif %}
 <form method="post" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">

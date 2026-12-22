@@ -79,11 +79,11 @@
 {% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.') %}
 <p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “No” means no entry was found in that list; it is not proof that the flaw is not exploited.</p>
 <dl>
-  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}No{% endif %}</dd>
+  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'No' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
   <dt>CISA due date</dt><dd>{{ value(view.cisa_kev_due, 'Not applicable') }}</dd>
   <dt>CISA required action</dt><dd>{{ value(view.cisa_required_action, 'Not applicable') }}</dd>
   <dt>CISA ransomware use</dt><dd>{{ value(view.cisa_ransomware, 'Not applicable') }}</dd>
-  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}No{% endif %}</dd>
+  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}{{ 'No' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
   <dt>EUVD</dt><dd>{% if view.euvd_id %}{{ view.euvd_id }}{% if view.euvd_exploited_since %} · exploited since {{ view.euvd_exploited_since }}{% endif %}{% else %}Not linked{% endif %}</dd>
 </dl>
 {% endcall %}
@@ -93,18 +93,18 @@
 {% endcall %}
 
 {% if can_report %}
-{% call card('Withdraw report' if mark_entry else 'Report to clients', 'Tell clients about this CVE, or withdraw an earlier report.') %}
+{% call card('Withdraw report' if mark_entry else 'Mark as reported', 'This mark applies to this CVE for all clients, even when Alerts is filtered by client. It does not confirm receipt.') %}
 {% if mark_entry %}
 <form method="post" class="stack" action="{{ url_for('watch.unreport_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  {{ field('Note', 'note', maxlength=500, optional=true, placeholder='Why the report is withdrawn') }}
-  <div class="form-actions">{{ button('Withdraw report', kind='danger', confirm='Withdraw the report for ' ~ cve_id ~ '? Clients will no longer see it as reported.') }}</div>
+  {{ field('Note for all clients', 'note', maxlength=500, optional=true, placeholder='Why the report is withdrawn') }}
+  <div class="form-actions">{{ button('Withdraw report for all clients', kind='danger', confirm='Withdraw the report for ' ~ cve_id ~ ' for all clients?') }}</div>
 </form>
 {% else %}
 <form method="post" class="stack" action="{{ url_for('watch.report_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  {{ field('Note', 'note', maxlength=500, optional=true, placeholder='Ticket or client reference') }}
-  <div class="form-actions">{{ button('Report to clients', confirm='Report ' ~ cve_id ~ ' to clients? This queues a notice on configured channels.') }}</div>
+  {{ field('Note for all clients', 'note', maxlength=500, optional=true, placeholder='Ticket reference') }}
+  <div class="form-actions">{{ button('Mark as reported for all clients') }}</div>
 </form>
 {% endif %}
 <p class="help">The report is recorded under the signed-in account. Channels configured with <code>notify_reported</code> receive a queued notice through the normal delivery ledger.</p>

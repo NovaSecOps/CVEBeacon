@@ -1211,11 +1211,20 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .btn, button, .sidebar a, .stat { transition: background-color .12s ease, border-color .12s ease; }
 }
 
+.client-print { display: none; }
 @media print {
+  .client-row details, .client-expand { display: none; }
+  .client-print { display: block; white-space: pre-line; }
+  .client-row { break-inside: avoid; }
   .topbar, .sidebar, .skip-link, footer { display: none; }
   .section-tabs, .client-switcher, .breadcrumb, .filter-panel, .filter-bar, .bulk-bar { display: none; }
   .shell { display: block; background: none; }
   body { background: #ffffff; color: #000000; }
+}
+
+/* During recovery only the restore form and sign-in controls can submit changes. */
+.restore-pending form[method="post" i]:not([action$="/backups/restore"]) :is(button:not([type]), [type="submit"]) {
+  display: none;
 }
 
 /* Watch filter forms */
