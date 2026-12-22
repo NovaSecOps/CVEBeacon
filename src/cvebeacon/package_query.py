@@ -160,4 +160,8 @@ def query_package(engine, asset, data):
               VERSION_UNKNOWN_REASON if version_unknown and enriched else
               "no results is not proof of complete vulnerability coverage" if not enriched else
               "one or more package assessments require review" if uncertain else None)
-    return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)), tuple(health), coverage, reason)
+    scored = frozenset(key for key, claims in metadata.items()
+                       if any(v.cvss_score is not None and 0 <= v.cvss_score <= 10 for v in claims))
+    exploited = frozenset(key for key in active_ids if any(key in catalog for catalog in catalogs.values()))
+    return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
+                       tuple(health), coverage, reason, scored_cves=scored, exploited_cves=exploited)

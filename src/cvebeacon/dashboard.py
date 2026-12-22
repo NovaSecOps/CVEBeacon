@@ -20,13 +20,13 @@ from threading import Lock
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
+from .applicability import known_version
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
-from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
-from .inventory import load_inventory
-from .identity import normalize_asset
+from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
+from .inventory import load_inventory, normalize_version, validate_records
 from .managed_inventory import ManagedInventoryCollision, inventory_files
-from .models import Applicability, Asset
+from .models import Applicability, Asset, QueryResult
 from .optional_sources import (
     filter_health,
     filter_payload,
@@ -34,6 +34,7 @@ from .optional_sources import (
     off_health_rows,
 )
 from .reporting import write_json, write_xlsx
+from .sources.common import cve_id
 from .state import StateStore
 from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
@@ -41,6 +42,11 @@ from .watch.permissions import PERMISSIONS
 LOG = logging.getLogger("cvebeacon")
 STALE_AFTER = timedelta(hours=24)
 ACCOUNT_COOKIE = "cvebeacon_account"
+_QUERY_SLOT = Lock()
+_QUERY_FIELDS = {
+    "product": ("vendor", "product"), "package": ("ecosystem", "product"),
+    "purl": ("purl",), "cpe": ("cpe",),
+}
 
 
 def requires(permission, *, post=None):
@@ -90,6 +96,101 @@ def _cvss_severity(score: float | None) -> str:
     if score > 0:
         return "low"
     return "none"
+
+
+def _query_form():
+    """Validate one public identity, retaining the original text for redisplay."""
+    posting = request.method == "POST"
+    form = request.form if posting else request.args
+    mode = form.get("mode", "product")
+    invalid = mode not in _QUERY_FIELDS or len(form.getlist("mode")) > 1
+    if invalid:
+        mode = "product"
+    fields = _QUERY_FIELDS[mode]
+    values = {key: form.get(key, "") if posting else "" for key in (*fields, "version")}
+
+    def error(key, message):
+        return mode, values, None, {key: message}
+
+    if invalid or (posting and set(form) - values.keys() - {"mode", "csrf"}):
+        return error(fields[0], "Choose one query mode and enter only its fields.")
+    if not posting:
+        return mode, values, None, {}
+    for key, value in values.items():
+        limit = 2048 if key in {"purl", "cpe"} else 256
+        if len(form.getlist(key)) > 1:
+            return error(key, "Enter just one value here.")
+        if len(value) > limit:
+            return error(key, f"Use at most {limit} characters.")
+        if key != "version":
+            if not value.strip():
+                return error(key, "Enter a value for this field.")
+            if any(ord(char) < 32 for char in value):
+                return error(key, "Remove control characters from this field.")
+    try:
+        version = normalize_version(values["version"])
+        target, = validate_records([dict(values, version=version, asset_id="manual-query")])
+    except ValueError:
+        return error("version", "Remove control characters from the version.")
+    except InventoryValidationError as exc:
+        if "version contradict" in exc.issues[0].message:
+            return error("version", f"Use the version in the {mode.upper()} or leave this field blank.")
+        if mode == "cpe":
+            return error("cpe", "Enter a complete CPE 2.3 name with a vendor and product.")
+        if mode == "purl":
+            return error("purl", "Enter a valid package URL such as pkg:npm/example.")
+        return error(fields[0], "Check the name and remove invalid characters.")
+    return mode, values, target, {}
+
+
+def _query_result(scan: QueryResult) -> dict:
+    """Count each CVE once, giving review priority over conflicting claims."""
+    result = scan.to_dict()
+    versioned = known_version(scan.asset.version)
+    applies, review, exploited, scored = set(), set(), set(), set()
+    highest = None
+    unassigned = 0
+    for finding, row in zip(scan.findings, result["findings"]):
+        vuln = finding.vulnerability
+        ids = {key for value in vuln.identifiers if (key := cve_id(value))}
+        if not ids:
+            unassigned += 1
+        score = vuln.cvss_score
+        if score is not None and not 0 <= score <= 10:
+            score = row["vulnerability"]["cvss_score"] = None
+        row["exploited"] = bool(vuln.cisa_kev or vuln.eu_kev or vuln.vulncheck_kev or vuln.shodan_cvedb_kev)
+        if not versioned:
+            row.update(applicability="needs_review", confidence="limited", reason="Compare the installed version.")
+        if not ids or row["applicability"] == "not_affected":
+            continue
+        (applies if row["applicability"] == "affected" else review).update(ids)
+        if score is not None:
+            scored.update(ids if scan.scored_cves is None else ids & scan.scored_cves)
+            highest = score if highest is None else max(highest, score)
+        if scan.exploited_cves is not None:
+            exploited.update(ids & scan.exploited_cves)
+        elif row["exploited"]:
+            # A catalogue may list only one alias of a merged advisory.
+            listed = {cve_id(e.details.get("cveID") or e.details.get("cveId") or e.details.get("cve_id"))
+                      for e in finding.evidence if e.role == "known_exploitation"
+                      or (e.source == "shodan_cvedb" and e.details.get("kev"))}
+            exploited.update((ids & listed) or ids)
+    result["findings"].sort(key=lambda row: (
+        not row["exploited"], row["vulnerability"]["cvss_score"] is None,
+        -(row["vulnerability"]["cvss_score"] or 0), row["vulnerability"]["advisory_id"]))
+    problems = {}
+    for health in result["source_health"]:
+        health.update(asset_id=scan.asset.asset_id, freshness="query observation")
+        if health["status"] in {"failed", "degraded"}:
+            label = "Failed" if health["status"] == "failed" else "Incomplete"
+            if re.search(r"\b(limit|truncated|cap reached)\b", health["message"], re.I):
+                label = "Cut off"
+            problems.setdefault(label, []).append(health["source"])
+    result.update(checked=datetime.now(timezone.utc).isoformat(), versioned=versioned,
+                  applies=len(applies - review), review=len(review), exploited=len(exploited),
+                  highest=highest, severity=_cvss_severity(highest), unassigned=unassigned,
+                  unscored=len((applies | review) - scored), problems=problems)
+    return result
 
 
 def _unreadable_snapshot_directory(path: Path) -> bool:
@@ -294,6 +395,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.before_request
     def protect_request():
+        if request.endpoint == "query" or (
+                request.endpoint == "client_inventory.inventory_add" and request.method == "POST"):
+            g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
@@ -919,26 +1023,23 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.route("/query", methods=["GET", "POST"])
     @requires("run", post=("run", "view"))
     def query():
-        if config.effective_inventory is None:
-            return inventory_required("Manual query", status=400 if request.method == "POST" else 200)
-        result = None
-        mode = _text(request.form if request.method == "POST" else request.args, "mode") or "product"
-        if mode not in {"product", "package", "purl"}:
-            abort(400)
-        keys = {"product": ("vendor", "product", "version"), "package": ("ecosystem", "product", "version"), "purl": ("purl",)}[mode]
-        values = {key: "" for key in keys}
-        if request.method == "POST":
-            values = {key: _text(request.form, key, required=True, limit=2048 if key == "purl" else 256) for key in values}
-            try:
-                target = normalize_asset(Asset("manual-query", **values))
-            except ValueError:
-                abort(400)
+        mode, values, target, errors = _query_form()
+
+        def page(status=200, result=None, busy=False):
+            return render_template("query.html", result=result, values=values, mode=mode,
+                                   errors=errors, busy=busy, vulncheck_on=config.vulncheck_active(),
+                                   can_add=config.managed_inventory and g.accounts
+                                   and {"view", "manage_inventory"} <= g.permissions), status
+
+        if target is None:
+            return page(400 if errors else 200)
+        if not _QUERY_SLOT.acquire(blocking=False):
+            return page(429, busy=True)
+        try:
             from .cli import _run_query
-            result = _run_query(config, [target])[0].to_dict()
-            for health in result["source_health"]:
-                health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode,
-                               vulncheck_on=config.vulncheck_active())
+            return page(result=_query_result(_run_query(config, [target])[0]))
+        finally:
+            _QUERY_SLOT.release()
 
     report_cache = None
     report_cache_lock = Lock()

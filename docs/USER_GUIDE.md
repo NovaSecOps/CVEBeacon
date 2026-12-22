@@ -288,11 +288,21 @@ Package/PURL identities, category and system grouping work in all four input for
 
 ## 6. Queries and assets
 
-An arbitrary manual query uses the same matching engine:
+Use **Manual query** in the dashboard or run `cvebeacon query` to check one
+component. You do not need an inventory. Both use the scan engine and send
+public software details to enabled sources.
 
 ```console
 cvebeacon query --vendor "Example Vendor" --product "Example Product" --version "1.0.0"
+cvebeacon query --ecosystem npm --product example
+cvebeacon query --purl "pkg:npm/example@1.0.0"
+cvebeacon query --cpe "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*"
 ```
+
+The version is optional. A PURL or CPE can include it. Without a version,
+results cover any version. Compare the installed version with each advisory.
+Exit code `0` means the query ran. Check coverage and source status even if
+the list is empty. A manual query saves no scan or history.
 
 Query a current inventory asset by ID:
 

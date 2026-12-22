@@ -347,10 +347,19 @@ def apply(
         findings, health = _vulncheck(engine, state, findings, health)
     if cvedb:
         findings, health = _cvedb(engine, state, asset, findings, health)
+    exploited = result.exploited_cves
+    if exploited is not None:
+        if isinstance(state.vulncheck_catalog, dict):
+            exploited |= frozenset(key for f in findings for key in _identifiers(f.vulnerability)
+                                   if key in state.vulncheck_catalog)
+        if cvedb:
+            exploited |= frozenset(e.details["cve_id"] for f in findings for e in f.evidence
+                                   if e.source == "shodan_cvedb" and e.details.get("kev"))
     return replace(
         result,
         findings=tuple(findings),
         source_health=tuple(health),
+        exploited_cves=exploited,
     )
 
 

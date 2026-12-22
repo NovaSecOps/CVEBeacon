@@ -153,6 +153,10 @@ class QueryResult:
     source_health: tuple[SourceHealth, ...]
     coverage: Applicability | None = None
     coverage_reason: str | None = None
+    # Package findings merge aliases. Keep their individual metadata in memory
+    # for distinct counts, outside the serialized finding and query formats.
+    scored_cves: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    exploited_cves: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

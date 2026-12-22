@@ -142,7 +142,7 @@ observations remain below the cards.
 - **Findings:** a summary strip links to the affected, needs-review, coverage-unknown, KEV and not-affected views, and each tile counts only rows that pass all active filters. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. A coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
 - **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
-- **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
+- **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
 - **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry.
@@ -1453,7 +1453,28 @@ those settings.
 
 ## Package identities and advisory views
 
-The manual query page has Product, Package (ecosystem/name/version), and Explicit PURL modes. Each uses the CLI assessment engine and preserves monitoring/event/delivery state. Findings can be filtered by category, system, ecosystem, PURL, advisory ID and CVE alias. Asset and evidence details show supplied identities, aliases and fixed boundaries. Fixed boundaries require review of the branch and source range before choosing an upgrade. Reports include separate Identities and Advisory Details sheets to keep Findings compact. Authentication and CSRF protection apply equally to all query modes.
+Open **Scans → Manual query**. Choose **Product** for a vendor and product,
+**Package** for an ecosystem and package name, **PURL** for a package URL or
+**CPE** for a complete CPE 2.3 name. Enter only public software details.
+**Query sources** sends them to enabled public sources. A check can take
+several minutes. Each dashboard process runs one manual check at a time.
+If it is busy, your entries stay on the page so you can try again.
+
+The version is optional. A PURL or CPE can supply it. If you enter a separate
+version, it must agree. Without a version the search covers all versions.
+Compare the installed version with each advisory.
+
+The summary counts distinct CVEs that apply or need review. It shows known
+exploitation, the highest score and how many CVEs lack a score. A single
+advisory may cover several CVEs or have no CVE. Check for failed or cut-off
+sources. An empty list cannot rule out vulnerabilities. Open groups of 50
+advisories to see the full response without repeating the check.
+
+Accounts with inventory editing access can choose **Add to inventory**.
+Review the suggested asset ID and software details in the existing form.
+Choose a client if needed. Preview the row before saving.
+
+Findings can be filtered by category, system, ecosystem, PURL, advisory ID and CVE alias. Asset and evidence details show supplied identities, aliases and fixed boundaries. Fixed boundaries require review of the branch and source range before choosing an upgrade. Reports include separate Identities and Advisory Details sheets to keep Findings compact. Authentication and CSRF protection apply equally to all query modes.
 
 ## CVE explorer and refresh
 

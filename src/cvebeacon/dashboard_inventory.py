@@ -7,6 +7,7 @@ import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import json
 from io import BytesIO, StringIO
 from pathlib import Path
 import secrets
@@ -21,7 +22,7 @@ from .client_archive import (
     ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
 )
 from .clients import client_name, client_page
-from .dashboard import _text, requires
+from .dashboard import _query_form, _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -479,10 +480,16 @@ def create_blueprint(config):
             paste_format=paste_format,
         ), status
 
-    @bp.get("/inventory/add")
+    @bp.route("/inventory/add", methods=["GET", "POST"])
     @requires(MANAGE)
     def inventory_add():
         _changes_allowed(config)
+        if request.method == "POST":
+            _, values, target, _ = _query_form()
+            if target is None:
+                abort(400)
+            row = {"asset_id": "asset-" + secrets.token_hex(6), **{key: getattr(target, key) for key in values}}
+            return render_inventory_add(pasted_text=json.dumps([row], indent=2), paste_format="json")
         return render_inventory_add()
 
     def resolve_inventory_target(selected, typed_name):
