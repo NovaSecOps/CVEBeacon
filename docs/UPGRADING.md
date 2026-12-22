@@ -26,9 +26,7 @@ state; each section below states what an older release can and cannot read.
 3. **Check `shodan_internetdb_enabled` in `[sources]`.** 0.3.0 ignored this key.
    0.4.0 accepts only `true` or `false`, so correct or remove any other value.
    It defaults to false when absent.
-4. **Update scripts that shorten `--verbose`.** `--v`, `--ve` and `--ver` are now
-   ambiguous with the new `--version`. Write the option in full.
-5. **Look at the space of the Automation ledger** if you use extra notification
+4. **Look at the space of the Automation ledger** if you use extra notification
    channels and a large number of alerts is waiting. See
    [notification extensions](NOTIFICATION_EXTENSIONS.md).
 
