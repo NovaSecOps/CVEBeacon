@@ -1826,6 +1826,14 @@ def _cli(args, config=None):
             return _suspend_requests(reason)
         log_warning("update refused: " + reason)
         raise UpdateError("administrator update policy or journal requires review", reason_code=reason) from None
+    if action != "recover" and not requested:
+        from .restore_marker import present
+        try:
+            data = load_config(policy.config, allow_state_only=True).database_path.parent
+        except CVEBeaconError:
+            data = None  # The preflight reports configuration problems.
+        if data and present(data):
+            raise UpdateError("A restore did not finish. Finish it with cvebeacon backup restore before updating.")
     updater = Updater(policy)
     if action == "adopt":
         result = updater.adopt()
