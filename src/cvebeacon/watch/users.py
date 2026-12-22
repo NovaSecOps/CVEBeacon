@@ -51,6 +51,15 @@ _USER_COLUMNS = (
     "password_changed_at,failed_logins,locked_until,credential_version"
 )
 AUDIT_CHAIN_FIELDS = ("id", "action", "username", "at", "os_account", "host")
+_DECISIONS = """CREATE TABLE IF NOT EXISTS cb_finding_decision (
+        id INTEGER PRIMARY KEY,
+        asset_id TEXT NOT NULL, advisory TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('dismissed','reopened','ended')),
+        username TEXT NOT NULL, at TEXT NOT NULL,
+        reason TEXT NOT NULL, note TEXT NOT NULL, end_date TEXT NOT NULL,
+        fingerprint TEXT NOT NULL DEFAULT '', identity TEXT NOT NULL, score REAL, flags TEXT NOT NULL,
+        applicability TEXT, run_id TEXT
+    )"""
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS cb_user (
         id INTEGER PRIMARY KEY,
@@ -90,14 +99,7 @@ _SCHEMA = (
         user_id INTEGER PRIMARY KEY,
         role TEXT NOT NULL
     )""",
-    """CREATE TABLE IF NOT EXISTS cb_finding_decision (
-        id INTEGER PRIMARY KEY,
-        asset_id TEXT NOT NULL, advisory TEXT NOT NULL,
-        action TEXT NOT NULL CHECK(action IN ('dismissed','reopened')),
-        username TEXT NOT NULL, at TEXT NOT NULL,
-        reason TEXT NOT NULL, note TEXT NOT NULL, end_date TEXT NOT NULL,
-        fingerprint TEXT NOT NULL, identity TEXT NOT NULL, score REAL, flags TEXT NOT NULL
-    )""",
+    _DECISIONS,
     """CREATE INDEX IF NOT EXISTS cb_finding_history
        ON cb_finding_decision(asset_id, advisory, id DESC)""",
     """CREATE TABLE IF NOT EXISTS cb_exposure_consent (
@@ -507,6 +509,7 @@ class UserStore:
         create: bool = True,
         _creation_locked: bool = False,
         _writable: bool = False,
+        timeout: float = 30,
     ) -> sqlite3.Connection:
         try:
             parent = self.path.parent
@@ -526,6 +529,7 @@ class UserStore:
                         create=create,
                         _creation_locked=True,
                         _writable=_writable,
+                        timeout=timeout,
                     )
             mode = "rwc" if create else "rw" if _writable else "ro"
             connection = None
@@ -562,7 +566,7 @@ class UserStore:
                 connection = sqlite3.connect(
                     f"{path.as_uri()}?mode={mode}",
                     uri=True,
-                    timeout=30,
+                    timeout=timeout,
                 )
                 try:
                     current = os.stat(path, follow_symlinks=False)
@@ -590,7 +594,7 @@ class UserStore:
                 if not create and not path.exists():
                     raise StateError("CVEBeacon user database not found")
                 connection = sqlite3.connect(
-                    f"{path.as_uri()}?mode={mode}", uri=True, timeout=30
+                    f"{path.as_uri()}?mode={mode}", uri=True, timeout=timeout
                 )
             try:
                 self._verify_store_content(
@@ -716,6 +720,16 @@ class UserStore:
                 _writable=True,
             )
         ) as db:
+            # Older histories restrict the action to two values. Preserve every
+            # row, but leave the unrecorded applicability unknown.
+            if "applicability" not in {r[1] for r in db.execute("PRAGMA table_info(cb_finding_decision)")}:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {r[1] for r in db.execute("PRAGMA table_info(cb_finding_decision)")}
+                if columns and "applicability" not in columns:
+                    db.execute("ALTER TABLE cb_finding_decision RENAME TO cb_old_decision")
+                    db.execute(_DECISIONS)
+                    db.execute("INSERT INTO cb_finding_decision SELECT *,NULL,NULL FROM cb_old_decision")
+                    db.execute("DROP TABLE cb_old_decision")
             for statement in _SCHEMA:
                 db.execute(statement)
             self._migrate_email_keys(db)

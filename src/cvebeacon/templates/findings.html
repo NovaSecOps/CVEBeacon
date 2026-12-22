@@ -16,6 +16,7 @@
 <a class="btn{{ ' btn-secondary' if filters.work != value }}" href="{{ findings_url(work=value) }}"{% if filters.work == value %} aria-current="page"{% endif %}>{{ label }}</a>
 {% endfor %}
 </nav>
+{% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 {% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a></p>{% endif %}
 <p>Exposure totals, alerts, reports, exports, STIX and command line results include dismissed findings.</p>
 {% if not can('dismiss_findings') %}<p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>{% endif %}

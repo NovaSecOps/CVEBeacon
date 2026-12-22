@@ -1683,7 +1683,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             channels = configured_channels(config)
             run_id, events = store.record_scan(
                 results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings),
+                inventory_incomplete=bool(managed_warnings), users_database=config.watch.users_database,
             )
             failures = []
             with HttpClient(config.http) as http:

@@ -496,7 +496,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             include_vulncheck=vulncheck_on,
             include_coverage_weeks=home,
             parts=parts | {"catalogs"} if "findings" in parts and (
-                vulncheck_on or config.sources.cisa_kev_enabled or config.sources.eu_kev_enabled) else parts,
+                vulncheck_on or cvedb_on or config.sources.cisa_kev_enabled or config.sources.eu_kev_enabled) else parts,
             summarize_findings=summarize_findings,
             summarize_health=home,
             asset_id=asset_id,
@@ -505,6 +505,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         )
         findings = []
         for row in data["findings"]:
+            row["stored"] = row["finding"]
+            vuln = row["stored"]["vulnerability"]
+            row["invalid_ids"] = any(not isinstance(vuln.get(k), list) or not all(
+                isinstance(value, str) for value in vuln[k]) for k in ("aliases", "source_ids"))
+            if row["invalid_ids"]:
+                vuln["aliases"] = vuln["source_ids"] = None
             row["finding"] = filter_payload(
                 row["finding"], vulncheck=vulncheck_on, cvedb=cvedb_on
             )
@@ -677,8 +683,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             inventory_config = config.effective_inventory
             inventory_configured = inventory_config is not None
             newest = decisions.newest(users)
-            today = datetime.now(timezone.utc).date()
-            data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, today), build)
+            now = datetime.now(timezone.utc)
+
+            def valid(cached):
+                oldest = cached[0].get("oldest_confirmation")
+                return not oldest or oldest >= (now - timedelta(days=8)).isoformat()
+
+            data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, now.date()), build, valid)
         except Exception as exc:
             LOG.error("home metrics could not be checked (%s)", type(exc).__name__)
             data = {
@@ -725,7 +736,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
-        if filters["work"] not in {"", "open", "dismissed"}:
+        if filters["work"] not in {"", "open", "dismissed", "ended"}:
             abort(400)
         review_key = None
         if anchor := filters["review_event"]:
@@ -764,7 +775,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         query = filters["q"].casefold()
 
         def text_matches(asset, vuln):
-            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
+            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *(vuln.get("aliases") or []), *(vuln.get("source_ids") or [])) if value}
             fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items())
@@ -795,13 +806,20 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             dismissed = decisions.assess(config, data, prior, now, data["inventory"])
             exposure = list(filter(matches, data["findings"]))
             work = filters["work"]
-            rows = sorted((row for row in exposure if not work or row["dismissed"] == (work == "dismissed")),
-                          key=_finding_sort_key)
+
+            def in_work_list(row):
+                if work == "ended":
+                    return row["ended"]
+                return not work or row["dismissed"] == (work == "dismissed")
+
+            rows = sorted(filter(in_work_list, exposure), key=_finding_sort_key)
             hidden = dismissed - sum(row["dismissed"] for row in rows)
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
             page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
             for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
+                if row["invalid_ids"]:
+                    payload["vulnerability"].update(aliases=None, source_ids=None)
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
         mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
@@ -830,19 +848,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         summary = [
             {"label": "Affected", "value": summary_counts["affected"],
              "help": "Known to apply", "tone": "critical",
-             "url": findings_url(applicability="affected")},
+             "url": findings_url(work="", applicability="affected")},
             {"label": "Needs review", "value": summary_counts["needs_review"],
              "help": "A person must decide", "tone": "warning",
-             "url": findings_url(applicability="needs_review")},
+             "url": findings_url(work="", applicability="needs_review")},
             {"label": "Coverage unknown", "value": summary_counts["coverage_unknown"],
              "help": "The scan could not check these", "tone": "warning",
-             "url": findings_url(applicability="coverage_unknown")},
+             "url": findings_url(work="", applicability="coverage_unknown")},
             {"label": "KEV", "value": summary_counts["cisa"],
              "help": "CISA known exploited", "tone": None,
-             "url": findings_url(cisa="yes")},
+             "url": findings_url(work="", cisa="yes")},
             {"label": "Not affected", "value": summary_counts["not_affected"],
              "help": "No match found", "tone": "success",
-             "url": findings_url(applicability="not_affected")},
+             "url": findings_url(work="", applicability="not_affected")},
         ]
 
         filter_labels = {
@@ -855,7 +873,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "vulncheck": "VulnCheck KEV",
         }
         filter_values = {
-            "work": {"open": "Open work", "dismissed": "Dismissed"},
+            "work": {"open": "Open work", "dismissed": "Dismissed", "ended": "Ended in the last scan"},
             "applicability": {"affected": "Affected", "not_affected": "Not affected",
                               "needs_review": "Needs review", "coverage_unknown": "Coverage unknown"},
             "severity": {"critical": "Critical", "high": "High", "medium": "Medium",

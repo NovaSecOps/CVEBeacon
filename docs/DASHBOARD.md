@@ -146,44 +146,35 @@ asset page.
 
 ### Dismiss or reopen a finding
 
-**Findings** starts on **All**. Choose **Open work** to leave dismissed
-findings out of the list. The page shows how many dismissals the filters hide.
-Choose **Dismissed** to see those that match your other filters. **Clear all**
-resets the filters. Exposure totals, alerts, reports, exports, the technology
-report, STIX and command line results still include dismissed findings.
+**Findings** starts on **All**. **Open work** hides dismissed findings.
+**Dismissed** lists them. Exposure totals, alerts, reports, exports, STIX
+and command line results always include them.
 
-On Findings or an asset page, select **Dismiss**. Choose
-**Feature unused**, **Wrong product match**, **Risk accepted** or
-**Vendor fix in this build**. Give a one-line explanation of up to 500 characters.
-Choose the first day the finding should be open again. Review the asset, client,
-version and severity, then confirm. The default is 30 days. The date must be
-between tomorrow and 90 days from today. Without a known version or exact commit,
-the default and limit are seven days. The finding reopens at 00:00 UTC on that date.
-To reopen it earlier, enter an explanation and choose **Reopen finding**.
+On Findings or an asset page, choose **Dismiss**. Pick a reason, explain it
+in one line (up to 500 characters), choose a date and confirm. The default is
+30 days. Choose tomorrow through 90 days from today. Without a known version
+or exact commit, the default and limit are seven days. The finding reopens at
+00:00 UTC on that date. To reopen earlier, explain why and choose **Reopen finding**.
 
-Select **Dismissal** to see the newest 50 actions and the total. After saving,
-you return to the same filters and page.
+The latest scan must have confirmed the finding within eight days as affected
+or needing review. Each enabled exploitation list must have answered.
+Known exploitation, rejection or disagreement about applicability prevents
+dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
-The latest completed scan must have seen the finding within eight days. It must
-be affected or need review, with a known answer from each enabled exploitation
-list. Rejection, known exploitation, a higher Watch score or disagreement about
-applicability prevents dismissal. Different CVSS ratings alone are fine. The
-highest score is shown and saved.
+A scan ends the dismissal if it finds exploitation, a first or higher CVSS
+score, a change between affected and needs review, rejection or disagreement
+about applicability. This holds even if another source fails. Home and Findings
+link to dismissals ended in the last scan. **Dismissal** shows why and when,
+with the latest 50 actions and the total. Only a new decision can dismiss it again.
 
-A change to the evidence, assessment, severity, asset identity, product mapping
-or merged advisories brings the finding back. So does new exploitation. A late
-or interrupted scan, unknown coverage or a temporary source or Watch outage
-leaves the decision in place. Check **Last confirmed**. The finding returns
-after eight days without confirmation or an answer from any enabled list.
-Weekly scans leave a day to spare.
-If the reviewed conditions return before the end date, the dismissal applies
-again unless someone reopened it.
+The finding also appears open while the asset or its product mapping differs,
+or after eight days without confirmation or an answer from an enabled list.
+A lower or missing score, an outage alone and Watch updates leave the decision intact.
 
-A named account needs both `view` and `dismiss_findings`. Only administrators
-have both by default. A shared password or open dashboard permits viewing only.
-Viewers see names, reasons and dates. Only viewers with `dismiss_findings` or
-`view_audit` can read explanations. Keep secrets out of them. Account backups
-include this history. A restored dismissal applies only to matching findings.
+A named account needs `view` and `dismiss_findings`. Only administrators
+have both by default. Viewers see names, reasons and dates. Only viewers with
+`dismiss_findings` or `view_audit` can read explanations. Keep secrets out of
+them. Account backups include the history.
 
 ## Operations and background jobs
 

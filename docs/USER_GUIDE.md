@@ -327,23 +327,20 @@ These commands print JSON and do not mutate scheduled finding fingerprints or no
 
 ### Keep a checked finding off the work list
 
-On **Findings**, select **Dismiss**. Pick a reason, explain it
-in one line and choose a date. Review the details and confirm. Use **Open work**
-to hide dismissed findings. **All** is the default. **Dismissed** shows the
-decisions in effect. Alerts, exposure totals, reports and exports still include
-these findings. This includes the technology report, STIX and command line output.
+On **Findings**, select **Dismiss**. Give a reason, explain it in one line
+and choose a date. Confirm, then use **Open work** to hide dismissed findings.
+**All**, exposure totals, alerts, reports and exports still include them.
 
-The finding returns at midnight UTC on the chosen date. It can return sooner
-if the software, evidence or risk changes. A missed scan alone does not reopen
-it. It returns after eight days without confirmation of the finding or a reply
-from an enabled exploitation list. Select **Dismissal** to see its history.
-The dismissal can apply again if the reviewed conditions return. To end it
-early, give a reason and select **Reopen finding**.
+The finding returns at midnight UTC on the chosen date. A scan ends the
+dismissal sooner for exploitation, a first or higher CVSS score, rejection
+or a changed or disputed assessment. **Dismissal** shows why and when.
+To end it yourself, choose **Reopen finding**. Either way, dismissing it
+again requires a new decision.
 
-Use a named account with View and Dismiss findings. Only administrators have
-this access by default. Keep explanations free of secrets. They are visible to
-people who can dismiss findings or read the audit log. See the
-[dashboard guide](DASHBOARD.md#dismiss-or-reopen-a-finding) for date limits and history.
+A changed asset or product mapping also puts the finding on Open work, as do
+eight days without confirmation or an answer from an enabled exploitation list.
+Use a named account with View and Dismiss findings. Keep explanations free
+of secrets. See [permissions and date limits](DASHBOARD.md#dismiss-or-reopen-a-finding).
 
 ## 7. History and reports
 

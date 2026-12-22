@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from cvebeacon import backup, dashboard, dashboard_setup, tech_report
+from cvebeacon import backup, cli, dashboard, dashboard_setup, tech_report
 from cvebeacon.models import Applicability as A, HealthStatus, utc_now
 from cvebeacon.notifications import alert_items, render_text
 from cvebeacon.reporting import write_json, write_xlsx
@@ -220,11 +220,11 @@ def test_unknown_version(ready):
 
 
 @pytest.mark.parametrize("case,why", [
-    ("fingerprint", "Evidence changed"), ("version", "identity"), ("client", "identity"),
+    ("version", "identity"), ("client", "identity"),
     ("system", "identity"), ("stale", "confirmed"),
     ("rejected", "rejected"),
     ("conflicts", "disagree"), ("cisa_kev", "exploited"), ("eu_kev", "exploited"),
-    ("score", "Evidence changed"), ("inventory", "inventory"), ("unreadable", "unavailable"),
+    ("score", "higher"), ("inventory", "inventory"), ("unreadable", "unavailable"),
 ])
 def test_open_and_return(ready, case, why):
     config, store, users, client = ready
@@ -247,11 +247,8 @@ def test_open_and_return(ready, case, why):
                        ("$." + field, '["different"]' if case == "conflicts" else "true"))
     else:
         with store.transaction() as db:
-            if case == "stale":
-                db.execute("UPDATE runs SET completed_at='2001-01-01T00:00:00+00:00'")
-                db.execute("UPDATE current_findings SET last_seen='2001-01-01T00:00:00+00:00'")
-            else:
-                db.execute("UPDATE current_findings SET fingerprint='different'")
+            db.execute("UPDATE runs SET completed_at='2001-01-01T00:00:00+00:00'")
+            db.execute("UPDATE current_findings SET last_seen='2001-01-01T00:00:00+00:00'")
     text = client.get("/findings?work=open").text
     assert CVE in text and why.lower() in text.lower() and "Dismissed by admin" not in text
     if case == "unreadable":
@@ -312,8 +309,8 @@ def test_watch_alias_risk(ready, change):
         else:
             db.execute("UPDATE watch_explorer_metrics SET nvd_score=?,nvd_exploitation=?",
                        (9.5 if change == "score" else 0, 3 if change == "active" else 0))
-    assert active(client) == (change == "missing")
-    assert "Watch" in detail(client).text
+    assert active(client)
+    assert "Watch reports" not in detail(client).text
 
 
 @pytest.mark.parametrize("change", ["forged", "note", "end", "scan", "inventory", "account"])
@@ -399,7 +396,7 @@ def test_outputs_unchanged(ready, tmp_path):
 
 def test_restore_mismatch_then_matching_account_backup(ready, monkeypatch):
     config, store, users, client = ready
-    store.record_scan([observation(cvss_score=5)])
+    store.record_scan([observation(cvss_score=9.9)])
     old = backup.create(config)
     store.record_scan([observation()])
     dismiss(client)
@@ -408,7 +405,7 @@ def test_restore_mismatch_then_matching_account_backup(ready, monkeypatch):
         patch.setattr(backup, "dashboard_job_id", lambda: 1)
         backup.restore(config, old.id)
     assert not active(client)
-    assert "Evidence changed" in client.get(ASSET).text
+    assert "higher" in client.get(ASSET).text
     backup.restore(config, matching.id)
     fresh = dashboard.create_app(config).test_client()
     login(fresh, "admin")
@@ -442,6 +439,9 @@ def test_previous_release_round_trip(setup, tmp_path):
     dismiss(client)
     previous(f"users.initialize(); assert users.authenticate('admin', {PASSWORD!r}); assert users.verify_audit() is None")
     assert active(client)
+    store.record_scan([observation(cisa_kev=True)], users_database=config.watch.users_database)
+    previous(f"users.initialize(); assert users.authenticate('admin', {PASSWORD!r}); assert users.verify_audit() is None")
+    assert not active(client) and "Dismissal ended" in detail(client).text
     assert UserStore(config.watch.users_database).verify_audit() is None
 
 
@@ -507,8 +507,8 @@ def test_confirmation_rechecks_context(ready, change):
     else:
         with watch.transaction() as db:
             db.execute("INSERT INTO watch_explorer_metrics(cve_id,nvd_score) VALUES (?,5)", (CVE,))
-    assert client.post(URL, data=data).status_code == 409
-    assert not active(client)
+    assert client.post(URL, data=data).status_code == (303 if change == "watch" else 409)
+    assert active(client) == (change == "watch")
 
 
 @pytest.mark.parametrize("change", ["flags", "date", "identity"])
@@ -575,7 +575,7 @@ def test_first_watch_score_and_source_recovery(ready):
     dismiss(client)
     with watch.transaction() as db:
         db.execute("INSERT INTO watch_explorer_metrics(cve_id,nvd_score) VALUES (?,0)", (CVE,))
-    assert not active(client)
+    assert active(client)
     with watch.transaction() as db:
         db.execute("UPDATE watch_explorer_metrics SET nvd_score=-1")
     assert active(client)
@@ -622,7 +622,7 @@ def test_unreadable_watch_projection(ready, damage):
             db.execute("UPDATE watch_explorer_metrics SET nvd_exploitation=?,nvd_score=?",
                        (8 if damage == "unknown" else 0, "invalid" if damage == "invalid" else 0))
     assert active(client)
-    assert "Watch data unavailable" in detail(client).text
+    assert "Watch data unavailable" not in detail(client).text
 
 
 def signed_in(config):
@@ -657,17 +657,22 @@ def test_rescan_changed_identity(ready, field):
 
 
 def test_configured_mapping(ready):
-    from cvebeacon.config import ProductMapping
-    config, store, _, _ = ready
+    config, store, _, client = ready
+    original = config.config_path.read_text(encoding="utf-8")
 
-    def mapped(product):
-        mapping = ProductMapping("ACME", "Widget", f"cpe:2.3:a:acme:{product}:*:*:*:*:*:*:*:*")
-        return signed_in(replace(config, product_mappings=(mapping,)))
+    def mapping(product):
+        config.config_path.write_text(original + "\n[[product_mappings]]\nvendor='ACME'\nproduct='Widget'\n"
+            f"cpe='cpe:2.3:a:acme:{product}:*:*:*:*:*:*:*:*'\n", encoding="utf-8", newline="\n")
 
-    dismiss(mapped("other"), reason="Wrong product match")
+    mapping("other")
+    dismiss(client, reason="Wrong product match")
     store.record_scan([observation()])
-    assert not active(mapped("widget"))
-    assert active(mapped("other"))
+    assert "1 dismissed" in client.get("/").text
+    mapping("widget")
+    assert "1 dismissed" not in client.get("/").text
+    assert not active(client)
+    mapping("other")
+    assert active(client)
 
 
 def test_advisories_merged_into_dismissed(ready):
@@ -679,14 +684,14 @@ def test_advisories_merged_into_dismissed(ready):
     scan("BBB", "AAA")
     assert active(client)
     scan("AAA", "BBB", "ZZZ")
-    assert not active(client)
+    assert active(client)
     scan("AAA", "BBB")
     assert active(client)
 
 
 @pytest.mark.parametrize("column,value", [
     ("identity", b"bad"), ("reason", "other"), ("score", "bad"), ("score", 10.1),
-    ("end_date", 91), ("at", "future"), ("flags", b"stored"), ("fingerprint", "suffix"),
+    ("end_date", 91), ("at", "future"), ("flags", b"stored"), ("applicability", "bad"), ("note", "\u2002"), ("score", 1), ("score", None),
     ("username", b"name"), ("flags", "null"), ("note", " "),
 ])
 def test_invalid_action(ready, column, value):
@@ -698,8 +703,6 @@ def test_invalid_action(ready, column, value):
             value = (datetime.fromisoformat(row["at"]) + timedelta(hours=1)).isoformat()
         elif column == "end_date":
             value = (datetime.fromisoformat(row["at"]).date() + timedelta(days=value)).isoformat()
-        elif column == "fingerprint":
-            value = row[column] + ":bad"
         elif value == b"stored":
             value = row[column].encode()
         db.execute(f"UPDATE cb_finding_decision SET {column}=?", (value,))
@@ -725,6 +728,8 @@ def test_invalid_or_exploited_finding(ready, field, value, monkeypatch):
         store.record_scan([catalog_result("vulncheck")])
     else:
         config = replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True))
+        store.record_scan([replace(catalog_result("shodan_cvedb"),
+                                   findings=observation(shodan_cvedb_kev=False).findings)])
     client = signed_in(config)
     dismiss(client)
     assert active(client)
@@ -812,9 +817,10 @@ def test_eight_day_confirmation_boundary(ready, monkeypatch):
     instant = seen + timedelta(days=8)
     monkeypatch.setattr(dashboard, "datetime", Clock)
     dismiss(client, end=(instant.date() + timedelta(days=2)).isoformat())
-    assert active(client)
+    assert active(client) and "1 dismissed" in client.get("/").text
     instant += timedelta(microseconds=1)
     assert not active(client) and 'value="preview"' not in detail(client).text
+    assert "1 dismissed" not in client.get("/").text
 
 
 def test_watch_catalog_filter_and_embedded_cisa(ready):
@@ -831,7 +837,7 @@ def test_watch_catalog_filter_and_embedded_cisa(ready):
             references_json,first_seen,updated_at,cisa_kev_added)
             VALUES (?,'published','[]','[]','[]','[]',?,?,?)""", (CVE, day(0), day(0), day(0)))
         db.execute("INSERT OR IGNORE INTO watch_explorer_metrics(cve_id) VALUES (?)", (CVE,))
-    assert not active(client)
+    assert active(client)
 
 
 def test_lock_then_identical_scan(ready):
@@ -916,14 +922,19 @@ def test_unavailable_package_score_is_not_new_evidence(ready):
         evidence = replace(item.evidence[0], source="osv", details={"affected": [1 if changed else 0]})
         health = replace(value.source_health[0], source="nvd", status=status)
         store.record_scan([replace(value, asset=asset, source_health=(health,),
-                                   findings=(replace(item, asset=asset, evidence=(evidence,)),))])
+                                   findings=(replace(item, asset=asset, evidence=(evidence,)),))],
+                          users_database=config.watch.users_database)
 
     scan(7.5, HealthStatus.OK)
     dismiss(client)
     scan(None, HealthStatus.DEGRADED)
     assert active(client)
+    store.record_scan([replace(observation(), asset=replace(asset, asset_id="b"), findings=())])
+    assert active(client)
     scan(None, HealthStatus.DEGRADED, changed=True)
-    assert not active(client)
+    assert active(client)
+    scan(6.1, HealthStatus.DEGRADED)
+    assert active(client)
     scan(7.5, HealthStatus.OK)
     assert active(client)
     scan(8.5, HealthStatus.DEGRADED)
@@ -947,7 +958,7 @@ def test_latest_confirmation_required_only_to_start(ready):
     assert active(client)
 
 
-def test_watch_damage_does_not_hide_known_risk(ready):
+def test_watch_damage_and_exploitation_do_not_change_decisions(ready):
     config, store, _, _ = ready
     alias = "CVE-2026-9999"
     store.record_scan([observation(aliases=(alias,))])
@@ -958,7 +969,7 @@ def test_watch_damage_does_not_hide_known_risk(ready):
     with watch.transaction() as db:
         db.execute("INSERT INTO watch_explorer_metrics(cve_id,nvd_score) VALUES (?,11)", (alias,))
         db.execute("INSERT INTO watch_explorer_metrics(cve_id,nvd_exploitation) VALUES (?,3)", (CVE,))
-    assert not active(client)
+    assert active(client)
 
 
 def test_failed_list_cannot_start_dismissal(ready):
@@ -988,9 +999,9 @@ def test_each_enabled_list_needs_its_own_recent_answer(ready, monkeypatch):
     monkeypatch.setattr(dashboard, "datetime", Clock)
     instant = cisa_time + timedelta(days=8)
     dismiss(client, end=(instant.date() + timedelta(days=3)).isoformat())
-    assert active(client)
+    assert active(client) and "1 dismissed" in client.get("/").text
     instant += timedelta(microseconds=1)
-    assert not active(client)
+    assert not active(client) and "1 dismissed" not in client.get("/").text
     assert active(signed_in(replace(config, sources=replace(sources, cisa_kev_enabled=False))))
 
 
@@ -1001,3 +1012,350 @@ def test_changed_form_and_invalid_back_target(ready):
     assert client.post(URL, data={**data, "back": "/findings?page=2"}).status_code == 409
     assert client.post(URL, data={**data, "action": "confirm"}).status_code == 409
     assert not active(client)
+
+
+def run_scan(config, monkeypatch, *results):
+    monkeypatch.setattr(cli, "_run_query", lambda *args, **kwargs: list(results))
+    return cli._run_scan(config)
+
+
+@pytest.mark.parametrize("field,reason", [
+    ("cisa_kev", "exploited"), ("eu_kev", "exploited"), ("vulncheck_kev", "exploited"),
+    ("vulncheck_ransomware", "exploited"), ("shodan_cvedb_kev", "exploited"),
+    ("shodan_cvedb_ransomware", "exploited"), ("rejected", "rejected"),
+    ("higher", "higher"), ("first", "first"), ("affected", "affected"),
+    ("needs_review", "review"), ("conflicts", "disagree"),
+])
+def test_scan_ends_once(ready, monkeypatch, field, reason):
+    config, store, users, client = ready
+    original = observation(cvss_score=None if field == "first" else 9.1)
+    if field == "affected":
+        original = replace(original, findings=(replace(original.findings[0], applicability=A.NEEDS_REVIEW),))
+    store.record_scan([original])
+    dismiss(client)
+    if field in {"affected", "needs_review", "conflicts"}:
+        change = {"conflicts": ("conflicting versions",)} if field == "conflicts" else {"applicability": A(field)}
+        value = replace(original, findings=(replace(original.findings[0], **change),))
+    elif field in {"first", "higher"}:
+        value = observation(cvss_score=0 if field == "first" else 9.9)
+    else:
+        value = observation(**{field: True})
+    assert run_scan(config, monkeypatch, value) == 0
+    assert not active(client)
+    for path in ("/", "/findings"):
+        page = client.get(path).text
+        assert 'href="/findings?work=ended"' in page and "1 dismissal ended in the last scan" in page
+    assert "1 matching finding" in client.get("/findings?work=ended").text
+    page = detail(client).text
+    assert "Dismissal ended" in page and reason in page and "ended by" not in page
+    assert "Dismissal ended" in client.get("/audit").text
+    assert run_scan(config, monkeypatch, value) == 0
+    assert "ended in the last scan" not in client.get("/").text
+    assert run_scan(config, monkeypatch, original) == 0
+    assert not active(client)
+    with users.transaction() as db:
+        history = db.execute("SELECT * FROM cb_finding_decision ORDER BY id").fetchall()
+        assert [r["action"] for r in history] == ["dismissed", "ended"]
+        end = history[-1]
+        assert reason in end["reason"] and not end["username"] and not end["note"]
+        stamp = datetime.fromisoformat(end["at"]).strftime("%Y-%m-%d %H:%M UTC")
+        assert f"Dismissal ended · {stamp} · {end['reason']}" in page
+        audit, = db.execute("SELECT * FROM cb_user_audit WHERE action LIKE 'finding_ended:%'")
+        assert not audit["actor"] and not audit["username"] and audit["at"] == end["at"]
+        assert CVE in audit["action"] and "Private" not in audit["action"]
+    assert users.verify_audit() is None
+    dismiss(client)
+    assert active(client)
+
+
+@pytest.mark.parametrize("change", [{"cisa_kev": True}, {"cvss_score": 9.9}])
+def test_incomplete_scan_uses_fresh_results_and_persisted_alias(ready, monkeypatch, change):
+    config, store, _, client = ready
+    store.record_scan([observation(source_ids=("OSV-1",))])
+    dismiss(client)
+    value = observation(cve_id=None, advisory_id="OSV-1", **change)
+    health = replace(value.source_health[0], source="euvd", status=HealthStatus.FAILED)
+    assert run_scan(config, monkeypatch, replace(value, source_health=(health,))) == 4
+    stored, = store.latest_findings()
+    assert stored["vulnerability"]["cvss_score"] == 9.1 and not stored["vulnerability"]["cisa_kev"]
+    assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+def test_scan_ignores_other_changes_and_missing_assets(ready, monkeypatch):
+    config, store, users, client = ready
+    dismiss(client)
+    changed = observation(cvss_score=6.1, epss_score=.99, summary="updated", cvss_vector="changed")
+    item = changed.findings[0]
+    changed = replace(changed, findings=(replace(item, conflicts=("CVSS claims differ; ratings",),
+        evidence=(replace(item.evidence[0], details={"products": ["new"]}),)),))
+    other = observation(cisa_kev=True)
+    asset = replace(other.asset, asset_id="b")
+    other = replace(other, asset=asset, findings=(replace(other.findings[0], asset=asset),))
+    for value in (changed, observation(cvss_score=None), other, replace(changed, findings=()), observation()):
+        assert run_scan(config, monkeypatch, value) == 0
+        assert active(client)
+    with users.transaction() as db:
+        assert db.execute("SELECT count(*) FROM cb_finding_decision").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("case", ["missing", "empty", "damaged", "locked", "audit"])
+def test_account_failure_cannot_stop_scan(ready, monkeypatch, caplog, case):
+    import sqlite3
+    config, store, users, client = ready
+    if case != "empty":
+        dismiss(client)
+    if case in {"missing", "damaged"}:
+        config = replace(config, watch=replace(config.watch, database=users.path.parent / "other" / "watch.db"))
+        path = config.watch.users_database
+        path.parent.mkdir(mode=0o700)
+        if case == "damaged":
+            path.write_bytes(b"damaged")
+            path.chmod(0o600)
+    if case == "audit":
+        with users.transaction() as db:
+            db.execute("""CREATE TRIGGER audit_error BEFORE INSERT ON cb_user_audit
+                BEGIN SELECT RAISE(ABORT,'private'); END""")
+    connect = sqlite3.connect
+    timeouts = []
+    def traced(*args, **kwargs):
+        if users.path.as_uri() in str(args[0]):
+            timeouts.append(kwargs.get("timeout"))
+            kwargs["timeout"] = 0
+        return connect(*args, **kwargs)
+    with users.transaction() as db:
+        if case == "locked":
+            db.execute("UPDATE cb_user SET username=username")
+        else:
+            db.commit()
+        caplog.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, "connect", traced)
+            assert run_scan(config, patch, observation(cvss_score=9.9)) == 0
+        if case == "locked":
+            assert timeouts and set(timeouts) == {0}
+        warnings = [r for r in caplog.records if r.levelname == "WARNING" and "dismiss" in r.message.lower()]
+        assert len(warnings) == (case not in {"missing", "empty"})
+        assert "private" not in caplog.text
+        assert not db.execute("SELECT 1 FROM cb_finding_decision WHERE action='ended'").fetchone()
+    if case == "missing":
+        assert not path.exists()
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 9.9
+    assert not active(client)
+
+
+@pytest.mark.parametrize("field", ["aliases", "source_ids"])
+def test_null_identifiers(ready, field):
+    _, store, _, client = ready
+    dismiss(client)
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,?,null)",
+                   ("$.vulnerability." + field,))
+    assert "Identifiers unavailable" in client.get(ASSET).text
+    for path in (ASSET, "/findings?q=widget", "/findings/dismissal?asset=a&advisory=" + CVE):
+        page = client.get(path)
+        assert page.status_code == 200 and CVE in page.text and "Dismissed by" not in page.text
+        assert "unavailable" in page.text.lower() and 'value="preview"' not in page.text
+    assert "1 dismissed" not in client.get("/").text
+
+
+def test_exposure_links_clear_only_work(ready):
+    _, _, _, client = ready
+    dismiss(client)
+    page = client.get("/findings?work=open&q=widget").text
+    for target in ("applicability=affected", "applicability=needs_review", "applicability=coverage_unknown",
+                   "applicability=not_affected", "cisa=yes"):
+        link, = [unescape(h) for h in re.findall(r'href="([^"]+)"', page) if target in h]
+        assert "work=" not in link and "q=widget" in link
+
+
+@pytest.mark.parametrize("case", ["not requested", "future", "two assets"])
+def test_list_answers_are_recent_requested_and_per_asset(ready, case):
+    config, store, _, _ = ready
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\na,Acme,Widget,1,Example\n"
+                                     "b,Acme,Widget,1,Example\n", encoding="utf-8", newline="\n")
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    a = catalog_result("cisa_kev")
+    health = a.source_health[0]
+    if case == "not requested":
+        health = replace(health, message="not requested; no CVEs")
+    if case == "future":
+        health = replace(health, checked_at=utc_now() + timedelta(days=2))
+    b = replace(a.asset, asset_id="b")
+    store.record_scan([replace(a, source_health=(health,)),
+                       replace(a, asset=b, findings=(replace(a.findings[0], asset=b),))])
+    for key in ("a", "b"):
+        page = detail(client, client.get("/findings?asset=" + key))
+        assert ('value="preview"' in page.text) == (key == "b" or case == "two assets")
+
+
+def test_saved_flags_and_intervening_actions(ready):
+    _, _, users, client = ready
+    old = form(preview(client), "confirm")
+    dismiss(client)
+    assert client.post(URL, data={**form(detail(client), "reopen"), "note": "enabled"}).status_code == 303
+    assert client.post(URL, data=old).status_code == 409
+    dismiss(client)
+    with users.transaction() as db:
+        db.execute("UPDATE cb_finding_decision SET flags=json_set(flags,'$.eu_kev',json('true'))")
+    assert not active(client)
+
+
+@pytest.mark.parametrize("flag", [
+    "vulncheck_kev", "vulncheck_ransomware", "shodan_cvedb_kev", "shodan_cvedb_ransomware",
+])
+def test_stored_risk_after_interrupted_scan(ready, monkeypatch, flag):
+    config, store, _, client = ready
+    dismiss(client)
+    # Monitoring committed, then the process stopped before updating accounts.
+    store.record_scan([observation(**{flag: True})])
+    assert not active(client)
+    assert 'value="preview"' not in detail(client).text
+    assert run_scan(config, monkeypatch, observation(**{flag: True})) == 0
+    assert run_scan(config, monkeypatch, observation()) == 0
+    assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+def test_new_score_baseline_ignores_prior_and_watch(ready, monkeypatch):
+    config, store, users, _ = ready
+    watch = WatchStore(config.watch.database)
+    watch.initialize()
+    client = signed_in(replace(config, watch=replace(config.watch, enabled=True)))
+    dismiss(client)
+    assert client.post(URL, data={**form(detail(client), "reopen"), "note": "enabled"}).status_code == 303
+    with watch.transaction() as db:
+        db.execute("INSERT INTO watch_explorer_metrics(cve_id,nvd_score) VALUES (?,6.1)", (CVE,))
+    store.record_scan([observation(cvss_score=None)])
+    assert "Unknown" in preview(client).text
+    dismiss(client)
+    assert active(client)
+    with users.transaction() as db:
+        assert db.execute("SELECT score FROM cb_finding_decision ORDER BY id DESC").fetchone()[0] is None
+    assert run_scan(config, monkeypatch, observation(cvss_score=1)) == 0
+    assert not active(client)
+
+
+def test_cvedb_answer_and_failed_refresh(ready, monkeypatch):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True)))
+    assert 'value="preview"' not in detail(client).text
+    value = catalog_result("shodan_cvedb")
+    store.record_scan([replace(value, findings=observation(shodan_cvedb_kev=False).findings)])
+    dismiss(client)
+    assert run_scan(config, monkeypatch, catalog_result("shodan_cvedb", HealthStatus.FAILED)) == 4
+    assert active(client)
+    with store.transaction() as db:
+        db.execute("UPDATE source_health SET checked_at=? WHERE source='shodan_cvedb' AND status='ok'",
+                   ((utc_now() - timedelta(days=9)).isoformat(),))
+    assert not active(client)
+
+
+def test_previous_decision_table_keeps_history(ready, monkeypatch):
+    config, _, users, client = ready
+    dismiss(client)
+    with users.transaction() as db:
+        db.execute("ALTER TABLE cb_finding_decision RENAME TO original")
+        db.execute("""CREATE TABLE cb_finding_decision (
+            id INTEGER PRIMARY KEY, asset_id TEXT, advisory TEXT,
+            action TEXT CHECK(action IN ('dismissed','reopened')), username TEXT, at TEXT,
+            reason TEXT, note TEXT, end_date TEXT, fingerprint TEXT, identity TEXT, score REAL, flags TEXT)""")
+        db.execute("""INSERT INTO cb_finding_decision SELECT id,asset_id,advisory,action,username,at,
+            reason,note,end_date,?,identity,score,flags FROM original""", ("a" * 64,))
+        db.execute("DROP TABLE original")
+    users.initialize(create=False)
+    users.initialize(create=False)
+    assert "Private" in detail(client).text and not active(client)
+    dismiss(client)
+    assert active(client)
+    with users.transaction() as db:
+        assert db.execute("SELECT fingerprint FROM cb_finding_decision WHERE id=1").fetchone()[0] == "a" * 64
+    assert run_scan(config, monkeypatch, observation(eu_kev=True)) == 0
+    assert "Dismissal ended" in detail(client).text
+
+
+@pytest.mark.parametrize("case", ["manual", "expired", "future"])
+def test_scan_skips_inactive_dismissals(ready, monkeypatch, case):
+    config, _, users, client = ready
+    dismiss(client)
+    if case == "manual":
+        assert client.post(URL, data={**form(detail(client), "reopen"), "note": "enabled"}).status_code == 303
+    else:
+        with users.transaction() as db:
+            db.execute("UPDATE cb_finding_decision SET at=?,end_date=?",
+                       ((utc_now() + timedelta(days=1 if case == "future" else -2)).isoformat(),
+                        day(2 if case == "future" else 0)))
+    assert run_scan(config, monkeypatch, observation(cisa_kev=True)) == 0
+    with users.transaction() as db:
+        assert not db.execute("SELECT id FROM cb_finding_decision WHERE action='ended'").fetchall()
+
+
+def test_incomplete_applicability_alone_is_not_a_new_judgment(ready, monkeypatch):
+    config, _, _, client = ready
+    dismiss(client)
+    value = observation(cvss_score=None)
+    health = replace(value.source_health[0], source="nvd", status=HealthStatus.FAILED)
+    item = replace(value.findings[0], applicability=A.NEEDS_REVIEW, confidence="limited",
+                   reason="core applicability sources are incomplete")
+    partial = replace(value, source_health=(health,), findings=(item,))
+    assert run_scan(config, monkeypatch, partial) == 4
+    assert active(client)
+    assert run_scan(config, monkeypatch, replace(partial, findings=(replace(item, conflicts=("conflict",)),))) == 4
+    assert "Dismissal ended" in detail(client).text and not active(client)
+
+
+def test_late_scan_cannot_end_a_newer_decision(ready, monkeypatch):
+    from cvebeacon import state
+    config, store, users, client = ready
+    dismiss(client)
+    saved = []
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "finish_dismissals", lambda *args: saved.append(args))
+        store.record_scan([observation(cvss_score=9.9)], users_database=users.path)
+    assert not active(client)
+    assert run_scan(config, monkeypatch, observation(cvss_score=9.9)) == 0
+    assert not active(client) and "Dismissal ended" in detail(client).text
+    dismiss(client)
+    state.finish_dismissals(*saved[0])
+    assert active(client)
+    with users.transaction() as db:
+        assert db.execute("SELECT count(*) FROM cb_finding_decision WHERE action='ended'").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM cb_user_audit WHERE action LIKE 'finding_ended:%'").fetchone()[0] == 1
+    assert "1 dismissal ended in the last scan" in client.get("/").text
+    assert "1 matching finding" in client.get("/findings?work=ended").text
+
+
+def test_stored_judgment_overrides_unchanged_alert_fingerprint(ready):
+    _, store, _, client = ready
+    dismiss(client)
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.applicability','needs_review')")
+    assert not active(client) and "now needs review" in detail(client).text
+
+
+def test_home_totals_survive_missing_decisions(ready):
+    _, _, users, client = ready
+    dismiss(client)
+
+    def cards():
+        return client.get("/").text.split('id="home-kpis"')[1].split('id="home-secondary-counts"')[0]
+
+    before = cards()
+    assert "Affected findings" in before and "Could not check" not in before
+    with users.transaction() as db:
+        db.execute("ALTER TABLE cb_finding_decision RENAME TO unreadable")
+    assert before == cards() and "1 dismissed" not in client.get("/").text
+
+
+def test_restore_ended_dismissal(ready, monkeypatch):
+    config, _, _, client = ready
+    dismiss(client)
+    assert run_scan(config, monkeypatch, observation(cisa_kev=True)) == 0
+    assert run_scan(config, monkeypatch, observation()) == 0
+    saved = backup.create(config)
+    dismiss(client)
+    assert active(client)
+    backup.restore(config, saved.id)
+    fresh = signed_in(config)
+    assert not active(fresh)
+    page = detail(fresh).text
+    assert "Dismissal ended" in page and "exploited" in page and "Private" in page
+    assert UserStore(config.watch.users_database).verify_audit() is None

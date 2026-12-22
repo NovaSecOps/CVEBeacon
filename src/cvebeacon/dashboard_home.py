@@ -72,11 +72,12 @@ class HomeContextCache:
         self._expires = 0.0
         self._value = None
 
-    def get(self, key, build):
+    def get(self, key, build, valid=None):
         with self._lock:
             key_value = key() if callable(key) else key
             now = self._clock()
-            if self._value is not None and self._key == key_value and now < self._expires:
+            if (self._value is not None and self._key == key_value and now < self._expires
+                    and (valid is None or valid(self._value))):
                 return self._value
             # Clear first so an expired value cannot survive a failed rebuild.
             self._key = None
@@ -89,13 +90,13 @@ class HomeContextCache:
             return value
 
 
-def cached_home_context(app, key, build):
+def cached_home_context(app, key, build, valid=None):
     """Return the per-app cached context, building it under a single lock."""
     cache = app.extensions.get(HOME_CACHE_EXTENSION)
     if cache is None:
         cache = HomeContextCache()
         cache = app.extensions.setdefault(HOME_CACHE_EXTENSION, cache)
-    return cache.get(key, build)
+    return cache.get(key, build, valid)
 
 
 def _path_fingerprint(path) -> tuple:
@@ -171,6 +172,7 @@ def home_cache_key(config) -> tuple:
     return (
         str(config.database_path),
         _path_fingerprint(config.database_path),
+        _path_fingerprint(getattr(config, "config_path", None)),
         str(config.watch.database),
         _path_fingerprint(config.watch.database),
         bool(config.watch.enabled),

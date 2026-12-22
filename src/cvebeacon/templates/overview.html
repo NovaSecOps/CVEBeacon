@@ -42,6 +42,7 @@
 <p class="summary-line">Next step · {{ next.title }} · <a href="#getting-started">View setup checklist</a></p>
 {% endif %}
 {% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>.</p>{% endif %}
+{% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 <div class="home-kpis" id="home-kpis">
 {% call stat_grid() %}{% for item in home.cards %}{{ stat(item.value, item.title, item.help, item.tone, item.href) }}{% endfor %}{% endcall %}
 </div>

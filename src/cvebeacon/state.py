@@ -15,6 +15,7 @@ from typing import Collection, Iterator, Sequence
 
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
+from .finding_decisions import active_dismissals, finish_dismissals
 from .identity import validate_client_name
 from .models import Applicability, Finding, QueryResult, HealthStatus
 from .optional_sources import (
@@ -24,6 +25,7 @@ from .optional_sources import (
     VULNCHECK_FIELDS,
 )
 from .watch.directories import ensure_private_directory
+from .watch.users import UserStore
 
 SCHEMA_VERSION = 3
 COVERAGE_WEEKS = 12
@@ -79,7 +81,7 @@ def _finding_summary(encoded: str) -> dict:
         "applicability": applicability, "reason": reason, "asset": asset, "conflicts": conflicts,
         "vulnerability": {
             name: value for name, value in zip(_SUMMARY_FIELDS, values)
-            if value is not None or name == "cvss_score"
+            if value is not None or name in {"cvss_score", "aliases", "source_ids"}
         },
     }
 
@@ -334,10 +336,14 @@ class StateStore:
             )
 
     def record_scan(self, results: Sequence[QueryResult], *, channels: Sequence[str] = (),
-                    attempt_id: str | None = None, inventory_incomplete: bool = False) -> tuple[str, list[int]]:
+                    attempt_id: str | None = None, inventory_incomplete: bool = False,
+                    users_database: Path | None = None) -> tuple[str, list[int]]:
         self.initialize()
         run_id = str(uuid.uuid4())
         started = completed = _timestamp()
+        users = UserStore(users_database) if users_database is not None else None
+        active = active_dismissals(users, completed) if users else {}
+        matches = []
         event_ids: list[int] = []
         try:
             with self.transaction() as db:
@@ -437,11 +443,16 @@ class StateStore:
                                     finding.applicability.value,
                                 ),
                             )
-                        payload = json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False)
+                        fresh = finding.to_dict()
+                        payload = json.dumps(fresh, sort_keys=True, ensure_ascii=False)
                         fingerprint = material_fingerprint(finding)
                         failed_sources = {health.source for health in result.source_health if health.status != HealthStatus.OK}
                         core_sources = {"osv"} if result.asset.identity_path in {"purl", "ecosystem", "commit"} else {"nvd", "cve_list", "euvd"}
                         core_incomplete = any(health.source in core_sources and health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for health in result.source_health)
+                        # Keep the fresh payload under the resolved advisory, even
+                        # when the monitoring row below retains an older observation.
+                        if active and identity in active:
+                            matches.append((active[identity], fresh, core_incomplete))
                         if previous and core_incomplete and not finding.vulnerability.rejected:
                             # Retain the last observation rather than turn a failed
                             # applicability refresh into a resolution or new baseline.
@@ -547,6 +558,8 @@ class StateStore:
                     db.execute("UPDATE scan_attempts SET run_id=? WHERE attempt_id=?", (run_id, attempt_id))
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"scan state transaction failed: {exc}") from exc
+        if matches:
+            finish_dismissals(users, run_id, completed, matches)
         return run_id, event_ids
 
     def start_scan(self) -> str:
@@ -604,7 +617,7 @@ class StateStore:
                 return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
                                       vulncheck=include_vulncheck, cvedb=include_cvedb_only)
 
-            latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
+            latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
@@ -619,7 +632,7 @@ class StateStore:
             else:
                 payload, payload_values, decode = "payload_json", (), json.loads
             findings_sql = (
-                f"SELECT asset_id,cve_id,first_seen,last_seen,fingerprint,{payload} AS payload FROM current_findings f "
+                f"SELECT asset_id,cve_id,first_seen,last_seen,{payload} AS payload FROM current_findings f "
                 "WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 f"AND a.alias=f.cve_id AND a.primary_id!=f.cve_id){only_asset} ORDER BY asset_id,cve_id"
             )
@@ -645,16 +658,12 @@ class StateStore:
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
                 "findings": [
                     {"key": (row["asset_id"], row["cve_id"]), "finding": decode(row["payload"]),
-                     "fingerprint": row["fingerprint"],
                      "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
                     for row in read("findings", findings_sql, (*payload_values, *asset_values))
                 ],
-                "score_gaps": {r[0] for r in read("findings", f"""SELECT DISTINCT asset_id FROM source_health
-                    WHERE run_id=? AND source IN ('nvd','cve_list','euvd')
-                    AND status IN ('failed','degraded'){only_asset}""", (run_id, *asset_values))},
-                "answers": {(r[0], r[1]): r[2] for r in read("catalogs", f"""
-                    SELECT asset_id,source,max(run_id=?) FROM source_health
-                    WHERE status='ok' AND source IN ('cisa_kev','eu_kev','vulncheck')
+                "answers": {(r[0], r[1]): r[2:] for r in read("catalogs", f"""
+                    SELECT asset_id,source,max(run_id=?),max(checked_at) FROM source_health
+                    WHERE status='ok' AND source IN ('cisa_kev','eu_kev','vulncheck','shodan_cvedb')
                     AND message NOT LIKE '%not requested%' AND checked_at BETWEEN ? AND ?{only_asset}
                     GROUP BY asset_id,source""", (run_id, (now - timedelta(days=8)).isoformat(),
                                                   now.isoformat(), *asset_values))} if now else {},
