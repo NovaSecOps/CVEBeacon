@@ -77,7 +77,9 @@ Home offers an inventory link and keeps the Watch counts visible.
 **Affected findings** and **Needs review** count findings whose asset
 identity and version still match the current inventory. **Assets with unknown
 coverage** counts inventory assets whose latest scan does not establish
-coverage, including assets with no matching scan observation. The cards link to Findings, Assets and Alerts.
+coverage, including assets with no matching scan observation. Select that card
+to open **Coverage** filtered to **Coverage unknown**. The first two cards
+open **Findings** with the corresponding filter.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
@@ -93,10 +95,11 @@ no match was recorded for the current inventory. It cannot prove full coverage.
 
 **Recent changes** and **Notification delivery** follow the counts. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
-A scan failure links to recent deliveries when that channel's failure is in the
-list. Scan totals count individual findings even when a recent row groups
-several together. Watch totals open **Alerts** and count only deliveries
-linked to alerts. Report and withdrawal notices are excluded.
+A scan failure total links to **Recent scan deliveries** only when the table
+shows every failed delivery for that channel as an individual row. Scan totals
+count individual findings even when a recent row groups several together.
+Watch totals open **Alerts** with **Channel** and **Delivery state** selected.
+Report and withdrawal notices are excluded.
 **Watch deliveries needing attention** counts each waiting, sending, failed,
 abandoned or uncertain delivery once. **Gave up** means retries have stopped.
 Service acceptance does not confirm that a person received the message.
@@ -610,9 +613,11 @@ count, maximum CVSS, newest publication date and first-found date. **By
 technology** switches to the flat comparison table with the same filters. A
 technology can appear at multiple sites. Its status shows whether CVE scans
 cover it, and its expanded CVE list shows applicability, severity, dates and
-fixed versions when available. The total current count includes CVEs outside
-the selected window. The headline CVE counts count distinct CVE IDs across the
-selected technologies and sites.
+fixed versions when available. **Awaiting scan** means the monitored inventory
+entry has no matching scan result yet. Its CVE counts are `null` in JSON and
+blank in the XLSX **Technologies** sheet. The total current count includes CVEs
+outside the selected window. The headline CVE counts count distinct CVE IDs
+across the selected technologies and sites.
 
 The summary strip shows technologies, sites, CVEs in the window, critical CVEs
 and CISA KEV counts; the supporting line shows high, EU KEV (and VulnCheck KEV
@@ -656,14 +661,15 @@ and filter header and three sheets:
   fields.
 
 CSV includes the CVE rows and an empty CVE entry for each visible technology with
-zero matching CVEs. JSON nests CVEs under each technology and includes the window
-and filters. The page shows up to 1,000 technologies and 200 CVEs per technology.
+zero matching CVEs or an **Awaiting scan** status. JSON nests CVEs under each
+technology and includes the window and filters. The page shows up to 1,000
+technologies and 200 CVEs per technology.
 Exports include up to 50,000 CVE entries across all technologies.
 
-**Printable view** shows the same report with every CVE list expanded, the
-section shell and controls hidden, and a reduced title and client heading. Use
-the browser's Print command and choose **Save as PDF** to keep a copy for the
-client.
+**Printable view** groups technologies by site and expands every CVE list.
+Printing stacks each technology's details and CVEs beneath its heading and
+hides the page controls. Use the browser's Print command and choose **Save as
+PDF** to keep a copy for the client.
 
 ## Native schedule
 
@@ -688,7 +694,10 @@ The **Updates** page shows the installed version, any available version and
 the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
-later.` A check result reports the advertised release; it does not install it.
+later.` To queue the advertised version, choose **Request update**, review the
+version and select **Confirm update request**. **Update request for VERSION is
+waiting** stays on the page until the updater picks it up. See the
+[upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
@@ -711,21 +720,23 @@ change scan or delivery state.
   reported-to-clients count, and initial-mode state.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.
-- **Events:** filter by rule, kind, initial flag, date range, exact CVE, client
-  and queued delivery. The client filter matches CVEs currently affecting that
-  client in the latest successful inventory scan. Results are ordered newest
-  first and limited to 50 per page. Client choices are capped at 1,000 with an
-  explicit notice; select other clients through the paginated Clients page.
+- **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
+  **Channel**, **Delivery state** and **Queued delivery**. The client filter
+  matches CVEs for that client in the latest successful scan. Results are
+  ordered newest first and limited to 50 per page. Client choices are capped at
+  1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
   Each row shows all available CVSS scores with versions and providers, the
   published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
 - **Clients** lists 50 scanned clients per page. The first page also shows
-  profiles absent from the latest successful scan. **Currently affected**
-  counts confirmed advisories and **Needs review** counts those awaiting
-  confirmation. Expand **Show findings** to see identifiers. Advisory
-  identifiers without a CVE have no CVE link. Client names stay local.
+  profiles absent from the latest successful scan. Under **At last successful
+  scan**, **Affected** counts confirmed advisories and **Needs review** counts
+  those awaiting confirmation. Choose **Show findings** for one list or **Show
+  all findings** to expand every list on the current page. Printing includes
+  the identifiers on that page. Advisory identifiers without a CVE have no CVE
+  link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication and first-seen dates, the clients affected in the latest
@@ -745,8 +756,10 @@ change scan or delivery state.
   temporary directory. The generated file is downloaded and not stored by the
   dashboard.
 
-Reporting from the dashboard requires `report` and always uses the logged-in
-account, never a name supplied by the form. The configured identity mode still
+Choose **Mark as reported for all clients**, then **Confirm mark for all
+clients** to save the CVE's report mark. The mark applies to all clients even
+when **Alerts** is filtered by client. Reporting from the dashboard requires
+`report` and uses the signed-in account. The configured identity mode still
 applies: in `open` mode the account username is recorded as the open identity,
 in `registered` mode the enabled account is resolved to its display identity,
 and in `authenticated` mode the existing dashboard session proof is accepted

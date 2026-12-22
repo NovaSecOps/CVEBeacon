@@ -11,23 +11,33 @@ state; each section below states what an older release can and cannot read.
 
 ## Upgrading from 0.3.x to 0.4.0
 
+### Check your settings before stopping CVEBeacon
+
+- If your inventory file, such as `saved.csv`, is inside `inventories/.archive/`,
+  move it out of that folder and update `[inventory].path`. This applies to files
+  in subfolders and paths that reach the archive through a symbolic link. The
+  error includes `inventory.path ... must not be inside the client archive ...`.
+- Write switches as `true` or `false` without quotes. For example, change
+  `shodan_internetdb_enabled = "off"` in `[sources]` to
+  `shodan_internetdb_enabled = false`. Version 0.3.0 ignored this key. Version
+  0.4.0 rejects any non-boolean value, including strings and numbers, with
+  `sources.shodan_internetdb_enabled must be true or false`. Leaving the key out
+  keeps InternetDB off.
+
+With either error, `migrate`, `inventory validate` and `doctor --local-state`
+exit 2 before changing any data. Correct the setting before continuing.
+
 ### Before the upgrade
 
 1. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
    configuration file and selected secret files. Also copy the configured
    inventory file, the whole `inventories/` directory including hidden entries
    and `*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/`
-   and any allowlist CA bundle stored outside them. Take all copies at the same
-   point in time with the writers stopped, and keep a verified copy outside the
-   data directory.
-2. **Check `[inventory].path`.** A path that resolves inside
-   `inventories/.archive/` is rejected by 0.4.0. Move that file out of the
-   archive and update the setting.
-3. **Check `shodan_internetdb_enabled` in `[sources]`.** 0.3.0 ignored this key.
-   0.4.0 accepts only `true` or `false`, so correct or remove any other value.
-   It defaults to false when absent.
-4. **Look at the space of the Automation ledger** if you use extra notification
-   channels and a large number of alerts is waiting. See
+   and any allowlist CA bundle stored outside them. If you use extra notification
+   channels, also copy the Automation ledger. Take all copies at the same point
+   in time with the writers stopped, and keep a verified copy outside the data
+   directory.
+2. **Check space in the Automation ledger** if many alerts are waiting. See
    [notification extensions](NOTIFICATION_EXTENSIONS.md).
 
 Install the core, extensions and automation packages at the same version. The
@@ -47,10 +57,10 @@ With large databases this takes a while and prints nothing until it is done.
   changes.** Automatic inventory changes need one new detection per client after
   upgrading. Results saved by 0.3.0 are shown but not applied, because they are
   not tied to the current settings.
-- **Expect more than one message for alerts that were waiting.** A channel can
-  send up to five messages in a run. Possible matches of a product without a
-  version arrive as one summary per client and product. **History** still lists
-  every finding.
+- **Expect more than one message for alerts that were waiting.** The built-in
+  scan channels can each send up to five messages per run. Possible matches of
+  a product without a version are grouped by client and product. **History**
+  still lists every finding.
 - **Check who can manage inventories.** That role can now archive clients.
 - **Host exposure lookups are off.** They need the setting above and an
   acknowledgement for each client.
@@ -194,10 +204,11 @@ inside it is rejected. Remove an archive folder by hand only after checking that
 does not need restoring.
 
 Before upgrading, check `[inventory].path`. If it points to one of those names
-in the managed folder, or inside `inventories/.archive/`:
+in the managed folder or resolves inside `inventories/.archive/`:
 
-1. Move or rename the file to an ordinary name in the managed folder, or move
-   it outside managed storage.
+1. Move a file in `.archive/` out of that directory. For a reserved filename,
+   move the file outside managed storage or give it an ordinary name directly
+   inside `inventories/`.
 2. Update `[inventory].path` to the new location.
 3. Run `cvebeacon --config CONFIG inventory validate` and confirm that it
    reports a valid inventory.
@@ -401,7 +412,8 @@ fi
    and the `-u` service account if the checkout or account differ. With a timer,
    also confirm `systemctl is-active cvebeacon.service` reports `inactive`: a
    start already queued by the timer can otherwise begin after this check. Stop
-   the dashboard and other data writers after work finishes.
+   the dashboard and other data writers once work finishes.
+   Keep them stopped throughout the update.
 2. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
    create --include-secrets`) for SQLite's online backup of the core state
    databases, including watch, account, monitoring, dashboard job and other
@@ -657,10 +669,12 @@ if wanted. Checking and applying are never scheduled by default.
 
 The dashboard **Updates** page is visible with `view` permission. Only an
 administrator account can check or request an update. Release notes are shown
-as escaped plain text with HTML comments removed. **Update now** writes only a
-small version/user/time request into the data directory and records the request
-in account audit. It never runs pip
-or writes code. Install `cvebeacon-update.path` and its one-shot service, and
+as escaped plain text with HTML comments removed. Choose **Request update**
+and review the version. **Confirm update request** saves the request and
+records it in the account audit. The **Updates** page shows **Update request
+for VERSION is waiting** until the updater picks it up. The dashboard itself
+never installs anything. Install
+`cvebeacon-update.path` and its one-shot service, and
 explicitly enable the path unit to process requests. The privileged process
 ignores the supplied identity and time, consumes the request, checks the version
 again, downloads the release again and verifies every artifact itself. Invalid

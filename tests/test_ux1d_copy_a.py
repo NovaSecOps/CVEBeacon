@@ -622,6 +622,21 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         assert sentence in backup
 
 
+def test_040_upgrade_setting_checks_come_before_downtime():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    upgrading = (docs / "UPGRADING.md").read_text(encoding="utf-8")
+    section = upgrading.split("## Upgrading from 0.3.x to 0.4.0", 1)[1]
+    preflight = " ".join(section.split("### Before the upgrade", 1)[0].split())
+    for guidance in (
+        "`inventories/.archive/`",
+        "update `[inventory].path`",
+        '`shodan_internetdb_enabled = "off"`',
+        "`shodan_internetdb_enabled = false`",
+        "exit 2",
+    ):
+        assert guidance in preflight
+
+
 def test_release_notes_include_the_040_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")

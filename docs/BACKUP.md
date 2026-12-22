@@ -395,6 +395,11 @@ managed-data status of each backup. Check the date, replacement scope, included
 keys and live-only clients before confirming. Only administrators see backup
 and restore job output, including restore warnings.
 
+After an interrupted restore, an administrator can use **Finish restore** in
+the warning to open the matching backup. Type its identifier and choose
+**Restore** to finish. While recovery is pending, **Create backup**, **Verify**,
+**Download** and **Delete expired backups** are hidden.
+
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the
 signed-in administrator. A failed job retains its log and outcome.
