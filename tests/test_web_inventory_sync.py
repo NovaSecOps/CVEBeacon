@@ -281,6 +281,82 @@ def test_off_overview_keeps_decisions_and_bookmark_without_sites(blank):
     assert 'name="action" value="keep-removal"' in landing
 
 
+@pytest.mark.parametrize("mode", ["review", "off"])
+@pytest.mark.parametrize("action", ["keep-removal", "remove"])
+def test_unsaved_flag_keeps_its_deadline_and_decision(blank, monkeypatch, mode, action):
+    config, users, client = setup(blank, mode, auto_remove="on")
+    now = NOW + timedelta(days=3)
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    item = product("missing", "1")
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+
+    def fail_save(self):
+        raise OSError("observation write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync.Session, "save_observations", fail_save)
+        complete(config, 2)
+    state = sync.state_path(config, "Acme")
+    pending = read_bytes(state)
+    assert json.loads(pending)["confirmed"] == f"{2:032x}"
+    view = overview if mode == "off" else page
+    fields = selection_any(view(client), item)
+    due = sync.inspect(config, "Acme").proposals[item["asset_id"]].due
+    assert due == now + timedelta(days=30)
+    now += timedelta(days=31)
+    reconcile(config)
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert read_bytes(state) == pending
+    response = post(client, action, **fields)
+    assert response.status_code == 303
+    if action == "keep-removal":
+        saved = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+        assert saved.kept and saved.due == due
+        assert managed_rows(config) == [old]
+    else:
+        assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+
+
+def test_older_pending_manual_flag_uses_the_saved_run_end(blank, monkeypatch):
+    config, _, client = setup(blank)
+    now = NOW + timedelta(days=3)
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    write_managed(config, [row("missing", "1")])
+    complete(config, 1)
+    path = sync.state_path(config, "Acme")
+    pending = json.loads(read_bytes(path))
+    run(config, 2)
+    pending["confirmed"] = f"{2:032x}"
+    web_assets.replace_bytes(path, sync._encoded(pending))
+    item = product("missing", "1")
+    fields = selection(page(client), item)
+    now += timedelta(days=1)
+    assert post(client, "keep-removal", **fields).status_code == 303
+    assert sync.inspect(config, "Acme").proposals[item["asset_id"]].since == NOW + timedelta(hours=2)
+
+
+def test_auto_retry_never_backdates_new_flags_to_the_detector_clock(blank, monkeypatch):
+    config, users, _ = setup(blank, "auto", auto_remove="on")
+    now = NOW + timedelta(days=31)
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+
+    def fail_save(self):
+        raise OSError("observation write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync.Session, "save_observations", fail_save)
+        complete(config, 2)
+    now += timedelta(days=31)
+    reconcile(config)
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert sync.inspect(config, "Acme").proposals[old.asset_id[:-2]].since == now
+
+
 def test_off_manual_remove_keep_and_undo_keep_stay_reachable(blank):
     config, _, client = setup(blank, "off")
     missing = row("missing", "1")
@@ -1170,6 +1246,46 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
             assert len(users.audit_entries()) == count
 
 
+def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkeypatch):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, users, client = setup(snapshots_on, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    assert save(client, path="/about").status_code == 303
+    label = "Ａcme"
+    original, _ = web_assets.paths(config, "Acme")
+    allowlist, output = web_assets.paths(config, label)
+    document, _ = web_assets.read_allowlist(original, "Acme")
+    web_assets.save_allowlist(allowlist, {**document, "client": label})
+    web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
+    old = replace(row("sample", "1", client=label), client="Acme")
+    write_managed(config, [old])
+    item = product("sample", "1", site=PATH_SITE, client=label)
+    for number in (1, 2):
+        complete(config, number, [item], client=label, sites={BASE_SITE: True, PATH_SITE: True})
+    now += timedelta(days=30)
+
+    def publish(source, owner, identity):
+        write_snapshot(output, [dict(asset_id=identity, vendor="sample", product="sample",
+                                     version="1", system_id=HOST, client=owner)],
+                       source_id="web-" + web_assets.client_key(source), collector="web-detect")
+        with locked(config):
+            sync.reconcile_locked(config, label)
+
+    for source, owner, identity in [
+        ("Acme", "Acme", item["asset_id"]),
+        (label, "Other", item["asset_id"]),
+        (label, label, product("sample", "1", site=PATH_SITE)["asset_id"]),
+    ]:
+        publish(source, owner, identity)
+        assert managed_rows(config) == [old] and not auto_events(users)
+    publish(label, label, item["asset_id"])
+    assert json.loads(read_bytes(output))[0]["client"] == "Acme"
+    assert not (config.inventory_directory / f"{client_key(label)}.json").exists()
+    assert len(auto_events(users)) == 1
+
+
 def test_conflicting_scoped_product_identity_cannot_update_same_site_row(blank):
     config, _, client = setup(blank)
     item = product("sample", "1", identity=SCOPED_IDENTITY)
@@ -1430,6 +1546,68 @@ def test_web_reads_check_canonical_inputs_once(blank, monkeypatch, target):
     response = client.get("/web-assets/" + route, query_string={"client": "Ａcme"})
     assert response.status_code == 503 and "not available" in response.text
     assert calls == ["Acme"]
+
+
+@pytest.mark.parametrize("interrupt", [None, "write", "sync"])
+def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, interrupt):
+    config, users, _ = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    old = row("missing", "1")
+    write_managed(config, [old])
+    complete(config, 1)
+    complete(config, 2)
+    path = sync.state_path(config, "Acme")
+    saved = json.loads(read_bytes(path))
+    assert saved["binding"]
+    other = sync.state_path(config, "Ａcme")
+    web_assets.replace_bytes(other, sync._encoded({**saved, "client": web_assets.client_key("Ａcme")}))
+    archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    now += timedelta(days=31)
+    if interrupt:
+        replace_bytes = web_assets.replace_bytes
+
+        def fail_clear(target, data):
+            if target == path:
+                raise OSError("state write interrupted")
+            replace_bytes(target, data)
+
+        sync_directory = web_assets.sync_directory
+
+        def fail_sync(directory):
+            if directory == path.parent and not any(json.loads(read_bytes(p))["binding"] for p in (path, other)):
+                raise OSError("state sync interrupted")
+            sync_directory(directory)
+
+        with monkeypatch.context() as patch:
+            if interrupt == "write":
+                patch.setattr(web_assets, "replace_bytes", fail_clear)
+            else:
+                patch.setattr(web_assets, "sync_directory", fail_sync)
+            with pytest.raises(OSError):
+                client_archive.restore_client(config, archive, users=users, actor="admin")
+        assert client_archive.unfinished_archives(config.inventory_directory) == (archive,)
+        with pytest.raises(ConfigurationError, match="unfinished"):
+            reconcile(config)
+        assert managed_rows(config) == [old]
+        if interrupt == "sync":
+            with monkeypatch.context() as patch:
+                patch.setattr(client_archive, "sync_directory", fail_sync)
+                with pytest.raises(OSError, match="state sync interrupted"):
+                    client_archive.restore_client(config, archive, users=users, actor="admin")
+            assert client_archive.unfinished_archives(config.inventory_directory) == (archive,)
+    client_archive.restore_client(config, archive, users=users, actor="admin")
+    reconcile(config)
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert json.loads(read_bytes(path)) == {**saved, "binding": ""}
+    assert not json.loads(read_bytes(other))["binding"]
+    complete(config, 3, sites={BASE_SITE: False}, status="partial")
+    reconcile(config)
+    assert managed_rows(config) == [old] and not auto_events(users)
+    complete(config, 4)
+    assert managed_rows(config) == [old]
+    complete(config, 5)
+    assert len(auto_events(users)) == 1
 
 
 def test_web_reads_and_clock_leave_retained_review_after_archive_alone(blank):
