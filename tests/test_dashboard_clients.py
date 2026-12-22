@@ -65,7 +65,8 @@ def test_clients_page_lists_assets_and_affected_cves(tmp_path):
     text = response.text
     assert "Clients" in text
     assert "Acme" in text and "Globex" in text and "Initech" in text
-    assert "Currently affected" in text and "Needs review" in text
+    assert "At last successful scan" in text and "Currently affected" not in text
+    assert "Affected ·" in text and "Needs review ·" in text
     assert "CVE-2026-0001" in text and "CVE-2026-0002" in text
     assert "review" in text
     assert 'href="/watch/events?client=Acme"' in text
@@ -172,7 +173,7 @@ def test_cve_findings_label_empty_client_as_no_client(tmp_path):
     login(client, "reader")
     response = client.get("/watch/cve/CVE-2026-0001")
     assert response.status_code == 200
-    assert "<td>No client</td>" in response.text
+    assert '<td role="cell" data-label="Client">No client</td>' in response.text
     assert "Unassigned" not in response.text
 
 
@@ -262,7 +263,7 @@ def test_clients_page_uses_cve_aliases_for_links_and_filters(tmp_path):
     assert page.status_code == 200
     assert "CVE-2026-0001" in page.text
     assert "GHSA-" not in page.text
-    assert 'href="/watch/cve/CVE-2026-0001"' in page.text
+    assert 'href="/watch/cve/CVE-2026-0001?client=Acme"' in page.text
     events = client.get("/watch/events", query_string={"client": "Acme"})
     assert events.status_code == 200
     assert "CVE-2026-0001" in events.text
@@ -363,14 +364,14 @@ def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
     assert clients.status_code == 200
     assert "2 clients." in clients.text
     row = clients.text.split("<h3>No client</h3>", 1)[1].split("</article>", 1)[0]
-    assert "1 asset scanned" in row and "Currently affected · 1" in row
+    assert "1 asset scanned" in row and "Affected · 1" in row
     assert "View alerts" not in row and "/watch/clients/" not in row
     assert 'client=+++' not in clients.text
     assert '/watch/events?client=Example' in clients.text
     assert 'CVE-2026-0001' in clients.text
     cve = client.get("/watch/cve/CVE-2026-0001")
     assert cve.status_code == 200
-    assert '<td>No client</td>' in cve.text
+    assert '<td role="cell" data-label="Client">No client</td>' in cve.text
     web = client.get("/web-assets")
     assert web.status_code == 200
     assert '<option value="Example">' in web.text

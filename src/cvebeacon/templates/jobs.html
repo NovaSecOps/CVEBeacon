@@ -18,11 +18,11 @@
 {% for job in jobs %}<tr>
 <td class="num"><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
 <td>{{ job.label }}</td>
-<td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
+<td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if show_output(job) and job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
 <td>{{ job.started_by }}</td>
 <td><span class="muted">Queued</span> <span class="nowrap">{{ stamp(job.created_at) }}</span><br><span class="muted">Started</span> <span class="nowrap">{{ stamp(job.started_at) if job.started_at else 'Not started' }}</span><br><span class="muted">Ended</span> <span class="nowrap">{{ stamp(job.ended_at) if job.ended_at else 'Not finished' }}</span></td>
 <td>{% if job.exit_code is not none %}{{ job.exit_meaning }}{% call explain('Technical details') %}<p>Result code: <code class="num">{{ job.exit_code }}</code></p>{% endcall %}{% endif %}</td>
-<td class="break">{{ job.message or '' }}</td>
+<td class="break">{{ (job.message or '') if show_output(job) else 'Administrator only' }}</td>
 </tr>{% endfor %}
 </tbody></table>{% endcall %}
 {% else %}

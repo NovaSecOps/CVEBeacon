@@ -548,6 +548,9 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
     def index():
         return _render_operations(config)
 
+    def show_output(job):
+        return not job.operation.startswith("backup-") or bool(g.accounts and g.user and g.user.is_admin)
+
     @blueprint.get("/jobs")
     @requires("view")
     def jobs():
@@ -558,7 +561,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             recent, details = None, {}
         return render_template(
             "jobs.html",
-            jobs=recent,
+            jobs=recent, show_output=show_output,
             max_jobs=MAX_HISTORY,
             queue_details=details,
         )
@@ -576,8 +579,9 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         if job is None:
             abort(404)
         return render_template(
-            "job.html", job=job, log=_manager().store.log_tail(job),
-            queue_detail=_manager().queue_details().get(job.id),
+            "job.html", job=job, show_output=show_output(job),
+            log=_manager().store.log_tail(job) if show_output(job) else "",
+            queue_detail=_manager().queue_details().get(job.id) if show_output(job) else None,
         )
 
     @blueprint.post("/run")

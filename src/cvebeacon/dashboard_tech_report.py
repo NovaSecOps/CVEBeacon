@@ -70,7 +70,7 @@ def _cells(record, columns):
         elif value is not None:
             if key in {"max_epss", "epss_score", "epss_percentile"}:
                 value = round(value * 100, 5)
-            elif key == "coverage" and value == "awaiting_scan":
+            elif key in {"status", "coverage"} and record.get("coverage") == "awaiting_scan":
                 value = "Awaiting scan"
             elif key == "status":
                 value = STATUS_LABELS[value]
@@ -93,9 +93,7 @@ def _columns(columns, vulncheck):
 def _cve_rows(report, columns, *, include_empty=False):
     for row in report["technologies"]:
         technology = tuple(_cells(row, TECHNOLOGY_COLUMNS))
-        if include_empty and row["coverage"] == "awaiting_scan":
-            yield (*technology[:-1], "Monitored (Awaiting scan)", *(None for _ in columns))
-        elif include_empty and row["window_count"] == 0 and report["filters"]["show_empty"]:
+        if include_empty and not row["window_count"] and report["filters"]["show_empty"] and row["coverage"] != "unavailable":
             yield (*technology, *(None for _ in columns))
         for cve in row["cves"]:
             yield (*technology, *_cells(cve, columns))

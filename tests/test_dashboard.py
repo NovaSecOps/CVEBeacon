@@ -573,6 +573,7 @@ def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
     store.mark_delivery("teams", ids, accepted=True)
     home = client.get("/").text
     assert home.count("30 possible CVEs, 1 known exploited") == 2
+    assert "Totals count individual findings. A recent row can group several findings." in home
     assert home.count("CVE-2026-1234") == 2 and home.count("CVE-2026-7000") == 2
     assert "CVE-2026-8000" not in home and "North &amp; South" in home
     assert home.index("CVE-2026-1234") < home.index("30 possible CVEs")
@@ -615,7 +616,7 @@ def test_unparseable_review_identity_stays_individual(setup, identity):
     assert client.get(f"/findings?review_event={ids[0]}&view=coverage").status_code == 200
 
 
-def test_recent_product_groups_do_not_displace_a_confirmed_change(setup):
+def test_newer_scan_precedes_older_changes_but_deliveries_keep_risk_order(setup):
     _, store, client = setup
     store.record_scan([result()], channels=("teams",))
     results = []
@@ -626,8 +627,9 @@ def test_recent_product_groups_do_not_displace_a_confirmed_change(setup):
         results.append(QueryResult(asset, (review,), ()))
     store.record_scan(results, channels=("teams",))
     home = client.get("/").text
-    assert home.count("CVE-2026-1234") == 2
-    assert home.index("CVE-2026-1234") < home.index("possible CVE")
+    changes, deliveries = home.split("Recent scan deliveries", 1)
+    assert changes.count("possible CVE") == 20 and "CVE-2026-1234" not in changes
+    assert deliveries.index("CVE-2026-1234") < deliveries.index("possible CVE")
 
 
 def test_version_link_retains_matching_coverage_warnings(setup):
@@ -685,9 +687,12 @@ def test_pending_inventory_without_accounts_renders_home_or_error(setup, path, s
 
     page = client.get(path)
     assert page.status_code == status
-    expected = ("Could not check the stored scan results" if path == "/"
+    expected = ("Scan data could not be checked. Inventory counts are not known." if path == "/"
                 else "This request could not be completed")
     assert expected in page.text
+    if path == "/":
+        assert "Create the first administrator" in page.text
+        assert "Run a scan" not in page.text
     assert marker.exists()
 
 

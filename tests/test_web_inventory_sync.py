@@ -3302,3 +3302,31 @@ def test_package_replaced_by_plain_row_cannot_be_readopted_on_absence(blank):
         complete(config, number)
         assert managed_rows(config) == [plain]
     assert "Inventory conflict" in page(client)
+
+
+def test_restore_disarms_due_removals_until_new_complete_detection(blank, monkeypatch):
+    from cvebeacon import backup
+
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    missing = row("missing", "1")
+    write_managed(config, [missing])
+    complete(config, 1)
+    complete(config, 2)
+    state = sync.state_path(config, "Acme")
+    assert json.loads(read_bytes(state))["binding"]
+    saved = backup.create(config)
+    now += timedelta(days=31)
+    backup.restore(config, saved.id)
+    assert not json.loads(read_bytes(state))["binding"]
+    reconcile(config)
+    assert managed_rows(config) == [missing]
+    complete(config, 3, status="partial", sites={BASE_SITE: False})
+    reconcile(config)
+    assert managed_rows(config) == [missing]
+    complete(config, 4)
+    complete(config, 5)
+    now += timedelta(days=31)
+    reconcile(config)
+    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()

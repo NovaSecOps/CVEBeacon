@@ -1352,3 +1352,42 @@ def test_snapshot_scans_use_verified_stored_owner(snapshots_on):
     result = export((config, client), client=label, window="all").json["technologies"][0]
     assert result["severity"] == "critical"
     assert "Critical" in client.get("/web-assets/products", query_string={"client": label}).text
+
+
+@pytest.mark.parametrize("change", [{"version": "2.0"}, {"product": "new"}, {"client": "Other"}])
+def test_report_requires_current_observation(seeded, change):
+    config, _ = seeded
+    asset = Asset("w-nginx-m", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    save_review(config, [dict(PRODUCTS[0], name="=nginx")])
+    write_managed(config, [asset], CLIENT)
+    state = StateStore(config.database_path)
+    old = Asset(**{**asset.to_dict(), **change})
+    finding = Finding(old, Vulnerability(id_for(50)), Applicability.AFFECTED, "high", "Saved")
+    state.record_scan([QueryResult(old, (finding,), ())])
+    row = technology(export(seeded, window="all").json)
+    assert row["coverage"] == "awaiting_scan" and row["current_count"] is None
+    assert row["window_count"] is None and not row["cves"]
+    for response in (page(seeded), page(seeded, print="1"), export(seeded, "csv")):
+        assert "Awaiting scan" in response.text and id_for(50) not in response.text
+    book = load_workbook(BytesIO(export(seeded, "xlsx").data))
+    assert "Awaiting scan" in {cell.value for row in book["Technologies"] for cell in row}
+    book.close()
+    state.record_scan([QueryResult(asset, (), ())])
+    row = technology(export(seeded, window="all").json)
+    assert row["coverage"] == "monitored" and row["current_count"] == 0
+
+
+def test_print_uses_full_width_cards(seeded):
+    css = seeded[1].get("/static/tech_report.css").text.split("@media print")[-1]
+    assert re.search(r"\.report-tech-cards\s*\{[^}]*display: block", css)
+    assert re.search(r"\.tech-report-cves li\s*\{[^}]*break-inside: avoid", css)
+    assert "report-tech-cards" in page(seeded, print="1", view="tech").text
+
+
+def test_never_scanned_inventory_is_waiting(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    save_review(config, [PRODUCTS[0]])
+    write_managed(config, [Asset("w-nginx-m", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)], CLIENT)
+    result = tech_report.build_report(config, CLIENT, MultiDict())
+    row, = result["technologies"]
+    assert row["coverage"] == "awaiting_scan" and row["current_count"] is None

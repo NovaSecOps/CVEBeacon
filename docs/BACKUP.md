@@ -3,8 +3,12 @@
 CVEBeacon can create, verify, prune and restore local backups from the command
 line, and additionally create, verify, download, prune and restore them from
 the dashboard. Backups are administrator data: they contain monitoring history,
-watch state, account records and the configuration file. Keep the backup
-directory writable only by the service account and trusted administrators.
+watch state, account records, the configuration file and client data from
+managed inventories, archives and Web assets. Backups are larger when that
+managed data is present. Keep the backup directory writable only by the service
+account and trusted administrators. Use one backup store per installation.
+Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
+`restore-kept/`. Two installations sharing a directory have independent locks.
 
 ## What a backup contains
 
@@ -17,6 +21,8 @@ One backup is a private directory named after its UTC creation time:
   0.db
   1.db
   ...
+  m000001.bin        # managed data, copied as flat private files
+  ...
   secrets/0          # only when secret files were included
 ```
 
@@ -27,8 +33,61 @@ The backup contains:
 - other SQLite databases discovered in the data directory that the application
   owns;
 - the configuration file;
+- managed data by default: managed inventory files (current inventories,
+  inventory history, client profiles, Web sync state and the hidden `.archive/` folders
+  of completed client deletion archives), `web-assets/` data and
+  `web-inventory/` snapshots and their review metadata, reporting marks and
+  removal markers;
 - referenced secret files only when **include secret files** is selected (or
   `--include-secrets` is passed).
+
+`web-exposure/`, lock files, temporary files and secret files are never
+included as managed data. An entry with an unrecognized name in the managed
+folders is skipped and counted in the manifest's `excluded` count; when that
+count is not zero, create, list and the Backups page show it with the reminder
+to copy the configured inventory file, CA files, `web-fingerprints/` and custom
+snapshot files separately. A recognized managed file that is a link, has several
+links, is not private, is not readable or is over its size limit is refused as
+managed data with a reason that says what to fix. The three managed folders must
+be real folders owned by the CVEBeacon service account with owner-only access
+(mode 700 for folders and 600 for files on POSIX, or owner-only ACLs on Windows).
+Links, shared or unreadable managed files and folders are refused with that
+advice. A read error says the files could not be read rather than saying they
+changed.
+
+Managed data is part of every new backup, including backups taken by existing
+scheduled commands with no command change. To leave it out, pass `--no-managed`
+to `backup create` or tick **Leave out managed inventories, Web assets data and
+archived clients** on the dashboard create form. A backup taken with managed
+data left out keeps the version 1 manifest and can still count toward the
+minimum number of usable backups.
+
+If managed data cannot be captured, for example because an inventory change is
+unfinished, a client archive is unfinished or invalid, or a managed file changed
+during the copy, the backup still saves the databases and configuration. Its
+manifest records `"managed": {"status": "failed", "reason": ...}`, the command
+prints a clear reason naming the saved backup and `--no-managed`, and the process
+exits with status 1 so a job or schedule shows a failure. A backup never resolves
+an inventory change or changes live files; see
+[Unfinished inventory changes](#unfinished-inventory-changes).
+
+### Unfinished inventory changes
+
+Check first that managed inventory is on and that the matching account database
+is in use, especially if the account database was replaced or restored. Then run
+`cvebeacon inventory validate` without an input path or open the dashboard's
+Inventory page; passing a file path does not resolve a pending change. The next
+backup shows managed data `included` when the change is complete. If it keeps saying `failed`, keep the inventory files, staged files and
+matching account database unchanged and investigate before relying on the backup.
+
+Run `cvebeacon inventory archives` to check live client archives only. This
+cannot verify or repair a backup. If a saved archive is damaged, find another
+verified managed copy. For each live archive the command lists whether it is
+complete, unfinished or invalid, and `cvebeacon inventory restore-client ARCHIVE`
+restores an unfinished one. The command checks recognized archive folders and
+their listed members only: an unexpected entry can still make the backup reject
+an archive it calls complete, and an unrecognized folder is not listed. Invalid
+archive entries need investigation before copying.
 
 State that optional automation keeps outside the core data directory is not
 discovered automatically; back it up with the automation guide's procedure.
@@ -37,53 +96,77 @@ databases, even after `backup.directory` changes.
 
 ### Files to copy separately
 
-A backup contains only the databases, the configuration file and, when selected,
-referenced secret files. It does not contain managed inventory files, archived
-clients or Web assets data. For a complete copy, pause all writes while taking
-the backup and copying the files. Copy these alongside a backup taken at the
-same point in time, keeping their owner-only permissions.
+A new backup includes the managed `inventories/` directory (including hidden
+archive folders), `web-assets/` and `web-inventory/` by default. It does not
+contain everything the installation may use. For a complete copy, pause all
+writes while taking the backup and copying the remaining files alongside a
+backup taken at the same point in time, keeping their owner-only permissions.
 
-- the configured inventory file named by `[inventory].path`;
-- the `inventories/` directory beside the state database;
-- the `web-inventory/` directory, which holds saved Web detection snapshots;
-- the `web-assets/` directory, which holds client allowlists and Web assets
-  settings;
+- the configured inventory file named by `[inventory].path`, wherever it is
+  stored, including inside the managed `inventories/` directory;
+- any Web allowlist CA bundle file, wherever it is stored, including inside the
+  managed folders;
 - the `web-fingerprints/` directory beside the state database, if you use local
   Wappalyzer-format fingerprints;
-- any Web allowlist CA bundle file that is stored outside the copied folders.
+- custom snapshot files and their manifests, wherever they are stored, including
+  inside `web-inventory/` (generated client snapshots are already included when
+  they have recognized names).
 
-Copy the whole `inventories/` directory, including hidden entries. It holds the
-hidden `.archive/` directory of completed client deletion archives, inventory
-history files and Web sync state files. The `web-inventory/` directory also
-holds saved review metadata and reporting marks. Verify checks only the files in
-the manifest, so it does not check these separate copies.
+Always copy these by hand, even when they sit inside a managed folder. Verify
+checks every file recorded in the manifest, including managed data, so it does
+not check these separate copies. A separate configured inventory file, custom
+snapshot files and external fingerprint or CA files still need their own
+protected copies.
 
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths, for example on the same machine and folder layout.
+names those same paths, for example on the same machine and folder layout. If
+the data folder has moved since the backup, use `--no-managed`. The managed
+files can only be restored to the layout they were saved from.
+Restore replaces only the databases recorded as present in the backup, the
+configuration, included password and key files and any included managed data.
+In a dashboard restore, the live account database and job-history database
+remain active so the running job can report its outcome.
 
-The no-client inventory and client-assigned inventories share the private
-`inventories/` directory. Keep its copy with the matching original account
-database copy from the same point in time. The account database records the
-audit trail that resolves managed inventory changes. A command-line restore
-replaces only the databases recorded as present in the backup, so restore the
-account database with the matching inventory directory copy. A dashboard
-restore keeps its live account database and job-history database, so keep the
-inventory directory matched to that live account database instead. The
-administrator updater takes its own snapshots of the managed inventory files.
+### What happens to managed files
 
-Before copying, finish unfinished inventory operations with the supported
-commands. `cvebeacon inventory archives` lists archives as complete, unfinished
-or invalid. `cvebeacon inventory restore-client ARCHIVE` restores an unfinished
-archive. Invalid archive entries need investigation before copying. A pending
-inventory change is resolved by running `cvebeacon inventory validate` without
-an input path, using `--config` when needed. Passing a file path does not
-resolve a pending change. Copy only when no inventory change or client archive
-is pending, unfinished or invalid.
+The restore command and the Backups page replace the private `inventories/` directory
+and both Web folders (`web-assets/` and `web-inventory/`) when the managed
+copy is included. This includes client archives and history. A folder recorded
+as absent moves aside without a replacement. For a folder being replaced,
+other regular files such as local CA bundles and custom snapshots are copied
+forward. If only the live configuration names an input inside a managed folder,
+move it out and update its setting before restoring. If the **saved** configuration
+also names an input there, changing the live setting alone cannot resolve the
+conflict. Use `--no-managed`, then return the separately saved input to the
+path in the restored configuration or reapply its new path. Validate the
+inventory before resuming work. Clients present only in the live folders are kept aside and are no
+longer active. Review the count and names before confirming. Run a new complete
+Web detection before expecting automatic changes, including overdue removals.
 
-Host-exposure consent is inactive after any restore, including a dashboard
+Use `cvebeacon backup restore ID --no-managed` or **Skip managed files** to
+keep the current managed folders active. This also lets you restore the rest
+when only the managed payload is damaged. The manifest and every file being
+restored must still verify. Version 1 backups and backups marked **Failed**
+for managed data restore the databases, configuration and included keys only.
+
+Restore makes a `pre-restore` safety backup. It also keeps the old folders
+under `restore-kept/<safety ID>/` beside the state database. A failed managed
+copy in the safety backup is reported and does not prevent the swap. Check
+the restored inventory, clients and Web files before removing kept folders by
+hand. Pruning never removes these private folders. Allow space for the safety
+backup and the new trees.
+
+Keep the live inventory directory matched to the account database when
+resolving unfinished inventory edits. The old folder holds any pending change.
+If managed files are skipped, restore copies pending parts to the kept folder
+before replacing accounts. Retain them with the matching safety backup.
+The administrator updater takes its own snapshots of the managed inventory.
+
+Host-exposure consent is inactive after a restore that starts, including a dashboard
 restore that keeps the live account database and a failed restore after the
-restore generation is written. Review the disclosure and enable a client again
+restore generation is written; a restore refused before it starts leaves consent
+unchanged. Review the disclosure and enable a client again
 only if you choose to. A dashboard download is a tar archive for export only.
 Restore uses the original local backup directory, which is the configured
 `[backup].directory` or the default `backups` directory beside the state
@@ -95,9 +178,24 @@ and hashed. A normal file copy is not sufficient while a database is using WAL.
 `manifest.json` records the manifest format version, the backup identifier,
 `created_by`, creation time, every file's name, size and SHA-256 digest, each
 database's original path and logical content digest, and the detected schema
-versions. Verification ties every database, configuration and secret row to
-its file-list entry, checks every size and hash, re-runs SQLite integrity
-checks, and compares the stored logical content digests.
+versions. Format version 2 adds a `managed` section with the included roots,
+each managed file's role, archive, original basename, blob name, size and
+SHA-256 digest, and the count of excluded entries, or a failed status and a
+fixed reason. Managed blobs count in `files` and `total_size` with unique names
+across all roles. A backup that left managed data out keeps version 1, which
+has no `managed` section. The loader accepts only version 1 or 2 and refuses a
+version 1 manifest that contains a managed section or a version 2 manifest that
+omits it.
+
+Verification ties every database, configuration, secret and managed row to its
+file-list entry, checks every size and hash, re-runs SQLite integrity checks and
+compares the stored logical content digests. Verification also checks the
+managed section, its exact blob membership and client archive membership. Web
+snapshot and manifest files are hashed and copied like any other managed file.
+
+New backups use format version 2. Older CVEBeacon versions cannot read these
+backups and may remove them as expired, so keep a verified copy elsewhere
+before going back to an older version. See [upgrading](UPGRADING.md).
 
 Hashes detect corruption; they are not a signature. An attacker who can rewrite
 a backup directory can also rewrite its manifest. Treat copied or downloaded
@@ -147,8 +245,21 @@ compress = true            # applies to dashboard downloads only
   therefore needs an explicit, service-writable location if the default is not
   wanted.
 - `retention_days` must be from 1 to 3650.
-- `keep_min` must be from 0 to 1000. Pruning never removes the newest
-  `keep_min` backups, even when they are older than `retention_days`.
+- `keep_min` must be from 0 to 1000. A usable backup has at least one database,
+  passes verification without managed files and has supported database versions.
+  Pruning keeps the newest `keep_min` usable backups, plus the latest usable
+  copy of each database and the latest verified managed files, even in a backup
+  with no databases. An empty set of folders cannot displace the last saved files.
+  A stray SQLite database under the data directory can keep an old backup
+  indefinitely, one per distinct extra path. Review these files before backup.
+  If fewer than `keep_min` can be verified, nothing is deleted. Setting it to
+  zero turns off these minimums.
+- Prune uses the state database path in the manifest to identify this installation.
+  Backups from other installations, unreadable manifests and future dates do
+  not count and stay on disk. A matching `restore-kept/<ID>/` protects its
+  safety backup even with a zero minimum. Keep both until recovery is confirmed.
+  If verification fails, check owner-only permissions on the saved files and
+  directories before assuming data is damaged.
 - `compress` selects gzip for downloads. Stored backups are always plain files.
 
 Old configurations without a `[backup]` section keep working with these
@@ -158,6 +269,7 @@ defaults.
 
 ```console
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --no-managed
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --include-secrets
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup list
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup verify 20261119T120000Z
@@ -166,17 +278,23 @@ cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup restore 20261119T120
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 ```
 
-`restore` asks for confirmation unless `--yes` is supplied. `list` shows the
-identifier, creation time, size, database count, creator, schema versions and
-whether the manifest is structurally valid. `verify` checks every hash and
-returns a non-zero exit code when a file is missing or changed.
+`restore` asks for confirmation unless `--yes` is supplied and mentions included
+password and key files when the backup contains them. `list` shows the
+identifier, creation time, size, database count, creator, schema versions,
+managed-data status (`included`, `not included` or `failed` with its reason),
+the count of skipped entries with a reminder to copy separate inputs when it is
+not zero, and whether the manifest is structurally valid. `verify` checks every
+hash, prints the managed status and returns a non-zero exit code when a file is
+missing or changed. `create` prints the skipped entry count when it is not zero
+and exits 1 when the backup was saved but managed data failed. A restore reports
+when its safety copy lacks managed data and still succeeds.
 
 Create, verify, restore, prune and dashboard download take the shared run
 locks. Restore is refused while another run or a dashboard job is active, and
 says what to stop or wait for.
 
 `restore` takes the shared run lock before verification, validation or any
-filesystem work, then verifies the whole backup and validates the backed-up
+filesystem work, then verifies the selected backup contents and validates the backed-up
 configuration with the running loader before changing anything. It refuses a
 configuration that this version cannot load and a backup whose state or watch
 schema is newer than the running code. It then keeps an automatic `pre-restore`
@@ -192,8 +310,8 @@ previous files are restored automatically from that safety backup and the
 safety identifier is reported. If automatic rollback itself fails, the error
 names the safety backup for manual recovery.
 
-As its first step under the shared lock, before verification, validation,
-staging or publication, restore writes a new host-exposure restore generation
+After validation and before replacing live files, restore writes a new
+host-exposure restore generation
 in the data directory. That private file is not part of any backup, so a
 restore or rollback cannot bring an older generation back. Every host-exposure
 consent recorded before the restore is inactive afterwards, including one
@@ -206,15 +324,47 @@ as absent and live data now exists at that path, restore leaves it in place and
 reports it as preserved. Use a matching backup or move the live data aside
 first if removal is intended.
 
-Do not cancel a running restore. A cancelled or interrupted restore attempts
-the same automatic rollback, but stopping the process twice may prevent it;
-recover with the reported safety backup in that case. Databases are migrated
-forward after replacement when needed.
+Restore prepares and verifies the new folders, writes a private marker, swaps
+the folders and then restores databases, keys and finally the configuration.
+Removing the marker completes the restore. Before then, an error or Ctrl+C
+rolls back databases, keys and configuration first, then the folders.
+A later cleanup error leaves the restored data in place.
+If rollback fails, check the reported safety ID and folder locations.
+### Finishing an interrupted restore
 
-Stop the dashboard before a command-line restore. From the dashboard, the
+After a forced stop or power loss, leave writers stopped and wait for any
+standalone Web detector to finish. While `.restore-pending` exists beside the
+state database, commands that change or evaluate state refuse to start.
+`backup list`, `backup verify`, `backup restore`, `doctor`, `serve` and
+read-only commands that need no inventory recovery remain available. The
+dashboard shows a warning and allows sign-in, sign-out and starting a restore.
+Background maintenance and inventory journal recovery wait. Inventory pages
+can be unavailable until the accounts and folders match again.
+
+Run the command shown to administrators, keeping any `--config` and
+`--no-managed` options. The first step always verifies the safety copy and
+locates every original folder. Undo restores the original databases, keys and
+configuration, removes files that were absent before the attempt, puts the
+folders back and clears the marker. If interrupted again, repeat that step.
+**Choose the safety backup ID for undo only.** Any other ID starts a fresh
+restore with its own checks and safety copy after undo finishes. A refusal at
+that point leaves the original state in place.
+
+If automatic undo cannot identify the originals, use the paths in the error.
+Return a moved backup store or kept folder to its recorded location. Move
+replacements aside and return the original folders to their live paths.
+For an unreadable marker, confirm the matching safety ID and paths from the
+restore log and the kept folders before proceeding. If any original is
+unaccounted for, leave the marker in place. Only after the folders are back,
+remove the named marker by hand and restore that safety ID with `--no-managed`.
+Check that the configured store contains that ID before running the command.
+
+From the dashboard, the
 running job preserves its own live account database and job-history database so
 the restore can report its outcome; the backup still contains both for a
-command-line restore with the service stopped. Restart or reload the dashboard
+command-line restore with the service stopped. Undo honors the interrupted
+job's exclusions even on the command line. A new command-line restore can
+replace accounts and job history. Restart or reload the dashboard
 after a restore that changes the configuration.
 
 An administrator updater snapshot does not include a recognized backup store,
@@ -228,8 +378,14 @@ of the pre-upgrade backup outside the data directory.
 
 The **Backups** page is available to signed-in users with `view`. It shows the
 retained count and the last backup time. Administrators can create a backup
-(with an optional include-secrets checkbox), verify one, download it, prune
-expired backups, and restore one by typing its identifier.
+(leave **Leave out managed inventories, Web assets data and archived clients**
+unticked to include managed files
+and optionally include secrets), verify one, download it, prune
+expired backups, and choose **Restore** to review one backup above the table
+before typing its identifier. The table shows the
+managed-data status of each backup. Check the date, replacement scope, included
+keys and live-only clients before confirming. Only administrators see backup
+and restore job output, including restore warnings.
 
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the
@@ -240,9 +396,8 @@ relative backup names instead of local filesystem paths. The configuration file
 itself is included verbatim, including any legacy inline endpoint values, so
 protect downloaded archives accordingly.
 
-Pruning applies the configured retention and keeps the newest valid `keep_min`
-backups. A crashed or unreadable backup directory is aged by its timestamp and
-removed once past retention; it never consumes a `keep_min` slot.
+Pruning checks the copies on disk before deleting expired backups.
+The same `keep_min` rules apply on the dashboard and the command line.
 
 ## Scheduling
 
@@ -250,10 +405,11 @@ Backups do not need a new scheduler. Use the existing cron or systemd timer
 mechanism with the service account. For example, a daily cron entry:
 
 ```cron
-17 3 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create && /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
+17 3 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+17 4 * * * /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 ```
 
-Or a systemd timer for a native Linux install:
+Or systemd services and a timer for a native Linux install:
 
 ```ini
 # /etc/systemd/system/cvebeacon-backup.service
@@ -265,6 +421,15 @@ Type=oneshot
 User=cvebeacon
 UMask=0077
 ExecStart=/opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+
+# /etc/systemd/system/cvebeacon-backup-prune.service
+[Unit]
+Description=CVEBeacon local backup cleanup
+
+[Service]
+Type=oneshot
+User=cvebeacon
+UMask=0077
 ExecStart=/opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 ```
 
@@ -281,7 +446,25 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-Enable the timer with `sudo systemctl enable --now cvebeacon-backup.timer`.
+```ini
+# /etc/systemd/system/cvebeacon-backup-prune.timer
+[Unit]
+Description=Daily CVEBeacon backup cleanup
+
+[Timer]
+OnCalendar=*-*-* 04:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`backup prune` runs on its own schedule in the examples above, so a partial
+backup from a failed `backup create` does not skip pruning. Repeated partial
+backups can fill the disk.
+
+Enable the timers with
+`sudo systemctl enable --now cvebeacon-backup.timer cvebeacon-backup-prune.timer`.
 Adjust paths and times for the installation. Keep backups on storage with the
 same access controls as the live data, and copy them off the host only with an
 equally protected transport.

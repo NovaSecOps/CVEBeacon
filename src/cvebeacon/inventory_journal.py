@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 
+from . import restore_marker
 from .errors import ConfigurationError, StateError
 from .private_storage import private_directory
 from .snapshot import sync_directory
@@ -126,6 +127,10 @@ def _discard_orphans(parts):
             LOG.warning("Skipping an unsafe orphaned inventory staging file.")
 
 
+class InventoryUnavailable(StateError):
+    """The journal must stay with the accounts that authorized it."""
+
+
 def recover(directory: Path, users_path: Path | None):
     """Resolve a pending change against its committed audit row before reading files."""
     if directory.is_symlink():
@@ -134,7 +139,7 @@ def recover(directory: Path, users_path: Path | None):
     marked = pending_exists(directory)
     if not marked and not any(part.exists() or part.is_symlink() for part in parts):
         return
-    private_directory(directory, owner_only=True)
+    private_directory(directory, owner_only=True, create=False)
     if users_path is None or not users_path.is_file():
         if marked:
             raise StateError("The account database is required to recover a client inventory change.")
@@ -143,6 +148,8 @@ def recover(directory: Path, users_path: Path | None):
 
     # Serializes with both an in-flight writer and another recovery process.
     with UserStore(users_path).transaction() as db:
+        if restore_marker.present(directory.parent):
+            raise InventoryUnavailable("The inventory cannot be read until an administrator finishes the restore.")
         if not pending_exists(directory):
             _discard_orphans(parts)
             return

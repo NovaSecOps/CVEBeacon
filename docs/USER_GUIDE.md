@@ -29,6 +29,8 @@ python3 -m venv .venv
 ```
 
 Show the installed Core version with `cvebeacon --version`.
+Use `--verbose` before the command for detailed logging. The short forms
+`--v`, `--ve` and `--ver` also enable verbose logging.
 
 A platform-specific standalone executable needs no separate Python installation. Keep the executable, configuration, and inventory in operator-controlled locations. Windows and Linux executables must be built on their respective operating systems; see [packaging](PACKAGING.md).
 
@@ -36,8 +38,8 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ### Set up from the dashboard
 
-If you use the dashboard, start on **Home** and follow its **Getting started**
-checklist. It guides you through turning on watch data and completing the first
+On **Home**, follow the next step to the **Getting started** checklist
+at the bottom of the page. It guides you through turning on watch data and completing the first
 sync, setting up and testing an alert channel, choosing a rule, adding an
 inventory, installing a schedule, and making a backup. Inventory comes before
 client setup, and its client assignment is optional. The list reflects recorded
@@ -196,10 +198,10 @@ Choose **Browse assets** to search the current inventory.
 The single no-client list can be added to or replaced like
 the other managed lists; open it from its **No client** row to review,
 download, restore or remove it. It lives in the same private `inventories/`
-directory as client-assigned files and follows the same backup rule: copy that
-directory manually with the matching state data. It is not included in the
-regular backup archive. Set `managed = false` under `[inventory]` to exclude
-dashboard uploads.
+directory as client-assigned files. New backups include managed inventory
+files, archived clients and Web assets data by default; use
+`backup create --no-managed` or the dashboard checkbox to leave them out. Set
+`managed = false` under `[inventory]` to exclude dashboard uploads from scans.
 Archived versions are used only when restored. The JSON download contains
 canonical inventory records and can be uploaded again. Run
 `cvebeacon inventory validate` or `cvebeacon doctor` to check the merged
@@ -224,8 +226,22 @@ blocks further writes for that client until its archive is restored with
 `restore-client`; a delete that stopped before its audit is still accounted for.
 `cvebeacon inventory archives` shows whether an archive is complete, unfinished
 or invalid. Remove a complete archive by hand only after checking that it is
-not needed; inspect an invalid folder before removing it. Backups do not
-include the `inventories/` directory, so copy it separately with the state data.
+not needed; inspect an invalid folder before removing it. Backups include the
+managed `inventories/` directory by default; use `backup create --no-managed` or
+the dashboard checkbox to leave it out.
+
+### Restoring a backup
+
+On **Backups**, check the date, included keys and list of clients that will
+become inactive, then type the backup identifier to confirm. Like
+`cvebeacon backup restore ID`, this replaces included managed folders. Select
+**Skip managed files** or use `--no-managed` to restore only databases,
+configuration and included keys. Dashboard restores preserve accounts and job
+history. Review warnings and the safety identifier in the job detail. The old
+folders remain in `restore-kept/<safety ID>/` beside the state database until
+you remove them by hand. Check your inventory and run a complete Web detection
+to resume automatic changes. If a restore did not finish, run the displayed
+restore command again. See [Backup and restore](BACKUP.md) for recovery steps.
 
 ### Optional Shodan host exposure
 
@@ -305,7 +321,7 @@ The run queries each identical component identity/version target once, then asso
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
 
-Exit codes are `0` for a successful operation, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
+Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
 Package/PURL identities, category and system grouping work in all four input formats; `examples/general.toml` demonstrates a mixed inventory. An optional `client` label assigns an asset to a client for alert and dashboard reporting; it never affects applicability or source queries. Assets with no client stay in scans and findings and can trigger alerts under the configured rules. No accounts or credentials are needed for core scans.
 
@@ -343,6 +359,8 @@ cvebeacon export --format json --output report.json
 ```
 
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
+Each sheet records its row and column counts for read-only readers, including
+`inventory inspect`. Row counts include the header.
 
 An optional STIX 2.1 export is also available for OpenCTI, a SIEM or a data lake. It reads findings without changing them; its created-timestamp ledger is the only state write:
 
@@ -374,6 +392,22 @@ Any change in the selected CVSS score/vector/version is material. When sources p
 Watch alerts, initial digests, `watch events` output, webhook documents and statements show which named clients are affected. A client is affected when the latest successful inventory scan recorded an `affected` or `needs_review` finding for the CVE on one of that client's assets. Needs-review clients carry a `(review)` marker. Assets with **No client** remain part of scans and alert-rule evaluation, while client impact summaries include only named clients. Alerts add a separate count line for matching assets with no client, and the statement variable `${unassigned_assets}` carries those counts without asset IDs. Client names are never sent to public sources.
 
 ## 10. Degraded sources and diagnostics
+
+On **Home**, check the last successful scan and the latest attempt first.
+After an old, unfinished, incomplete or failed scan, Home shows a warning and
+the last known counts. A scan count that would be zero says **Not known**,
+including in the severity breakdown.
+In **Findings**, the totals include every page matching your filters. Use
+**Switch to** to change a filter. The coverage links above the list count
+assets with unresolved coverage separately from findings.
+
+**Notification delivery** separates scan alerts from CVE watch alerts by
+channel. Scan totals count findings, including those grouped into one row.
+Open **Alerts** to see each alert's delivery status. Mixed outcomes show
+channel counts. **Waiting** means queued and **Sending** means delivery is
+underway. A report mark records a separate action. Open the CVE for recent
+channel details or expand its highest score to compare versions and vectors.
+Select a filter chip to remove it.
 
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
@@ -476,7 +510,7 @@ contribute no flags. Confirm the installed version to narrow the results.
 
 Later alerts cover new or materially changed findings and any outstanding
 delivery work. Other review reasons keep individual lines. The dashboard’s
-**Recent changes** and **Recent notification deliveries** link each summary
+**Recent changes** and **Recent scan deliveries** link each summary
 to matching **Findings**. Each list examines up to 2,000 recent events or
 deliveries and displays up to 20 lines. At the limit, “at least” means the
 count covers only the records examined. **History** retains every event

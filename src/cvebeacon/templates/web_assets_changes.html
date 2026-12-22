@@ -33,15 +33,20 @@
 {% call callout('warning') %}<p>Detection was incomplete. Automatic updates and removals wait for a complete scan.</p>{% endcall %}
 {% endif %}
 {% set pending = sync_view and sync_view.bound and not sync_view.state.applied %}
+{% set needs_detection = sync_view and sync_settings.mode == 'auto' and not sync_view.bound and not sync_view.state.applied
+        and sync_view.evidence and sync_view.evidence.complete and sync_view.state.run == sync_view.evidence.id
+        and sync_view.proposals.values()|selectattr('kind', 'in', ('add', 'update'))|first %}
 {% if pending %}
 {% call callout('warning', 'Automatic inventory changes are pending') %}<p>The dashboard retries confirmed changes in the background. Opening this page does not apply them.</p>{% endcall %}
+{% elif needs_detection %}
+{% call callout('warning') %}<p>Run a new complete scan in <a href="{{ url_for('web.detection', client=client) }}">Detection</a> before Auto can apply these additions or version changes.</p>{% endcall %}
 {% endif %}
 
 {% if not managed_enabled %}
 {{ empty_state('Inventory sync is unavailable', 'Managed inventories are turned off, so detection cannot propose inventory changes.', url_for('config_editor.inventory'), 'Inventory settings') }}
 {% elif sync_warning %}
 {{ empty_state('Inventory changes could not be read', sync_warning, url_for('web.detection', client=client), 'Open Detection') }}
-{% elif not sync_changes %}
+{% elif not sync_changes and not needs_detection %}
 {% if not sync_view or not sync_view.evidence %}
 {{ empty_state('No inventory changes yet', sync_waiting, url_for('web.detection', client=client), 'Open Detection') }}
 {% elif not sync_view.evidence.complete %}
@@ -51,7 +56,7 @@
 {% elif not pending %}
 {{ empty_state('No inventory changes to review', 'Detection found no additions, version changes or missing products for this client. A complete scan is not proof of what is installed.', url_for('web.detection', client=client), 'Open Detection') }}
 {% endif %}
-{% else %}
+{% elif sync_changes %}
 {% call stat_grid() %}
 {{ stat(change_counts['add'], 'New products', 'Proposed additions') }}
 {{ stat(change_counts['update'], 'Version changes', 'Proposed inventory updates') }}

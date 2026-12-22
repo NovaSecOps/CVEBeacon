@@ -426,9 +426,10 @@ def _matching_cves(current, window, filters, exploitation):
 
 def _row_summary(cves, current_count, coverage):
     max_cvss = _ignore_missing(cve["cvss_score"] for cve in cves)
+    known = coverage not in {"unavailable", "awaiting_scan"}
     return {
-        "window_count": len(cves) if coverage not in {"unavailable", "awaiting_scan"} else None,
-        "current_count": current_count if coverage not in {"unavailable", "awaiting_scan"} else None,
+        "window_count": len(cves) if known else None,
+        "current_count": current_count if known else None,
         "coverage": coverage,
         "severity": _severity_level(max_cvss), "max_cvss": max_cvss,
         "cisa_kev": any(cve["cisa_kev"] for cve in cves),

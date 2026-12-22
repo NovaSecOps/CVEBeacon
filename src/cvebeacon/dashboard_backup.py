@@ -7,6 +7,7 @@ from .backup import (
     BackupError,
     build_archive,
     list_backups,
+    backup_path,
     prune,
     summary,
 )
@@ -33,10 +34,16 @@ def create_blueprint(config):
     blueprint = Blueprint("backups", __name__, url_prefix="/backups")
 
     def _render(error: str | None = None, status: int = 200):
+        g.read_only_storage = True
         try:
-            backups = list_backups(config)
-            stats = summary(config)
+            selected = request.args.get("restore") if _can_admin() else None
+            backups = list_backups(config, page=True, preview_id=selected)
+            stats = summary(config, backups=backups)
+            preview = next((item for item in backups if item.restore_preview), None)
+            if selected and preview is None:
+                error = error or "The selected backup is missing or unreadable."
         except BackupError as exc:
+            preview = None
             backups, stats, error = [], {"count": 0, "last": None, "last_id": None, "total_size": 0}, error or str(exc)
         try:
             active = _manager().store.active()
@@ -44,7 +51,7 @@ def create_blueprint(config):
             active = None
         return render_template(
             "backups.html",
-            backups=backups,
+            backups=backups, preview=preview, pending=g.restore_record if _can_admin() else None,
             stats=stats,
             error=error,
             active=active,
@@ -59,16 +66,19 @@ def create_blueprint(config):
         return _render()
 
     def _submit(operation: str, *, backup_id: str | None = None,
-                include_secrets: bool = False, action: str):
+                include_secrets: bool = False, include_managed: bool = True, action: str):
         require_accounts()
         detail = backup_id or "new"
         if operation == "backup-create" and include_secrets:
             detail += ":secrets"
+        if not include_managed:
+            detail += ":omit-managed"
         _record(action, detail)
         try:
             argv = _manager().command_builder(
                 config, operation, backup_id=backup_id,
                 include_secrets=include_secrets,
+                include_managed=include_managed,
                 created_by=g.user.username if operation == "backup-create" else None,
             )
             job = _manager().submit(
@@ -82,16 +92,18 @@ def create_blueprint(config):
 
     def _known(backup_id: str) -> bool:
         try:
-            return any(backup.id == backup_id for backup in list_backups(config))
-        except BackupError as exc:
-            abort(400, str(exc))
+            backup_path(config, backup_id)
+            return True
+        except BackupError:
+            return False
 
     @blueprint.post("/create")
     @requires("admin")
     def create_backup():
         include = _text(request.form, "include_secrets", limit=8) == "yes"
+        omit = _text(request.form, "omit_managed", limit=8) == "yes"
         return _submit(
-            "backup-create", include_secrets=include,
+            "backup-create", include_secrets=include, include_managed=not omit,
             action="backup_create_requested",
         )
 
@@ -116,6 +128,7 @@ def create_blueprint(config):
             abort(400)
         return _submit(
             "backup-restore", backup_id=backup_id,
+            include_managed=_text(request.form, "omit_managed", limit=8) != "yes",
             action="backup_restore_requested",
         )
 
@@ -131,6 +144,8 @@ def create_blueprint(config):
         except BackupError as exc:
             return _render(str(exc), status=400)
         _record("backup_prune", f"removed={len(result['removed'])}")
+        if result.get("warning"):
+            return _render(result["warning"])
         return redirect(url_for("backups.index"), code=303)
 
     @blueprint.post("/download")

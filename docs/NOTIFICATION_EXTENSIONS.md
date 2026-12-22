@@ -113,6 +113,16 @@ Each member keeps its own delivery record and shares
 the outcome of the summary. Status counts can therefore exceed send attempts.
 A channel reads at most 10,000 events per preparation pass in bounded pages.
 A larger backlog can produce another summary for the same product on a later pass.
+If the ledger has room for only part of a group, the counts and examples cover
+only the members saved in that pass. The rest wait for space in the ledger.
+
+When Shodan CVEDB is off, Automation saves each new CVEDB-only alert for its
+destination and continues with later events. In `notify run` and `notify status`,
+each channel's `waiting_for_source` count shows how many of its `pending` rows
+are waiting for CVEDB. These rows do not make the channel unhealthy. After you
+enable CVEDB, the next alert runs release them in batches, even after a restart.
+Version 0.3.0 can open this ledger. It counts these rows as pending with a
+future retry time and never releases them, even with CVEDB enabled.
 
 The individual alert contains the asset ID, bounded product/version labels, advisory
 ID, material event type, applicability, CVSS score and CISA/EU KEV flags.
@@ -125,8 +135,9 @@ inventory, so choose a destination suitable for those facts.
 
 Automation reads Core SQLite schema exactly 3 using `mode=ro`, `query_only=ON` and
 `trusted_schema=OFF`. It never opens Core's mutating `StateStore` in production or
-updates Core's Teams delivery rows. Only bounded batches are selected; SQL rejects
-payloads above 64 KiB before Python decodes them. Unknown schemas and unreadable
+updates Core's Teams delivery rows. Only bounded batches are selected. SQL leaves
+out source evidence and long texts and rejects events that still exceed 64 KiB.
+Unknown schemas and unreadable
 databases stop delivery on all alert channels, including retries. If an event
 is malformed or exceeds a channel's message part limit, that channel reports
 an error and its cursor stays before the event. Automation can still send
@@ -209,6 +220,10 @@ for other channels. Matrix encryption preflight and message PUT share that same
 attempt deadline. The service returns remaining work for later scheduler runs
 instead of starting an indefinite retry loop. The ledger refuses growth beyond
 100,000 prepared parts or a 256 MiB database; there is no automatic pruning.
+If a run reports a full ledger, stop notification writers and back up the
+ledger before archiving old accepted rows. Keep all unsent rows and the keys
+for events still in Core, since removing those keys can cause repeat alerts.
+Resume dispatch after freeing space.
 `unhealthy` is true for enabled channels with retryable, sending, permanent or
 ambiguous parts, or safe preparation/binding errors. `pending` alone describes
 scheduled work. Status includes terminal history for a channel; acknowledge and

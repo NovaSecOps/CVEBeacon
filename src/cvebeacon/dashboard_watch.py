@@ -8,6 +8,7 @@ set of queries or a second identity system.
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from datetime import date
 from io import BytesIO, StringIO
@@ -38,7 +39,6 @@ from .clients import (
     client_cve_filter,
     client_name,
     client_options,
-    client_page,
     explorer_cve_filter,
     impacts_for,
     latest_successful_scan,
@@ -59,7 +59,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -159,6 +159,7 @@ def register_watch(app, config: AppConfig) -> None:
     }
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["watch_identity"] = identity_label
+    app.jinja_env.globals["delivery_label"] = _delivery_label
     app.register_blueprint(bp)
 
 
@@ -180,17 +181,20 @@ def _page_number(name: str = "page") -> int:
     return int(raw)
 
 
-def _date_filter(name: str) -> date | None:
-    raw = _text(request.args, name)
+def _filter_date(raw: str) -> date | None:
     if not raw:
         return None
+    parsed = date.fromisoformat(raw)
+    if parsed == date.max:
+        raise ValueError
+    return parsed
+
+
+def _date_filter(name: str) -> date | None:
     try:
-        parsed = date.fromisoformat(raw)
+        return _filter_date(_text(request.args, name))
     except ValueError:
         abort(400)
-    if parsed == date.max:
-        abort(400)
-    return parsed
 
 
 def _cve_from_path(value: str) -> str:
@@ -248,7 +252,11 @@ def _cve_context(
     config, store = _state()
     view = store.view(identifier, catalogs=config.watch.sources)
     if view is None:
-        return render_template("watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier)), 404 if status == 200 else status
+        return render_template(
+            "watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier),
+            client=_text(request.args, "client"),
+            stored_findings=bool(cve_findings(config.database_path, identifier, limit=1)),
+        ), 404 if status == 200 else status
     events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
     trail_page = _page_number("trail_page")
     trail = store.report_trail(
@@ -276,10 +284,12 @@ def _cve_context(
         banner = None
     if banner_key in {"unreported", "not_reported"} and mark is not None:
         banner = None
+    presence = store.source_presence(identifier)
     return render_template(
         "watch_cve.html",
         cve_id=identifier,
-        presence=store.source_presence(identifier),
+        presence=presence, checked={row["source"] for row in presence
+                                    if row["source"] in config.watch.sources and row["state"] == "absent"},
         scan_findings=cve_findings(config.database_path, identifier),
         provider_records=store.provider_records(identifier),
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
@@ -288,7 +298,7 @@ def _cve_context(
         event_rows=[
             {
                 "event": row,
-                "deliveries": deliveries.get(row.id, EventDeliveries()),
+                "deliveries": deliveries[row.id],
             }
             for row in events
         ],
@@ -368,6 +378,33 @@ def overview():
     )
 
 
+_DELIVERY_LABELS = {
+    "failed": "Failed", "given_up": "Gave up", "ambiguous": "Unsure",
+    "sending": "Sending", "pending": "Waiting", "sent": "Sent",
+    "accepted": "Accepted by the service",
+}
+
+
+def _delivery_label(status: str, attempts: int = 0) -> str:
+    if status == "failed" and attempts >= DELIVERY_MAX_ATTEMPTS:
+        status = "given_up"
+    return _DELIVERY_LABELS.get(status, "Unsure")
+
+
+def _delivery_summary(bundle: EventDeliveries) -> str:
+    if bundle.truncated:
+        return "Unsure. Additional channel deliveries are not shown."
+    if not bundle.rows:
+        return "No deliveries recorded."
+    counts = Counter(_delivery_label(row.status, row.attempts) for row in bundle.rows)
+    if len(counts) == 1:
+        return next(iter(counts))
+    return " · ".join(
+        f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
+        for label in _DELIVERY_LABELS.values() if counts[label]
+    )
+
+
 @bp.get("/events")
 @requires("view")
 def events():
@@ -382,32 +419,52 @@ def events():
             "until",
             "cve",
             "pending",
+            "state",
+            "channel",
             "client",
         )
     }
+    available_clients, clients_incomplete = client_options(config.database_path)
+    available_clients = tuple(name for name in available_clients if name.strip())
+    states = {"attention": "Needs attention", **_DELIVERY_LABELS}
+    del states["accepted"]  # Scan deliveries only.
+    options = dict(states=states, kinds=EVENT_KINDS, rule_names=[rule.name for rule in config.watch.rules],
+                   filters=filters, clients_incomplete=clients_incomplete)
+
+    def invalid(message):
+        return render_template("watch_events.html", **options, client_names=available_clients,
+                               error=message), 400
+
     if filters["kind"] and filters["kind"] not in EVENT_KINDS:
-        abort(400)
+        return invalid("Choose a type of alert from the list.")
     if filters["initial"] not in {"", "yes", "no"}:
-        abort(400)
+        return invalid("Choose Any, Yes or No for From the first check.")
+    if filters["state"] and filters["state"] not in states:
+        return invalid("Choose a delivery state from the list.")
     if filters["pending"] not in {"", "yes", "no"}:
-        abort(400)
-    since, until = _date_filter("since"), _date_filter("until")
+        return invalid("Choose Any, Yes or No for Queued delivery.")
+    try:
+        since = _filter_date(filters["since"])
+    except ValueError:
+        return invalid("From date must be a valid date in YYYY-MM-DD format.")
+    try:
+        until = _filter_date(filters["until"])
+    except ValueError:
+        return invalid("To date must be a valid date in YYYY-MM-DD format.")
     if since is not None and until is not None and since > until:
-        abort(400)
+        return invalid("From date must be on or before To date.")
     cve = None
     if filters["cve"]:
         try:
             cve = normalize_cve_id(filters["cve"])
         except ConfigurationError:
-            abort(400)
-    available_clients, clients_incomplete = client_options(config.database_path)
-    available_clients = tuple(name for name in available_clients if name.strip())
+            return invalid("Enter a CVE ID such as CVE-2026-1234.")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:
         chosen = client_name(config.database_path, filters["client"])
         if chosen is None:
-            abort(400)
+            return invalid("Choose a client from the list.")
         filters["client"] = chosen
         if chosen not in available_clients:
             available_clients = (*available_clients, chosen)
@@ -434,6 +491,8 @@ def events():
             limit=EVENT_PAGE_SIZE + 1,
             rule=filters["rule"] or None,
             pending=pending,
+            state=filters["state"],
+            channel=filters["channel"],
             kind=filters["kind"] or None,
             initial=initial,
             cve=cve,
@@ -446,16 +505,23 @@ def events():
     )
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
-    marks = store.reported_marks({row.cve_id for row in rows})
+    with store.read() as db:
+        deliveries = store.event_deliveries(
+            (row.id for row in rows), db=db, state=filters["state"], channel=filters["channel"],
+        )
+        marks = store.reported_marks({row.cve_id for row in rows}, db=db)
+    active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
+        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
+        remove_urls={
+            key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
+            for key in active
+        },
         rows=rows,
         marks=marks,
-        filters=filters,
-        kinds=EVENT_KINDS,
-        rule_names=[rule.name for rule in config.watch.rules],
+        **options,
         client_names=available_clients,
-        clients_incomplete=clients_incomplete,
         results_incomplete=results_incomplete,
         page=page,
         has_previous=page > 1,
@@ -469,12 +535,8 @@ def clients():
     config, _ = _state()
     page = _page_number()
     limit = 50
-    scan, summaries, total = client_page(
-        config.database_path,
-        limit=limit,
-        offset=(page - 1) * limit,
-        include_cvedb_only=config.cvedb_active(),
-    )
+    from .dashboard_inventory import client_results
+    scan, summaries, total, status, counts = client_results(config, limit=limit, offset=(page - 1) * limit)
     from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
     managed = {}
@@ -490,11 +552,21 @@ def clients():
                     config.database_path, scan.run_id, [item["name"] for item in managed.values()],
                 ))
             managed = {key: item for key, item in managed.items() if item["name"].casefold() not in scanned}
+    # Several clients can share the same CVE. Build each path once per page.
+    cve_paths = {}
+    findings = {}
+    for client in summaries:
+        groups = {"affected": [], "needs_review": []}
+        for item in client.findings:
+            groups[item.status].append(item.cve_id)
+            if item.is_cve and item.cve_id not in cve_paths:
+                cve_paths[item.cve_id] = url_for("watch.cve", cve_id=item.cve_id)
+        findings[client.name] = groups
     deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
-        scan=scan,
-        clients=summaries,
+        scan=scan, scan_status=status, current_counts=counts, expanded=request.args.get("expand") == "yes",
+        clients=summaries, findings=findings, cve_paths=cve_paths,
         managed_clients=managed,
         deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
         managed_enabled=config.managed_inventory,
@@ -625,11 +697,23 @@ def cve(cve_id):
 def report_cve(cve_id):
     config, store = _state()
     identifier = _cve_from_path(cve_id)
+    note = _text(request.form, "note", limit=500)
+    if _text(request.form, "confirm") != identifier:
+        if not _can_report():
+            abort(403)
+        if store.view(identifier, catalogs=config.watch.sources) is None:
+            abort(404)
+        return render_template(
+            "confirm_action.html", title="Confirm mark for all clients", target=identifier,
+            question=f"Mark {identifier} as reported for all clients?",
+            explanation="Client filters do not limit this mark. Configured channels may receive a notice. "
+                        "The mark does not confirm that clients received it.",
+            fields={"note": note}, cancel=url_for("watch.cve", cve_id=identifier),
+        )
     try:
         with RunLock(run_lock_path(config), command="watch report"):
             if store.view(identifier, catalogs=config.watch.sources) is None:
                 abort(404)
-            note = _text(request.form, "note", limit=500)
             outcome = _reporting(config, store).report_cve(
                 identifier,
                 note=note,
