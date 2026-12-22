@@ -83,8 +83,10 @@ A compact row below the cards also shows **Assets**, **Assets to check**,
 source is on. Assets to check is the separate count of
 inventory assets marked for coverage review; it is not part of Assets with
 unknown coverage. Scan-dependent counts say **Not known** before the first
-scan, when the result is over 24 hours old or its time is unreliable, or when
-the latest attempt failed or is unfinished. The inventory size and delivery
+scan. When the result is over 24 hours old, its time is unreliable, or the
+latest attempt failed or is unfinished, one warning at the top says so. Counts
+above zero then still show the last stored result. A zero says **Not known**
+instead. The inventory size and delivery
 history are independent of scan freshness. A zero for affected findings means
 no match was recorded for the current inventory. It cannot prove full coverage.
 
@@ -104,9 +106,10 @@ and above), Medium (4 and above), Low (above 0), None (0), and Unknown score
 current findings, not a history or trend. A valid inventory with no affected
 findings says **No affected findings recorded for this inventory.** The chart
 uses the same inventory, scan, and stale-data states as the first three cards;
-it does not show bars or zero counts when the data cannot be checked.
+it does not show bars or zero counts when the data cannot be checked. Bars from
+an old or failed scan say that they may be incomplete.
 
-Below it, **Coverage warnings by week** shows the latest scan recorded in each
+Next to it, or below it on small screens, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
 needs review or coverage unknown. A completed run plots its count, normally 0.
 A failed run with coverage warnings plots its count with a hollow point; when

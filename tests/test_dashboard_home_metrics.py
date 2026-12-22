@@ -410,10 +410,29 @@ def test_home_marks_stale_inventory_counts_with_age_and_warning(tmp_path):
     with store.transaction() as db:
         db.execute("UPDATE runs SET completed_at=?", (old,))
     page = client.get("/").text
-    assert '<span class="stat-value">Not known</span><span class="stat-label">Affected findings</span>' in home_kpis(page)
+    kpis = home_kpis(page)
+    assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
+    assert '<span class="stat-value">Not known</span><span class="stat-label">Needs review</span>' in kpis
+    assert '<span class="stat-value">0</span>' not in kpis
+    assert page.count("come from the last stored result and may be incomplete") == 1
     assert page.count("Stale scan data") == 1
     assert "2 days old" in page and old[:10] in page
     assert "Stale scan data" not in home_secondary(page)
+
+
+def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
+    config, _, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    result = QueryResult(asset, (finding(asset, "CVE-2026-2222", A.AFFECTED),
+                                 finding(asset, "CVE-2026-2223", A.NEEDS_REVIEW)), (),
+                         coverage=A.NEEDS_REVIEW, coverage_reason="Version not known")
+    StateStore(config.database_path).record_scan([result])
+    page = client.get("/").text
+    kpis = home_kpis(page)
+    assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
+    assert '<span class="stat-value">1</span><span class="stat-label">Needs review</span>' in kpis
+    assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
+    assert page.count("coverage was incomplete") == 1
 
 
 def test_home_scan_read_error_is_unknown_and_does_not_render_zero(tmp_path, monkeypatch):

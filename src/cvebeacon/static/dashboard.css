@@ -426,6 +426,7 @@ legend { font-weight: 650; padding: 0 var(--space-2); }
 }
 a.stat:hover { border-color: var(--accent); }
 .stat-value, .metrics strong { display: block; font-size: 2rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.stat-text .stat-value { font-size: 1.25rem; line-height: 1.4; }
 .stat-label, .metrics span { font-size: .95rem; font-weight: 600; color: var(--text); }
 .stat-help { font-size: .84rem; color: var(--text-muted); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
@@ -442,7 +443,8 @@ a.stat:hover { border-color: var(--accent); }
 .home-secondary-value { font-size: 1.35rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home-secondary-label { font-size: .9rem; font-weight: 650; }
 .home-secondary-help { color: var(--text-muted); font-size: .78rem; overflow-wrap: anywhere; }
-.home-chart-svg { display: block; width: 100%; max-width: 100%; height: auto; }
+.home-charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+.home-chart-svg { display: block; width: 100%; max-width: 560px; height: auto; }
 .home-chart-grid { stroke: var(--border); stroke-width: 1; }
 .home-chart-axis { stroke: var(--text-muted); stroke-width: 1.25; }
 .home-chart-axis-title, .home-chart-axis-label { fill: var(--text); font-size: 14px; font-weight: 600; }

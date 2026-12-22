@@ -28,7 +28,7 @@
 {# Weekly line chart: weeks without a run stay empty; failed runs without warnings are not counts. #}
 {% macro weekly_coverage_line(chart) %}
 {% call chart_frame(chart) %}
-<text class="home-chart-axis-title" x="12" y="29">Coverage warnings (count)</text>
+<text class="home-chart-axis-title" x="12" y="29">Warnings (count)</text>
 {% if chart.show_incomplete_key %}
 <circle class="home-chart-key-marker home-chart-point-incomplete" cx="216" cy="25" r="4" aria-hidden="true" />
 <text class="home-chart-key" x="228" y="29" text-anchor="start">Count from an incomplete run</text>

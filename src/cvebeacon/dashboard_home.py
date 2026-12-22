@@ -235,7 +235,8 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
         value = counts.get(count_key)
         if inventory_state == "could_not_check" or type(value) is not int or value < 0:
             value = "Could not check"
-        elif title != "Assets" and inventory_state != "available":
+        elif title != "Assets" and (inventory_state == "no_scan_recorded"
+                                    or inventory_state == "uncertain" and not value):
             value = "Not known"
         result.append({"title": title, "help": description, "value": value})
     return result
@@ -251,22 +252,25 @@ def _severity_chart(data: dict, inventory_state: str) -> dict:
             "None is 0, and Unknown score means no score. Values are counts of findings."
         ),
         "state": inventory_state,
-        "state_message": {
-            "uncertain": "Current severity counts are not known.",
-        }.get(inventory_state, "Could not check."),
-        "category_label": "Severity band",
+        "state_message": "Could not check.",
+        "category_label": "Severity",
         "value_label": "Affected findings (count)",
         "view_box": "0 0 420 310",
         "headers": ["Severity band", "Affected findings (count)"],
         "table_label": "Affected findings by severity values",
         "rows": [],
         "empty_message": None,
-        "note": "This shows current findings, not history." if inventory_state == "available" else None,
+        "note": None,
     }
-    if inventory_state != "available":
-        return chart
-
     counts = data.get("affected_severity") or {}
+    if inventory_state == "uncertain" and not any(counts.values()):
+        chart["state_message"] = "Current severity counts are not known."
+        return chart
+    if inventory_state not in ("available", "uncertain"):
+        return chart
+    chart["state"] = "available"
+    chart["note"] = ("This shows current findings, not history." if inventory_state == "available"
+                     else "From the last stored result. It may be incomplete.")
     for key, label, css_class in _SEVERITY_BANDS:
         value = counts.get(key, 0)
         chart["rows"].append({
@@ -537,12 +541,15 @@ def build_home_context(
         inventory_state = "could_not_check"
 
     if inventory_state == "available" and (data.get("stale") or data.get("failed")):
+        # Known findings stay visible. A zero is no longer evidence of anything.
         inventory_state = "uncertain"
 
     cards = []
     if inventory_configured:
         for title, count_key, description, link_key in _INVENTORY_CARDS:
-            value = counts.get(count_key) if inventory_state == "available" else None
+            value = counts.get(count_key) if inventory_state in ("available", "uncertain") else None
+            if inventory_state == "uncertain":
+                value = value or None
             tone = None if value == 0 else "warning"
             if value is None:
                 value = "Could not check" if inventory_state == "could_not_check" else "Not known"

@@ -33,7 +33,7 @@
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
 <p>{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
 {% if data.latest and data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
-{% if data.unfinished %}The scan may be running or interrupted. {% elif data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}Current coverage is not known.</p>
+{% if data.unfinished %}The scan may be running or interrupted. {% elif data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</p>
 {% endif %}
 {% endcall %}
 {% endif %}
@@ -78,12 +78,14 @@
 {% endif %}
 {% endcall %}
 {% if inventory_configured and home.inventory_state != 'no_scan_recorded' %}
+<div class="card-grid home-charts">
 {% call card('Affected findings by severity', 'CVSS severity for findings marked affected in the current inventory.', id='home-severity-chart-card') %}
 {{ horizontal_count_bars(home.severity_chart) }}
 {% endcall %}
 {% call card('Coverage warnings by week', 'Each point is the latest scan recorded in that week; the count includes assets marked needs review or coverage unknown.', id='home-coverage-chart-card') %}
 {{ weekly_coverage_line(home.coverage_chart) }}
 {% endcall %}
+</div>
 {% endif %}
 {% if data.latest or data.attempt %}
 {% call card('Scan activity', id='scan-activity') %}

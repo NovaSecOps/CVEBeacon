@@ -240,7 +240,7 @@ def test_uncheckable_severity_chart_reuses_inventory_states_without_bars_or_zero
     assert not re.search(r">\s*0\s*</(?:text|td|span)>|\bCount:? 0\b", chart)
 
 
-def test_stale_chart_leaves_the_warning_at_the_top_and_shows_no_current_counts(tmp_path):
+def test_stale_chart_leaves_the_warning_at_the_top_and_says_where_its_counts_come_from(tmp_path):
     config, client = make_home(tmp_path)
     asset = Asset("a", "Acme", "Widget", "1")
     record_scan(config, [(asset, [make_finding(asset, "CVE-2026-0200", 8.0)])])
@@ -251,7 +251,7 @@ def test_stale_chart_leaves_the_warning_at_the_top_and_shows_no_current_counts(t
     assert chart
     parser = ChartMarkup()
     parser.feed(chart)
-    assert parser.bar_values == [] and "Current severity counts are not known." in chart
+    assert parser.bar_values and "From the last stored result. It may be incomplete." in chart
     assert "Stale scan data" not in chart
     assert client.get("/").text.count("Stale scan data") == 1
 
@@ -784,7 +784,7 @@ def test_coverage_chart_uses_sparse_week_labels_and_keeps_text_inside_view_box(t
         left, right = text_extent(node)
         assert 0 <= left and right <= view_width, node
     axis_title = next(
-        node for node in parser.texts if node["text"] == "Coverage warnings (count)"
+        node for node in parser.texts if node["text"] == "Warnings (count)"
     )
     point_value = next(
         node for node in parser.texts

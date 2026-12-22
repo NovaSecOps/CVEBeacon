@@ -376,7 +376,8 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
-A missing, old, unfinished or failed scan leaves current counts **Not known**.
+After an old, unfinished or failed scan, Home shows a warning and the last known
+counts. A count that would be zero says **Not known**.
 In **Findings**, the totals include every page matching your filters. Use
 **Switch to** to change a filter. The coverage links above the list count
 assets with unresolved coverage separately from findings.
