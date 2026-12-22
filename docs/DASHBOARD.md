@@ -136,11 +136,16 @@ the most recent attempt separately when that attempt differs from the latest
 stored run. Scan activity, recent changes, notification delivery and source
 observations remain below the cards.
 
+**Source observations** groups the latest scan's source health into one row per
+source and check result, problems first, with the number of assets and the
+oldest and newest check times. Per-asset source observations are shown on the
+asset page.
+
 ## Views and investigation
 
-- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, notification delivery and source observations. Watch delivery counts are shown as global activity, separate from inventory findings.
+- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, notification delivery and a source observations summary grouped by source and check result. Watch delivery counts are shown as global activity, separate from inventory findings.
 - **Findings:** a summary strip links to the affected, needs-review, coverage-unknown, KEV and not-affected views, and each tile counts only rows that pass all active filters. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. A coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
-- **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
+- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
