@@ -692,18 +692,33 @@ details.disclosure > summary { font-weight: 600; }
 /* Closed-by-default explanation. */
 .explain-body { padding: var(--space-2) 0; }
 
-/* Rule builder rows (part 3). The controls stack inside the criterion cell. */
-.criteria { display: grid; gap: var(--space-3); }
-.criterion { vertical-align: top; }
-.criterion-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: end; }
-
-/* Rule builder table (UX-1d WP-P6). Layout only; no new colour pairs. */
-.criteria-table { width: 100%; }
-.criteria-table th[scope="row"] { font-weight: 600; text-align: left; }
-.criteria-table .field { margin: 0; }
+/* Rule criteria use the same controls in the table and stacked layout. */
+.criteria { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.criteria > *, .criteria-table td { min-width: 0; }
+.criteria-table { table-layout: fixed; }
+.criteria-table th[scope="row"] {
+  white-space: normal; font-size: inherit; text-transform: none; letter-spacing: normal;
+  color: var(--text); font-weight: 600;
+}
+.criteria-table :is(input, select) { width: 100%; min-width: 0; }
 .criteria-table .help { margin: var(--space-1) 0 0; }
 .criteria-more { margin-top: var(--space-3); }
 .criterion-unused { color: var(--text-muted); }
+@media (min-width: 1101px) {
+  .criteria-table thead + tbody label {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
+  }
+}
+@media (max-width: 1100px) {
+  .criteria-table thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);
+  }
+  .criteria-table, .criteria-table tbody, .criteria-table tr, .criteria-table th[scope="row"],
+  .criteria-table td { display: block; width: 100%; }
+  .criteria-table td { border: 0; padding: var(--space-2) var(--space-3); }
+  .criteria-table td:last-child { padding-bottom: var(--space-4); }
+  .criteria-table tr + tr { border-top: 1px solid var(--border); }
+}
 
 /* ------------------------------------ 4b. Section and list components (Web assets) */
 
@@ -1204,7 +1219,23 @@ form.explorer-filters { display: grid; grid-template-columns: minmax(0, 1fr); ma
 .explorer-options .field-check + .field-check { margin-top: var(--space-1); }
 .explorer-options input[type="checkbox"] { min-height: 0; margin: 0; }
 .cvss-score-list { min-width: 10rem; padding-inline-start: var(--space-4); text-align: start; }
+.config-index .card-head { margin: 0; }
+.config-index .card > div > a {
+  display: inline-flex; align-items: center; min-height: 44px; font-weight: 600;
+}
+form.configuration-form, form.channel-setup { flex-wrap: nowrap; overflow-wrap: anywhere; }
 form.configuration-form { max-width: none; }
+:is(.configuration-form, .channel-setup) :is(.btn, select, summary, input:not([type="checkbox"])) { min-height: 44px; }
+.configuration-form .field-boolean {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+}
+.field-boolean input[type="checkbox"] { grid-area: 1 / 1; }
+.field-boolean > p { grid-column: 1 / -1; }
+.configuration-form :is(.field-check, .field-boolean) label {
+  min-height: 44px; align-content: center; cursor: pointer;
+}
+main:has(.configuration-form, .config-index, .channel-setup) :focus { scroll-margin-block: 12rem var(--space-2); }
+.configuration-form .new-rule summary { font-weight: 600; }
 .configuration-form .field { margin-block: var(--space-3); }
 .configuration-form fieldset, .configuration-form textarea { min-width: 0; max-width: 100%; }
 .cve-summary { align-items: start; }
