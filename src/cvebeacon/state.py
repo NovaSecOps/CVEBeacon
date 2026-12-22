@@ -6,11 +6,11 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator, Sequence
+from typing import Collection, Iterator, Sequence
 
 from .errors import StateError
 from .identity import validate_client_name
@@ -56,6 +56,25 @@ def coverage_week_keys(now: datetime | None = None) -> list[str]:
 def material_fingerprint(finding: Finding) -> str:
     """Hash fields that should produce an alert; EPSS and timestamp churn are excluded."""
     return _payload_fingerprint(finding.to_dict())
+
+
+SNAPSHOT_PARTS = frozenset({"findings", "assets", "health", "events", "deliveries"})
+# What finding lists filter, count and sort by. Evidence and long texts stay on disk.
+_SUMMARY_FIELDS = (
+    "cve_id", "advisory_id", "aliases", "source_ids", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev",
+)
+_SUMMARY_PATHS = ("$.applicability", "$.reason", "$.asset", *(f"$.vulnerability.{name}" for name in _SUMMARY_FIELDS))
+
+
+def _finding_summary(encoded: str) -> dict:
+    applicability, reason, asset, *values = json.loads(encoded)
+    return {
+        "applicability": applicability, "reason": reason, "asset": asset,
+        "vulnerability": {
+            name: value for name, value in zip(_SUMMARY_FIELDS, values)
+            if value is not None or name == "cvss_score"
+        },
+    }
 
 
 def _payload_fingerprint(finding: dict) -> str:
@@ -110,6 +129,14 @@ class StateStore:
             return connection
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"cannot open state database {self.path}: {exc}") from exc
+
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """Give several reads one consistent view while scans continue to write."""
+        self.initialize()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            yield db
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -506,12 +533,20 @@ class StateStore:
         *,
         include_cvedb_only: bool = True,
         include_coverage_weeks: bool = False,
+        parts: Collection[str] = SNAPSHOT_PARTS,
+        summarize_findings: bool = False,
+        summarize_health: bool = False,
+        asset_id: str | None = None,
         now: datetime | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> dict:
-        """Read one consistent view without changing findings, events or delivery state."""
-        self.initialize()
-        with closing(self._connect()) as db:
-            db.execute("BEGIN")
+        """Read one consistent view without changing findings, events or delivery state.
+
+        Parts that are not requested stay empty. Summarized findings hold only the
+        fields that lists need; finding_payloads() reads the complete ones by key.
+        Pass one reading() connection to both for a consistent page.
+        """
+        with self.reading() if db is None else nullcontext(db) as db:
             def one(sql):
                 row = db.execute(sql).fetchone()
                 return dict(row) if row else None
@@ -529,17 +564,53 @@ class StateStore:
             events_sql += " ORDER BY event_id DESC LIMIT 20"
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
+            only_asset = "" if asset_id is None else " AND asset_id=?"
+            asset_values = () if asset_id is None else (asset_id,)
+            if summarize_findings:
+                # A damaged finding stays NULL here, so that decoding fails as it does for a complete one.
+                payload = (
+                    "CASE WHEN json_type(payload_json,'$.asset')='object' "
+                    "AND json_type(payload_json,'$.vulnerability')='object' "
+                    f"THEN json_extract(payload_json,{','.join('?' * len(_SUMMARY_PATHS))}) END"
+                )
+                payload_values, decode = _SUMMARY_PATHS, _finding_summary
+            else:
+                payload, payload_values, decode = "payload_json", (), json.loads
+            findings_sql = (
+                f"SELECT asset_id,cve_id,first_seen,last_seen,{payload} AS payload FROM current_findings f "
+                "WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
+                f"AND a.alias=f.cve_id AND a.primary_id!=f.cve_id){only_asset} ORDER BY asset_id,cve_id"
+            )
+            if summarize_health:
+                health_sql = (
+                    "SELECT source,status,COUNT(*) AS count,MIN(checked_at) AS oldest,MAX(checked_at) AS newest "
+                    f"FROM source_health WHERE run_id=?{only_asset} GROUP BY source,status "
+                    "ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'degraded' THEN 1 WHEN 'disabled' THEN 2 "
+                    "WHEN 'ok' THEN 4 ELSE 3 END,source,status"
+                )
+            else:
+                health_sql = (
+                    "SELECT asset_id,source,status,checked_at,message,freshness_at "
+                    f"FROM source_health WHERE run_id=?{only_asset} ORDER BY asset_id,source"
+                )
+
+            def read(part, sql, values=()):
+                return db.execute(sql, values) if part in parts else ()
+
             snapshot = {
                 "latest": latest,
                 "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC LIMIT 1"),
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
-                "findings": [{"finding": json.loads(row["payload_json"]), "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
-                             for row in db.execute("SELECT * FROM current_findings f WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY asset_id,cve_id")],
-                "assets": [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM scan_assets WHERE run_id=?", (run_id,))],
-                "health": [dict(row) for row in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (run_id,))],
-                "events": [dict(row) for row in db.execute(events_sql, events_values)],
-                "deliveries": [dict(row) for row in db.execute("SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,e.asset_id,e.cve_id FROM deliveries d JOIN events e ON e.event_id=d.event_id ORDER BY d.updated_at DESC LIMIT 20")],
-                "delivery_counts": [dict(row) for row in db.execute("SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
+                "findings": [
+                    {"key": (row["asset_id"], row["cve_id"]), "finding": decode(row["payload"]),
+                     "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
+                    for row in read("findings", findings_sql, (*payload_values, *asset_values))
+                ],
+                "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
+                "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
+                "events": [dict(row) for row in read("events", events_sql, events_values)],
+                "deliveries": [dict(row) for row in read("deliveries", "SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,e.asset_id,e.cve_id FROM deliveries d JOIN events e ON e.event_id=d.event_id ORDER BY d.updated_at DESC LIMIT 20")],
+                "delivery_counts": [dict(row) for row in read("deliveries", "SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
             }
             if include_coverage_weeks:
                 # Group by the UTC Monday that starts each week so a week that
@@ -575,8 +646,12 @@ class StateStore:
                         ),
                     )
                 ]
-            db.rollback()
             return snapshot
+
+    def finding_payloads(self, db: sqlite3.Connection, keys: Sequence[tuple[str, str]]) -> list[dict]:
+        """Read the complete findings for the rows a page shows, in the same order."""
+        query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
+        return [json.loads(db.execute(query, key).fetchone()[0]) for key in keys]
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

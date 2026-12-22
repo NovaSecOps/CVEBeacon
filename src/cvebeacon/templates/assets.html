@@ -1,5 +1,5 @@
 {% extends 'base.html' %}{% from 'macros.html' import status %}
-{% from 'ui.html' import page_header, card, empty_state, table_wrap, applicability_badge, button, link_button, help, no_version_badge %}
+{% from 'ui.html' import page_header, card, empty_state, table_wrap, applicability_badge, button, link_button, help, no_version_badge, pagination %}
 {% block title %}Assets · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Assets', 'The software and systems in your inventory, with the coverage recorded by the latest scan.') }}
@@ -12,7 +12,7 @@
 {{ button('Search') }} {% if query %}{{ link_button('Clear search', url_for('assets'), kind='secondary') }}{% endif %}
 </form>
 {% endcall %}
-<p class="muted">{{ rows | length }} asset{{ '' if rows | length == 1 else 's' }}{% if query %} matching “{{ query }}”{% endif %}.</p>
+<p class="muted">{% if total_assets %}Showing {{ page_start }}–{{ page_end }} of {{ total_assets }} asset{{ '' if total_assets == 1 else 's' }}{% if query %} matching “{{ query }}”{% endif %}.{% else %}0 assets{% if query %} matching “{{ query }}”{% endif %}.{% endif %}</p>
 {% if rows %}
 {% call card('Inventory assets', 'Each asset links to its findings, coverage, and recorded identities.') %}
 {% call table_wrap('Inventory assets') %}
@@ -29,6 +29,7 @@
 </table>
 {% endcall %}
 {% endcall %}
+{% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'assets') }}{% endif %}
 {% else %}
 {% if query %}
 {{ empty_state('No assets match this search', 'Try a shorter word or search by another value, such as the client or product name.', url_for('assets'), 'Clear search') }}
