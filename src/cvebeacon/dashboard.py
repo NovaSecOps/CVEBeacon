@@ -294,6 +294,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     @app.before_request
     def protect_request():
+        if request.method in {"GET", "HEAD", "OPTIONS"} and request.blueprint == "tech_report":
+            g.read_only_storage = True
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             from .update_transaction import ensure_ready
             try:
@@ -580,12 +582,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 elif finding["applicability"] == "needs_review":
                     needs_review += 1
                 vulnerability = finding["vulnerability"]
-                if vulnerability.get("cisa_kev") is True:
-                    cisa_kev.add(vulnerability["cve_id"])
-                if vulnerability.get("eu_kev") is True:
-                    eu_kev.add(vulnerability["cve_id"])
-                if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
-                    vulncheck_kev.add(vulnerability["cve_id"])
+                cve_id = vulnerability.get("cve_id")
+                if isinstance(cve_id, str) and cve_id.strip():
+                    cve_id = cve_id.strip()
+                    if vulnerability.get("cisa_kev") is True:
+                        cisa_kev.add(cve_id)
+                    if vulnerability.get("eu_kev") is True:
+                        eu_kev.add(cve_id)
+                    if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
+                        vulncheck_kev.add(cve_id)
         for row in data["health"]:
             row["freshness"] = "stale" if _old(row["checked_at"], now) else "cached observation"
         data["vulncheck_on"] = vulncheck_on

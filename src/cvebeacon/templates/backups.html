@@ -17,8 +17,8 @@
 <li>the configuration file; and</li>
 <li>password and key files the configuration refers to, only when you choose to include them. Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.</li>
 </ul>
-<p>Dashboard-managed inventory files are not included. Copy the private inventory directory separately.</p>
-<p>Databases are copied while CVEBeacon keeps running. Each file gets a recorded checksum; use Verify to check them.</p>
+<p>Dashboard-managed inventory files are not included. Copy the private inventory directory separately, including hidden archived clients inside it. Web assets also need separate copies.</p>
+<p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks only the files in the manifest, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="f-include-secrets"><input id="f-include-secrets" type="checkbox" name="include_secrets" value="yes" aria-describedby="f-include-secrets-help"> Include referenced password and key files</label>
@@ -36,6 +36,7 @@
 {% if active %}{% call callout('warning', 'A backup job is running') %}<p>A job is queued or running; wait for it to finish before restoring.</p>{% endcall %}{% endif %}
 <h2>Retained backups</h2>
 {% if backups %}
+<p class="muted">Restore does not include managed inventory files, archived clients or Web assets. Keep separate copies matched to the account database in use. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host-exposure consent stays inactive after any restore, including a failed restore after the restore generation is written. Review the disclosure and enable a client again only if you choose.</p>
 {% call table_wrap('Retained backups') %}
 <table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Files</th><th>Passwords and keys</th><th>Format version</th><th>State</th><th>Actions</th></tr></thead><tbody>
 {% for backup in backups %}
@@ -63,7 +64,7 @@
 {% else %}
 {{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
 {% endif %}
-<p class="muted">Verify checks every file before you rely on a backup. Downloads are built on request and are not kept on disk. Deleting expired backups never removes the newest readable backups.</p>
+<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. Deleting expired backups never removes the newest readable backups.</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}

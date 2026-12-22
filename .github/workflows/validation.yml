@@ -33,6 +33,25 @@ jobs:
       - name: Native scheduler lifecycle
         if: matrix.python == '3.12'
         run: python tools/scheduler_smoke.py
+      - name: Install extensions package for dashboard checks
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: |
+          python -m pip install ./extensions
+          python -m pip check
+      - name: Verify extensions import for dashboard checks
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: python -c "import cvebeacon_extensions"
+      - name: Dashboard browser layout tests
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
+        env:
+          CVEBEACON_REQUIRE_BROWSER: '1'
+        run: python tools/test_offline.py -q tests/test_web_assets_browser.py
+      - name: Dashboard smoke checks
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
+        run: |
+          python tools/dashboard_config_smoke.py
+          python tools/dashboard_config_ux_smoke.py
+          python tools/dashboard_web_smoke.py
 
   windows-native:
     name: Windows native deployment
