@@ -106,6 +106,29 @@ def _revision(data):
     return hashlib.sha256(data).hexdigest() if data is not None else "empty"
 
 
+def _saved_at(path):
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _replacement_counts(previous, client, assets):
+    if previous is None:
+        return len(assets), 0, 0
+    rows = (read_inventory(previous, client=client) if client
+            else read_unassigned_inventory(previous, blank_only=True))
+    remaining = {row.asset_id.casefold(): row for row in rows}
+    added = changed = 0
+    for asset in assets:
+        old = remaining.pop(asset.asset_id.casefold(), None)
+        if old is None:
+            added += 1
+        elif old != asset:
+            changed += 1
+    return added, changed, len(remaining)
+
+
 def _users():
     return current_app.extensions["dashboard_users"]
 
@@ -303,7 +326,9 @@ def create_blueprint(config):
             detail_href = detail_url(key, profile)
             download_href = url_for(".download", key=key, name=profile["name"])
             change_href = url_for(".change", key=key, name=profile["name"])
-            upload_href = detail_href + "#upload-inventory"
+            # The server opens the section, so the link also works in browsers
+            # that do not open a closed section for a link target inside it.
+            upload_href = url_for(".detail", key=key, name=profile["name"], update=1) + "#upload-inventory"
         row_page_text = _text(request.args, "rows_page", limit=6)
         if row_page_text and (not row_page_text.isascii() or not row_page_text.isdecimal()):
             abort(400)
@@ -337,6 +362,7 @@ def create_blueprint(config):
         return render_template(
             "client_inventory.html", key=key, profile=profile, scan=scan,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
+            last_saved=upload[1] if upload else _saved_at(path) if count is not None else None,
             web_asset_count=web_asset_count,
             web_key=web_assets.client_key(profile["name"]),
             exposure_link=bool(
@@ -345,7 +371,11 @@ def create_blueprint(config):
             ),
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
-            scan_schedule=schedule_scan_state(config) if count is not None else None,
+            scan_schedule=schedule_scan_state(config),
+            rows_open=unassigned or bool(row_page_text),
+            upload_open=count is None or "update" in request.args or request.endpoint in {
+                "client_inventory.upload", "client_inventory.review", "client_inventory.inventory_review",
+            },
             revision=_revision(data), present=data is not None and not read_only, read_only=read_only,
             is_unassigned=unassigned, detail_href=detail_href, download_href=download_href,
             change_href=change_href, upload_href=upload_href, all_inventory_url=url_for(".index"),
@@ -373,9 +403,10 @@ def create_blueprint(config):
         except (AttributeError, TypeError, ValueError):
             return value
 
-    def web_result_count():
+    def web_results():
         directory = config.database_path.parent / "web-inventory"
         total = 0
+        last_saved = None
         try:
             for path in sorted(directory.glob("*.json")):
                 if path.name.endswith(".manifest.json"):
@@ -385,9 +416,12 @@ def create_blueprint(config):
                 except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                     continue
                 total += len(assets)
+                saved = _saved_at(path)
+                if saved and (not last_saved or saved > last_saved):
+                    last_saved = saved
         except OSError:
             pass
-        return total
+        return total, last_saved
 
     @bp.get("/inventory")
     @requires("view")
@@ -420,13 +454,13 @@ def create_blueprint(config):
                             if label:
                                 clients.append({
                                     "name": normalized_client(label), "key": "", "count": len(rows), "url": None,
+                                    "last_saved": _saved_at(path),
                                 })
                             else:
                                 upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
                                 no_client = {
                                     "count": len(rows),
-                                    "last_saved": upload[1] if upload else datetime.fromtimestamp(
-                                        path.stat().st_mtime, timezone.utc).isoformat(),
+                                    "last_saved": upload[1] if upload else _saved_at(path),
                                 }
                             continue
                         profile = by_key.get(path.stem)
@@ -442,6 +476,7 @@ def create_blueprint(config):
                         clients.append({
                             "name": profile["name"], "key": path.stem, "count": len(rows),
                             "url": detail_url(path.stem, profile),
+                            "last_saved": _saved_at(path),
                         })
                     except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                         storage_warning = True
@@ -455,7 +490,8 @@ def create_blueprint(config):
                 configured = {"count": len(load_inventory(configured_inventory)), "readable": True}
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 configured = {"count": None, "readable": False}
-        web_count = web_result_count()
+            configured["last_saved"] = _saved_at(config.inventory.path)
+        web_count, web_saved = web_results()
         has_inventory = bool(no_client or clients or configured or web_count or storage_warning)
         can_manage = bool(
             config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
@@ -463,7 +499,7 @@ def create_blueprint(config):
         return render_template(
             "inventory.html", no_client=no_client,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
-            configured=configured, web_count=web_count, has_inventory=has_inventory,
+            configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
             can_manage=can_manage, storage_warning=storage_warning,
         )
 
@@ -678,8 +714,20 @@ def create_blueprint(config):
 
     def preview_page(
         key, profile, client, preview, token, mode, *, error=None, status=200,
-        general=False, unassigned=False,
+        general=False, unassigned=False, previous_data=None,
     ):
+        counts = None
+        if preview.assets and not preview.errors:
+            try:
+                pending = pending_uploads.get(token, key)
+                if previous_data is None and (directory.exists() or directory.is_symlink()):
+                    private_directory(directory, owner_only=True)
+                    previous_data = _current(active_path(key))
+                if pending and _revision(previous_data) == pending.previous:
+                    counts = _replacement_counts(previous_data, client, preview.assets)
+            except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                # An unreadable inventory may still be replaced after review.
+                pass
         target_name = "No client" if unassigned else client
         if general:
             back_url = url_for(".index")
@@ -693,7 +741,7 @@ def create_blueprint(config):
             "client_inventory_preview.html", key=key, profile=profile, preview=preview,
             client=client, target_name=target_name, back_url=back_url, back_label=back_label,
             review_url=review_url, general=general, is_unassigned=unassigned,
-            token=token, fields=FIELD_LABELS, mode=mode, error=error,
+            token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
         ), status
 
     def handle_upload(key, client, profile, *, general=False, selected_client="", new_client=""):
@@ -741,6 +789,7 @@ def create_blueprint(config):
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
+                previous_data=previous_data,
             )
         except ConfigurationError as exc:
             if general:

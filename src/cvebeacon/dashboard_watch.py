@@ -42,6 +42,7 @@ from .clients import (
     explorer_cve_filter,
     impacts_for,
     latest_successful_scan,
+    scanned_client_keys,
     unassigned_impacts_for,
 )
 from .dashboard import _text, requires
@@ -480,6 +481,13 @@ def clients():
             client_key(item["name"]): item
             for item in profiles(config.inventory_directory, config.watch.users_database)
         }
+        if scan and managed:
+            scanned = {item.name.casefold() for item in summaries}
+            if total > limit:
+                scanned.update(scanned_client_keys(
+                    config.database_path, scan.run_id, [item["name"] for item in managed.values()],
+                ))
+            managed = {key: item for key, item in managed.items() if item["name"].casefold() not in scanned}
     deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
