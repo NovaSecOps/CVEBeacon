@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% from 'ui.html' import page_header, card, callout, severity_badge, button, link_button %}
+{% block title %}Confirm dismissal · CVEBeacon{% endblock %}
+{% block content %}
+{{ page_header('Confirm dismissal') }}
+{% if error %}
+{% call callout('warning', 'Nothing was saved') %}<p>{{ error }}</p>{% endcall %}
+{{ link_button('Back to findings', url_for('findings')) }}
+{% else %}
+{% set asset = row.finding.asset %}
+{% call card(row.key[1], asset.vendor ~ ' ' ~ asset.product) %}
+<dl>
+<dt>Asset</dt><dd class="break">{{ asset.asset_id }}</dd>
+<dt>Client</dt><dd>{{ asset.client or 'No client' }}</dd>
+<dt>Version</dt><dd>{{ asset.version or asset.commit or 'Unknown' }}</dd>
+<dt>Severity</dt><dd>{{ severity_badge(severity) }} {{ row.score if row.score is not none else '' }}</dd>
+<dt>Reason</dt><dd>{{ reason }}</dd>
+<dt>Explanation</dt><dd class="break">{{ note }}</dd>
+<dt>Reopens</dt><dd>{{ end }} at 00:00 UTC</dd>
+</dl>
+<p>Alerts and reports still include this finding.</p>
+<form method="post" class="form-actions">
+{% for name, value in [('csrf',csrf),('asset',row.key[0]),('advisory',row.key[1]),('reason',reason),('note',note),('end',end),('action','confirm'),('token',token)] %}
+<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+{{ button('Confirm dismissal') }} {{ link_button('Cancel', url_for('findings'), kind='secondary') }}
+</form>
+{% endcall %}
+{% endif %}
+{% endblock %}

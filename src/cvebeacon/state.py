@@ -68,14 +68,15 @@ SNAPSHOT_PARTS = frozenset({"findings", "assets", "health", "events", "deliverie
 # What finding lists filter, count and sort by. Evidence and long texts stay on disk.
 _SUMMARY_FIELDS = (
     "cve_id", "advisory_id", "aliases", "source_ids", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev",
+    "rejected", "vulncheck_ransomware", "shodan_cvedb_kev", "shodan_cvedb_ransomware",
 )
-_SUMMARY_PATHS = ("$.applicability", "$.reason", "$.asset", *(f"$.vulnerability.{name}" for name in _SUMMARY_FIELDS))
+_SUMMARY_PATHS = ("$.applicability", "$.reason", "$.asset", "$.conflicts", *(f"$.vulnerability.{name}" for name in _SUMMARY_FIELDS))
 
 
 def _finding_summary(encoded: str) -> dict:
-    applicability, reason, asset, *values = json.loads(encoded)
+    applicability, reason, asset, conflicts, *values = json.loads(encoded)
     return {
-        "applicability": applicability, "reason": reason, "asset": asset,
+        "applicability": applicability, "reason": reason, "asset": asset, "conflicts": conflicts,
         "vulnerability": {
             name: value for name, value in zip(_SUMMARY_FIELDS, values)
             if value is not None or name == "cvss_score"
@@ -618,7 +619,7 @@ class StateStore:
             else:
                 payload, payload_values, decode = "payload_json", (), json.loads
             findings_sql = (
-                f"SELECT asset_id,cve_id,first_seen,last_seen,{payload} AS payload FROM current_findings f "
+                f"SELECT asset_id,cve_id,first_seen,last_seen,fingerprint,{payload} AS payload FROM current_findings f "
                 "WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 f"AND a.alias=f.cve_id AND a.primary_id!=f.cve_id){only_asset} ORDER BY asset_id,cve_id"
             )
@@ -644,9 +645,13 @@ class StateStore:
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
                 "findings": [
                     {"key": (row["asset_id"], row["cve_id"]), "finding": decode(row["payload"]),
+                     "fingerprint": row["fingerprint"],
                      "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
                     for row in read("findings", findings_sql, (*payload_values, *asset_values))
                 ],
+                "failed_assets": {row[0] for row in read("assets",
+                    "SELECT DISTINCT asset_id FROM source_health WHERE run_id=? "
+                    "AND status NOT IN ('ok','disabled')", (run_id,))},
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""
@@ -703,8 +708,10 @@ class StateStore:
 
     def finding_payloads(self, db: sqlite3.Connection, keys: Sequence[tuple[str, str]]) -> list[dict]:
         """Read the complete findings for the rows a page shows, in the same order."""
-        query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
-        return [json.loads(db.execute(query, key).fetchone()[0]) for key in keys]
+        query = """SELECT f.payload_json FROM json_each(?) k JOIN current_findings f
+                   ON f.asset_id=json_extract(k.value,'$[0]') AND f.cve_id=json_extract(k.value,'$[1]')
+                   ORDER BY k.key"""
+        return [json.loads(row[0]) for row in db.execute(query, (json.dumps(keys),))]
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

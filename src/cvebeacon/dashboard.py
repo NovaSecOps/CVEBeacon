@@ -290,6 +290,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         TRUSTED_HOSTS=None if wildcard else list({host, "localhost", "127.0.0.1", "[::1]"}),
     )
     store = StateStore(config.database_path)
+    from . import dashboard_decisions as decisions
     from .dashboard_watch import register_watch
     register_watch(app, config)
 
@@ -486,7 +487,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
-                 asset_id: str | None = None, now: datetime | None = None, db=None):
+                 asset_id: str | None = None, now: datetime | None = None, db=None, home_decisions=None):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
@@ -609,12 +610,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if vulncheck_on:
             data["counts"]["VulnCheck KEV CVEs"] = len(vulncheck_kev)
         if home:
+            if home_decisions:
+                data["dismissed"] = decisions.assess(config, data, home_decisions, now, assets)
             data["assets"] = []
             data["findings"] = []
         return data
 
+    decisions.register(app, config, users, snapshot, lambda: datetime.now(timezone.utc))
+
     def mark_findings(rows, data, now):
         """Say which findings are for the current inventory and the latest scan."""
+        decisions.details(users, rows, data)
         matches_inventory = inventory_matcher(data["inventory"])
         latest = data["latest"]
         for row in rows:
@@ -649,7 +655,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def build():
             now = datetime.now(timezone.utc)
             data = snapshot(
-                home=True,
+                home=True, home_decisions=prior,
                 inventory_config=inventory_config,
                 inventory_resolved=True,
                 summarize_findings=True,
@@ -670,7 +676,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             # shows Could not check instead of an error page or a cached count.
             inventory_config = config.effective_inventory
             inventory_configured = inventory_config is not None
-            data, home = cached_home_context(app, lambda: home_cache_key(config), build)
+            prior = decisions.latest(users)
+            data, home = build() if prior else cached_home_context(app, lambda: home_cache_key(config), build)
         except Exception as exc:
             LOG.error("home metrics could not be checked (%s)", type(exc).__name__)
             data = {
@@ -713,10 +720,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if config.effective_inventory is None:
             return inventory_required("Findings")
         vulncheck_on = config.vulncheck_active()
-        filter_keys = ["review_event", "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        filter_keys = ["work", "review_event", "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
+        if filters["work"] not in {"", "open", "dismissed"}:
+            abort(400)
         review_key = None
         if anchor := filters["review_event"]:
             if not re.fullmatch(r"[1-9][0-9]{0,18}", anchor) or int(anchor) > 2**63 - 1:
@@ -779,15 +788,23 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         now = datetime.now(timezone.utc)
         with store.reading() as db:
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db)
-            rows = sorted(filter(matches, data["findings"]), key=_finding_sort_key)
+            prior = decisions.latest(users)
+            if prior is None:
+                data["decision_error"] = decisions.UNAVAILABLE
+            dismissed = decisions.assess(config, data, prior, now, data["inventory"])
+            exposure = list(filter(matches, data["findings"]))
+            work = filters["work"]
+            rows = sorted((row for row in exposure if not work or row["dismissed"] == (work == "dismissed")),
+                          key=_finding_sort_key)
+            hidden = dismissed - sum(row["dismissed"] for row in rows)
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
             page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
             for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
         mark_findings(page_rows, data, now)
-        summary_counts = Counter(row["finding"]["applicability"] for row in rows)
-        summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in rows)
+        summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
+        summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in exposure)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             (review_key is None or version_product(row["asset"]) == review_key) and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
@@ -825,6 +842,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
 
         filter_labels = {
+            "work": "Work list",
             "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
             "version": "Version", "category": "Category", "system_id": "System",
             "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
@@ -833,6 +851,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "vulncheck": "VulnCheck KEV",
         }
         filter_values = {
+            "work": {"open": "Open work", "dismissed": "Dismissed"},
             "applicability": {"affected": "Affected", "not_affected": "Not affected",
                               "needs_review": "Needs review", "coverage_unknown": "Coverage unknown"},
             "severity": {"critical": "Critical", "high": "High", "medium": "Medium",
@@ -882,7 +901,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         coverage_review = coverage_counts.get("needs_review", 0)
         return render_template(
             "findings.html", data=data, rows=page_rows, total_findings=len(rows),
-            filters=filters, summary=summary,
+            filters=filters, summary=summary, hidden=hidden, findings_url=findings_url,
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
             asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
@@ -967,6 +986,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now)
         if identifier not in data["inventory"]:
             abort(404)
+        decisions.assess(config, data, decisions.latest(users, asset=identifier), now, data["inventory"])
         return render_template("asset.html", data=data, asset=data["inventory"][identifier],
                                rows=mark_findings(data["findings"], data, now), coverage=data["coverage"][0])
 

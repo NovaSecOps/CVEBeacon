@@ -90,6 +90,16 @@ _SCHEMA = (
         user_id INTEGER PRIMARY KEY,
         role TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS cb_finding_decision (
+        id INTEGER PRIMARY KEY,
+        asset_id TEXT NOT NULL, advisory TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('dismissed','reopened')),
+        username TEXT NOT NULL, at TEXT NOT NULL,
+        reason TEXT NOT NULL, note TEXT NOT NULL, end_date TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, identity TEXT NOT NULL, score REAL, flags TEXT NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS cb_finding_history
+       ON cb_finding_decision(asset_id, advisory, id DESC)""",
     """CREATE TABLE IF NOT EXISTS cb_exposure_consent (
         client_key TEXT PRIMARY KEY,
         client TEXT NOT NULL,

@@ -475,6 +475,7 @@ a.stat:hover { border-color: var(--accent); }
   background: var(--neutral-bg); color: var(--neutral-text);
   font-size: .78rem; font-weight: 650; line-height: 1.4; white-space: nowrap;
 }
+.finding-row .break .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .badge-neutral { background: var(--neutral-bg); color: var(--neutral-text); border-color: var(--neutral-border); }
 .badge-critical { background: var(--critical-bg); color: var(--critical-text); border-color: var(--critical-border); }
 .badge-high { background: var(--high-bg); color: var(--high-text); border-color: var(--high-border); }

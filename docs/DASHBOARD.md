@@ -144,6 +144,37 @@ asset page.
 - **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry.
 - **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
+### Dismiss or reopen a finding
+
+**Findings** starts on **All**. Choose **Open work** to leave dismissed
+findings out of the list. The page shows how many dismissals the filters hide.
+Choose **Dismissed** to see those that match your other filters. **Clear all**
+resets the filters. Exposure totals, alerts, reports, exports, the technology
+report, STIX and command line results still include dismissed findings.
+
+Open **Evidence and assessment** on Findings or an asset page. Choose
+**Feature unused**, **Wrong product match**, **Risk accepted** or
+**Vendor fix in this build**. Give a one-line explanation of up to 500 characters.
+Choose the first day the finding should be open again. Review the asset, client,
+version and severity, then confirm. The default is 30 days. The date must be
+between tomorrow and 90 days from today. Without a known version or exact commit,
+the default and limit are seven days. The finding reopens at 00:00 UTC on that date.
+To reopen it earlier, enter an explanation and choose **Reopen finding**.
+
+Each decision covers one asset and one advisory. The assessment stays visible.
+A stale or unrefreshed finding stays open, as do rejected or conflicting findings
+and findings with failed or unknown coverage. A change to the evidence, version,
+client or system can bring a finding back. Known exploitation or a higher score
+from an enabled source keeps it open too. The page explains why. If the reviewed
+conditions return before the end date, the dismissal applies again unless someone
+reopened it.
+
+A named account needs both `view` and `dismiss_findings`. Only administrators
+have both by default. A shared password or open dashboard permits viewing only.
+Viewers see names, reasons and dates. Only viewers with `dismiss_findings` or
+`view_audit` can read explanations. Keep secrets out of them. Account backups
+include this history. A restored dismissal applies only to matching findings.
+
 ## Operations and background jobs
 
 Operations run as short-lived children of the same `cvebeacon` executable with the same configuration and exit codes. The dashboard request returns immediately; the job page shows `queued`, `running`, `succeeded`, `failed` or `cancelled`, together with the queue and start times, end time, exit code and its documented meaning. A running or queued job page refreshes with a meta refresh, and only a bounded tail of the log is shown.
@@ -937,6 +968,7 @@ logout, even if its role has no permissions.
 | Permission | Capability |
 | --- | --- |
 | `view` | Observation pages, findings, watch pages, the current reported list, query results, exports, operations and job history |
+| `dismiss_findings` | Dismiss or reopen one finding and read explanations with `view` |
 | `report` | Mark or unmark a CVE as reported from the CLI or dashboard |
 | `statement` | Generate statements from the CLI or dashboard |
 | `run` | Start scan, sync, evaluation, notification and combined run jobs; submit manual queries and inventory report exports with `view` |

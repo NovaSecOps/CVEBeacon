@@ -325,6 +325,24 @@ cvebeacon asset asset-001
 
 These commands print JSON and do not mutate scheduled finding fingerprints or notification delivery state. Manual investigation therefore cannot suppress a later monitoring alert.
 
+### Keep a checked finding off the work list
+
+On **Findings**, open **Evidence and assessment**. Pick a reason, explain it
+in one line and choose a date. Review the details and confirm. Use **Open work**
+to hide dismissed findings. **All** is the default. **Dismissed** shows the
+decisions in effect. Alerts, exposure totals, reports and exports still include
+these findings. This includes the technology report, STIX and command line output.
+
+The finding returns at midnight UTC on the chosen date. It can return sooner
+if the software, evidence or risk changes, or coverage becomes uncertain.
+The dismissal can apply again if the reviewed conditions return. To end it
+early, give a reason and select **Reopen finding**.
+
+Use a named account with View and Dismiss findings. Only administrators have
+this access by default. Keep explanations free of secrets. They are visible to
+people who can dismiss findings or read the audit log. See the
+[dashboard guide](DASHBOARD.md#dismiss-or-reopen-a-finding) for date limits and history.
+
 ## 7. History and reports
 
 Show material events, optionally filtered:

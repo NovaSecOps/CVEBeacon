@@ -9,7 +9,16 @@
 <p>Each row is one finding: a known vulnerability checked against one item in your inventory. <strong>Affected</strong> means the recorded assessment says it applies. <strong>Needs review</strong> means a person should decide. <strong>Coverage unknown</strong> means the scan could not check that item, so its status is not known. <strong>Not affected</strong> means the recorded assessment found no match.</p>
 <p>CVSS is a 0-10 severity score; higher numbers mean more severe flaws. CVE is a public ID for one known security flaw. {% if data.vulncheck_on %}CISA, EU and VulnCheck KEV are lists of flaws known to be actively exploited.{% else %}CISA and EU KEV are lists of flaws known to be actively exploited.{% endif %} EPSS estimates the chance of exploitation in the next 30 days. Retained findings keep their original observation time. Removed assets and changed versions are labelled explicitly. The list is grouped by client and asset.</p>
 {% endcall %}
-<h2 class="section-heading">{{ 'Findings matching all active filters' if active_filter_count else 'All recorded findings' }}</h2>
+{% if data.decision_error %}{% call callout('warning') %}{{ data.decision_error }}{% endcall %}{% endif %}
+<nav class="form-actions" aria-label="Work list">
+{% for value, label in [('', 'All'), ('open', 'Open work'), ('dismissed', 'Dismissed')] %}
+<a class="btn{{ ' btn-secondary' if filters.work != value }}" href="{{ findings_url(work=value) }}"{% if filters.work == value %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+</nav>
+<p class="summary-line">{{ hidden }} dismissed hidden by filters. {% if hidden %}<a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a>{% endif %}</p>
+<p>Exposure totals, alerts, reports, exports, STIX and command line results include dismissed findings.</p>
+{% if not can('dismiss_findings') %}<p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>{% endif %}
+<h2 class="section-heading">{{ 'Exposure across all work lists' if filters.work else 'Findings matching all active filters' if active_filter_count else 'All recorded findings' }}</h2>
 {% call stat_grid() %}
 {% for item in summary %}
 {% if active_filter_count and not item.value %}
@@ -23,6 +32,7 @@
 <details class="filter-panel findings-filter-panel" data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form method="get" class="filter-bar" action="{{ url_for('findings') }}" role="search" aria-label="Filter findings">
+{% if filters.work %}<input type="hidden" name="work" value="{{ filters.work }}">{% endif %}
 {% if filters.review_event %}<input type="hidden" name="review_event" value="{{ filters.review_event }}">{% endif %}
 <div class="filter-fields">
 {% for key, label in [('q','Search all fields'),('asset','Asset ID'),('vendor','Vendor'),('product','Product'),('version','Version'),('category','Category'),('system_id','System'),('ecosystem','Ecosystem'),('purl','PURL (software package)'),('advisory','Advisory or alias'),('cve','CVE alias'),('cvss','Minimum severity score (CVSS 0-10)')] %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><input id="f-{{ key }}" name="{{ key }}" value="{{ filters[key] }}" maxlength="256"></div>{% endfor %}
