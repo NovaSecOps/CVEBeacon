@@ -91,6 +91,11 @@ def _configured_paths(config: AppConfig) -> set[str]:
     return {str(_absolute(path)).casefold() for path in paths if path is not None}
 
 
+def changed_ns(info: os.stat_result) -> int:
+    # Windows can report a different st_ctime for an open file than for its path.
+    return getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+
+
 def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None:
     if client_archive._reparse(info) or not (
         stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -214,7 +219,7 @@ class _Selection:
         if info.st_size > limit or self.total > MAX_TOTAL_BYTES:
             raise ManagedSourceError("the managed files exceed the size limit")
         self.files.append(ManagedFile(role, path.name, archive, info.st_dev, info.st_ino,
-                                      info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+                                      info.st_size, info.st_mtime_ns, changed_ns(info)))
 
     def archives(self, root: Path, info: os.stat_result) -> None:
         self.roots.append(ARCHIVES)

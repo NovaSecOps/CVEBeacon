@@ -33,7 +33,7 @@ def _require(condition):
 
 
 def _signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, managed.changed_ns(info)
 
 
 def _private_chain(directory):

@@ -493,3 +493,14 @@ def test_ambiguous_anchor_before_access(config, destination, tmp_path, kind):
     with pytest.raises(managed.ManagedSourceError):
         payload.stage(config, destination)
     assert snapshot(tmp_path) == before
+
+
+def test_path_and_open_file_have_the_same_signature(tmp_path):
+    path = tmp_path / "file.json"
+    write(path, b"one")
+    path.write_bytes(b"two more")
+    with path.open("rb") as stream:
+        by_path, by_file = path.lstat(), os.fstat(stream.fileno())
+    names = [name for name in dir(by_path) if name.startswith("st_") and name.endswith(("_ns", "_dev", "_ino", "_size"))]
+    assert payload._signature(by_path) == payload._signature(by_file), [
+        (name, getattr(by_path, name), getattr(by_file, name)) for name in names]

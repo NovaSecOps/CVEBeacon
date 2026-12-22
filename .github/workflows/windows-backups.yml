@@ -1,0 +1,24 @@
+name: Windows backup checks
+on:
+  push:
+    branches: [test/windows-backups]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: Python ${{ matrix.python }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install ".[dev]"
+      - run: python tools/test_offline.py -q tests/test_backup_create_managed.py tests/test_backup_managed_payload.py tests/test_backup_managed.py tests/test_backup_managed_safety.py tests/test_backup.py tests/test_backup_recovery.py tests/test_backup_restore_managed.py tests/test_backup_write_safety.py
