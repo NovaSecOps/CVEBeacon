@@ -60,7 +60,7 @@ def test_enum_controls(accounts, section, key, choices):
 def test_checkbox_limits_required_and_help(accounts):
     login(accounts[3], "admin")
     page = accounts[3].get("/config/channels").text
-    assert 'type="checkbox"' in page and 'data-boolean="g0_enabled"' in page
+    assert 'type="checkbox"' in page and 'name="g0_enabled_on"' in page
     assert 'name="g0_port"' in page and 'min="1" max="65535"' in page
     assert 'required</strong>' in page and 'Example:' in page
     page = accounts[3].get("/config/http").text
@@ -310,3 +310,44 @@ def test_qualified_cvss_condition_helper_validation_and_preview(accounts):
 def test_editor_rejects_boolean_qualified_cvss_scores():
     assert not editor_module._known_cvss_condition("cvss_min", {"score": True, "versions": ["4.0"]})
     assert editor_module._known_cvss_condition("cvss_min", {"score": 1, "versions": ["4.0"]})
+
+def test_settings_groups_only_list_permitted_links(accounts):
+    _, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/").text
+    groups = re.findall(r'<section class="card"[^>]*>.*?<h2[^>]*>(.*?)</h2>(.*?)</section>', page, re.S)
+    expected = {
+        "Monitoring": ["watch", "sources"],
+        "Alerts": ["channels/new", "rules", "rules", "channels"],
+        "Clients and reports": ["inventory", "reporting", "notifications"],
+        "Access": ["dashboard"],
+        "System": ["system", "backup"],
+        "Advanced": ["http", "product-mappings"],
+    }
+    assert [title for title, _ in groups[:6]] == list(expected)
+    for title, body in groups[:6]:
+        assert sorted(re.findall(r'href="/config/([^"]+)"', body)) == sorted(expected[title])
+    assert "inventory.csv" not in page and 'href="/config/backups"' in page
+    login(client)
+    viewer = client.get("/config/").text
+    assert "No configuration sections available" in viewer
+    assert "Guided setup" not in viewer and 'href="/config/watch"' not in viewer
+    assert 'href="/config/backups"' in viewer
+
+
+def test_long_sections_have_two_visible_previews_and_keep_warnings(accounts):
+    client = accounts[3]
+    login(client, "admin")
+    for section, warning in [("sources", "Current source state"), ("channels", "Watch alert channels."),
+                             ("notifications", "Scan-report notifications (legacy)."), ("rules", None),
+                             ("inventory", None), ("watch", None), ("dashboard", "end every session")]:
+        page = client.get("/config/" + section).text
+        intro, fields = page.split("<main", 1)[1].split('class="stack configuration-form"')
+        assert intro.count("<details") == 1
+        assert "Leave a field empty" in intro.split("<details")[1].split("</details>")[0]
+        if warning:
+            assert warning in re.sub(r"<details.*?</details>", "", intro, flags=re.S)
+        buttons = re.findall(r'<button [^>]+>Validate and preview</button>', fields)
+        assert len(buttons) == 2 and all('class="btn"' in button for button in buttons)
+        assert fields.index(buttons[0]) < fields.index('id="control-') < fields.rindex(buttons[-1])
+    assert client.get("/config/reporting").text.count("Validate and preview") == 1

@@ -149,7 +149,7 @@ header_value_env = "HOOK_TOKEN"
     assert preview(client, "channels", g0_max_items="7").status_code == 403
 
     login(client, "admin")
-    response = preview(client, "channels", g0_allow_insecure="true")
+    response = preview(client, "channels", g0_allow_insecure_on="yes")
     assert response.status_code == 200, response.text
     assert confirm(client, response, "channels").status_code == 303
 
@@ -521,7 +521,7 @@ def test_dashboard_settings_require_administrator(accounts):
     assert response.status_code == 403
 
     login(client, "admin")
-    response = preview(client, "dashboard", g0_secure_cookie="true")
+    response = preview(client, "dashboard", g0_secure_cookie_on="yes")
     assert response.status_code == 200, response.text
     assert confirm(client, response, "dashboard", lockout="yes").status_code == 303
 

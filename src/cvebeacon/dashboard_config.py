@@ -2892,6 +2892,36 @@ def _copy_form(form):
     return copied
 
 
+def _checked(control, text):
+    return text == "true" or text == "" and control["spec"].default is True
+
+
+def _checkbox_form(groups, form):
+    """Translate browser checkboxes once, before any action can retain a draft."""
+    copied = _copy_form(form)
+    if copied.poplist("checkboxes") != ["1"]:
+        abort(400, "This form is out of date. Reload the section and try again.")
+    for group in groups:
+        for control in group["controls"]:
+            if control["kind"] != "boolean":
+                continue
+            name = control["id"]
+            original = _posted_one(form, name)
+            checked = copied.poplist(name + "_on")
+            if checked and checked != ["yes"]:
+                abort(400)
+            if original not in {"", "true", "false"}:
+                raise FieldValidationError(control, "value")
+            if control["readonly"]:
+                if original != control["value"]:
+                    abort(403)
+                continue
+            # An error page may show a pending edit instead of the disk value.
+            if bool(checked) != _checked(control, original):
+                copied[name] = "true" if checked else "false"
+    return copied
+
+
 def _preset_definition(section, form):
     if "preset" not in form:
         return None
@@ -3364,10 +3394,7 @@ def _retain_action_controls(groups, form, section):
             retained = retained_form_value(control, submitted, section)
             if retained is not None:
                 control["value"] = retained
-                control["checked"] = (
-                    submitted == "true"
-                    or submitted == "" and control["spec"].default is True
-                )
+                control["checked"] = _checked(control, submitted)
 
 
 def parse_form(editor, section, document, current_config, permissions, *, can_admin=False, count=None,
@@ -3625,6 +3652,8 @@ def retainable_form_value(control, submitted, section):
     if (control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file"))
             or section == "product-mappings"):
         return False
+    if spec.kind == "boolean":
+        return submitted in {"", "true", "false"}
     if spec.kind == "enum":
         if not submitted.strip():
             return True
@@ -3854,14 +3883,19 @@ def register_config(app, config, *, host):
                     abort(409, "The configuration changed. Reload and try again."
                           if section == "rules" else "Configuration changed; reload the form")
                 count = form_row_count()
+                row_types = [request.form.get(f"g{index}_type") for index in range(count)] if section == "channels" else None
+                groups = groups_for(section, document, count=count, row_types=row_types,
+                                    can_manage="manage_secrets" in g.permissions,
+                                    can_admin=g.user.is_admin, version=version)
+                posted = _checkbox_form(groups, request.form)
                 preset_form = _apply_config_preset(
-                    section, document, request.form, preset_definition,
+                    section, document, posted, preset_definition,
                     can_manage="manage_secrets" in g.permissions,
                     can_admin=g.user.is_admin, version=version,
                 )
                 if section == "inventory" and _inventory_columns_action(request.form):
                     groups = _handle_inventory_columns_action(
-                        document, request.form,
+                        document, posted,
                         can_manage="manage_secrets" in g.permissions,
                         can_admin=g.user.is_admin, version=version,
                     )
@@ -3879,21 +3913,14 @@ def register_config(app, config, *, host):
                 if rule_action:
                     from .dashboard_rule_builder import match_preview, retain_rule_action_form
 
-                    groups = groups_for(section, document, count=count,
-                                        can_manage="manage_secrets" in g.permissions,
-                                        can_admin=g.user.is_admin)
                     prepared, structured_draft, structured_values = _prepare_list_controls(
-                        groups, request.form)
+                        groups, posted)
                     retained_form, error = retain_rule_action_form(
                         prepared, document, current_config, count)
                     if match_request(request.form):
-                        match = match_preview(request.form, document, current_config)
+                        match = match_preview(posted, document, current_config)
                     status = 200
                 else:
-                    row_types = [request.form.get(f"g{index}_type") for index in range(count)] if section == "channels" else None
-                    groups = groups_for(section, document, count=count, row_types=row_types,
-                                        can_manage="manage_secrets" in g.permissions,
-                                        can_admin=g.user.is_admin, version=version)
                     prepared = preset_form
                     if section in {"watch", "inventory"}:
                         prepared, structured_draft = _prepare_structured_config_form(
@@ -4002,7 +4029,7 @@ def register_config(app, config, *, host):
                 retained_form is not None or status == 400 and request.form.get("action") == "preview"):
             if retained_form is not None:
                 from .watch.rules import NAME_PATTERN
-            form = request.form if retained_form is None else retained_form
+            form = retained_form if retained_form is not None else preset_form or request.form
             for index, group in enumerate(groups):
                 group["removed"] = form.get(f"remove{index}") == "yes"
                 for control in group["controls"]:
@@ -4020,7 +4047,7 @@ def register_config(app, config, *, host):
                     if retained is None:
                         continue
                     control["value"] = retained
-                    control["checked"] = submitted == "true" or submitted == "" and control["spec"].default is True
+                    control["checked"] = _checked(control, submitted)
             return render_template("config_section.html", section=section, groups=groups,
                                    **_field_labels_render_context(),
                                    **_rule_builder_render_context(

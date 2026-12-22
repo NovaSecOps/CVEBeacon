@@ -78,7 +78,7 @@ def test_untrusted_field_error_message_cannot_bypass_redaction(accounts, monkeyp
 
 def test_legacy_required_message_accepts_recipient_names(accounts):
     login(accounts[3], "admin")
-    response = preview(accounts[3], "notifications", g1_enabled="true", g1_sender="alerts@example.com")
+    response = preview(accounts[3], "notifications", g1_enabled_on="yes", g1_sender="alerts@example.com")
     assert response.status_code == 400
     assert "notifications.email.recipients is required when enabled; expected a recipient list" in response.text
 
