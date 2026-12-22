@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from dataclasses import asdict as std_asdict
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 from contextlib import closing
 import sqlite3
 
+import cvebeacon.models as models
 import pytest
 
 from cvebeacon.errors import StateError
-from cvebeacon.models import Applicability, Asset, Evidence, Finding, QueryResult, Vulnerability
+from cvebeacon.models import Applicability, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.state import StateStore, material_fingerprint
 
 
@@ -125,3 +127,229 @@ def test_failed_transaction_does_not_commit_partial_run(tmp_path, monkeypatch):
     finally: monkeypatch.setattr(Finding, "to_dict", original)
     with store._connect() as db:
         assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+
+
+def test_finding_to_dict_matches_asdict_for_all_field_types(monkeypatch):
+    asset = Asset(
+        "asset-all", "Vendor", "Product", "1.0", category="Server",
+        system_id="SYS-1", ecosystem="PyPI", purl="pkg:pypi/pkg@1.0",
+        cpe="cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*",
+        repository="https://example.invalid/repo", commit="abc123",
+        client="Acme",
+    )
+    vulnerability = Vulnerability(
+        cve_id="CVE-2026-1234", summary="Summary \u00e9", published="2026-01-01",
+        modified="2026-01-02", rejected=False, cvss_score=7.5,
+        cvss_vector="CVSS:3.1/AV:N", cvss_version="3.1", epss_score=0.1,
+        epss_percentile=0.5, epss_date=date(2026, 1, 1), cisa_kev=True,
+        eu_kev=False, vulncheck_kev=True, vulncheck_date_added="2026-01-03",
+        vulncheck_ransomware=False, vulncheck_reported_exploits=2,
+        vulncheck_exploit_references=1, shodan_cvedb_kev=False,
+        shodan_cvedb_ransomware=True, references=("https://example.invalid/ref",),
+        aliases=("GHSA-aaaa-bbbb-cccc",), source_ids=("ADV-1",),
+        fixed_versions=("1.0",),
+    )
+    evidence = Evidence(
+        "nvd", "applicability", "statement \u2014 \u00fcnicode",
+        source_url="https://example.invalid/advisory",
+        source_timestamp="2026-01-02T00:00:00+00:00",
+        retrieved_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        details={
+            "text": "value", "number": 2.5, "flag": True, "none": None,
+            "nested": {"items": [1, 2, 3], "pairs": (("a", 1),)},
+        },
+    )
+    finding = Finding(
+        asset, vulnerability, Applicability.AFFECTED, "high", "reason",
+        (evidence, Evidence("nvd", "applicability", "second")),
+        ("conflict-a",),
+    )
+    expected = std_asdict(finding)
+    for key in (
+        "vulncheck_kev", "vulncheck_date_added", "vulncheck_ransomware",
+        "vulncheck_reported_exploits", "vulncheck_exploit_references",
+        "shodan_cvedb_kev", "shodan_cvedb_ransomware",
+    ):
+        if expected["vulnerability"].get(key) is None:
+            expected["vulnerability"].pop(key, None)
+    expected["vulnerability"]["advisory_id"] = vulnerability.primary_id
+    expected["applicability"] = finding.applicability.value
+    expected["vulnerability"]["epss_date"] = vulnerability.epss_date.isoformat()
+    for item in expected["evidence"]:
+        item["retrieved_at"] = item["retrieved_at"].isoformat()
+    assert finding.to_dict() == expected
+
+    minimal = Finding(
+        Asset("asset-min"), Vulnerability("CVE-2026-0001"),
+        Applicability.NEEDS_REVIEW, "limited", "reason",
+    )
+    minimal_expected = std_asdict(minimal)
+    for key in (
+        "vulncheck_kev", "vulncheck_date_added", "vulncheck_ransomware",
+        "vulncheck_reported_exploits", "vulncheck_exploit_references",
+        "shodan_cvedb_kev", "shodan_cvedb_ransomware",
+    ):
+        minimal_expected["vulnerability"].pop(key, None)
+    minimal_expected["vulnerability"]["advisory_id"] = "CVE-2026-0001"
+    minimal_expected["applicability"] = Applicability.NEEDS_REVIEW.value
+    assert minimal.to_dict() == minimal_expected
+
+    result = QueryResult(
+        asset, (finding,),
+        (SourceHealth("nvd", HealthStatus.OK,
+                      datetime(2026, 1, 1, tzinfo=timezone.utc), "ok",
+                      datetime(2026, 1, 1, tzinfo=timezone.utc)),),
+        Applicability.COVERAGE_UNKNOWN, "synthetic coverage",
+    )
+    result_dict = result.to_dict()
+    assert result_dict["asset"] == std_asdict(asset)
+    assert result_dict["source_health"] == [{
+        "source": "nvd", "status": "ok",
+        "checked_at": "2026-01-01T00:00:00+00:00", "message": "ok",
+        "freshness_at": "2026-01-01T00:00:00+00:00",
+    }]
+    assert result_dict["coverage"] == "coverage_unknown"
+
+    def fail_asdict(*args, **kwargs):
+        raise AssertionError("asdict must not be used")
+
+    monkeypatch.setattr(models, "asdict", fail_asdict, raising=False)
+    assert finding.to_dict() == expected
+    assert minimal.to_dict() == minimal_expected
+    assert result.to_dict() == result_dict
+
+
+def test_record_scan_builds_each_finding_payload_once(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "state.db")
+    calls = []
+    original = Finding.to_dict
+
+    def counted(self):
+        calls.append(self)
+        return original(self)
+
+    monkeypatch.setattr(Finding, "to_dict", counted)
+    asset = Asset("asset-once", "Acme", "Widget", "1")
+    item = Finding(
+        asset,
+        Vulnerability("CVE-2026-2222", cisa_kev=True),
+        Applicability.AFFECTED,
+        "high",
+        "reason",
+        (Evidence("cisa_kev", "known_exploitation", "listed"),),
+    )
+    store.record_scan([QueryResult(asset, (item,), ())])
+    assert len(calls) == 1
+
+    calls.clear()
+    degraded = replace(
+        item, vulnerability=replace(item.vulnerability, cisa_kev=False),
+        evidence=(),
+    )
+    health = SourceHealth(
+        "cisa_kev", HealthStatus.FAILED,
+        datetime(2026, 1, 1, tzinfo=timezone.utc), "offline",
+    )
+    store.record_scan([QueryResult(asset, (degraded,), (health,))])
+    assert len(calls) == 1
+
+    calls.clear()
+    still_degraded = replace(degraded, applicability=Applicability.NOT_AFFECTED)
+    nvd_failure = SourceHealth(
+        "nvd", HealthStatus.FAILED,
+        datetime(2026, 1, 1, tzinfo=timezone.utc), "offline",
+    )
+    store.record_scan([
+        QueryResult(
+            asset, (still_degraded,), (nvd_failure,),
+            Applicability.COVERAGE_UNKNOWN, "offline",
+        )
+    ])
+    assert len(calls) == 1
+
+
+class _CountingConnection:
+    def __init__(self, connection):
+        self._connection = connection
+        self.executed = []
+        self.executemany_calls = []
+
+    def execute(self, sql, *args):
+        self.executed.append(sql)
+        return self._connection.execute(sql, *args)
+
+    def executemany(self, sql, sequence):
+        self.executemany_calls.append(sql)
+        return self._connection.executemany(sql, sequence)
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+
+def test_record_scan_skips_noop_alias_work(tmp_path, monkeypatch):
+    wrappers = []
+    original_connect = StateStore._connect
+
+    def wrapped(self):
+        connection = _CountingConnection(original_connect(self))
+        wrappers.append(connection)
+        return connection
+
+    monkeypatch.setattr(StateStore, "_connect", wrapped)
+    store = StateStore(tmp_path / "state.db")
+    item = finding()
+    store.record_scan([result(item)])
+    first = wrappers[-1]
+    assert not any("WITH RECURSIVE names" in sql for sql in first.executed)
+    assert not any(
+        sql.lstrip().upper().startswith("UPDATE ADVISORY_ALIASES")
+        for sql in first.executed
+    )
+    assert sum(
+        "INSERT INTO advisory_aliases" in sql for sql in first.executed
+    ) == 1
+
+    wrappers.clear()
+    store.record_scan([result(item)])
+    second = wrappers[-1]
+    assert not any("WITH RECURSIVE names" in sql for sql in second.executed)
+    assert not any("advisory_aliases" in sql and sql.lstrip().upper().startswith(
+        ("UPDATE", "INSERT")
+    ) for sql in second.executed)
+
+
+def test_record_scan_batches_run_scoped_rows_with_executemany(tmp_path, monkeypatch):
+    wrappers = []
+    original_connect = StateStore._connect
+
+    def wrapped(self):
+        connection = _CountingConnection(original_connect(self))
+        wrappers.append(connection)
+        return connection
+
+    monkeypatch.setattr(StateStore, "_connect", wrapped)
+    store = StateStore(tmp_path / "state.db")
+    results = []
+    for index in range(3):
+        asset = Asset(f"batch-asset-{index}", "Acme", f"Widget-{index}", "1")
+        item = Finding(
+            asset, Vulnerability(f"CVE-2026-{7000 + index}"),
+            Applicability.AFFECTED, "high", "reason",
+        )
+        health = SourceHealth(
+            "nvd", HealthStatus.OK,
+            datetime(2026, 1, 1, tzinfo=timezone.utc), "ok",
+        )
+        results.append(QueryResult(asset, (item,), (health,)))
+    store.record_scan(results, channels=("teams",))
+    connection = wrappers[-1]
+    batched = "\n".join(connection.executemany_calls)
+    for table in (
+        "scan_assets", "scan_asset_clients", "source_health",
+        "scan_findings", "scan_finding_details",
+    ):
+        assert f"INSERT INTO {table}" in batched
+        assert not any(
+            sql.lstrip().upper().startswith(f"INSERT INTO {table.upper()}")
+            for sql in connection.executed
+        )
