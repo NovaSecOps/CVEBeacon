@@ -391,13 +391,14 @@ def _client_page_rows(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'"
     ).fetchone():
         # Collect the hidden findings of these clients once. The identifiers in
-        # scan_findings are upper case.
+        # scan_findings are upper case. A plain NOT IN would search the whole
+        # set again for every visible row.
         visibility = (
-            " AND (sf.applicability <> 'needs_review' OR (sf.asset_id, sf.advisory_id) NOT IN ("
+            " AND (sf.applicability <> 'needs_review' OR CASE WHEN (sf.asset_id, sf.advisory_id) IN ("
             " SELECT detail.asset_id, UPPER(TRIM(detail.advisory_id)) FROM scan_finding_details detail"
             " WHERE detail.run_id = ? AND json_extract(detail.payload_json, '$.reason') = ?"
             " AND detail.asset_id IN (SELECT asset_id FROM scan_asset_clients"
-            " WHERE run_id = ? AND client_key IN (" + marks + "))))"
+            " WHERE run_id = ? AND client_key IN (" + marks + "))) THEN 0 ELSE 1 END)"
         )
         visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
