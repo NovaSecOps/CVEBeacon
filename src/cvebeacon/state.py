@@ -7,12 +7,14 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Collection, Iterator, Sequence
 
 from . import restore_marker
+from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
 from .identity import validate_client_name
 from .models import Applicability, Finding, QueryResult, HealthStatus
@@ -26,6 +28,10 @@ from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
 COVERAGE_WEEKS = 12
+RECENT_ROW_LIMIT = 2_000
+_RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
+_RECENT_FIELDS = ", ".join(f"'$.vulnerability.{name}'" for name in _RECENT_VULN_FIELDS)
+_RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {_RECENT_FIELDS})"
 
 
 def _timestamp() -> str:
@@ -114,6 +120,34 @@ def _canonical(value):
     if isinstance(value, list):
         return sorted((_canonical(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
     return value
+
+
+def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool) -> list[dict]:
+    """Rank the latest bounded sample, with separate totals for each scan and outcome."""
+    confirmed, other, groups = [], [], {}
+    for row in islice(rows, RECENT_ROW_LIMIT):
+        item = dict(row)
+        asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
+        vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
+        if key is not None:
+            key = (item["run_id"], item.get("channel"), item.get("state"), item.get("attempts"), key)
+            if key not in groups:
+                groups[key] = (item, VersionSummary.from_asset(asset))
+            groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
+        elif applicability == "affected":
+            confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
+        elif len(other) < 20:
+            other.append(item)
+    truncated = next(rows, None) is not None
+    confirmed.sort(key=lambda pair: pair[0], reverse=True)
+    result = [item for _, item in confirmed[:20]]
+    for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
+        if len(result) == 20:
+            break
+        item["summary"] = summary.text(at_least=truncated)
+        result.append(item)
+    return (result + other)[:20]
 
 
 class StateStore:
@@ -332,6 +366,51 @@ class StateStore:
                     if health.source not in OPTIONAL_SOURCES
                 )
                 status = "failed" if inventory_incomplete or coverage_warnings or degraded else "completed"
+                scan_assets_rows: list[tuple] = []
+                scan_asset_client_rows: list[tuple] = []
+                source_health_rows: list[tuple] = []
+                scan_findings_rows: list[tuple] = []
+                scan_finding_detail_rows: list[tuple] = []
+
+                def flush_batches() -> None:
+                    if scan_assets_rows:
+                        db.executemany("INSERT INTO scan_assets VALUES (?,?,?)", scan_assets_rows)
+                        scan_assets_rows.clear()
+                    if scan_asset_client_rows:
+                        db.executemany(
+                            "INSERT INTO scan_asset_clients(run_id,asset_id,client,client_key) VALUES (?,?,?,?)",
+                            scan_asset_client_rows,
+                        )
+                        scan_asset_client_rows.clear()
+                    if source_health_rows:
+                        db.executemany(
+                            "INSERT INTO source_health VALUES (?,?,?,?,?,?,?)",
+                            source_health_rows,
+                        )
+                        source_health_rows.clear()
+                    if scan_findings_rows:
+                        db.executemany(
+                            "INSERT INTO scan_findings(run_id,asset_id,identifier,advisory_id,applicability)"
+                            " VALUES (?,?,?,?,?) ON CONFLICT(run_id,asset_id,identifier)"
+                            " DO UPDATE SET advisory_id=excluded.advisory_id,"
+                            " applicability=excluded.applicability"
+                            " WHERE CASE excluded.applicability WHEN 'affected' THEN 2"
+                            " WHEN 'needs_review' THEN 1 ELSE 0 END >"
+                            " CASE scan_findings.applicability WHEN 'affected' THEN 2"
+                            " WHEN 'needs_review' THEN 1 ELSE 0 END",
+                            scan_findings_rows,
+                        )
+                        scan_findings_rows.clear()
+                    if scan_finding_detail_rows:
+                        db.executemany(
+                            """INSERT INTO scan_finding_details(run_id,asset_id,advisory_id,first_seen,last_seen,payload_json)
+                               VALUES (?,?,?,?,?,?)
+                               ON CONFLICT(run_id,asset_id,advisory_id) DO UPDATE SET
+                                 last_seen=excluded.last_seen, payload_json=excluded.payload_json""",
+                            scan_finding_detail_rows,
+                        )
+                        scan_finding_detail_rows.clear()
+
                 db.execute(
                     "INSERT INTO runs VALUES (?,?,?,?,?,?,?)",
                     (run_id, started, completed, status, len(results), len(findings), coverage_warnings),
@@ -341,35 +420,35 @@ class StateStore:
                         validate_client_name(result.asset.client)
                     except ValueError as exc:
                         raise StateError(str(exc)) from None
-                    db.execute("INSERT INTO scan_assets VALUES (?,?,?)", (
-                        run_id, result.asset.asset_id, json.dumps({"asset": asdict(result.asset),
+                    scan_assets_rows.append((
+                        run_id, result.asset.asset_id, json.dumps({"asset": result.asset.to_dict(),
                             "coverage": result.coverage.value if result.coverage else None,
                             "coverage_reason": result.coverage_reason}, ensure_ascii=False),
                     ))
-                    db.execute(
-                        "INSERT INTO scan_asset_clients(run_id,asset_id,client,client_key) VALUES (?,?,?,?)",
-                        (
-                            run_id,
-                            result.asset.asset_id,
-                            result.asset.client,
-                            result.asset.client.casefold(),
-                        ),
+                    scan_asset_client_rows.append((
+                        run_id,
+                        result.asset.asset_id,
+                        result.asset.client,
+                        result.asset.client.casefold(),
+                    ))
+                    source_health_rows.extend(
+                        (run_id, result.asset.asset_id, health.source, health.status.value, health.checked_at.isoformat(), health.message, health.freshness_at.isoformat() if health.freshness_at else None)
+                        for health in result.source_health
                     )
-                    for health in result.source_health:
-                        db.execute(
-                            "INSERT INTO source_health VALUES (?,?,?,?,?,?,?)",
-                            (run_id, result.asset.asset_id, health.source, health.status.value, health.checked_at.isoformat(), health.message, health.freshness_at.isoformat() if health.freshness_at else None),
-                        )
                     for finding in result.findings:
                         identifiers = finding.vulnerability.identifiers
                         if not identifiers:
                             raise StateError("finding requires a primary advisory identifier")
                         # Prefer an existing persisted identity. A later CVE alias
                         # must not turn a known advisory into a new alert.
+                        identifier_set = set(identifiers)
                         marks = ",".join("?" for _ in identifiers)
-                        linked = {row[0] for row in db.execute(
-                            f"SELECT primary_id FROM advisory_aliases WHERE asset_id=? AND alias IN ({marks})",
-                            (finding.asset.asset_id, *identifiers))}
+                        alias_rows = db.execute(
+                            # One lookup per index. A single OR would read every alias of the asset.
+                            f"SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND alias IN ({marks})"
+                            f" UNION SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND primary_id IN ({marks})",
+                            (finding.asset.asset_id, *identifiers) * 2).fetchall()
+                        linked = {row[1] for row in alias_rows if row[0] in identifier_set}
                         candidates = sorted(set(identifiers) | linked)
                         marks = ",".join("?" for _ in candidates)
                         previous_rows = db.execute(
@@ -385,42 +464,33 @@ class StateStore:
                         primary_id = primary.strip().upper()
                         # Freeze the known alias closure with this run. Delivery
                         # must not depend on later changes to the alias ledger.
-                        seeds = ",".join("(?)" for _ in candidates)
-                        known = db.execute(
-                            "WITH RECURSIVE names(identifier) AS ("
-                            f" VALUES {seeds}"
-                            " UNION SELECT aa.alias FROM advisory_aliases aa JOIN names n"
-                            " ON aa.primary_id=n.identifier WHERE aa.asset_id=?"
-                            " UNION SELECT aa.primary_id FROM advisory_aliases aa JOIN names n"
-                            " ON aa.alias=n.identifier WHERE aa.asset_id=?"
-                            ") SELECT identifier FROM names",
-                            (*candidates, finding.asset.asset_id, finding.asset.asset_id),
-                        )
                         snapshot_identifiers = set(finding.vulnerability.identifiers)
-                        snapshot_identifiers.update(row[0] for row in known)
+                        if all(row[0] in identifier_set and row[1] in identifier_set for row in alias_rows):
+                            snapshot_identifiers.update(candidates)
+                        else:
+                            seeds = ",".join("(?)" for _ in candidates)
+                            known = db.execute(
+                                "WITH RECURSIVE names(identifier) AS ("
+                                f" VALUES {seeds}"
+                                " UNION SELECT aa.alias FROM advisory_aliases aa JOIN names n"
+                                " ON aa.primary_id=n.identifier WHERE aa.asset_id=?"
+                                " UNION SELECT aa.primary_id FROM advisory_aliases aa JOIN names n"
+                                " ON aa.alias=n.identifier WHERE aa.asset_id=?"
+                                ") SELECT identifier FROM names",
+                                (*candidates, finding.asset.asset_id, finding.asset.asset_id),
+                            )
+                            snapshot_identifiers.update(row[0] for row in known)
                         for identifier in sorted(snapshot_identifiers):
                             value = identifier.strip().upper()
                             if not value:
                                 continue
-                            db.execute(
-                                "INSERT INTO scan_findings(run_id,asset_id,identifier,advisory_id,applicability)"
-                                " VALUES (?,?,?,?,?) ON CONFLICT(run_id,asset_id,identifier)"
-                                " DO UPDATE SET advisory_id=excluded.advisory_id,"
-                                " applicability=excluded.applicability"
-                                " WHERE CASE excluded.applicability WHEN 'affected' THEN 2"
-                                " WHEN 'needs_review' THEN 1 ELSE 0 END >"
-                                " CASE scan_findings.applicability WHEN 'affected' THEN 2"
-                                " WHEN 'needs_review' THEN 1 ELSE 0 END",
-                                (
-                                    run_id,
-                                    finding.asset.asset_id,
-                                    value,
-                                    primary_id,
-                                    finding.applicability.value,
-                                ),
-                            )
-                        payload = json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False)
-                        fingerprint = material_fingerprint(finding)
+                            scan_findings_rows.append((
+                                run_id,
+                                finding.asset.asset_id,
+                                value,
+                                primary_id,
+                                finding.applicability.value,
+                            ))
                         failed_sources = {health.source for health in result.source_health if health.status != HealthStatus.OK}
                         core_sources = {"osv"} if result.asset.identity_path in {"purl", "ecosystem", "commit"} else {"nvd", "cve_list", "euvd"}
                         core_incomplete = any(health.source in core_sources and health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for health in result.source_health)
@@ -431,7 +501,7 @@ class StateStore:
                             # replace only those in the current row with this scan's
                             # view; an empty result clears them.
                             retained = json.loads(previous["payload_json"])
-                            current = json.loads(payload)
+                            current = json.loads(json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False))
                             retained_vulnerability = retained.get("vulnerability")
                             current_vulnerability = current.get("vulnerability", {})
                             if isinstance(retained_vulnerability, dict):
@@ -469,8 +539,9 @@ class StateStore:
                             from .models import Evidence
                             old_evidence = tuple(Evidence(**{**item, "retrieved_at": datetime.fromisoformat(item["retrieved_at"])}) for item in old["evidence"] if item["source"] in failed_sources.intersection({"cisa_kev", "eu_kev"}))
                             finding = replace(finding, vulnerability=replace(finding.vulnerability, **updates), evidence=tuple(item for item in finding.evidence if item.source not in failed_sources.intersection({"cisa_kev", "eu_kev"})) + old_evidence)
-                            payload = json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False)
-                            fingerprint = material_fingerprint(finding)
+                        payload_dict = finding.to_dict()
+                        payload = json.dumps(payload_dict, sort_keys=True, ensure_ascii=False)
+                        fingerprint = _payload_fingerprint(payload_dict)
                         # Recompute existing enrichment-bearing observations
                         # with the same material policy to avoid an upgrade
                         # alert storm. Historical payloads/events stay intact.
@@ -483,9 +554,16 @@ class StateStore:
                         first_seen = previous["first_seen"] if previous else completed
                         # Keep historical finding/event/delivery rows byte-for-byte.
                         # The alias index selects a single current representative.
+                        alias_primaries = {row[0]: row[1] for row in alias_rows if row[0] in identifier_set}
+                        former_primaries = {row[1] for row in alias_rows}
                         for alias in set(candidates) | {primary}:
-                            db.execute("UPDATE advisory_aliases SET primary_id=? WHERE asset_id=? AND primary_id=?",
-                                       (primary, finding.asset.asset_id, alias))
+                            if alias != primary and (alias not in identifier_set or alias in former_primaries):
+                                db.execute("UPDATE advisory_aliases SET primary_id=? WHERE asset_id=? AND primary_id=?",
+                                           (primary, finding.asset.asset_id, alias))
+                            if alias in identifier_set:
+                                existing = alias_primaries.get(alias)
+                                if existing == primary or (existing == alias and alias != primary):
+                                    continue
                             db.execute("INSERT INTO advisory_aliases VALUES (?,?,?) ON CONFLICT(asset_id,alias) DO UPDATE SET primary_id=excluded.primary_id",
                                        (finding.asset.asset_id, alias, primary))
                         db.execute(
@@ -495,13 +573,9 @@ class StateStore:
                                  last_seen=excluded.last_seen, fingerprint=excluded.fingerprint, payload_json=excluded.payload_json""",
                             (finding.asset.asset_id, primary, first_seen, completed, fingerprint, payload),
                         )
-                        db.execute(
-                            """INSERT INTO scan_finding_details(run_id,asset_id,advisory_id,first_seen,last_seen,payload_json)
-                               VALUES (?,?,?,?,?,?)
-                               ON CONFLICT(run_id,asset_id,advisory_id) DO UPDATE SET
-                                 last_seen=excluded.last_seen, payload_json=excluded.payload_json""",
-                            (run_id, finding.asset.asset_id, primary, first_seen, completed, payload),
-                        )
+                        scan_finding_detail_rows.append((
+                            run_id, finding.asset.asset_id, primary, first_seen, completed, payload,
+                        ))
                         if event_type:
                             cursor = db.execute(
                                 "INSERT INTO events(run_id,occurred_at,asset_id,cve_id,event_type,fingerprint,payload_json) VALUES (?,?,?,?,?,?,?)",
@@ -514,6 +588,9 @@ class StateStore:
                                     "INSERT INTO deliveries(event_id,channel,state,updated_at) VALUES (?,?,?,?)",
                                     (event_id, channel, "pending", completed),
                                 )
+                    if len(scan_assets_rows) >= 1000:
+                        flush_batches()
+                flush_batches()
                 latest = db.execute(
                     "SELECT run_id FROM runs WHERE status='completed' "
                     "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
@@ -549,6 +626,7 @@ class StateStore:
         self,
         *,
         include_cvedb_only: bool = True,
+        include_vulncheck: bool = False,
         include_coverage_weeks: bool = False,
         parts: Collection[str] = SNAPSHOT_PARTS,
         summarize_findings: bool = False,
@@ -567,18 +645,24 @@ class StateStore:
             def one(sql):
                 row = db.execute(sql).fetchone()
                 return dict(row) if row else None
-            events_sql = "SELECT event_id,occurred_at,asset_id,cve_id,event_type FROM events"
-            events_values: tuple[str, ...] = ()
+
+            visible = ""
+            counts_filter = ""
+            params = ()
             if not include_cvedb_only:
-                # Filter on each event's own payload before the recent-events
-                # cap is charged, so hidden CVEDB-only events cannot displace
-                # core changes.
-                events_sql += (
-                    " WHERE NOT (COALESCE(json_extract(payload_json, '$.reason'), '') = ?"
-                    " AND COALESCE(json_extract(payload_json, '$.applicability'), '') = ?)"
-                )
-                events_values = (CVEDB_ONLY_REASON, Applicability.NEEDS_REVIEW.value)
-            events_sql += " ORDER BY event_id DESC LIMIT 20"
+                visible = """WHERE NOT (json_extract(e.payload_json, '$.reason') IS ?
+                                  AND json_extract(e.payload_json, '$.applicability') IS 'needs_review')"""
+                params = (CVEDB_ONLY_REASON,)
+                # Accepted totals are historical. Only check the payload of outstanding deliveries.
+                counts_filter = f"""WHERE d.state='accepted' OR EXISTS (
+                    SELECT 1 FROM events e {visible} AND e.event_id=d.event_id)"""
+
+            def recent(part, sql):
+                if part not in parts:
+                    return []
+                return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
+                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only)
+
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
@@ -625,9 +709,21 @@ class StateStore:
                 ],
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
-                "events": [dict(row) for row in read("events", events_sql, events_values)],
-                "deliveries": [dict(row) for row in read("deliveries", "SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,e.asset_id,e.cve_id FROM deliveries d JOIN events e ON e.event_id=d.event_id ORDER BY d.updated_at DESC LIMIT 20")],
-                "delivery_counts": [dict(row) for row in read("deliveries", "SELECT channel,state,COUNT(*) AS count FROM deliveries GROUP BY channel,state")],
+                "events": recent("events", f"""
+                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
+                    FROM events e {visible} ORDER BY event_id DESC LIMIT ?"""),
+                # Sort narrow delivery rows before reading event JSON. LIMIT -1
+                # keeps SQLite from flattening this sort without cutting any rows.
+                "deliveries": recent("deliveries", f"""
+                    SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,
+                           e.run_id,e.asset_id,e.cve_id,{_RECENT_PAYLOAD} AS payload_json
+                    FROM (SELECT event_id,channel,state,attempts,updated_at FROM deliveries
+                          ORDER BY updated_at DESC,event_id DESC,channel LIMIT -1) d
+                    JOIN events e ON e.event_id=d.event_id
+                    {visible} ORDER BY d.updated_at DESC,d.event_id DESC,d.channel LIMIT ?"""),
+                "delivery_counts": [dict(row) for row in read("deliveries", f"""
+                    SELECT channel,state,COUNT(*) AS count FROM deliveries d
+                    {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:
                 # Group by the UTC Monday that starts each week so a week that

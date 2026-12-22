@@ -110,25 +110,23 @@ def _latest_run(db: sqlite3.Connection) -> sqlite3.Row | None:
 
 def _detail_rows(
     db: sqlite3.Connection, run_id: str
-) -> list[sqlite3.Row] | None:
+) -> Iterable[sqlite3.Row]:
     try:
-        return list(
-            db.execute(
-                "SELECT asset_id,advisory_id,first_seen,last_seen,payload_json "
-                "FROM scan_finding_details WHERE run_id=? "
-                "ORDER BY asset_id,advisory_id",
-                (run_id,),
-            )
+        return db.execute(
+            "SELECT asset_id,advisory_id,first_seen,last_seen,payload_json "
+            "FROM scan_finding_details WHERE run_id=? "
+            "ORDER BY asset_id,advisory_id",
+            (run_id,),
         )
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return None
+            return ()
         raise
 
 
 def _fallback_rows(
     db: sqlite3.Connection, run_id: str, completed_at: str
-) -> list[sqlite3.Row]:
+) -> Iterable[sqlite3.Row]:
     """Read a run written before run-scoped finding details existed.
 
     The current-findings cache is only accepted when its ``last_seen`` is the
@@ -136,47 +134,41 @@ def _fallback_rows(
     therefore cannot leak newer observations into the export.
     """
     try:
-        return list(
-            db.execute(
-                "SELECT sf.asset_id,sf.advisory_id,cf.first_seen,cf.last_seen,"
-                "cf.payload_json FROM scan_findings sf "
-                "JOIN current_findings cf ON cf.asset_id=sf.asset_id "
-                "AND cf.cve_id=sf.advisory_id COLLATE NOCASE "
-                "WHERE sf.run_id=? AND sf.identifier=sf.advisory_id "
-                "AND cf.last_seen=? ORDER BY sf.asset_id,sf.advisory_id",
-                (run_id, completed_at),
-            )
+        return db.execute(
+            "SELECT sf.asset_id,sf.advisory_id,cf.first_seen,cf.last_seen,"
+            "cf.payload_json FROM scan_findings sf "
+            "JOIN current_findings cf ON cf.asset_id=sf.asset_id "
+            "AND cf.cve_id=sf.advisory_id COLLATE NOCASE "
+            "WHERE sf.run_id=? AND sf.identifier=sf.advisory_id "
+            "AND cf.last_seen=? ORDER BY sf.asset_id,sf.advisory_id",
+            (run_id, completed_at),
         )
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
     try:
-        return list(
-            db.execute(
-                "SELECT asset_id,cve_id AS advisory_id,first_seen,last_seen,"
-                "payload_json FROM current_findings WHERE last_seen=? "
-                "ORDER BY asset_id,cve_id",
-                (completed_at,),
-            )
+        return db.execute(
+            "SELECT asset_id,cve_id AS advisory_id,first_seen,last_seen,"
+            "payload_json FROM current_findings WHERE last_seen=? "
+            "ORDER BY asset_id,cve_id",
+            (completed_at,),
         )
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return []
+            return ()
         raise
 
 
-def _current_rows(db: sqlite3.Connection) -> list[sqlite3.Row]:
+def _current_rows(db: sqlite3.Connection) -> Iterable[sqlite3.Row]:
     try:
-        return list(
-            db.execute(
-                "SELECT asset_id,cve_id AS advisory_id,first_seen,last_seen,"
-                "payload_json FROM current_findings "
-                "ORDER BY asset_id,cve_id",
-            )
+        return db.execute(
+            "SELECT asset_id,cve_id AS advisory_id,first_seen,last_seen,"
+            "payload_json FROM current_findings "
+            "ORDER BY asset_id,cve_id",
         )
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
-            return []
+            return ()
         raise
 
 
@@ -328,7 +320,27 @@ def _export_finding(
     clean_asset = {
         key: value for key, value in asset.items() if key != "client"
     }
-    finding = {key: value for key, value in payload.items() if key != "asset"}
+    # Keep only what the bundle uses. Evidence texts and references are much
+    # larger than the rest and would stay in memory for every finding.
+    finding = {
+        key: payload[key]
+        for key in ("vulnerability", "applicability", "confidence")
+        if key in payload
+    }
+    vulnerability = finding.get("vulnerability")
+    if isinstance(vulnerability, dict):
+        finding["vulnerability"] = {
+            key: vulnerability[key]
+            for key in ("cve_id", "advisory_id", "aliases", "source_ids", "summary")
+            if key in vulnerability
+        }
+    evidence = payload.get("evidence")
+    if isinstance(evidence, list):
+        finding["evidence"] = [
+            {"source": item.get("source")}
+            for item in evidence
+            if isinstance(item, dict)
+        ]
     asset_id = str(row["asset_id"])
     client = clients.get(asset_id, "")
     if not client:
@@ -380,17 +392,19 @@ def read_latest_successful_scan(path: str | Path) -> ScanSnapshot:
                 return ScanSnapshot("", "", ())
             run_id = str(run["run_id"])
             completed_at = str(run["completed_at"])
-            rows = _detail_rows(db, run_id)
-            if not rows:
-                rows = _fallback_rows(db, run_id, completed_at)
             clients = _run_clients(db, run_id)
+            findings = _export_findings(_detail_rows(db, run_id), clients)
+            if not findings:
+                findings = _export_findings(
+                    _fallback_rows(db, run_id, completed_at), clients
+                )
             history, history_skipped = _history_findings(
                 _current_rows(db), clients
             )
             return ScanSnapshot(
                 run_id,
                 completed_at,
-                _export_findings(rows or (), clients),
+                findings,
                 history,
                 history_skipped,
                 _run_history(db, history),
@@ -1249,7 +1263,8 @@ def write_bundle(bundle: Mapping[str, Any], path: str | Path) -> Path:
             delete=False,
         ) as handle:
             temporary = Path(handle.name)
-            json.dump(bundle, handle, indent=2, ensure_ascii=False)
+            encoder = json.JSONEncoder(indent=2, ensure_ascii=False)
+            handle.writelines(encoder.iterencode(bundle))
             handle.write("\n")
         os.replace(temporary, destination)
     except (OSError, TypeError, ValueError) as exc:

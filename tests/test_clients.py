@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -25,6 +26,7 @@ from cvebeacon.models import (
     QueryResult,
     Vulnerability,
 )
+from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 from cvebeacon.state import StateStore
 
 
@@ -636,3 +638,23 @@ def test_affected_clients_line_is_localized_and_bounded():
     assert portuguese.endswith("e mais 2")
     omitted = ClientImpacts(tuple(impacts[:10]), 2)
     assert format_affected_clients(omitted).endswith("and 2 more")
+
+
+def test_client_counts_without_cvedb_stay_linear_with_many_findings(tmp_path):
+    """Count SQLite's work instead of time: each visible finding is looked up once."""
+    path = tmp_path / "state.db"
+    StateStore(path).initialize()
+    now, work = "2026-12-22T10:00:00+00:00", []
+    with closing(sqlite3.connect(path)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("INSERT INTO scan_asset_clients VALUES('run','asset','Acme','acme')")
+        for number in range(3000):
+            cve = f"CVE-2026-{number:05}"
+            reason = CVEDB_ONLY_REASON if number % 2 else "core"
+            db.execute("INSERT INTO scan_findings VALUES('run','asset',?,?,'needs_review')", (cve, cve))
+            db.execute("INSERT INTO scan_finding_details VALUES('run','asset',?,?,?,?)",
+                       (cve, now, now, json.dumps({"reason": reason})))
+        db.set_progress_handler(lambda: work.append(1) and None, 1000)
+        rows = clients_module._client_page_rows(db, "run", ["acme"], include_cvedb_only=False)
+    assert rows[0]["total"] == 1500
+    assert len(work) < 1500

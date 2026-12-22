@@ -251,7 +251,7 @@ def test_first_add_on_a_blank_install_creates_inventory_profile_and_file(blank):
     assert {asset.asset_id for asset in load_inventory(config.effective_inventory)} == {"w-nginx-m", "w-lodash-m"}
     assert config.has_managed_dashboard
     detail = client.get(f"/watch/clients/{key}?name=Acme")
-    assert detail.status_code == 200 and "<dd>2</dd>" in detail.text
+    assert detail.status_code == 200 and '#saved-inventory">2</a></dd>' in detail.text
     assert f"/watch/clients/{key}" in client.get("/watch/clients").text
     actions = [entry.action for entry in users.audit_entries()]
     assert any(action.startswith("inventory_saved:") and '"mode":"add"' in action.replace(" ", "")

@@ -794,8 +794,8 @@ def test_all_pages_and_writes_during_pending_inventory_change(tmp_path, monkeypa
             assert response.status_code == 503 and "restore" in response.text, rule
     for path in ("/", "/inventory", "/operations/", "/backups/", "/reports", "/assets", "/history"):
         response = admin.get(path, follow_redirects=True)
-        unreadable = path == "/assets"
-        assert response.status_code == (503 if unreadable else 200), path
+        readable = path in {"/", "/inventory", "/backups/"}
+        assert response.status_code == (200 if readable else 503), path
         assert response.text.count("A restore did not finish") == 1, path
         assert "--config" in response.text
         text = viewer.get(path, follow_redirects=True).text

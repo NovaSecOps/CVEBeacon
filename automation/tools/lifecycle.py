@@ -308,8 +308,8 @@ def run_demo(output: Path) -> dict:
         real_client = client.RegistryClient
         boundaries.enter_context(patch.object(acquire, "RegistryClient", lambda registry, **kwargs: real_client(registry, transport=registry_wire, **kwargs)))
         real_dispatch = service.dispatch
-        def dispatch(configured, database):
-            return real_dispatch(configured, database, transport_factory=notify_wire.factory, clock=clock.now,
+        def dispatch(configured, database, core_config):
+            return real_dispatch(configured, database, core_config, transport_factory=notify_wire.factory, clock=clock.now,
                                  sleeper=clock.advance, random_value=lambda: 0)
         boundaries.enter_context(patch.object(service, "dispatch", dispatch))
 

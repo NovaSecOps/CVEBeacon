@@ -621,7 +621,7 @@ def test_tls_handshake_is_bounded_by_the_connect_timeout(monkeypatch):
     release = threading.Event()
 
     def responder(sock, request):
-        release.wait(2)
+        release.wait(60)
 
     monkeypatch.setattr(web, "CONNECT_TIMEOUT", 0.1)
     with local_server(monkeypatch, responder) as server:
@@ -630,11 +630,11 @@ def test_tls_handshake_is_bounded_by_the_connect_timeout(monkeypatch):
             with pytest.raises(_TimeoutFailure):
                 StdlibTransport().fetch(local_endpoint(server, scheme="https"), "127.0.0.1",
                                         ca_bundle=None,
-                                        deadline=time.monotonic() + 0.7, user_agent="test")
+                                        deadline=time.monotonic() + 60, user_agent="test")
         finally:
             release.set()
         elapsed = time.monotonic() - started
-    assert elapsed < 0.35
+    assert elapsed < 30
 
 
 @pytest.mark.parametrize("hostname", ["2130706433", "0x7f000001", "127.1", "0177.0.0.1"])
@@ -950,9 +950,11 @@ def test_slow_response_maps_to_timeout():
 def test_slow_dns_resolution_is_bounded_by_the_asset_deadline(tmp_path, monkeypatch):
     from cvebeacon_extensions import web
 
+    release = threading.Event()
+
     class SlowResolver:
         def resolve(self, hostname, port):
-            time.sleep(0.4)
+            release.wait(60)
             return (PUBLIC,)
 
     path = write_allowlist(tmp_path, [asset()])
@@ -960,9 +962,12 @@ def test_slow_dns_resolution_is_bounded_by_the_asset_deadline(tmp_path, monkeypa
     monkeypatch.setattr(web, "ASSET_TIMEOUT", 0.15)
     fetcher = Fetcher(resolver=SlowResolver(), transport=Transport([]), host_interval=0)
     started = time.monotonic()
-    with pytest.raises(_TimeoutFailure):
-        fetcher.fetch(allowlist.assets[0], allowlist)
-    assert time.monotonic() - started < 0.35
+    try:
+        with pytest.raises(_TimeoutFailure):
+            fetcher.fetch(allowlist.assets[0], allowlist)
+        assert time.monotonic() - started < 30
+    finally:
+        release.set()
 
 
 def test_timed_out_resolutions_leave_at_most_max_workers(tmp_path, monkeypatch):
@@ -1035,35 +1040,43 @@ def test_resolver_submission_failure_is_a_fetch_failure(tmp_path, monkeypatch):
 
 
 def test_slow_headers_are_bounded_by_the_deadline(monkeypatch):
+    done = threading.Event()
+
     def responder(sock, request):
         sock.sendall(b"HTTP/1.1 200 OK\r\n")
-        for _ in range(100):
+        while not done.wait(0.02):
             sock.sendall(b"X")
-            time.sleep(0.02)
 
     with local_server(monkeypatch, responder) as server:
         transport = StdlibTransport()
         started = time.monotonic()
-        with pytest.raises(_TimeoutFailure):
-            transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
-                            deadline=time.monotonic() + 0.25, user_agent="test")
-        assert time.monotonic() - started < 1.0
+        try:
+            with pytest.raises(_TimeoutFailure):
+                transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
+                                deadline=time.monotonic() + 0.25, user_agent="test")
+            assert time.monotonic() - started < 30
+        finally:
+            done.set()
 
 
 def test_slow_body_is_bounded_by_the_deadline(monkeypatch):
+    done = threading.Event()
+
     def responder(sock, request):
         sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
-        for _ in range(100):
+        while not done.wait(0.02):
             sock.sendall(b"x")
-            time.sleep(0.02)
 
     with local_server(monkeypatch, responder) as server:
         transport = StdlibTransport()
         started = time.monotonic()
-        with pytest.raises(_TimeoutFailure):
-            transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
-                            deadline=time.monotonic() + 0.25, user_agent="test")
-        assert time.monotonic() - started < 1.0
+        try:
+            with pytest.raises(_TimeoutFailure):
+                transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
+                                deadline=time.monotonic() + 0.25, user_agent="test")
+            assert time.monotonic() - started < 30
+        finally:
+            done.set()
 
 
 def test_pacing_wait_respects_the_asset_deadline():

@@ -22,6 +22,7 @@ from werkzeug.exceptions import HTTPException, SecurityError
 
 from . import restore_marker
 from .inventory_journal import InventoryUnavailable
+from .alert_groups import VersionSummary, version_group, version_product
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
@@ -504,6 +505,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         now = now or datetime.now(timezone.utc)
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
+            include_vulncheck=vulncheck_on,
             include_coverage_weeks=home,
             parts=parts,
             summarize_findings=summarize_findings,
@@ -655,7 +657,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "coverage": url_for("assets"),
             "inventory": url_for("client_inventory.index"),
             "alerts": url_for("watch.events"),
-            "scan": url_for("overview") + "#scan-activity",
         }
 
         def build():
@@ -725,10 +726,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if config.effective_inventory is None:
             return inventory_required("Findings")
         vulncheck_on = config.vulncheck_active()
-        filter_keys = ["q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        filter_keys = ["review_event", "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
+        review_key = None
+        if anchor := filters["review_event"]:
+            if not re.fullmatch(r"[1-9][0-9]{0,18}", anchor) or int(anchor) > 2**63 - 1:
+                abort(400)
+            event = store.history_event(int(anchor))
+            if not event or (review_key := version_group(event["finding"])) is None:
+                abort(404)
+            summary = VersionSummary.from_asset(event["finding"]["asset"])
+            review_label = f"{summary.product} · {summary.client or 'No client'}"
         view = _text(request.args, "view")
         if view not in {"", "coverage"}:
             abort(400)
@@ -768,6 +778,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             vuln = finding["vulnerability"]
             if filters["applicability"] and finding["applicability"] != filters["applicability"]:
                 return False
+            if review_key is not None and version_group(finding) != review_key:
+                return False
             score = vuln["cvss_score"]
             if minimum is not None and (score is None or score < minimum):
                 return False
@@ -790,6 +802,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         summary_counts = Counter(row["finding"]["applicability"] for row in rows)
         summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in rows)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
+            (review_key is None or version_product(row["asset"]) == review_key) and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
             all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
@@ -825,7 +838,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         ]
 
         filter_labels = {
-            "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
             "version": "Version", "category": "Category", "system_id": "System",
             "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
             "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
@@ -844,6 +857,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not value:
                 continue
             shown = filter_values.get(key, {}).get(value, value.title() if value in {"yes", "no", "unknown"} else value)
+            if key == "review_event":
+                shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
             filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
                                  "url": findings_url(**changes)})
@@ -880,7 +895,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         coverage_review = coverage_counts.get("needs_review", 0)
         return render_template(
             "findings.html", data=data, rows=page_rows, total_findings=len(rows),
-            filters=filters, summary=summary,
+            filters=filters, summary=summary, current_url=findings_url(),
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
             asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),

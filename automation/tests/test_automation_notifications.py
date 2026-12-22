@@ -462,9 +462,8 @@ def test_render_event_includes_affected_clients(tmp_path):
     )
     with core_reader(path) as db:
         row = event_batch(db)[0]
-        impacts = affected_clients_on_connection(
-            db, (row["cve_id"],)
-        ).get(str(row["cve_id"]).strip().upper())
+        cve_id = row["cve_id"].decode("utf-8")
+        impacts = affected_clients_on_connection(db, (cve_id,)).get(cve_id.strip().upper())
         _, text = render_event(row, impacts)
     assert "Affected clients: Acme, Globex (review)" in text
 
@@ -512,7 +511,8 @@ def test_maximum_client_name_keeps_status_through_render_and_dispatch(tmp_path, 
     expected = "Affected clients: " + name + suffix
     with core_reader(path) as db:
         row = event_batch(db)[0]
-        impacts = affected_clients_on_connection(db, (row["cve_id"],))[row["cve_id"]]
+        cve_id = row["cve_id"].decode("utf-8")
+        impacts = affected_clients_on_connection(db, (cve_id,))[cve_id]
         assert render_event(row, impacts)[1].endswith(expected)
     wire = Wire()
     assert dispatch(cfg, path, wire, Clock())["attempted"] == 1
@@ -632,3 +632,242 @@ def test_corrupt_or_future_ledger_cannot_be_interpreted_as_current(tmp_path):
         db.execute("CREATE TABLE deliveries(channel TEXT, state TEXT)")
     with pytest.raises(AutomationError, match="unsupported_notification_ledger"):
         service.delivery_status(cfg)
+
+
+def test_version_summaries_across_reads_keep_per_event_delivery(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, filename, clock, wire = config(tmp_path), tmp_path / "core.db", Clock(), Wire()
+    asset = Asset("a", "Acme", "Widget", client="Example")
+    reviews = tuple(Finding(asset, Vulnerability(
+        f"CVE-2026-{i:04d}", eu_kev=i == 1, cvss_score=i / 10, vulncheck_kev=i == 2,
+    ), Applicability.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON) for i in range(1, 81))
+    confirmed = replace(reviews[0], applicability=Applicability.AFFECTED, reason="exact",
+                        vulnerability=Vulnerability("CVE-2026-9999"))
+    StateStore(filename).record_scan([QueryResult(asset, (*reviews, confirmed), ())])
+    result = dispatch(cfg, filename, wire, clock)
+    assert result["attempted"] == 8
+    for name, channel_result in result["channels"].items():
+        assert channel_result["states"]["accepted"] == 81
+        with ledger(cfg, readonly=True) as db:
+            rows = db.execute("SELECT text,transaction_id FROM deliveries WHERE channel=? ORDER BY rowid",
+                              (name,)).fetchall()
+        assert "9999" in rows[0][0]
+        assert len({tuple(row) for row in rows[1:]}) == 1
+        assert "80 possible CVEs, 1 known exploited" in rows[1][0]
+        assert "Example" in rows[1][0] and "CVE-2026-0001, CVE-2026-0080" in rows[1][0]
+    assert dispatch(cfg, filename, wire, clock)["attempted"] == 0
+
+
+def test_version_summary_retries_as_one_transaction(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock = config(tmp_path, ("matrix",)), Clock()
+    filename = core(tmp_path, count=3, payload={
+        "asset": {"product": "Widget", "version": ""}, "vulnerability": {},
+        "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+    })
+    wire = Wire((TransportError("offline", True),))
+    assert dispatch(cfg, filename, wire, clock)["channels"]["matrix"]["states"]["retryable"] == 3
+    clock.value += 31
+    assert dispatch(cfg, filename, wire, clock)["channels"]["matrix"]["states"]["accepted"] == 3
+    puts = [call for call in wire.calls if call[0] == "PUT"]
+    assert len(puts) == 2 and puts[0] == puts[1]
+    assert "No client" in json.loads(puts[0][3])["body"]
+
+
+def test_group_cursor_replay_excludes_known_members_and_hidden_discovery(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Widget")
+    review = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW, "limited",
+                     VERSION_UNKNOWN_REASON)
+    hidden = replace(review, reason=CVEDB_ONLY_REASON, vulnerability=Vulnerability("CVE-2026-5678"))
+    store = StateStore(path)
+    store.record_scan([QueryResult(asset, (review, hidden), ())])
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 1
+    with ledger(cfg) as db, db:
+        db.execute("UPDATE destinations SET cursor_id=0,cursor_run=''")
+    new = replace(review, vulnerability=Vulnerability("CVE-2026-9012"))
+    store.record_scan([QueryResult(asset, (review, new), ())])
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 1
+    text = json.loads(wire.calls[-1][3])["text"]
+    assert "1 possible CVE," in text and "9012" in text and "1234" not in text
+
+
+def test_one_send_limit_keeps_confirmed_ahead_of_multiple_groups(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("slack", batch_size=1),))
+    path, clock, wire = tmp_path / "core.db", Clock(), Wire()
+    results = []
+    for index in range(3):
+        asset = Asset(f"a{index}", "Acme", f"Product-{index}")
+        review = Finding(asset, Vulnerability(f"CVE-2026-000{index}"), Applicability.NEEDS_REVIEW,
+                         "limited", VERSION_UNKNOWN_REASON)
+        results.append(QueryResult(asset, (review,), ()))
+    asset = Asset("b", "Acme", "Exact", "1")
+    confirmed = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.AFFECTED, "high", "exact")
+    StateStore(path).record_scan([*results, QueryResult(asset, (confirmed,), ())])
+    for _ in range(4):
+        assert dispatch(cfg, path, wire, clock)["attempted"] == 1
+    assert "1234" in json.loads(wire.calls[0][3])["text"]
+    assert len({json.loads(call[3])["text"] for call in wire.calls[1:]}) == 3
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+
+
+def test_invalid_version_summary_label_fails_closed(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = core(tmp_path, payload={
+        "asset": {"product": "Widget", "client": ["invalid"]}, "vulnerability": {},
+        "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+    })
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"slack": "event_preparation_failed"} and not wire.calls
+
+
+@pytest.mark.parametrize("failure", ["capacity", "malformed", "oversize", "sqlite_limit", "invalid_utf8", "invalid_label"])
+def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(tmp_path, secrets, monkeypatch, failure):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon_automation.notifications import ledger as ledger_module
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Widget")
+    confirmed = Finding(asset, Vulnerability("CVE-2026-1000"), Applicability.AFFECTED, "high", "exact")
+    reviews = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i}"), Applicability.NEEDS_REVIEW,
+                            "limited", VERSION_UNKNOWN_REASON) for i in range(1001, 1004))
+    StateStore(path).record_scan([QueryResult(asset, (confirmed, *reviews), ())])
+    capacity = ledger_module.MAX_ROWS
+    with sqlite3.connect(path) as db:
+        original = db.execute("SELECT payload_json FROM events WHERE event_id=3").fetchone()[0]
+        damaged = json.loads(original)
+        damaged["asset"]["client"] = []
+        if failure == "capacity":
+            monkeypatch.setattr(ledger_module, "MAX_ROWS", 2)
+        elif failure == "invalid_utf8":
+            db.execute("UPDATE events SET payload_json=CAST(x'FF' AS TEXT) WHERE event_id=3")
+        else:
+            bad = {"malformed": "{", "oversize": original + " " * 65536,
+                   "sqlite_limit": original + " " * 200000, "invalid_label": json.dumps(damaged)}
+            db.execute("UPDATE events SET payload_json=? WHERE event_id=3", (bad[failure],))
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"slack": "event_preparation_failed"} and result["unhealthy"]
+    expected = 1 if failure == "capacity" else 2
+    assert result["attempted"] == result["channels"]["slack"]["states"]["accepted"] == expected
+    assert "CVE-2026-1000" in json.loads(wire.calls[0][3])["text"]
+    with ledger(cfg, readonly=True) as db:
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] <= expected
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+    monkeypatch.setattr(ledger_module, "MAX_ROWS", capacity)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET payload_json=? WHERE event_id=3", (original,))
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 1
+    assert result["channels"]["slack"]["states"]["accepted"] == 4
+    assert f"{4 - expected} possible CVEs" in json.loads(wire.calls[-1][3])["text"]
+
+
+def test_unparseable_package_sends_individual_review(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = core(tmp_path, payload={
+        "asset": {"product": "Widget", "purl": "pkg:pypi/%ZZ@unknown"}, "vulnerability": {},
+        "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+    })
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 1
+    assert "Asset: asset-a" in json.loads(wire.calls[0][3])["text"]
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+
+
+@pytest.mark.parametrize("column", ["asset_id", "cve_id", "event_type", "run_id"])
+def test_invalid_event_text_preserves_retry_and_valid_prefix(tmp_path, secrets, column):
+    cfg, clock = config(tmp_path, ("matrix",)), Clock()
+    wire = Wire((TransportError("offline", True),))
+    path = core(tmp_path)
+    assert dispatch(cfg, path, wire, clock)["channels"]["matrix"]["states"]["retryable"] == 1
+    clock.value += 31
+    with sqlite3.connect(path) as db:
+        db.executemany("INSERT INTO events SELECT ?,run_id,occurred_at,asset_id,cve_id,event_type,fingerprint,"
+                       "payload_json FROM events WHERE event_id=1", [(2,), (3,), (4,)])
+        db.execute(f"UPDATE events SET {column}=CAST(? AS TEXT) WHERE event_id=3",
+                   (b"\xff" * (36 if column == "run_id" else 1),))
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"matrix": "event_preparation_failed"}
+    assert result["attempted"] == result["channels"]["matrix"]["states"]["accepted"] == 2
+    with ledger(cfg, readonly=True) as db:
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+    with sqlite3.connect(path) as db:
+        db.execute(f"UPDATE events SET {column}=(SELECT {column} FROM events WHERE event_id=1) WHERE event_id=3")
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 2
+    assert result["channels"]["matrix"]["states"]["accepted"] == 4
+
+
+def test_part_limit_preserves_earlier_summary_and_confirmation(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    clock, wire = Clock(), Wire()
+    path = core(tmp_path, count=3)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET payload_json=? WHERE event_id=1", (json.dumps({
+            "asset": {"product": "Widget"}, "vulnerability": {"cisa_kev": True},
+            "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+        }),))
+        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') WHERE event_id=2")
+        db.execute("UPDATE events SET asset_id=?,cve_id=?,payload_json=json_set(payload_json,'$.asset.product',?) "
+                   "WHERE event_id=3", ("🌏" * 160,) * 3)
+    result = dispatch(cfg, path, wire, clock)
+    assert result["errors"] == {"discord": "event_preparation_failed"} and result["attempted"] == 2
+    assert b"Applicability: affected" in wire.calls[0][3] and b"1 known exploited" in wire.calls[1][3]
+    with ledger(cfg, readonly=True) as db:
+        assert db.execute("SELECT cursor_id FROM destinations").fetchone()[0] < 3
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+    result = dispatch(config(tmp_path, ("discord",)), path, wire, clock)
+    assert not result["errors"] and result["attempted"] == 2
+    assert result["channels"]["discord"]["states"]["accepted"] == 4
+
+
+def test_version_advisories_count_full_identifiers(tmp_path, secrets):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    asset = Asset("a", "Acme", "Widget")
+    reviews = tuple(Finding(asset, Vulnerability(advisory_id="ADV-" + "X" * 200 + str(i)),
+                            Applicability.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON) for i in range(2))
+    StateStore(path).record_scan([QueryResult(asset, reviews, ())])
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 1
+    assert "2 possible advisories" in json.loads(wire.calls[0][3])["text"]
+
+
+@pytest.mark.parametrize("capacity", [2, 3, 4])
+def test_confirmed_then_exploited_groups_then_plain_groups_then_other_reviews(tmp_path, secrets, monkeypatch, capacity):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon_automation.notifications import ledger as ledger_module
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    results = []
+    for product in ("Other", "Plain", "Exploited", "Confirmed"):
+        asset = Asset(product, "Acme", product)
+        finding = Finding(asset, Vulnerability("CVE-2026-1000", cisa_kev=product == "Exploited"),
+                          Applicability.AFFECTED if product == "Confirmed" else Applicability.NEEDS_REVIEW,
+                          "limited", VERSION_UNKNOWN_REASON if product in ("Plain", "Exploited") else "other")
+        results.append(QueryResult(asset, (finding,), ()))
+    StateStore(path).record_scan(results)
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_module, "MAX_ROWS", capacity)
+        result = dispatch(cfg, path, wire, clock)
+        assert result["attempted"] == capacity and bool(result["errors"]) == (capacity < 4)
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 4 - capacity
+    texts = [json.loads(call[3])["text"] for call in wire.calls]
+    assert "Confirmed" in texts[0] and "Exploited" in texts[1] and "Plain" in texts[2] and "Other" in texts[3]

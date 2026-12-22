@@ -65,7 +65,7 @@ def test_clients_page_lists_assets_and_affected_cves(tmp_path):
     text = response.text
     assert "Clients" in text
     assert "Acme" in text and "Globex" in text and "Initech" in text
-    assert "Currently affected CVEs" in text
+    assert "Currently affected" in text and "Needs review" in text
     assert "CVE-2026-0001" in text and "CVE-2026-0002" in text
     assert "review" in text
     assert 'href="/watch/events?client=Acme"' in text
@@ -172,7 +172,7 @@ def test_cve_findings_label_empty_client_as_no_client(tmp_path):
     login(client, "reader")
     response = client.get("/watch/cve/CVE-2026-0001")
     assert response.status_code == 200
-    assert "<td>No client</td>" in response.text
+    assert '<td role="cell" data-label="Client">No client</td>' in response.text
     assert "Unassigned" not in response.text
 
 
@@ -346,3 +346,141 @@ def test_real_100001_cve_filter_keeps_tail_event(tmp_path, exact):
         assert "Results incomplete" not in response.text
     else:
         assert "Results incomplete" in response.text
+
+
+def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    blank = Asset("blank", "Acme", "Widget", "1", client="   ")
+    named = replace(blank, asset_id="named", client="Example")
+    finding = Finding(blank, Vulnerability("CVE-2026-0001"),
+                      Applicability.AFFECTED, "high", "test")
+    StateStore(config.database_path).record_scan([
+        QueryResult(blank, (finding,), ()), QueryResult(named, (), ()),
+    ])
+    login(client, "reader")
+
+    clients = client.get("/watch/clients")
+    assert clients.status_code == 200
+    assert "2 clients." in clients.text
+    row = clients.text.split("<h3>No client</h3>", 1)[1].split("</article>", 1)[0]
+    assert "1 asset scanned" in row and "Currently affected · 1" in row
+    assert "View alerts" not in row and "/watch/clients/" not in row
+    assert 'client=+++' not in clients.text
+    assert '/watch/events?client=Example' in clients.text
+    assert 'CVE-2026-0001' in clients.text
+    cve = client.get("/watch/cve/CVE-2026-0001")
+    assert cve.status_code == 200
+    assert '<td role="cell" data-label="Client">No client</td>' in cve.text
+    web = client.get("/web-assets")
+    assert web.status_code == 200
+    assert '<option value="Example">' in web.text
+    assert '<option value="   "' not in web.text
+    events = client.get("/watch/events")
+    assert events.status_code == 200
+    assert '<option value="   "' not in events.text
+
+
+@pytest.fixture(params=[False, True], ids=["blank", "mixed"])
+def space_clients(tmp_path, request):
+    config, _, _, _, client = seeded(tmp_path)
+    cve = "CVE-2026-0001"
+    blank = Asset("blank", "Acme", "Widget", "1")
+    assets = [blank]
+    if request.param:
+        assets.append(replace(blank, asset_id="named", client="Example"))
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (Finding(asset, Vulnerability(cve), Applicability.AFFECTED,
+                                    "high", "test"),), ())
+        for asset in assets
+    ])
+    # Reproduce older snapshots regardless of how new scans store the label.
+    with sqlite3.connect(config.database_path) as db:
+        db.execute("UPDATE scan_asset_clients SET client='   ', client_key='   ' WHERE asset_id='blank'")
+    login(client, "ops")
+    return config.database_path, client, cve, request.param
+
+
+def test_stored_spaces_count_as_unassigned_in_explorer(space_clients):
+    _, client, cve, _ = space_clients
+    explorer = client.get("/watch/cves?unassigned=yes")
+    assert explorer.status_code == 200
+    assert cve in explorer.text
+
+
+def test_stored_spaces_count_as_unassigned_in_impacts(space_clients):
+    database, _, cve, mixed = space_clients
+    named, unassigned = clients_module.affected_clients_and_unassigned(database, (cve,))
+    assert [item.name for item in named.get(cve, ())] == (["Example"] if mixed else [])
+    assert unassigned[cve] == clients_module.UnassignedAssetImpacts(affected=1)
+
+
+def test_stored_spaces_count_as_unassigned_in_statements(space_clients):
+    _, client, cve, mixed = space_clients
+    path = f"/watch/cve/{cve}/statement"
+    template = BytesIO(b"Clients [${affected_clients}] Unassigned [${unassigned_assets}]")
+    response = client.post(path, data={"csrf": csrf(client, path), "template": "upload",
+                                      "template_file": (template, "custom.md")})
+    assert response.status_code == 200
+    expected = "Example" if mixed else "not available"
+    assert response.text.strip() == f"Clients [{expected}] Unassigned [1 affected]"
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("detail", [False, True])
+def test_clients_follow_cvedb_setting_for_an_existing_scan(tmp_path, enabled, detail):
+    from cvebeacon.managed_inventory import client_key
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\na1,Acme,Widget,1,Example\n",
+        encoding="utf-8", newline="\n",
+    )
+    asset = Asset("a1", "Acme", "Widget", "1", client="Example")
+    core = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW,
+                   "high", "core observation")
+    optional = replace(core, vulnerability=Vulnerability("CVE-2026-1235"),
+                       reason=CVEDB_ONLY_REASON)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (core, optional), ())])
+    sources = replace(config.sources, shodan_cvedb_enabled=enabled)
+    client = dashboard.create_app(replace(config, sources=sources)).test_client()
+    login(client, "reader")
+
+    client_page = f"/watch/clients/{client_key('Example')}?name=Example" if detail else "/watch/clients"
+    for path in ("/", "/findings", client_page):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert "CVE-2026-1234" in page.text, path
+        assert ("CVE-2026-1235" in page.text) is enabled, path
+
+
+def test_directory_separates_status_counts_before_truncation(tmp_path, monkeypatch):
+    monkeypatch.setattr(clients_module, "MAX_CLIENT_FINDINGS", 1)
+    _, _, _, _, client = with_scan(tmp_path)
+    login(client, "reader")
+    text = client.get("/watch/clients").text
+    row = text.split(">Globex</a>", 1)[1].split("</article>", 1)[0]
+    assert '#affected">1</a>' in row and '#needs-review">1</a>' in row
+    assert "and 1 more" in row
+    assert row.index("Needs review") < row.index("CVE-2026-0001")
+    assert '#affected">0</a>' in text.split(">Initech</a>", 1)[1]
+
+
+def test_directory_lists_profiles_once_across_scan_pages(tmp_path):
+    from test_dashboard_inventory import add
+
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "admin")
+    add(client, "Client 00")
+    add(client, "CLIENT 50")
+    add(client, "Unscanned")
+    StateStore(config.database_path).record_scan([
+        QueryResult(Asset(f"a{i}", "Example", "Widget", "1", client=f"Client {i:02}"), (), ())
+        for i in range(51)
+    ])
+    first = client.get("/watch/clients").text
+    last = client.get("/watch/clients?page=2").text
+    assert first.count(">Client 00</a>") == 1
+    assert ">Unscanned</a>" in first and ">Unscanned</a>" not in last
+    assert ">client 50</a>" not in first.lower()
+    assert last.lower().count(">client 50</a>") == 1
