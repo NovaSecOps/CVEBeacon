@@ -13,7 +13,7 @@ from .config import AppConfig
 from .errors import SourceError
 from .http import HttpClient
 from .identity import identity_conflict, normalize_asset
-from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability
+from .models import Applicability, Asset, Evidence, HealthStatus, QueryCVE, QueryResult, SourceHealth, Vulnerability
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import now_health, as_float
@@ -241,7 +241,10 @@ class QueryEngine:
             health.append(now_health("epss", HealthStatus.OK, "not requested; no discovered CVEs"))
 
         findings = []
+        cves = defaultdict(QueryCVE)
         for identifier in identifiers:
+            for claim in claims[identifier]:
+                cves[identifier.upper()].consider(claim)
             vuln = merge_vulnerabilities(claims[identifier])
             vuln = replace(vuln,
                 cisa_kev=(identifier in cisa) if any(h.source == "cisa_kev" and h.status == HealthStatus.OK for h in health) else None,
@@ -282,7 +285,7 @@ class QueryEngine:
             coverage, reason = Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON
         else:
             coverage, reason = None, None
-        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason)
+        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason, cves)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]

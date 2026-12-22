@@ -24,9 +24,9 @@ from .applicability import known_version
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
-from .inventory import load_inventory, normalize_version, validate_records
+from .inventory import has_control_characters, load_inventory, validate_records
 from .managed_inventory import ManagedInventoryCollision, inventory_files
-from .models import Applicability, Asset, QueryResult
+from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
     filter_health,
     filter_payload,
@@ -105,7 +105,8 @@ def _query_form():
     mode = form.get("mode", "product")
     invalid = mode not in _QUERY_FIELDS or len(form.getlist("mode")) > 1
     if invalid:
-        mode = "product"
+        supplied = set(form) - {"mode", "version", "csrf"}
+        mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
     fields = _QUERY_FIELDS[mode]
     values = {key: form.get(key, "") if posting else "" for key in (*fields, "version")}
 
@@ -113,7 +114,7 @@ def _query_form():
         return mode, values, None, {key: message}
 
     if invalid or (posting and set(form) - values.keys() - {"mode", "csrf"}):
-        return error(fields[0], "Choose one query mode and enter only its fields.")
+        return error("mode", "Choose one query mode and enter only its fields.")
     if not posting:
         return mode, values, None, {}
     for key, value in values.items():
@@ -122,16 +123,12 @@ def _query_form():
             return error(key, "Enter just one value here.")
         if len(value) > limit:
             return error(key, f"Use at most {limit} characters.")
-        if key != "version":
-            if not value.strip():
-                return error(key, "Enter a value for this field.")
-            if any(ord(char) < 32 for char in value):
-                return error(key, "Remove control characters from this field.")
+        if has_control_characters(value):
+            return error(key, "Remove control characters from this field.")
+        if key != "version" and not value.strip():
+            return error(key, "Enter a value for this field.")
     try:
-        version = normalize_version(values["version"])
-        target, = validate_records([dict(values, version=version, asset_id="manual-query")])
-    except ValueError:
-        return error("version", "Remove control characters from the version.")
+        target, = validate_records([dict(values, asset_id="manual-query")])
     except InventoryValidationError as exc:
         if "version contradict" in exc.issues[0].message:
             return error("version", f"Use the version in the {mode.upper()} or leave this field blank.")
@@ -147,49 +144,69 @@ def _query_result(scan: QueryResult) -> dict:
     """Count each CVE once, giving review priority over conflicting claims."""
     result = scan.to_dict()
     versioned = known_version(scan.asset.version)
-    applies, review, exploited, scored = set(), set(), set(), set()
-    highest = None
-    unassigned = 0
+    catalogs = {"cisa_kev": "CISA KEV", "eu_kev": "EU KEV",
+                "vulncheck_kev": "VulnCheck KEV", "shodan_cvedb_kev": "Shodan CVEDB"}
+    unassigned = Counter()
     for finding, row in zip(scan.findings, result["findings"]):
         vuln = finding.vulnerability
-        ids = {key for value in vuln.identifiers if (key := cve_id(value))}
-        if not ids:
-            unassigned += 1
-        score = vuln.cvss_score
-        if score is not None and not 0 <= score <= 10:
-            score = row["vulnerability"]["cvss_score"] = None
-        row["exploited"] = bool(vuln.cisa_kev or vuln.eu_kev or vuln.vulncheck_kev or vuln.shodan_cvedb_kev)
         if not versioned:
             row.update(applicability="needs_review", confidence="limited", reason="Compare the installed version.")
-        if not ids or row["applicability"] == "not_affected":
+        ids = sorted({key for value in vuln.identifiers if (key := cve_id(value))})
+        row["cves"] = {key: scan.cves.setdefault(key, QueryCVE()) for key in ids}
+        if not ids:
+            unassigned[row["applicability"]] += 1
+        for entry in row["cves"].values():
+            entry.states.add(Applicability(row["applicability"]))
+            if len(ids) == 1:
+                entry.consider(vuln)
+                for source in catalogs:
+                    if (flag := getattr(vuln, source)) is not None:
+                        entry.catalogs[source] = flag or entry.catalogs.get(source, False)
+
+    for row in result["findings"]:
+        entries = row.pop("cves")
+        row["listings"] = [f"{key} · {catalogs[source]}" for key, entry in entries.items()
+                           for source, listed in entry.catalogs.items() if listed]
+        if not entries:
+            score = row["vulnerability"]["cvss_score"]
+            if score is not None and not 0 <= score <= 10:
+                row["vulnerability"]["cvss_score"] = None
             continue
-        (applies if row["applicability"] == "affected" else review).update(ids)
-        if score is not None:
-            scored.update(ids if scan.scored_cves is None else ids & scan.scored_cves)
-            highest = score if highest is None else max(highest, score)
-        if scan.exploited_cves is not None:
-            exploited.update(ids & scan.exploited_cves)
-        elif row["exploited"]:
-            # A catalogue may list only one alias of a merged advisory.
-            listed = {cve_id(e.details.get("cveID") or e.details.get("cveId") or e.details.get("cve_id"))
-                      for e in finding.evidence if e.role == "known_exploitation"
-                      or (e.source == "shodan_cvedb" and e.details.get("kev"))}
-            exploited.update((ids & listed) or ids)
+        if any(len(entry.states) > 1 for entry in entries.values()):
+            row.update(applicability="needs_review", confidence="limited",
+                       reason="Sources disagree on applicability. Check the evidence for this CVE.")
+        best = max((e.best for e in entries.values() if e.best), key=lambda v: v.cvss_score, default=None)
+        vuln = row["vulnerability"]
+        for field in ("advisory_id", "cve_id"):
+            vuln[field] = cve_id(vuln[field]) or vuln[field]
+        for field in ("cvss_score", "cvss_version", "cvss_vector"):
+            vuln[field] = getattr(best, field, None)
+        for source in catalogs:
+            flags = [e.catalogs[source] for e in entries.values() if source in e.catalogs]
+            if flags:
+                vuln[source] = any(flags)
+
+    active = [e for e in scan.cves.values() if e.states and e.status != Applicability.NOT_AFFECTED]
+    applies = sum(e.status == Applicability.AFFECTED for e in active)
+    highest = max((e.best.cvss_score for e in active if e.best), default=None)
+    exploited = sum(any(e.catalogs.values()) for e in active) if any(e.catalogs for e in active) else None
     result["findings"].sort(key=lambda row: (
-        not row["exploited"], row["vulnerability"]["cvss_score"] is None,
+        not row["listings"], row["vulnerability"]["cvss_score"] is None,
         -(row["vulnerability"]["cvss_score"] or 0), row["vulnerability"]["advisory_id"]))
     problems = {}
     for health in result["source_health"]:
         health.update(asset_id=scan.asset.asset_id, freshness="query observation")
         if health["status"] in {"failed", "degraded"}:
             label = "Failed" if health["status"] == "failed" else "Incomplete"
-            if re.search(r"\b(limit|truncated|cap reached)\b", health["message"], re.I):
+            if health["status"] == "degraded" and re.search(r"\b(limit|truncated|cap reached)\b", health["message"], re.I):
                 label = "Cut off"
             problems.setdefault(label, []).append(health["source"])
     result.update(checked=datetime.now(timezone.utc).isoformat(), versioned=versioned,
-                  applies=len(applies - review), review=len(review), exploited=len(exploited),
-                  highest=highest, severity=_cvss_severity(highest), unassigned=unassigned,
-                  unscored=len((applies | review) - scored), problems=problems)
+                  applies=applies, review=len(active) - applies, exploited=exploited,
+                  highest=highest, severity=_cvss_severity(highest), unassigned=unassigned.total(),
+                  other_affected=unassigned["affected"],
+                  other_review=unassigned["needs_review"] + unassigned["coverage_unknown"],
+                  unscored=sum(e.best is None for e in active), problems=problems)
     return result
 
 

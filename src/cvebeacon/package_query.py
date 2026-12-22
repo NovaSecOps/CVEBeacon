@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from .applicability import Decision, VERSION_UNKNOWN_REASON, known_version
 from .errors import SourceError
-from .models import Applicability as A, Evidence, HealthStatus as H, QueryResult, Vulnerability
+from .models import Applicability as A, Evidence, HealthStatus as H, QueryCVE, QueryResult, Vulnerability
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import as_float, cve_id, now_health
@@ -85,6 +85,7 @@ def query_package(engine, asset, data):
     active_ids = sorted({identifier for finding in findings if finding.applicability != A.NOT_AFFECTED
                          for identifier in finding.vulnerability.identifiers if cve_id(identifier)})
     metadata, extra = {}, {}
+    by_cve = {key.upper(): QueryCVE() for key in active_ids}
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -102,11 +103,16 @@ def query_package(engine, asset, data):
                         for metric in item.details.get("metrics", []):
                             if isinstance(metric, dict):
                                 metrics.extend(value for key, value in metric.items() if key.startswith("cvss") and isinstance(value, dict))
-                        metric = max(metrics, key=lambda value: as_float(value.get("baseScore")) or -1, default={})
-                        values.append((Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
-                            cvss_score=as_float(metric.get("baseScore")), cvss_vector=metric.get("vectorString"), cvss_version=metric.get("version")),
+                        claims = [Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
+                            cvss_score=as_float(m.get("baseScore")), cvss_vector=m.get("vectorString"),
+                            cvss_version=m.get("version")) for m in metrics or [{}]]
+                        for claim in claims:
+                            by_cve[identifier.upper()].consider(claim)
+                        # Keep the existing choice for serialized findings.
+                        values.append((max(claims, key=lambda claim: claim.cvss_score or -1),
                             replace(item, role="cve_enrichment", statement="Official CVE alias metadata; package applicability is assessed separately")))
                 for vuln, item in values:
+                    by_cve[identifier.upper()].consider(vuln)
                     metadata.setdefault(identifier, []).append(vuln)
                     extra.setdefault(identifier, []).append(replace(item, role="cve_enrichment"))
             except (SourceError, ValueError, TypeError):
@@ -118,6 +124,8 @@ def query_package(engine, asset, data):
         try:
             if enabled and active_ids:
                 catalogs[source] = engine._catalog(source)
+                for key, entry in by_cve.items():
+                    entry.catalogs[source] = key in catalogs[source]
             health.append(now_health(source, H.OK if enabled else H.DISABLED, "catalog loaded" if source in catalogs else "not requested; no actionable CVE aliases" if enabled else "disabled by configuration"))
         except SourceError as exc:
             health.append(now_health(source, H.FAILED, str(exc)))
@@ -160,8 +168,5 @@ def query_package(engine, asset, data):
               VERSION_UNKNOWN_REASON if version_unknown and enriched else
               "no results is not proof of complete vulnerability coverage" if not enriched else
               "one or more package assessments require review" if uncertain else None)
-    scored = frozenset(key for key, claims in metadata.items()
-                       if any(v.cvss_score is not None and 0 <= v.cvss_score <= 10 for v in claims))
-    exploited = frozenset(key for key in active_ids if any(key in catalog for catalog in catalogs.values()))
     return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
-                       tuple(health), coverage, reason, scored_cves=scored, exploited_cves=exploited)
+                       tuple(health), coverage, reason, by_cve)

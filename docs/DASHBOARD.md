@@ -1456,21 +1456,24 @@ those settings.
 Open **Scans → Manual query**. Choose **Product** for a vendor and product,
 **Package** for an ecosystem and package name, **PURL** for a package URL or
 **CPE** for a complete CPE 2.3 name. Enter only public software details.
-**Query sources** sends them to enabled public sources. A check can take
+**Query sources** checks supported identities with enabled public sources.
+Some identifiers, such as a PURL with qualifiers, cannot be checked. A check can take
 several minutes. Each dashboard process runs one manual check at a time.
 If it is busy, your entries stay on the page so you can try again.
 
 The version is optional. A PURL or CPE can supply it. If you enter a separate
-version, it must agree. Without a version the search covers all versions.
+version, it must agree. Without a version the search spans versions within source limits.
 Compare the installed version with each advisory.
 
 The summary counts distinct CVEs that apply or need review. It shows known
 exploitation, the highest score and how many CVEs lack a score. A single
-advisory may cover several CVEs or have no CVE. Check for failed or cut-off
+advisory may cover several CVEs. Disputed CVEs count once under review.
+Advisories without a CVE have separate counts. Check for failed or cut-off
 sources. An empty list cannot rule out vulnerabilities. Open groups of 50
 advisories to see the full response without repeating the check.
 
-Accounts with inventory editing access can choose **Add to inventory**.
+With managed inventory enabled, accounts with `run`, `view` and
+`manage_inventory` can choose **Add to inventory** after a check.
 Review the suggested asset ID and software details in the existing form.
 Choose a client if needed. Preview the row before saving.
 

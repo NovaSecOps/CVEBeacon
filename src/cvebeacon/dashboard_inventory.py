@@ -32,7 +32,7 @@ from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
     UNASSIGNED_KEY, _publish_locked, client_key, encode_profile, inventory_files, normalized_client,
-    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
+    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile, read_profiles,
     read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
@@ -471,6 +471,8 @@ def create_blueprint(config):
     def inventory_client_names():
         from . import dashboard_web
 
+        if request.endpoint == "client_inventory.inventory_add" and request.method == "POST":
+            return [profile["name"] for profile in read_profiles(config.inventory_directory)]
         return dashboard_web._inventory_clients(config)
 
     def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv"):

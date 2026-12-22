@@ -21,6 +21,7 @@ from .models import (
     Evidence,
     Finding,
     HealthStatus,
+    QueryCVE,
     QueryResult,
     SourceHealth,
     Vulnerability,
@@ -167,6 +168,7 @@ def _vulncheck(
     state: OptionalContext,
     findings: list[Finding],
     health: list[SourceHealth],
+    cves: dict[str, QueryCVE],
 ) -> tuple[list[Finding], list[SourceHealth]]:
     if not findings:
         health.append(now_health("vulncheck", HealthStatus.OK, "on; not requested; no discovered CVEs"))
@@ -179,6 +181,9 @@ def _vulncheck(
     updated: list[Finding] = []
     for finding in findings:
         identifiers = _identifiers(finding.vulnerability)
+        for identifier in identifiers:
+            key = identifier.upper()
+            cves.setdefault(key, QueryCVE()).catalogs["vulncheck_kev"] = key in catalog
         matched = next((identifier for identifier in identifiers if identifier in catalog), None)
         vulnerability = replace(
             finding.vulnerability,
@@ -206,6 +211,7 @@ def _cvedb(
     asset: Asset,
     findings: list[Finding],
     health: list[SourceHealth],
+    cves: dict[str, QueryCVE],
 ) -> tuple[list[Finding], list[SourceHealth]]:
     source = state.cvedb
     records: dict[str, Any] = {}
@@ -258,6 +264,9 @@ def _cvedb(
         messages.append("lookup cap reached")
         failed = True
 
+    for record in records.values():
+        if record.kev is not None:
+            cves.setdefault(record.cve_id.upper(), QueryCVE()).catalogs["shodan_cvedb_kev"] = record.kev
     enriched: list[Finding] = []
     for finding in findings:
         identifiers = _identifiers(finding.vulnerability)
@@ -344,23 +353,10 @@ def apply(
     findings = list(result.findings)
     health = list(result.source_health)
     if vulncheck:
-        findings, health = _vulncheck(engine, state, findings, health)
+        findings, health = _vulncheck(engine, state, findings, health, result.cves)
     if cvedb:
-        findings, health = _cvedb(engine, state, asset, findings, health)
-    exploited = result.exploited_cves
-    if exploited is not None:
-        if isinstance(state.vulncheck_catalog, dict):
-            exploited |= frozenset(key for f in findings for key in _identifiers(f.vulnerability)
-                                   if key in state.vulncheck_catalog)
-        if cvedb:
-            exploited |= frozenset(e.details["cve_id"] for f in findings for e in f.evidence
-                                   if e.source == "shodan_cvedb" and e.details.get("kev"))
-    return replace(
-        result,
-        findings=tuple(findings),
-        source_health=tuple(health),
-        exploited_cves=exploited,
-    )
+        findings, health = _cvedb(engine, state, asset, findings, health, result.cves)
+    return replace(result, findings=tuple(findings), source_health=tuple(health))
 
 
 def filter_payload(

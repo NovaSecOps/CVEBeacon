@@ -13,17 +13,17 @@
 {% if not result.versioned %}
 {% call callout('warning', 'Version unknown') %}<p>Results include CVEs for any version. Compare the installed version with each advisory.</p>{% endcall %}
 {% endif %}
-{% if result.problems or result.coverage == 'coverage_unknown' %}
-{% call callout('warning', 'Partial results' if result.problems else 'Coverage unknown') %}
+{% if result.problems or result.coverage %}
+{% call callout('warning', 'Partial results' if result.problems else 'Needs review' if result.coverage == 'needs_review' else 'Coverage unknown') %}
 {% for label, sources in result.problems.items() %}<p><strong>{{ label }}</strong> · {{ sources | join(', ') }}</p>{% endfor %}
-{% if result.coverage_reason and result.coverage == 'coverage_unknown' %}<p>{{ result.coverage_reason }}</p>{% endif %}
+{% if result.coverage_reason %}<p>{{ result.coverage_reason }}</p>{% endif %}
 <p>Check the <a href="#sources">source observations</a> for gaps.</p>
 {% endcall %}
 {% endif %}
 {% if result.findings %}
-<p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {{ result.exploited }} known exploited</p>
+<p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {% if result.exploited is none %}Exploitation unknown{% else %}{{ result.exploited }} known exploited{% endif %}</p>
 <p>Highest CVSS seen · {% if result.highest is not none %}<strong>{{ result.highest }}</strong> {{ severity_badge(result.severity) }}{% else %}Unknown{% endif %} · {{ result.unscored }} unscored</p>
-{% if result.unassigned %}<p>The counts exclude {{ result.unassigned }} {{ 'advisory' if result.unassigned == 1 else 'advisories' }} without a CVE.</p>{% endif %}
+{% if result.unassigned %}<p>{{ result.unassigned }} {{ 'advisory' if result.unassigned == 1 else 'advisories' }} without a CVE · {% if result.versioned %}{{ result.other_affected }} affected · {% endif %}{{ result.other_review }} {{ 'needs' if result.other_review == 1 else 'need' }} review</p>{% endif %}
 {% else %}
 {{ empty_state('No advisories returned', 'Coverage is uncertain. The sources checked may have missed vulnerabilities.') }}
 {% endif %}
@@ -39,11 +39,12 @@
 <details class="disclosure"><summary>Edit this query</summary>
 {% endif %}
 {% if busy %}{% call callout('warning', 'Another query is already running') %}<p>Your entries are still here. Try again in a moment.</p>{% endcall %}{% endif %}
-<div class="pagination" role="group" aria-label="Query mode">
+<div class="pagination" role="group" aria-label="Query mode"{% if errors.mode %} aria-invalid="true" aria-describedby="f-mode-error"{% endif %}>
 {% for value, label in [('product','Product'),('package','Package'),('purl','PURL'),('cpe','CPE')] %}
 <a class="btn btn-{{ 'secondary' if mode != value else 'primary' }} btn-small" href="{{ url_for('query', mode=value) }}"{% if mode == value %} aria-current="page"{% endif %}>{{ label }}</a>
 {% endfor %}
 </div>
+{% if errors.mode %}<p class="field-error" id="f-mode-error">{{ errors.mode }}</p>{% endif %}
 {% set labels = {'vendor': 'Vendor', 'product': 'Package name' if mode == 'package' else 'Product', 'version': 'Version', 'ecosystem': 'Ecosystem', 'purl': 'Package URL (PURL)', 'cpe': 'CPE 2.3 name'} %}
 {% set helps = {
   'version': 'Leave blank to use the version in the identifier, or check across versions if none is given.' if mode in ('cpe','purl') else 'Leave blank to check across versions.',
@@ -52,13 +53,19 @@
   'cpe': 'For example, cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*'
 } %}
 {% call card('Describe what to check', 'Only enter public software details. The check sends them to enabled public sources and may take several minutes.') %}
+{% if errors.mode %}
+{% for key in labels if key not in values and request.form.getlist(key) | length == 1 %}
+{{ field(labels[key], key, value=request.form[key], help='This entry is outside the selected mode and will be left out.') }}
+{% endfor %}
+{% endif %}
 <form method="post" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">
 {% for key, value in values.items() %}
 {{ field(labels[key], key, value=value, required=key != 'version', optional=key == 'version', maxlength=2048 if key in ('purl','cpe') else 256, help=helps.get(key), error=errors.get(key)) }}
 {% endfor %}
-<div class="form-actions">{{ button('Query sources') }}</div>
+{% if accounts and 'view' not in permissions %}<p>You need view permission to query sources and see the results.</p>
+{% else %}<div class="form-actions">{{ button('Query sources') }}</div>{% endif %}
 </form>
 {% endcall %}
 {% if result %}
@@ -70,7 +77,7 @@
 <summary>{{ loop.index0 * 50 + 1 }}–{{ loop.index0 * 50 + group | length }} of {{ result.findings | length }}</summary>
 {% for f in group %}
 <details class="disclosure"><summary class="break">{{ f.vulnerability.advisory_id }} · {{ applicability_badge(f.applicability) }}
-{% if f.exploited %}{{ kev_badge() }}{% endif %}
+{% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
 {{ finding_detail(f, vulncheck_on) }}
 </details>

@@ -146,6 +146,23 @@ class SourceHealth:
     freshness_at: datetime | None = None
 
 
+@dataclass(slots=True)
+class QueryCVE:
+    """Individual evidence for the dashboard, before alias scores and flags merge."""
+    best: Vulnerability | None = None
+    catalogs: dict[str, bool] = field(default_factory=dict)
+    states: set[Applicability] = field(default_factory=set)
+
+    def consider(self, claim: Vulnerability) -> None:
+        score = claim.cvss_score
+        if score is not None and 0 <= score <= 10 and (self.best is None or score > self.best.cvss_score):
+            self.best = claim
+
+    @property
+    def status(self) -> Applicability:
+        return next(iter(self.states)) if len(self.states) == 1 else Applicability.NEEDS_REVIEW
+
+
 @dataclass(frozen=True, slots=True)
 class QueryResult:
     asset: Asset
@@ -153,10 +170,7 @@ class QueryResult:
     source_health: tuple[SourceHealth, ...]
     coverage: Applicability | None = None
     coverage_reason: str | None = None
-    # Package findings merge aliases. Keep their individual metadata in memory
-    # for distinct counts, outside the serialized finding and query formats.
-    scored_cves: frozenset[str] | None = field(default=None, repr=False, compare=False)
-    exploited_cves: frozenset[str] | None = field(default=None, repr=False, compare=False)
+    cves: dict[str, QueryCVE] = field(default_factory=dict, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

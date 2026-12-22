@@ -13,19 +13,34 @@ from cvebeacon.errors import SourceError
 from cvebeacon.inventory import validate_records
 from cvebeacon.inventory_journal import PARTS
 from cvebeacon.models import (
-    Applicability as A, Evidence, Finding, HealthStatus as H, QueryResult, SourceHealth, Vulnerability,
+    Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, SourceHealth, Vulnerability,
 )
 from cvebeacon.sources.nvd import NVDResult, NVDSource
+from cvebeacon.sources.osv import OSVResult, OSVSource, validate_record
+from cvebeacon.sources.shodan_cvedb import CVEDBRecord
 from cvebeacon.watch.users import UserStore
 from test_dashboard import post, setup
 from test_dashboard_accounts import csrf
-from test_dashboard_inventory import general_paste
+from test_dashboard_inventory import add, general_paste
 from test_dashboard_watch_only import PASSWORD, watch_only, watch_only_client
+from test_osv import record
 from watch_support import NOW, write_config
 
 CPE = r"cpe:2.3:a:example:some\:product:*:*:*:*:*:*:*:*"
 PRODUCT = {"vendor": "Example", "product": "Widget"}
 CVE = "CVE-2026-1234"
+OTHER = "CVE-2026-1235"
+
+
+def lines(page, tag="p"):
+    return [" ".join(unescape(re.sub(r"<[^>]*>", "", text)).split())
+            for text in re.findall(fr"<{tag}\b[^>]*>(.*?)</{tag}>", page, re.S)]
+
+
+def totals(page, counts, scores):
+    paragraphs = lines(page)
+    assert [p for p in paragraphs if p.startswith("Distinct CVEs")] == ["Distinct CVEs · " + counts]
+    assert [p for p in paragraphs if p.startswith("Highest CVSS")] == ["Highest CVSS seen · " + scores]
 
 
 def finding(asset, vuln, status=A.AFFECTED, evidence=()):
@@ -70,9 +85,11 @@ def test_watch_only_modes(watch_only_client, monkeypatch, mode, fields):
     assert ("any version" in response.text) == (not expected.version)
     if not expected.version:
         assert "Compare the installed version" in response.text
-        assert ">Affected<" not in response.text and "1 needs review" in response.text
+        assert ">Affected<" not in response.text
+        totals(response.text, "1 needs review · Exploitation unknown", "Unknown · 1 unscored")
     else:
         assert ">Affected<" in response.text and expected.version in response.text
+        totals(response.text, "1 applies · 0 need review · Exploitation unknown", "Unknown · 1 unscored")
 
 
 @pytest.mark.parametrize("fields,key", [
@@ -85,7 +102,15 @@ def test_watch_only_modes(watch_only_client, monkeypatch, mode, fields):
     ({**PRODUCT, "vendor": " "}, "vendor"),
     ({**PRODUCT, "version": "a" * 257}, "version"),
     ({**PRODUCT, "product": ["Widget", "Other"]}, "product"),
-    ({**PRODUCT, "purl": "pkg:npm/example"}, "vendor"),
+    ({**PRODUCT, "purl": "pkg:npm/example"}, "mode"),
+    ({**PRODUCT, "mode": ["product", "package"]}, "mode"),
+    ({"mode": "bad", "purl": "pkg:npm/example", "version": "01"}, "mode"),
+    ({**PRODUCT, "ecosystem": "npm"}, "mode"),
+    ({**PRODUCT, "vendor": "XX\x7fYY"}, "vendor"),
+    ({"mode": "package", "ecosystem": "PyPI", "product": "XX\x85YY"}, "product"),
+    ({**PRODUCT, "version": "1\t"}, "version"),
+    ({"mode": "purl", "purl": "pkg:npm/a\x7fb"}, "purl"),
+    ({"mode": "cpe", "cpe": CPE + "\x85"}, "cpe"),
 ])
 def test_invalid_identity_stays_in_form(setup, monkeypatch, fields, key):
     monkeypatch.setattr(cli, "_run_query", lambda *_: pytest.fail("invalid identity submitted"))
@@ -94,9 +119,12 @@ def test_invalid_identity_stays_in_form(setup, monkeypatch, fields, key):
     assert page.text.count('class="field-error"') == 1
     assert f'id="f-{key}-error"' in page.text and 'aria-invalid="true"' in page.text
     assert "<invalid>" not in page.text
+    if key == "mode":
+        assert 'aria-label="Query mode" aria-invalid="true" aria-describedby="f-mode-error"' in page.text
+        assert not re.search(r'<input [^>]*aria-invalid', page.text)
     for name, value in fields.items():
-        if isinstance(value, str) and f'name="{name}"' in page.text:
-            assert f'name="{name}" type="text" value="{value}"' in unescape(page.text) or name == "mode"
+        if isinstance(value, str) and name != "mode":
+            assert f'name="{name}" type="text" value="{value}"' in unescape(page.text)
 
 
 @pytest.mark.parametrize("run,view,manage", list(product([False, True], repeat=3)))
@@ -119,6 +147,9 @@ def test_account_access(watch_only_client, monkeypatch, run, view, manage):
     monkeypatch.setattr(cli, "_run_query", query)
     form = client.get("/query")
     assert form.status_code == (200 if run else 403)
+    if run:
+        assert ("Query sources" in form.text) == view
+        assert ("view permission" in form.text) == (not view)
     assert ('href="/query"' in client.get("/account").text) == run
     data = {"mode": "product", **PRODUCT}
     assert client.post("/query", data=data).status_code == 400
@@ -160,6 +191,36 @@ def test_prefill_only_opens_existing_add_form(watch_only_client, monkeypatch, mo
     assert preview.status_code == 200 and asset.asset_id in preview.text
 
 
+def test_prefill_after_scan_uses_only_managed_profiles(watch_only_client, monkeypatch):
+    config, _, client = watch_only_client
+    add(client, "Managed client")
+    asset, = validate_records([dict(PRODUCT, asset_id="example", client="Scan client", version="1")])
+    state.StateStore(config.database_path).record_scan([QueryResult(asset, (finding(asset, Vulnerability(CVE)),), ())])
+    monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
+    before = tree(config.config_path.parent)
+    response = post(client, "/query", **PRODUCT)
+    form = re.search(r'<form [^>]*action="/inventory/add"[^>]*>(.*?)</form>', response.text, re.S)
+    data = {k: unescape(v) for k, v in re.findall(r'name="(\w+)" value="([^"]*)"', form[1])}
+    opened = client.post("/inventory/add", data=data)
+    assert opened.status_code == 200 and tree(config.config_path.parent) == before
+    assert "Managed client" in opened.text and "Scan client" not in opened.text
+
+
+@pytest.mark.parametrize("mode,fields", [
+    ("purl", {"purl": "pkg:npm/" + "é" * 1400}),
+    ("cpe", {"cpe": CPE.replace(r"some\:product", "界" * 910)}),
+    ("product", {key: "𐐷" * 256 for key in ("vendor", "product", "version")}),
+], ids=["purl", "cpe", "product"])
+def test_encoded_identity_and_prefill(watch_only_client, monkeypatch, mode, fields):
+    _, _, client = watch_only_client
+    monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
+    data = {"csrf": csrf(client), "mode": mode, **fields}
+    for path in ("/query", "/inventory/add"):
+        assert client.post(path, data=data).status_code == 200
+        assert client.post(path, data={**data, mode: "a" * 33000}).status_code == 413
+    assert client.post("/reports", data=data).status_code == 413
+
+
 def test_busy_across_apps_and_release_after_error(setup, monkeypatch):
     config, _, client = setup
     other = dashboard.create_app(config).test_client()
@@ -196,14 +257,18 @@ def test_distinct_summary_and_partial_sources(setup, monkeypatch):
                 finding(a, Vulnerability("CVE-2026-1238", cvss_score=10, eu_kev=True), A.NOT_AFFECTED))
         health = (SourceHealth("nvd", H.DEGRADED, NOW, "result limit reached after 4 CVEs"),
                   SourceHealth("euvd", H.FAILED, NOW, "unavailable"))
-        return [QueryResult(a, rows, health, A.COVERAGE_UNKNOWN)]
+        return [QueryResult(a, rows, health, A.COVERAGE_UNKNOWN, cves={
+            CVE: QueryCVE(best=merged, catalogs={"cisa_kev": True}),
+            OTHER: QueryCVE(best=Vulnerability(OTHER, cvss_score=8.5), catalogs={"cisa_kev": False}),
+        })]
 
     monkeypatch.setattr(cli, "_run_query", query)
     page = post(setup[2], "/query", **PRODUCT, version="1")
     assert page.status_code == 200 and "NO-CVE" in page.text
     summary = page.text.split("Query results")[-1].split("Advisories")[0]
-    for part in ("Example", "Widget", "Version 1", "Checked", "<time", "2 apply", "2 need review",
-                 "1 known exploited", "9.7", "Critical", "1 unscored", "1 advisory without a CVE",
+    totals(summary, "2 apply · 2 need review · 1 known exploited", "9.7 Critical · 1 unscored")
+    assert "1 advisory without a CVE · 1 affected · 0 need review" in lines(summary)
+    for part in ("Example", "Widget", "Version 1", "Checked", "<time",
                  "Partial results", "Failed", "euvd", "Cut off", "nvd"):
         assert part in summary, part
 
@@ -299,9 +364,6 @@ def test_management_disabled(watch_only_client, monkeypatch):
 
 
 def test_package_aliases_keep_individual_score_and_exploitation(watch_only, monkeypatch, capsys):
-    from cvebeacon.sources.osv import OSVResult, OSVSource
-    from test_osv import record
-
     config = replace(watch_only, sources=replace(watch_only.sources, cve_enabled=False, epss_enabled=False,
                                                 cisa_kev_enabled=False, eu_kev_enabled=False, euvd_enabled=False))
     monkeypatch.setenv(config.sources.vulncheck_api_key_env, "synthetic")
@@ -314,10 +376,126 @@ def test_package_aliases_keep_individual_score_and_exploitation(watch_only, monk
     monkeypatch.setattr("cvebeacon.optional_sources.VulnCheckSource.kev", lambda self, token: {
         other: Evidence("vulncheck", "known_exploitation", "Listed")})
     response = post(dashboard.create_app(config).test_client(), "/query", mode="purl", purl="pkg:pypi/example@1")
-    assert response.status_code == 200 and "2 apply" in response.text and "1–1 of 1" in response.text
-    assert "1 unscored" in response.text and "1 known exploited" in response.text
+    assert response.status_code == 200 and "1–1 of 1" in response.text
+    totals(response.text, "2 apply · 0 need review · 1 known exploited", "8.5 High · 1 unscored")
+    assert any(other + " · VulnCheck" in row for row in lines(response.text, "summary"))
     monkeypatch.setattr(cli, "load_config", lambda *args, **kwargs: config)
     assert cli.main(["query", "--purl", "pkg:pypi/example@1"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert set(payload) == {"asset", "findings", "source_health", "coverage", "coverage_reason"}
     assert len(payload["findings"]) == 1
+
+
+def package_page(config, monkeypatch, *records, **enabled):
+    for item in records:
+        validate_record(item)
+    flags = dict(nvd_enabled=False, euvd_enabled=False, epss_enabled=False, cve_enabled=False,
+                 cisa_kev_enabled=False, eu_kev_enabled=False, vulncheck_enabled=False)
+    config = replace(config, sources=replace(config.sources, **(flags | enabled)))
+    monkeypatch.setattr(OSVSource, "query_many", lambda self, assets: {assets[0].target_key: OSVResult(records)})
+    response = post(dashboard.create_app(config).test_client(), "/query", mode="purl", purl="pkg:pypi/example@1")
+    assert response.status_code == 200
+    return response.text
+
+
+def test_disputed_alias_and_negative_only(watch_only, monkeypatch):
+    excluded = record(id="OTHER", aliases=[CVE, OTHER], events=[{"introduced": "2"}])
+    page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower()]), excluded)
+    totals(page, "0 apply · 1 needs review · Exploitation unknown", "Unknown · 1 unscored")
+    assert lines(page, "summary").count("1–2 of 2") == 1
+    assert ">Affected<" not in page and ">Not affected<" not in page
+    assert "Sources disagree" in page
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_duplicate_cve_with_opposite_decisions(setup, monkeypatch, listed):
+    def query(config, assets):
+        asset, = assets
+        rows = (finding(asset, Vulnerability(CVE, cvss_score=7, eu_kev=False)),
+                finding(asset, Vulnerability(CVE, eu_kev=listed), A.NOT_AFFECTED))
+        return [QueryResult(asset, rows, ())]
+
+    monkeypatch.setattr(cli, "_run_query", query)
+    page = post(setup[2], "/query", **PRODUCT, version="1").text
+    totals(page, f"0 apply · 1 needs review · {int(listed)} known exploited", "7 High · 0 unscored")
+    assert sum("Needs review" in row for row in lines(page, "summary")) == 2
+
+
+@pytest.mark.parametrize("source,label", [("cisa", "CISA KEV"), ("eu", "EU KEV"),
+                                         ("vulncheck", "VulnCheck KEV"), ("shodan", "Shodan CVEDB")])
+def test_only_listed_alias_has_catalogue_label(watch_only, monkeypatch, source, label):
+    flags = {"cisa_kev_enabled": source == "cisa", "eu_kev_enabled": source == "eu",
+             "vulncheck_enabled": source == "vulncheck", "shodan_cvedb_enabled": source == "shodan"}
+    monkeypatch.setenv(watch_only.sources.vulncheck_api_key_env, "synthetic")
+    catalog = {OTHER: Evidence(source, "known_exploitation", "Listed")}
+    monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", lambda self: catalog)
+    monkeypatch.setattr("cvebeacon.engine.KEVSource.eu", lambda self: catalog)
+    monkeypatch.setattr("cvebeacon.optional_sources.VulnCheckSource.kev", lambda self, token: catalog)
+    monkeypatch.setattr("cvebeacon.optional_sources.ShodanCVEDBSource.lookup",
+                        lambda self, key: CVEDBRecord(key.upper(), kev=key.upper() == OTHER))
+    page = package_page(watch_only, monkeypatch, record(aliases=[CVE, OTHER.lower()]), **flags)
+    totals(page, "2 apply · 0 need review · 1 known exploited", "Unknown · 2 unscored")
+    heading, = [line for line in lines(page, "summary") if line.startswith(CVE)]
+    assert OTHER + " · " + label in heading and CVE + " · " + label not in heading
+    assert label in page.split("<dt>Known exploitation</dt>")[1].split("</dd>")[0]
+
+
+def test_best_valid_alias_score_and_order(watch_only, monkeypatch):
+    scores = {CVE: 8.7, OTHER: 11, "CVE-2026-1236": 7.0}
+    monkeypatch.setattr(NVDSource, "by_id", lambda self, key: [
+        (Vulnerability(key, cvss_score=scores[key], cvss_vector=f"vector-{scores[key]}"),
+         Evidence("nvd", "metadata", "Score"))])
+    page = package_page(watch_only, monkeypatch, record(aliases=[CVE, OTHER]),
+                        record(id="OTHER", aliases=["CVE-2026-1236"]), nvd_enabled=True)
+    totals(page, "3 apply · 0 need review · Exploitation unknown", "8.7 High · 1 unscored")
+    headings = [row for row in lines(page, "summary") if row.startswith("CVE-")]
+    assert "CVSS 8.7" in headings[0] and "CVSS 7.0" in headings[1]
+    assert "vector-8.7" in page and "vector-11" not in page
+
+
+@pytest.mark.parametrize("scores", [[8.6], [8.6, 11], [0, -1]])
+def test_official_scores_case_and_range(watch_only, monkeypatch, scores):
+    metrics = [{"cvssV3_1": {"baseScore": score}} for score in scores]
+    payload = {"dataVersion": "5.1", "cveMetadata": {"cveId": CVE, "state": "PUBLISHED"},
+               "containers": {"cna": {"metrics": metrics}}}
+    monkeypatch.setattr("cvebeacon.engine.HttpClient.get_json", lambda self, url, **kwargs: payload)
+    page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower()]), cve_enabled=True)
+    expected = "8.6 High" if scores[0] else "0.0 None"
+    totals(page, "1 applies · 0 need review · Exploitation unknown", expected + " · 0 unscored")
+    assert any(row.startswith(CVE + " · Affected") for row in lines(page, "summary"))
+
+
+def test_product_preserves_valid_score_before_merge(watch_only, monkeypatch):
+    config = replace(watch_only, sources=replace(watch_only.sources, cve_enabled=False, epss_enabled=False,
+                                                cisa_kev_enabled=False, eu_kev_enabled=False, vulncheck_enabled=False))
+    data = NVDResult(((Vulnerability(CVE, cvss_score=11), Evidence("nvd", "discovery", "Example")),))
+    monkeypatch.setattr(NVDSource, "vulnerabilities", lambda self, **kwargs: data)
+    monkeypatch.setattr("cvebeacon.engine.EUVDSource.search", lambda *args: [
+        (Vulnerability(CVE, cvss_score=9.6), Evidence("euvd", "metadata", "Example"))])
+    page = post(dashboard.create_app(config).test_client(), "/query", mode="cpe", cpe=CPE).text
+    totals(page, "1 needs review · Exploitation unknown", "9.6 Critical · 0 unscored")
+    assert any("CVSS 9.6" in row for row in lines(page, "summary"))
+
+
+@pytest.mark.parametrize("withdrawn,counts", [(None, "1 affected · 0 need review"),
+                                             ("2026-01-01", "0 affected · 1 needs review")])
+def test_advisory_without_cve(watch_only, monkeypatch, withdrawn, counts):
+    item = record(aliases=[])
+    if withdrawn:
+        item["withdrawn"] = withdrawn
+    page = package_page(watch_only, monkeypatch, item)
+    totals(page, "0 apply · 0 need review · Exploitation unknown", "Unknown · 0 unscored")
+    assert "1 advisory without a CVE · " + counts in lines(page)
+    if withdrawn:
+        assert "one or more package assessments require review" in page.split("Advisories")[0]
+
+
+def test_discarded_response_is_failed(setup, monkeypatch):
+    def query(config, assets):
+        health = SourceHealth("nvd", H.FAILED, NOW, "source response exceeded the size limit")
+        return [QueryResult(assets[0], (), (health,), A.COVERAGE_UNKNOWN)]
+
+    monkeypatch.setattr(cli, "_run_query", query)
+    page = post(setup[2], "/query", **PRODUCT).text
+    assert "Failed · nvd" in lines(page) and "Cut off" not in page
+    assert "Failed" in page.split("Source observations for this query")[1]

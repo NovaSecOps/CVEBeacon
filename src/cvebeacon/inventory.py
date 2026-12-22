@@ -71,6 +71,10 @@ def _normalized(value: Any) -> str:
     return text
 
 
+def has_control_characters(text: str) -> bool:
+    return any(unicodedata.category(char) in {"Cc", "Cs"} for char in text)
+
+
 def normalize_version(value: Any) -> str:
     """Strip a version and reject control-only text.
 
@@ -82,7 +86,7 @@ def normalize_version(value: Any) -> str:
     if value is not None and not isinstance(value, str):
         raise ValueError("must be text; numeric, date, boolean and compound values cannot preserve inventory spelling")
     text = (value or "").strip()
-    if any(unicodedata.category(char) in {"Cc", "Cs"} for char in text or value or ""):
+    if has_control_characters(text or value or ""):
         raise ValueError("contains a control character")
     return text
 

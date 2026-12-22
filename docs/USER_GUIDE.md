@@ -288,9 +288,12 @@ Package/PURL identities, category and system grouping work in all four input for
 
 ## 6. Queries and assets
 
-Use **Manual query** in the dashboard or run `cvebeacon query` to check one
-component. You do not need an inventory. Both use the scan engine and send
-public software details to enabled sources.
+`cvebeacon query` can check one component with just a state configuration.
+To use **Manual query** without an inventory file, start the dashboard with
+watch enabled or managed inventory set up (`managed = true` under `[inventory]`
+works even when empty). In Product mode the dashboard normalizes names like
+an inventory upload and shows the name it checked, while the command line
+keeps your spelling.
 
 ```console
 cvebeacon query --vendor "Example Vendor" --product "Example Product" --version "1.0.0"
@@ -300,7 +303,8 @@ cvebeacon query --cpe "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*"
 ```
 
 The version is optional. A PURL or CPE can include it. Without a version,
-results cover any version. Compare the installed version with each advisory.
+enabled sources check supported identities across versions within their limits.
+Compare the installed version with each advisory.
 Exit code `0` means the query ran. Check coverage and source status even if
 the list is empty. A manual query saves no scan or history.
 
