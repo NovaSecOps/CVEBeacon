@@ -14,7 +14,7 @@ from flask import Blueprint, abort, current_app, g, has_request_context, redirec
 from .clients import client_name, client_page
 from .dashboard import _text, requires
 from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, inventory_lock
-from .dashboard_jobs import JobQueueFull, build_command
+from .dashboard_jobs import JobHistoryUnavailable, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import MAX_CONTRACT_ROWS
@@ -854,6 +854,7 @@ def create_web_blueprint(config):
         products, reviews, run, snapshot, snapshot_rows = [], [], None, None, []
         reason_counts = []
         last_job, truncated, removed = None, False, False
+        history_unavailable = False
         site_rows, site_summary = [], {}
         output = None
         inventory_clients = _inventory_clients(config)
@@ -938,11 +939,14 @@ def create_web_blueprint(config):
                             reason_counts = [(reason, _REASON_LABELS[reason], counts[reason])
                                              for reason in _REASON_LABELS if reason in counts]
                     products, reviews = products[:1000], reviews[:1000]
-                last_job = next((job for job in manager().store.recent(200)
-                                 if job.operation in {"web-detect", "web-plan"}
-                                 and "web-detect" in job.argv
-                                 and (job.argv[job.argv.index("web-detect") + 1:][:1] == (client,)
-                                      or (client.startswith("-") and job.argv[-2:] == ("--", client)))), None)
+                if page == "detection":
+                    last_job = next((job for job in manager().store.recent(200)
+                                     if job.operation in {"web-detect", "web-plan"}
+                                     and "web-detect" in job.argv
+                                     and (job.argv[job.argv.index("web-detect") + 1:][:1] == (client,)
+                                          or (client.startswith("-") and job.argv[-2:] == ("--", client)))), None)
+        except JobHistoryUnavailable:
+            history_unavailable = True
         except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
             error = error or "Web asset storage could not be read; review the local files"
         evidence_words = {
@@ -1292,7 +1296,8 @@ def create_web_blueprint(config):
                                document=document, version=version, products=products, reviews=reviews,
                                run=run, reason_counts=reason_counts, snapshot=snapshot,
                                available=available, notice=COMPANION_NOTICE,
-                               last_job=last_job, truncated=truncated, removed=removed, error=error,
+                               last_job=last_job, history_unavailable=history_unavailable,
+                               truncated=truncated, removed=removed, error=error,
                                versions_hidden=versions_hidden, reason_labels=_REASON_LABELS,
                                prefill_entry=prefill_entry, prefill_url=prefill_url, flt=flt, chips=chips,
                                categories=categories, site_names=site_names, matched_count=len(matched),
