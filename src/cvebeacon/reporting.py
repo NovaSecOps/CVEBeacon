@@ -233,14 +233,16 @@ def _report_rows(workbook, results, *, vulncheck, cvedb):
         asset = result.asset
         identities.append([_safe(value) for value in (asset.asset_id, asset.identity_path, asset.category, asset.system_id,
             asset.ecosystem, asset.purl, asset.cpe, asset.repository, asset.commit)])
+        health_rows = [
+            health for health in result.source_health
+            if source_visible(health.source, vulncheck=vulncheck, cvedb=cvedb)
+        ]
         if result.coverage:
             uncertainty.append([_safe(_one_line(value)) for value in [
                 asset.asset_id, "", result.coverage.value, result.coverage_reason,
-                "; ".join(f"{x.source}:{x.status.value}" for x in result.source_health),
+                "; ".join(f"{health.source}:{health.status.value}" for health in health_rows),
             ]])
-        for health in result.source_health:
-            if not source_visible(health.source, vulncheck=vulncheck, cvedb=cvedb):
-                continue
+        for health in health_rows:
             health_sheet.append([_safe(_one_line(value)) for value in [
                 asset.asset_id, health.source, health.status.value, _excel_datetime(health.checked_at),
                 _excel_datetime(health.freshness_at), health.message,
