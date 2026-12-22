@@ -332,6 +332,25 @@ def test_changed_confirmation(ready, change):
     assert not active(client)
 
 
+@pytest.mark.parametrize("score", [0.0, 10.0])
+def test_current_token_cannot_authorize_another_action(ready, score):
+    _, store, users, client = ready
+    store.record_scan([observation(cvss_score=score)])
+    dismiss(client)
+    for listed in (False, True):
+        if listed:
+            store.record_scan([observation(cvss_score=score, cisa_kev=True)])
+        data = form(detail(client), "reopen")
+        data.update(action="preview", reason="Risk accepted", note=NOTE, end=day(60))
+        assert client.post(URL, data=data).status_code == 400
+    store.record_scan([observation(cisa_kev=True)], users_database=users.path)
+    store.record_scan([observation()])
+    data = form(detail(client))
+    data.pop("end")
+    data.update(action="reopen", note=NOTE)
+    assert client.post(URL, data=data).status_code == 400
+
+
 def test_concurrent_decisions(ready):
     _, _, users, client = ready
     users.add("second", password=PASSWORD, is_admin=True)
@@ -413,7 +432,7 @@ def test_restore_mismatch_then_matching_account_backup(ready, monkeypatch):
 
 
 @pytest.mark.real_password_scheme
-def test_previous_release_round_trip(setup, tmp_path):
+def test_previous_release_round_trip(setup, tmp_path, caplog):
     if not shutil.which("git") or subprocess.run(
         ["git", "rev-parse", "--verify", "refs/tags/v0.3.0"], capture_output=True
     ).returncode:
@@ -434,6 +453,8 @@ def test_previous_release_round_trip(setup, tmp_path):
                        env={**os.environ, "PYTHONPATH": str(old / "src")}, check=True)
 
     previous(f"users.add('admin', password={PASSWORD!r}, is_admin=True, authorization=BOOTSTRAP)")
+    store.record_scan([observation()], users_database=config.watch.users_database)
+    assert "dismiss" not in caplog.text.lower()
     client = dashboard.create_app(config).test_client()
     login(client, "admin")
     dismiss(client)
@@ -511,19 +532,22 @@ def test_confirmation_rechecks_context(ready, change):
     assert active(client) == (change == "watch")
 
 
-@pytest.mark.parametrize("change", ["flags", "date", "identity"])
+@pytest.mark.parametrize("change", ["date", "identity", "future", "rejection"])
 def test_unknown_decision_inputs_remain_open(ready, change):
     config, store, users, client = ready
     dismiss(client)
     if change == "identity":
         with store.transaction() as db:
             db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,'$.asset.client','Other')")
+    elif change == "future":
+        with store.transaction() as db:
+            db.execute("UPDATE current_findings SET last_seen=?", ((utc_now() + timedelta(days=3)).isoformat(),))
+    elif change == "rejection":
+        with store.transaction() as db:
+            db.execute("UPDATE current_findings SET payload_json=json_remove(payload_json,'$.vulnerability.rejected')")
     else:
         with users.transaction() as db:
-            if change == "flags":
-                db.execute("UPDATE cb_finding_decision SET flags='{}'")
-            else:
-                db.execute("UPDATE cb_finding_decision SET end_date='9999-12-31'")
+            db.execute("UPDATE cb_finding_decision SET end_date='9999-12-31'")
     assert not active(client) and CVE in client.get("/findings?work=open").text
 
 
@@ -639,7 +663,7 @@ def test_rescan_changed_identity(ready, field):
         value = observation()
         asset = value.asset
         if field == "commit":
-            asset = replace(asset, repository="https://example.com/repo", commit=("b" if changed else "a") * 40)
+            asset = replace(asset, version="", repository="https://example.com/repo", commit=("b" if changed else "a") * 40)
         elif changed:
             asset = replace(asset, **{field: "different"})
         config.inventory.path.write_text(
@@ -649,6 +673,8 @@ def test_rescan_changed_identity(ready, field):
         store.record_scan([replace(value, asset=asset, findings=(replace(value.findings[0], asset=asset),))])
 
     scan(False)
+    if field == "commit":
+        assert f'max="{day(90)}"' in detail(client).text
     dismiss(client)
     scan(True)
     assert not active(client) and "identity changed" in client.get(ASSET).text
@@ -691,8 +717,8 @@ def test_advisories_merged_into_dismissed(ready):
 
 @pytest.mark.parametrize("column,value", [
     ("identity", b"bad"), ("reason", "other"), ("score", "bad"), ("score", 10.1),
-    ("end_date", 91), ("at", "future"), ("flags", b"stored"), ("applicability", "bad"), ("note", "\u2002"), ("score", 1), ("score", None),
-    ("username", b"name"), ("flags", "null"), ("note", " "),
+    ("end_date", 91), ("at", "future"), ("applicability", "bad"), ("note", "\u2002"), ("score", 1), ("score", None),
+    ("username", b"name"), ("note", " "),
 ])
 def test_invalid_action(ready, column, value):
     _, _, users, client = ready
@@ -703,8 +729,6 @@ def test_invalid_action(ready, column, value):
             value = (datetime.fromisoformat(row["at"]) + timedelta(hours=1)).isoformat()
         elif column == "end_date":
             value = (datetime.fromisoformat(row["at"]).date() + timedelta(days=value)).isoformat()
-        elif value == b"stored":
-            value = row[column].encode()
         db.execute(f"UPDATE cb_finding_decision SET {column}=?", (value,))
     for url in (ASSET, "/findings"):
         page = client.get(url)
@@ -910,7 +934,7 @@ def test_return_to_filtered_page_and_keep_input(ready):
 
 def test_unavailable_package_score_is_not_new_evidence(ready):
     config, store, _, client = ready
-    config.inventory.path.write_text("asset_id,client,purl\na,Example,pkg:pypi/example@1.0.0\n",
+    config.inventory.path.write_text("asset_id,client,vendor,purl\na,Example,Acme,pkg:pypi/example@1.0.0\n",
                                      encoding="utf-8", newline="\n")
     from cvebeacon.inventory import load_inventory
     asset, = load_inventory(config.inventory)
@@ -927,6 +951,10 @@ def test_unavailable_package_score_is_not_new_evidence(ready):
 
     scan(7.5, HealthStatus.OK)
     dismiss(client)
+    with config.config_path.open("a", encoding="utf-8", newline="\n") as out:
+        out.write("\n[[product_mappings]]\nvendor='Acme'\nproduct='example'\n"
+                  "cpe='cpe:2.3:a:acme:example:*:*:*:*:*:*:*:*'\n")
+    assert active(client)
     scan(None, HealthStatus.DEGRADED)
     assert active(client)
     store.record_scan([replace(observation(), asset=replace(asset, asset_id="b"), findings=())])
@@ -1098,6 +1126,14 @@ def test_scan_ignores_other_changes_and_missing_assets(ready, monkeypatch):
         assert db.execute("SELECT count(*) FROM cb_finding_decision").fetchone()[0] == 1
 
 
+def test_quiet_scan_needs_no_write_lock(ready, monkeypatch, caplog):
+    config, _, users, client = ready
+    dismiss(client)
+    with users.transaction():
+        assert run_scan(config, monkeypatch, observation()) == 0
+    assert "dismiss" not in caplog.text.lower() and active(client)
+
+
 @pytest.mark.parametrize("case", ["missing", "empty", "damaged", "locked", "audit"])
 def test_account_failure_cannot_stop_scan(ready, monkeypatch, caplog, case):
     import sqlite3
@@ -1143,17 +1179,18 @@ def test_account_failure_cannot_stop_scan(ready, monkeypatch, caplog, case):
     assert not active(client)
 
 
-@pytest.mark.parametrize("field", ["aliases", "source_ids"])
-def test_null_identifiers(ready, field):
+@pytest.mark.parametrize("field,value", [("aliases", None), ("source_ids", None), ("aliases", "bad")])
+def test_invalid_identifiers(ready, field, value):
     _, store, _, client = ready
     dismiss(client)
     with store.transaction() as db:
-        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,?,null)",
-                   ("$.vulnerability." + field,))
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,?,?)",
+                   ("$.vulnerability." + field, value))
     assert "Identifiers unavailable" in client.get(ASSET).text
     for path in (ASSET, "/findings?q=widget", "/findings/dismissal?asset=a&advisory=" + CVE):
         page = client.get(path)
         assert page.status_code == 200 and CVE in page.text and "Dismissed by" not in page.text
+        assert "b, a, d" not in page.text
         assert "unavailable" in page.text.lower() and 'value="preview"' not in page.text
     assert "1 dismissed" not in client.get("/").text
 
@@ -1196,8 +1233,9 @@ def test_saved_flags_and_intervening_actions(ready):
     assert client.post(URL, data=old).status_code == 409
     dismiss(client)
     with users.transaction() as db:
-        db.execute("UPDATE cb_finding_decision SET flags=json_set(flags,'$.eu_kev',json('true'))")
-    assert not active(client)
+        db.execute("ALTER TABLE cb_finding_decision ADD COLUMN flags TEXT")
+        db.execute("UPDATE cb_finding_decision SET flags=?", ("[" * 200_000,))
+    assert active(client)
 
 
 @pytest.mark.parametrize("flag", [
@@ -1234,12 +1272,14 @@ def test_new_score_baseline_ignores_prior_and_watch(ready, monkeypatch):
     assert not active(client)
 
 
-def test_cvedb_answer_and_failed_refresh(ready, monkeypatch):
+@pytest.mark.parametrize("message", ["on", "on; not requested; no resolved CPE; 1/1 CVE lookups completed"])
+def test_cvedb_answer_and_failed_refresh(ready, monkeypatch, message):
     config, store, _, _ = ready
     client = signed_in(replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True)))
     assert 'value="preview"' not in detail(client).text
     value = catalog_result("shodan_cvedb")
-    store.record_scan([replace(value, findings=observation(shodan_cvedb_kev=False).findings)])
+    store.record_scan([replace(value, source_health=(replace(value.source_health[0], message=message),),
+                               findings=observation(shodan_cvedb_kev=False).findings)])
     dismiss(client)
     assert run_scan(config, monkeypatch, catalog_result("shodan_cvedb", HealthStatus.FAILED)) == 4
     assert active(client)
@@ -1249,43 +1289,58 @@ def test_cvedb_answer_and_failed_refresh(ready, monkeypatch):
     assert not active(client)
 
 
-def test_previous_decision_table_keeps_history(ready, monkeypatch):
-    config, _, users, client = ready
-    dismiss(client)
+def test_concurrent_first_decision_table(ready):
+    _, _, users, client = ready
     with users.transaction() as db:
-        db.execute("ALTER TABLE cb_finding_decision RENAME TO original")
-        db.execute("""CREATE TABLE cb_finding_decision (
-            id INTEGER PRIMARY KEY, asset_id TEXT, advisory TEXT,
-            action TEXT CHECK(action IN ('dismissed','reopened')), username TEXT, at TEXT,
-            reason TEXT, note TEXT, end_date TEXT, fingerprint TEXT, identity TEXT, score REAL, flags TEXT)""")
-        db.execute("""INSERT INTO cb_finding_decision SELECT id,asset_id,advisory,action,username,at,
-            reason,note,end_date,?,identity,score,flags FROM original""", ("a" * 64,))
-        db.execute("DROP TABLE original")
-    users.initialize(create=False)
-    users.initialize(create=False)
-    assert "Private" in detail(client).text and not active(client)
+        db.execute("DROP TABLE cb_finding_decision")
+    code = ("from cvebeacon.watch.users import UserStore; from pathlib import Path; import sys; "
+            "UserStore(Path(sys.argv[1])).initialize(create=False)")
+    processes = [subprocess.Popen([sys.executable, "-c", code, str(users.path)]) for _ in range(4)]
+    assert [p.wait() for p in processes] == [0] * 4
+    with users.transaction() as db:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "cb_finding_decision" in tables and "cb_old_decision" not in tables
+        columns = {r[1] for r in db.execute("PRAGMA table_info(cb_finding_decision)")}
+        assert not columns.intersection({"fingerprint", "flags"})
     dismiss(client)
     assert active(client)
-    with users.transaction() as db:
-        assert db.execute("SELECT fingerprint FROM cb_finding_decision WHERE id=1").fetchone()[0] == "a" * 64
-    assert run_scan(config, monkeypatch, observation(eu_kev=True)) == 0
-    assert "Dismissal ended" in detail(client).text
 
 
-@pytest.mark.parametrize("case", ["manual", "expired", "future"])
-def test_scan_skips_inactive_dismissals(ready, monkeypatch, case):
+def test_scan_skips_reopened_dismissal(ready, monkeypatch):
     config, _, users, client = ready
     dismiss(client)
-    if case == "manual":
-        assert client.post(URL, data={**form(detail(client), "reopen"), "note": "enabled"}).status_code == 303
-    else:
-        with users.transaction() as db:
-            db.execute("UPDATE cb_finding_decision SET at=?,end_date=?",
-                       ((utc_now() + timedelta(days=1 if case == "future" else -2)).isoformat(),
-                        day(2 if case == "future" else 0)))
+    assert client.post(URL, data={**form(detail(client), "reopen"), "note": "enabled"}).status_code == 303
     assert run_scan(config, monkeypatch, observation(cisa_kev=True)) == 0
     with users.transaction() as db:
         assert not db.execute("SELECT id FROM cb_finding_decision WHERE action='ended'").fetchall()
+
+
+@pytest.mark.parametrize("offset", [timedelta(hours=-2), timedelta(days=40)])
+@pytest.mark.parametrize("status", [HealthStatus.OK, HealthStatus.FAILED])
+def test_scan_clock_cannot_hide_listing(ready, monkeypatch, offset, status):
+    config, _, _, client = ready
+    dismiss(client)
+    value = replace(observation(cisa_kev=True), source_health=catalog_result("euvd", status).source_health)
+    with monkeypatch.context() as patch:
+        patch.setattr("cvebeacon.state._timestamp", lambda: (utc_now() + offset).isoformat())
+        assert run_scan(config, patch, value) == (0 if status == HealthStatus.OK else 4)
+    assert run_scan(config, monkeypatch, observation()) == 0
+    assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+@pytest.mark.parametrize("source,status,ends", [
+    ("nvd", HealthStatus.DISABLED, False), ("epss", HealthStatus.FAILED, True),
+])
+def test_changed_assessment_depends_on_core_sources(ready, monkeypatch, source, status, ends):
+    config, _, _, client = ready
+    dismiss(client)
+    value = catalog_result(source, status)
+    value = replace(value, findings=(replace(value.findings[0], applicability=A.NEEDS_REVIEW),))
+    assert run_scan(config, monkeypatch, value) == (4 if status == HealthStatus.FAILED else 0)
+    assert not active(client)
+    assert run_scan(config, monkeypatch, observation()) == 0
+    assert ("Dismissal ended" in detail(client).text) == ends
+    assert active(client) == (not ends)
 
 
 def test_incomplete_applicability_alone_is_not_a_new_judgment(ready, monkeypatch):
@@ -1307,6 +1362,8 @@ def test_late_scan_cannot_end_a_newer_decision(ready, monkeypatch):
     config, store, users, client = ready
     dismiss(client)
     saved = []
+    stamp = utc_now().isoformat()
+    monkeypatch.setattr(state, "_timestamp", lambda: stamp)
     with monkeypatch.context() as patch:
         patch.setattr(state, "finish_dismissals", lambda *args: saved.append(args))
         store.record_scan([observation(cvss_score=9.9)], users_database=users.path)
@@ -1343,6 +1400,8 @@ def test_home_totals_survive_missing_decisions(ready):
     with users.transaction() as db:
         db.execute("ALTER TABLE cb_finding_decision RENAME TO unreadable")
     assert before == cards() and "1 dismissed" not in client.get("/").text
+    for path in ("/findings", ASSET):
+        assert "Decision history unavailable. Findings stay open." in client.get(path).text
 
 
 def test_restore_ended_dismissal(ready, monkeypatch):

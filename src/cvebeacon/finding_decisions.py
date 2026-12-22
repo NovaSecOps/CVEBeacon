@@ -2,7 +2,6 @@
 
 from contextlib import closing
 from datetime import date, datetime, timedelta
-import json
 import logging
 import re
 
@@ -21,7 +20,7 @@ def valid_score(score):
     return score is None or (type(score) in (int, float) and 0 <= score <= 10)
 
 
-def inactive(decision, now, limit=90):
+def inactive(decision, now):
     if decision["action"] == "ended":
         return decision["reason"] or UNAVAILABLE
     if decision["action"] == "reopened":
@@ -29,20 +28,19 @@ def inactive(decision, now, limit=90):
     try:
         start = datetime.fromisoformat(decision["at"])
         end = date.fromisoformat(decision["end_date"])
-        flags = json.loads(decision["flags"])
+        # A scan checks the decision itself even if its clock is wrong.
+        now = now or start
         if (decision["action"] != "dismissed" or decision["reason"] not in REASONS
                 or decision["applicability"] not in ("affected", "needs_review")
                 or not re.fullmatch(r"[a-f0-9]{64}", decision["identity"])
                 or not isinstance(decision["username"], str) or not decision["username"].strip()
                 or not valid_score(decision["score"]) or not isinstance(decision["note"], str)
                 or not decision["note"].strip() or not validate_note(decision["note"])
-                or not isinstance(decision["flags"], str) or flags.keys() != set(FLAGS)
-                or any(v is not None and v is not False for v in flags.values())
                 or start.utcoffset() != timedelta(0) or start > now or end.isoformat() != decision["end_date"]
-                or not 1 <= (end - start.date()).days <= limit):
+                or not 1 <= (end - start.date()).days <= 90):
             return UNAVAILABLE
         return "Dismissal expired." if now.date() >= end else ""
-    except (TypeError, ValueError, AttributeError, ConfigurationError, RecursionError):
+    except (TypeError, ValueError, AttributeError, ConfigurationError):
         return UNAVAILABLE
 
 
@@ -72,14 +70,15 @@ def end_reason(finding, prior=None, *, incomplete=False):
     return ""
 
 
-def active_dismissals(users: UserStore, stamp: str) -> dict:
+def active_dismissals(users: UserStore) -> dict:
     try:
         if users.path.is_file():
             with closing(users._connect(create=False, timeout=0)) as db:
-                now = datetime.fromisoformat(stamp)
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cb_finding_decision'").fetchone():
+                    return {}
                 rows = db.execute("""SELECT * FROM cb_finding_decision WHERE action='dismissed' AND id IN (
                     SELECT max(id) FROM cb_finding_decision GROUP BY asset_id,advisory)""")
-                return {(r["asset_id"], r["advisory"]): r for r in rows if not inactive(r, now)}
+                return {(r["asset_id"], r["advisory"]): r for r in rows if not inactive(r, None)}
     except Exception:
         LOG.warning("Could not read finding dismissals. Scan results are unchanged.")
     return {}
@@ -99,8 +98,8 @@ def finish_dismissals(users: UserStore, run_id: str, stamp: str, matches: list) 
                     continue
                 key = prior["asset_id"], prior["advisory"]
                 cursor = db.execute("""INSERT INTO cb_finding_decision
-                    (asset_id,advisory,action,username,at,reason,note,end_date,identity,flags,run_id)
-                    SELECT ?,?,'ended','',?,?,'','','','{}',?
+                    (asset_id,advisory,action,username,at,reason,note,end_date,identity,run_id)
+                    SELECT ?,?,'ended','',?,?,'','','',?
                     WHERE ?=(SELECT max(id) FROM cb_finding_decision WHERE asset_id=? AND advisory=?)""",
                     (*key, stamp, reason, run_id, prior["id"], *key))
                 if cursor.rowcount:

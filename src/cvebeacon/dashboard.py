@@ -1008,7 +1008,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now)
         if identifier not in data["inventory"]:
             abort(404)
-        decisions.assess(config, data, decisions.latest(users, asset=identifier), now, data["inventory"])
+        prior = decisions.latest(users, asset=identifier)
+        if prior is None:
+            data["decision_error"] = decisions.UNAVAILABLE
+        decisions.assess(config, data, prior, now, data["inventory"])
         return render_template("asset.html", data=data, asset=data["inventory"][identifier],
                                rows=mark_findings(data["findings"], data, now), coverage=data["coverage"][0])
 

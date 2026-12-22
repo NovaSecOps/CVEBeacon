@@ -15,7 +15,7 @@ from .dashboard import _cvss_severity, _text, requires
 from .errors import ConfigurationError, StateError
 from .locking import OperationLock
 from .models import Asset
-from .finding_decisions import FLAGS, REASONS, UNAVAILABLE, end_reason, inactive, valid_score
+from .finding_decisions import REASONS, UNAVAILABLE, end_reason, inactive, valid_score
 from .watch.reported import validate_note
 from .watch.users import append_audit_row
 
@@ -118,12 +118,12 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
         identity = (_asset_key(asset), mapping if asset.identity_path == "product" else None)
         row.update(identity=hashlib.sha256(json.dumps(identity).encode()).hexdigest(),
                    limit=90 if known_version(asset.version) or asset.commit else 7,
-                   flags={name: vuln.get(name) for name in FLAGS}, score=vuln.get("cvss_score"))
+                   score=vuln.get("cvss_score"))
         row["blocked"] = _blocked(data, row, asset)
         if prior:
             row["ended"] = bool(data["latest"] and prior["ended_run"] == data["latest"]["run_id"])
             data["ended"] += row["ended"]
-            row["why"] = (inactive(prior, now, row["limit"]) or row["blocked"]
+            row["why"] = (inactive(prior, now) or row["blocked"]
                           or ("Asset identity changed." if prior["identity"] != row["identity"] else "")
                           or end_reason(finding, prior))
             row["prior"] = {k: prior[k] for k in ("id", "action", "username", "end_date")}
@@ -145,7 +145,7 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
 def _token(row, data, *fields):
     # Bind confirmation to the displayed assessment across identical scans.
     values = (g.sid, row["key"], row["identity"], row["finding"]["applicability"],
-              row["score"], row["flags"], row["prior"] and row["prior"]["id"],
+              row["score"], row["prior"] and row["prior"]["id"],
               data["settings"], row["blocked"], row["dismissed"], row["back"], fields)
     return hmac.new(current_app.secret_key, json.dumps(values, sort_keys=True).encode(), "sha256").hexdigest()
 
@@ -235,9 +235,9 @@ def register(app, config, users, snapshot, clock):
                 event = "reopened" if action == "reopen" else "dismissed"
                 stamp = now.isoformat()
                 cursor = db.execute("""INSERT INTO cb_finding_decision
-                    (asset_id,advisory,action,username,at,reason,note,end_date,applicability,identity,score,flags)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (*key, event, actor.username, stamp, reason, note, end,
-                        row["finding"]["applicability"], row["identity"], row["score"], json.dumps(row["flags"])))
+                    (asset_id,advisory,action,username,at,reason,note,end_date,applicability,identity,score)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (*key, event, actor.username, stamp, reason, note, end,
+                        row["finding"]["applicability"], row["identity"], row["score"]))
                 label = f"finding_{event}:Asset {key[0]} · {key[1]} · #{cursor.lastrowid}"
                 append_audit_row(db, label, actor.username, stamp, actor=actor.username)
         finally:

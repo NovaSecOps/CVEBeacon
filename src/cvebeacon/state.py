@@ -81,7 +81,7 @@ def _finding_summary(encoded: str) -> dict:
         "applicability": applicability, "reason": reason, "asset": asset, "conflicts": conflicts,
         "vulnerability": {
             name: value for name, value in zip(_SUMMARY_FIELDS, values)
-            if value is not None or name in {"cvss_score", "aliases", "source_ids"}
+            if value is not None or name == "cvss_score"
         },
     }
 
@@ -342,7 +342,7 @@ class StateStore:
         run_id = str(uuid.uuid4())
         started = completed = _timestamp()
         users = UserStore(users_database) if users_database is not None else None
-        active = active_dismissals(users, completed) if users else {}
+        active = active_dismissals(users) if users else {}
         matches = []
         event_ids: list[int] = []
         try:
@@ -452,7 +452,7 @@ class StateStore:
                         # Keep the fresh payload under the resolved advisory, even
                         # when the monitoring row below retains an older observation.
                         if active and identity in active:
-                            matches.append((active[identity], fresh, core_incomplete))
+                            matches.append((active[identity], fresh, bool(core_sources & failed_sources)))
                         if previous and core_incomplete and not finding.vulnerability.rejected:
                             # Retain the last observation rather than turn a failed
                             # applicability refresh into a resolution or new baseline.
@@ -664,7 +664,8 @@ class StateStore:
                 "answers": {(r[0], r[1]): r[2:] for r in read("catalogs", f"""
                     SELECT asset_id,source,max(run_id=?),max(checked_at) FROM source_health
                     WHERE status='ok' AND source IN ('cisa_kev','eu_kev','vulncheck','shodan_cvedb')
-                    AND message NOT LIKE '%not requested%' AND checked_at BETWEEN ? AND ?{only_asset}
+                    AND (message NOT LIKE '%not requested%' OR message LIKE '%lookups completed%')
+                    AND checked_at BETWEEN ? AND ?{only_asset}
                     GROUP BY asset_id,source""", (run_id, (now - timedelta(days=8)).isoformat(),
                                                   now.isoformat(), *asset_values))} if now else {},
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],

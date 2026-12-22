@@ -339,6 +339,8 @@ again requires a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
 eight days without confirmation or an answer from an enabled exploitation list.
+If EUVD has no record of a product, its findings can reopen after eight days,
+and package advisories without a CVE cannot be dismissed while CISA or EU KEV is enabled.
 Use a named account with View and Dismiss findings. Keep explanations free
 of secrets. See [permissions and date limits](DASHBOARD.md#dismiss-or-reopen-a-finding).
 
