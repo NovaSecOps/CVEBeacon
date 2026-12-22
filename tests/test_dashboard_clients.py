@@ -346,3 +346,63 @@ def test_real_100001_cve_filter_keeps_tail_event(tmp_path, exact):
         assert "Results incomplete" not in response.text
     else:
         assert "Results incomplete" in response.text
+
+
+def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
+    config, _, _, _, client = seeded(tmp_path)
+    blank = Asset("blank", "Acme", "Widget", "1", client="   ")
+    named = replace(blank, asset_id="named", client="Example")
+    finding = Finding(blank, Vulnerability("CVE-2026-0001"),
+                      Applicability.AFFECTED, "high", "test")
+    StateStore(config.database_path).record_scan([
+        QueryResult(blank, (finding,), ()), QueryResult(named, (), ()),
+    ])
+    login(client, "reader")
+
+    clients = client.get("/watch/clients")
+    assert clients.status_code == 200
+    assert "2 clients." in clients.text
+    assert '<td>No client</td>' in clients.text
+    assert '<td class="num">1</td>' in clients.text
+    assert 'client=+++' not in clients.text
+    assert '/watch/events?client=Example' in clients.text
+    assert 'CVE-2026-0001' in clients.text
+    cve = client.get("/watch/cve/CVE-2026-0001")
+    assert cve.status_code == 200
+    assert '<td>No client</td>' in cve.text
+    web = client.get("/web-assets")
+    assert web.status_code == 200
+    assert '<option value="Example">' in web.text
+    assert '<option value="   "' not in web.text
+    events = client.get("/watch/events")
+    assert events.status_code == 200
+    assert '<option value="   "' not in events.text
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("detail", [False, True])
+def test_clients_follow_cvedb_setting_for_an_existing_scan(tmp_path, enabled, detail):
+    from cvebeacon.managed_inventory import client_key
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    config, _, _, _, _ = seeded(tmp_path)
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version,client\na1,Acme,Widget,1,Example\n",
+        encoding="utf-8", newline="\n",
+    )
+    asset = Asset("a1", "Acme", "Widget", "1", client="Example")
+    core = Finding(asset, Vulnerability("CVE-2026-1234"), Applicability.NEEDS_REVIEW,
+                   "high", "core observation")
+    optional = replace(core, vulnerability=Vulnerability("CVE-2026-1235"),
+                       reason=CVEDB_ONLY_REASON)
+    StateStore(config.database_path).record_scan([QueryResult(asset, (core, optional), ())])
+    sources = replace(config.sources, shodan_cvedb_enabled=enabled)
+    client = dashboard.create_app(replace(config, sources=sources)).test_client()
+    login(client, "reader")
+
+    client_page = f"/watch/clients/{client_key('Example')}?name=Example" if detail else "/watch/clients"
+    for path in ("/", "/findings", client_page):
+        page = client.get(path)
+        assert page.status_code == 200, path
+        assert "CVE-2026-1234" in page.text, path
+        assert ("CVE-2026-1235" in page.text) is enabled, path

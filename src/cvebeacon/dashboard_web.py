@@ -727,8 +727,9 @@ def _inventory_clients(config, *, replay=True):
     try:
         _, summaries, _ = client_page(config.database_path, limit=1000)
         for summary in summaries:
-            name = normalized_client(summary.name)
-            names.setdefault(inventory_client_key(name), name)
+            if summary.name.strip():
+                name = normalized_client(summary.name)
+                names.setdefault(inventory_client_key(name), name)
     except (CVEBeaconError, OSError, ValueError):
         pass
     return sorted(names.values(), key=str.casefold)

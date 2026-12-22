@@ -400,6 +400,7 @@ def events():
         except ConfigurationError:
             abort(400)
     available_clients, clients_incomplete = client_options(config.database_path)
+    available_clients = tuple(name for name in available_clients if name.strip())
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:
@@ -471,6 +472,7 @@ def clients():
         config.database_path,
         limit=limit,
         offset=(page - 1) * limit,
+        include_cvedb_only=config.cvedb_active(),
     )
     from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
@@ -488,7 +490,8 @@ def clients():
         managed_clients=managed,
         deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
         managed_enabled=config.managed_inventory,
-        client_links={client.name: client_key(client.name) for client in summaries},
+        client_links={client.name: client_key(client.name) for client in summaries
+                      if client.name.strip()},
         page=page,
         has_previous=page > 1,
         has_next=page * limit < total,

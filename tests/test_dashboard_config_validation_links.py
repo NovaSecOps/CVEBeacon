@@ -481,7 +481,7 @@ port = 587
 
     _assert_page_level_error(
         response,
-        "watch channel 'backup' port must be an integer from 1 to 65535")
+        "watch channel [value] port must be an integer from 1 to 65535")
 
 
 def test_teams_conversation_reference_error_stays_page_level(accounts):
@@ -686,14 +686,19 @@ cpe = "cpe:2.3:a:beta:gadget:*:*:*:*:*:*:*:*"
     assert page.status_code == 200, page.text
 
     rejected = "SYNTHETIC_REJECTED_CPE"
+    valid_cpe = "cpe:2.3:a:acme:widget:2:*:*:*:*:*:*:*"
     response = _post(client, "product-mappings", page.text,
-                     {"g0_cpe": "cpe:2.3:a:acme:widget:2:*:*:*:*:*:*:*",
-                      "g1_cpe": rejected})
+                     {"g0_vendor": "Example", "g0_product": "Widget 2",
+                      "g0_cpe": valid_cpe, "g1_cpe": rejected})
 
     _assert_linked_error(response, "g1_cpe")
     _assert_exact_error_text(
         response, "product_mappings entry 2 must use a CPE 2.3 name")
     assert rejected not in response.text
+    retained = _form_data(response.text)
+    assert retained["g0_vendor"] == "Example"
+    assert retained["g0_product"] == "Widget 2"
+    assert retained["g0_cpe"] == valid_cpe
 
 
 def test_loader_error_without_a_rendered_control_keeps_the_page_message(accounts):
@@ -779,7 +784,7 @@ to = ["alerts@example.com"]
                      {"g0_host": "a" * 254})
 
     _assert_page_level_error(
-        response, f"watch channel '{name}' host must be at most 253 characters")
+        response, "watch channel [value] host must be at most 253 characters")
 
 
 def test_submitted_webhook_channel_named_url_keeps_main_text(accounts):
@@ -791,7 +796,7 @@ def test_submitted_webhook_channel_named_url_keeps_main_text(accounts):
     response = _post(client, "channels", page.text, {"g0_name": "url"})
 
     _assert_page_level_error(
-        response, "watch channel 'url' url requires url, url_env or url_file")
+        response, "watch channel [value] url requires url, url_env or url_file")
 
 
 def test_error_text_never_echoes_submitted_secrets_labels_or_addresses(accounts):

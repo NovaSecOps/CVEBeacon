@@ -291,7 +291,10 @@ def create_blueprint(config):
         if unassigned:
             scan, summaries = None, ()
         else:
-            scan, summaries, _ = client_page(config.database_path, limit=1, name=profile["name"])
+            scan, summaries, _ = client_page(
+                config.database_path, limit=1, name=profile["name"],
+                include_cvedb_only=config.cvedb_active(),
+            )
         upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"])
                   if data is not None and g.accounts else None)
         if unassigned:

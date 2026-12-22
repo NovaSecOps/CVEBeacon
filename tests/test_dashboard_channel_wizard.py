@@ -1232,3 +1232,31 @@ def test_guided_and_full_forms_stay_in_one_column(wizard):
     assert 'class="stack channel-setup"' in wizard_page(client, "smtp").text
     css = client.get("/static/dashboard.css").text
     assert re.search(r"form\.configuration-form, form\.channel-setup\s*\{[^}]*flex-wrap: nowrap", css)
+
+
+def test_existing_channel_loader_error_stays_page_level(tmp_path, monkeypatch):
+    from cvebeacon.errors import ConfigurationError
+
+    config = make_config(tmp_path, """
+[watch.channels.existing]
+type = "smtp"
+host = "smtp.example.com"
+from = "alerts@example.com"
+to = ["security@example.com"]
+""")
+    make_accounts(config)
+    client = dashboard.create_app(config).test_client()
+    login(client)
+    original_load = config_module.load_config
+
+    def load_candidate(path):
+        if path != config.config_path:
+            raise ConfigurationError("watch channel 'existing' port must be between 1 and 65535")
+        return original_load(path)
+
+    monkeypatch.setattr(config_module, "load_config", load_candidate)
+    response = post_preview(client, "smtp", **required_values("smtp", name="new-mail", index=1))
+
+    assert response.status_code == 400
+    assert 'href="#f-g1_port"' not in response.text
+    assert "watch channel [value] port must be between 1 and 65535" in response.text

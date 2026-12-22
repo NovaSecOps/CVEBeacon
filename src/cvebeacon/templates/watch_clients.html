@@ -60,7 +60,7 @@
   <thead><tr><th scope="col">Client</th><th scope="col" class="num">Assets</th><th scope="col">Currently affected CVEs</th><th scope="col">Activity</th></tr></thead>
   <tbody>{% for client in clients %}
   <tr>
-    <td><a href="{{ url_for('client_inventory.detail', key=client_links[client.name], name=client.name) }}">{{ client.name }}</a><br><a href="{{ url_for('web.index', client=client.name) }}">Web assets</a></td>
+    <td>{% if client.name in client_links %}<a href="{{ url_for('client_inventory.detail', key=client_links[client.name], name=client.name) }}">{{ client.name }}</a><br><a href="{{ url_for('web.index', client=client.name) }}">Web assets</a>{% else %}No client{% endif %}</td>
     <td class="num">{{ client.assets }}</td>
     <td>{% for finding in client.findings %}
       {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id) }}">{{ finding.cve_id }}</a>{% else %}<span class="break">{{ finding.cve_id }}</span>{% endif %}
@@ -68,7 +68,7 @@
       {% if not loop.last %} · {% endif %}
     {% else %}<span class="muted">None</span>{% endfor %}
     {% if client.omitted_findings %}<span class="muted">and {{ client.omitted_findings }} more</span>{% endif %}</td>
-    <td><a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a></td>
+    <td>{% if client.name in client_links %}<a href="{{ url_for('watch.events', client=client.name) }}">View alerts</a>{% endif %}</td>
   </tr>
   {% endfor %}</tbody>
 </table>

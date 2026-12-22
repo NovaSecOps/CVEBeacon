@@ -39,7 +39,7 @@
 
 {% call card('Affected clients', 'Clients with an asset that matched this CVE in the latest successful inventory scan.') %}
 {% if affected_clients %}
-<ul>{% for item in affected_clients %}<li>{{ item.name }} · {{ item.assets }} asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
+<ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
 {% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
@@ -56,7 +56,7 @@
 <table>
 <thead><tr><th scope="col">Asset</th><th scope="col">Client</th><th scope="col">Advisory</th><th scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody>
-{% for item in scan_findings %}<tr><td>{{ item.asset_id }}</td><td>{{ item.client or 'No client' }}</td><td>{{ item.advisory_id }}</td><td>{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr><td colspan="4">No scan findings are stored for this CVE.</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr><td>{{ item.asset_id }}</td><td>{{ item.client if item.client | trim else 'No client' }}</td><td>{{ item.advisory_id }}</td><td>{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr><td colspan="4">No scan findings are stored for this CVE.</td></tr>{% endfor %}
 </tbody>
 </table>
 {% endcall %}

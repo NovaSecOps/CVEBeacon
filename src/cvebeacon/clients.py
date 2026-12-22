@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
 
+from .optional_sources import CVEDB_ONLY_REASON
 from .watch.catalog import DEFAULT_LANGUAGE, catalog_for, translate
 
 MAX_REQUESTED_CVES = 100
@@ -381,9 +382,24 @@ def affected_clients_on_connection(
 
 
 def _client_page_rows(
-    db: sqlite3.Connection, run_id: str, names: Sequence[str], limit: int
+    db: sqlite3.Connection, run_id: str, names: Sequence[str], *, include_cvedb_only: bool
 ) -> list[sqlite3.Row]:
     marks = ",".join("?" for _ in names)
+    visibility = ""
+    visibility_parameters = ()
+    if not include_cvedb_only and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_finding_details'"
+    ).fetchone():
+        # Collect the hidden findings of these clients once. The identifiers in
+        # scan_findings are upper case.
+        visibility = (
+            " AND (sf.applicability <> 'needs_review' OR (sf.asset_id, sf.advisory_id) NOT IN ("
+            " SELECT detail.asset_id, UPPER(TRIM(detail.advisory_id)) FROM scan_finding_details detail"
+            " WHERE detail.run_id = ? AND json_extract(detail.payload_json, '$.reason') = ?"
+            " AND detail.asset_id IN (SELECT asset_id FROM scan_asset_clients"
+            " WHERE run_id = ? AND client_key IN (" + marks + "))))"
+        )
+        visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
         "WITH grouped AS ("
         " SELECT sac.client_key AS client_key, MIN(sac.client) AS client,"
@@ -394,7 +410,7 @@ def _client_page_rows(
         " FROM scan_findings sf JOIN scan_asset_clients sac"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
         " WHERE sf.run_id = ? AND sf.applicability IN ('affected','needs_review')"
-        " AND sac.client_key IN (" + marks + ")"
+        " AND sac.client_key IN (" + marks + ")" + visibility +
         " GROUP BY sac.client_key, sf.advisory_id"
         ")"
         " SELECT client_key, client, COALESCE(cve, advisory_id) AS display_id,"
@@ -404,13 +420,14 @@ def _client_page_rows(
         "PARTITION BY client_key ORDER BY COALESCE(cve, advisory_id)"
         ") AS rn FROM grouped"
         ") WHERE rn <= ? ORDER BY client_key, rn",
-        (run_id, *names, MAX_CLIENT_FINDINGS),
+        (run_id, *names, *visibility_parameters, MAX_CLIENT_FINDINGS),
     )
     return _fetch(cursor, len(names) * MAX_CLIENT_FINDINGS)
 
 
 def client_page(
-    path: str | Path, *, limit: int = 50, offset: int = 0, name: str | None = None
+    path: str | Path, *, limit: int = 50, offset: int = 0, name: str | None = None,
+    include_cvedb_only: bool = True,
 ) -> tuple[ScanInfo | None, tuple[ClientSummary, ...], int]:
     """Return one bounded page of clients with counts and current findings."""
     if limit < 1 or limit > 1000:
@@ -440,7 +457,7 @@ def client_page(
         findings: dict[str, list[sqlite3.Row]] = defaultdict(list)
         totals: dict[str, int] = {}
         if keys:
-            for row in _client_page_rows(db, scan.run_id, keys, limit):
+            for row in _client_page_rows(db, scan.run_id, keys, include_cvedb_only=include_cvedb_only):
                 findings[str(row["client_key"])].append(row)
                 totals[str(row["client_key"])] = int(row["total"])
         clients = []

@@ -590,6 +590,7 @@ def redacted(document):
 def safe_error(error, document, path):
     message = str(error).replace(str(path), "configuration").replace(str(path.parent), "configuration directory")
     strings = []
+    labels = []
     known = {"any", "all", "not", *LEAF_KEYS, *COMMON_KEYS, *RULE_FIELDS, *MAPPING_FIELDS}
     for leaf in CONDITION_SCHEMA.values():
         known.update(leaf.get("qualified_example", {}))
@@ -601,21 +602,33 @@ def safe_error(error, document, path):
             known.update(path.split("."))
             known.update(schema)
     known.update(key for keys in TYPE_KEYS.values() for key in keys)
-    def collect(item):
+    def collect(item, field=None):
         if isinstance(item, dict):
             for key, child in item.items():
-                if key not in known:
-                    strings.append(key)
-                collect(child)
+                if field in {"channels", "roles"}:
+                    labels.append(key)
+                    collect(child)
+                else:
+                    if key not in known:
+                        strings.append(key)
+                    collect(child, key)
         elif isinstance(item, list):
             for child in item:
-                collect(child)
+                collect(child, field)
         elif isinstance(item, str) and item:
-            strings.append(item)
+            if field in {"name", "role", "channels"}:
+                labels.append(item)
+            else:
+                strings.append(item)
     collect(document)
     # Loader guidance can interpolate values with repr() or JSON quoting, so
     # redact the escaped representations as well as the literal strings.
     variants = set()
+    for text in labels:
+        if _CREDENTIAL_TEXT.search(text) or "@" in text:
+            strings.append(text)
+        for value in {text, text.strip(), text.casefold(), text.strip().casefold()} - {""}:
+            variants.update((repr(value), json.dumps(value, ensure_ascii=False)))
     for text in strings:
         normalized = {text, text.strip(), text.casefold(), text.strip().casefold()}
         for value in normalized:
@@ -630,13 +643,12 @@ def safe_error(error, document, path):
         if len(text) > 2:
             message = message.replace(text, "[value]")
         else:
-            import re
             message = re.sub(r"(?<![\w])" + re.escape(text) + r"(?![\w])", "[value]", message)
     return message
 
 
-def _channel_loader_field_key(error, document):
-    """Return a fixed field key for loader errors used by the channel wizard."""
+def _channel_loader_field(error, document):
+    """Identify the channel and field referenced by a loader error."""
     channels = get_table(document, "watch.channels")
     message = str(error)
     for name, row in channels.items():
@@ -655,7 +667,7 @@ def _channel_loader_field_key(error, document):
         }.get(kind, set())
         for key in keys:
             if detail.startswith(key + " "):
-                return key
+                return name, key
     return None
 
 
@@ -684,9 +696,6 @@ def _config_loader_field_key(error, document):
                          "the euvd CVSS provider")
             if message.startswith(sole_euvd):
                 return f"watch.rules[{index}].cvss_providers.euvd"
-    channel_key = _channel_loader_field_key(error, document)
-    if channel_key is not None:
-        return channel_key
     mappings = document.get("product_mappings")
     if isinstance(mappings, list):
         entry = re.match(r"product_mappings entry (\d+) must use a CPE 2\.3 name", message)
@@ -1310,6 +1319,9 @@ class Editor:
             return config, content
         except ConfigurationError as error:
             sanitized = ConfigurationError(safe_error(error, document, temporary))
+            channel_field = _channel_loader_field(error, document)
+            if channel_field is not None:
+                sanitized.channel_name, sanitized.field_key = channel_field
             field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
@@ -3649,9 +3661,14 @@ _CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*
 def retainable_form_value(control, submitted, section):
     """Retain safe ordinary input, without treating rejected text as validated."""
     key, spec = control["key"], control["spec"]
-    if (control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file"))
-            or section == "product-mappings"):
+    if control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file")):
         return False
+    if section == "product-mappings" and key == "cpe":
+        from .applicability import wildcard_cpe_version
+        try:
+            wildcard_cpe_version(submitted.strip())
+        except ValueError:
+            return False
     if spec.kind == "boolean":
         return submitted in {"", "true", "false"}
     if spec.kind == "enum":
@@ -3850,6 +3867,7 @@ def register_config(app, config, *, host):
         structured_draft = None
         structured_values = {}
         field_error_control = None
+        invalid_mapping_row = None
         preset_definition = None
         posted = None
         preset_form = None
@@ -4007,6 +4025,10 @@ def register_config(app, config, *, host):
             credential_inputs = [text for key, text in request.form.items()
                                  if key.endswith(("_env", "_file", "_new"))]
             field_key = getattr(exc, "field_key", None)
+            if section == "product-mappings":
+                mapping_error = re.fullmatch(r"product_mappings\[(\d+)\]\.cpe", field_key or "")
+                if mapping_error:
+                    invalid_mapping_row = int(mapping_error[1])
             if (section != "rules" and isinstance(field_key, str)
                     and field_key.startswith("watch.rules[")):
                 field_key = None
@@ -4044,6 +4066,10 @@ def register_config(app, config, *, host):
                         # Rule actions keep valid labels without redisplaying unvalidated ones.
                         retained = submitted if not submitted.strip() or NAME_PATTERN.fullmatch(submitted.strip()) else None
                     else:
+                        if section == "product-mappings" and (
+                            invalid_mapping_row is None or index == invalid_mapping_row
+                        ):
+                            continue
                         retained = retained_form_value(control, submitted, section)
                     if retained is None:
                         continue
