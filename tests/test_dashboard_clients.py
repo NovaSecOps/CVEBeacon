@@ -65,7 +65,7 @@ def test_clients_page_lists_assets_and_affected_cves(tmp_path):
     text = response.text
     assert "Clients" in text
     assert "Acme" in text and "Globex" in text and "Initech" in text
-    assert "Currently affected CVEs" in text
+    assert "Currently affected" in text and "Needs review" in text
     assert "CVE-2026-0001" in text and "CVE-2026-0002" in text
     assert "review" in text
     assert 'href="/watch/events?client=Acme"' in text
@@ -362,8 +362,9 @@ def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
     clients = client.get("/watch/clients")
     assert clients.status_code == 200
     assert "2 clients." in clients.text
-    assert '<td>No client</td>' in clients.text
-    assert '<td class="num">1</td>' in clients.text
+    row = clients.text.split("<h3>No client</h3>", 1)[1].split("</article>", 1)[0]
+    assert "1 asset scanned" in row and "Currently affected · 1" in row
+    assert "View alerts" not in row and "/watch/clients/" not in row
     assert 'client=+++' not in clients.text
     assert '/watch/events?client=Example' in clients.text
     assert 'CVE-2026-0001' in clients.text
@@ -451,3 +452,35 @@ def test_clients_follow_cvedb_setting_for_an_existing_scan(tmp_path, enabled, de
         assert page.status_code == 200, path
         assert "CVE-2026-1234" in page.text, path
         assert ("CVE-2026-1235" in page.text) is enabled, path
+
+
+def test_directory_separates_status_counts_before_truncation(tmp_path, monkeypatch):
+    monkeypatch.setattr(clients_module, "MAX_CLIENT_FINDINGS", 1)
+    _, _, _, _, client = with_scan(tmp_path)
+    login(client, "reader")
+    text = client.get("/watch/clients").text
+    row = text.split(">Globex</a>", 1)[1].split("</article>", 1)[0]
+    assert '#affected">1</a>' in row and '#needs-review">1</a>' in row
+    assert "and 1 more" in row
+    assert row.index("Needs review") < row.index("CVE-2026-0001")
+    assert '#affected">0</a>' in text.split(">Initech</a>", 1)[1]
+
+
+def test_directory_lists_profiles_once_across_scan_pages(tmp_path):
+    from test_dashboard_inventory import add
+
+    config, _, _, _, client = seeded(tmp_path)
+    login(client, "admin")
+    add(client, "Client 00")
+    add(client, "CLIENT 50")
+    add(client, "Unscanned")
+    StateStore(config.database_path).record_scan([
+        QueryResult(Asset(f"a{i}", "Example", "Widget", "1", client=f"Client {i:02}"), (), ())
+        for i in range(51)
+    ])
+    first = client.get("/watch/clients").text
+    last = client.get("/watch/clients?page=2").text
+    assert first.count(">Client 00</a>") == 1
+    assert ">Unscanned</a>" in first and ">Unscanned</a>" not in last
+    assert ">client 50</a>" not in first.lower()
+    assert last.lower().count(">client 50</a>") == 1

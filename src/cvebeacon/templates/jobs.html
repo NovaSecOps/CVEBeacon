@@ -6,7 +6,9 @@
 {% block content %}
 {% call page_header('Job history', 'Every task the dashboard has started. Open a job to see its log and result.') %}{{ link_button('Back to Operations', url_for('operations.index'), kind='secondary') }}{% endcall %}
 {% call callout('info', 'How long jobs are kept') %}<p>This page shows the most recent {{ max_jobs }} jobs. Older job rows and their logs are removed automatically. Each start and outcome is also in the account audit trail.</p>{% endcall %}
-{% if jobs %}
+{% if jobs is none %}
+{% call callout('warning') %}<p>Job history is unavailable.</p>{% endcall %}
+{% elif jobs %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 <p class="muted">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }} shown, newest first.</p>
