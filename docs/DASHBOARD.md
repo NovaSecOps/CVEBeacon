@@ -405,7 +405,9 @@ in CVE scans. With automatic removal off, someone must click **Remove** to
 remove it. **Keep** leaves it flagged in inventory and prevents automatic
 removal. **Undo keep** clears that decision.
 The flag clears when the product is detected again. Failed, incomplete or
-stopped observations cannot count as misses for the affected site. Removals
+stopped observations cannot count as misses for the affected site. Only
+complete detections started and finished through CVEBeacon count as misses; a
+standalone detector run is shown for review but does not add one. Removals
 wait for a complete scan. If an older row cannot be tied to an exact endpoint,
 sync waits until it observes that product again. Run detection again after
 upgrading from a detector that did not record verifiable sync evidence.

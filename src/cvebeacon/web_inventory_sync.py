@@ -415,6 +415,7 @@ def _advance(state, observation, client, web_rows, applied_at):
     for site, endpoint in observation.sites.items():
         endpoints.setdefault(endpoint[1], []).append((site, endpoint))
     entries = state["entries"]
+    confirmed = state["confirmed"] == observation.id
     continuity = observation.previous == state["run"]
     for identity in entries.keys() | web_rows.keys():
         entry = entries.get(identity)
@@ -439,17 +440,22 @@ def _advance(state, observation, client, web_rows, applied_at):
                 continue
             site, inputs = association
             entry = entries.setdefault(identity, _empty_entry(site))
-            entry.update(identity=inputs, misses=0)
+            entry["identity"] = inputs
+            if confirmed:
+                entry["misses"] = 0
         endpoint = observation.sites.get(entry["site"])
         if (not observation.failed and _verified_association(client, identity, row, entry, endpoint)
                 and endpoint[-1]):
-            misses = entry["misses"] if continuity else 0
-            entry["misses"] = min(MISSES_REQUIRED, misses + 1)
-            if entry["misses"] == MISSES_REQUIRED and entry["since"] is None:
-                entry["since"] = applied_at.isoformat()
-        else:
+            if confirmed:
+                misses = entry["misses"] if continuity else 0
+                entry["misses"] = min(MISSES_REQUIRED, misses + 1)
+                if entry["misses"] == MISSES_REQUIRED and entry["since"] is None:
+                    entry["since"] = applied_at.isoformat()
+        elif confirmed:
             entry["misses"] = 0
-    state.update(run=observation.id, blocked="", confirmed="", binding="", applied=False)
+    state.update(blocked="", confirmed="", binding="", applied=False)
+    if confirmed:
+        state["run"] = observation.id
 
 
 @dataclass(frozen=True)
