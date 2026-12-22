@@ -449,7 +449,9 @@ configuration file revision. Run detection again after editing or replacing
 the configuration file, even if you restore the previous settings. Switching
 a client out of Auto and back also requires fresh detection. Existing flags
 and Keep decisions remain visible. Saved results alone cannot recreate an
-archived inventory.
+archived inventory. After restoring an archived client, run a new complete
+detection before automatic changes can resume, even if a removal fell due
+while the client was archived.
 
 The service can retry with a read-only configuration directory on POSIX.
 It still checks the configuration file and honors an existing writer lock.

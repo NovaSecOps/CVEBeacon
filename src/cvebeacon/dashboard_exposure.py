@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import suppress
 
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, url_for
 
@@ -171,10 +170,12 @@ def create_blueprint(config):
         cve_ids = {
             cve for item in state["results"] for cve in item["vulns"]
         }
-        active_job = None
-        with suppress(CVEBeaconError, OSError, ValueError):
+        history_unavailable = False
+        try:
             active_job = active_lookup(
                 current_app.extensions.get("dashboard_jobs"), client)
+        except (CVEBeaconError, OSError, ValueError):
+            active_job, history_unavailable = None, True
         return render_template(
             "web_exposure.html",
             client=client,
@@ -186,6 +187,7 @@ def create_blueprint(config):
             consent_reset=consent_reset,
             enabled=enabled,
             active_job=active_job,
+            history_unavailable=history_unavailable,
             disclosure_text=shodan_internetdb.DISCLOSURE_TEXT,
             disclosure_version=shodan_internetdb.DISCLOSURE_VERSION,
             terms_url=shodan_internetdb.TERMS_URL,

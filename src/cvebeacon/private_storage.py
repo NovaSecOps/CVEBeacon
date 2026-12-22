@@ -10,16 +10,17 @@ from .errors import StateError
 from .watch.directories import ensure_private_directory
 
 
-def private_directory(path: Path, *, owner_only: bool = False) -> None:
+def private_directory(path: Path, *, owner_only: bool = False, create: bool = True) -> None:
     if os.name == "nt":
         from .windows_private import private_directory as windows_directory
-        windows_directory(path, owner_only=owner_only)
+        windows_directory(path, owner_only=owner_only, create=create)
         return
-    existing = path.absolute()
-    while not existing.exists() and not existing.is_symlink():
-        existing = existing.parent
-    _check_directory_chain(existing)
-    ensure_private_directory(path)
+    if create:
+        existing = path.absolute()
+        while not existing.exists() and not existing.is_symlink():
+            existing = existing.parent
+        _check_directory_chain(existing)
+        ensure_private_directory(path)
     _check_directory_chain(path)
     if owner_only:
         details = path.lstat()
