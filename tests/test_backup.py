@@ -91,7 +91,7 @@ def replace_file(created, name, data):
 def test_create_list_and_verify(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config, created_by="tester")
+    created = backup.create(config, created_by="tester", include_managed=False)
     assert created.valid and created.databases == 2
     assert (tmp_path / "backups" / created.id / "manifest.json").is_file()
     listed = backup.list_backups(config)
@@ -99,6 +99,8 @@ def test_create_list_and_verify(tmp_path):
     assert listed[0].created_by == "tester"
     data = manifest(created)
     assert data["version"] == 1
+    assert "managed" not in data
+    assert created.managed == "not included"
     assert data["created_by"] == "tester"
     assert data["schema_versions"]["state"] == STATE_SCHEMA
     assert data["schema_versions"]["watch"] == WATCH_SCHEMA
@@ -106,6 +108,21 @@ def test_create_list_and_verify(tmp_path):
     assert all(len(item["sha256"]) == 64 for item in data["files"])
     assert all(item["size"] == (created.path / item["name"]).stat().st_size for item in data["files"])
     assert backup.verify(config, created.id).id == created.id
+
+    current = backup.create(config, created_by="tester")
+    current_data = manifest(current)
+    assert current.valid and current.databases == 2
+    assert current_data["version"] == 2
+    assert current_data["managed"]["status"] == "included"
+    assert current.managed == "included"
+    assert current_data["created_by"] == "tester"
+    assert current_data["schema_versions"]["state"] == STATE_SCHEMA
+    assert current_data["schema_versions"]["watch"] == WATCH_SCHEMA
+    assert current_data["include_secrets"] is False
+    assert all(len(item["sha256"]) == 64 for item in current_data["files"])
+    assert all(item["size"] == (current.path / item["name"]).stat().st_size
+               for item in current_data["files"])
+    assert backup.verify(config, current.id).id == current.id
 
 
 def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys, monkeypatch):
@@ -1018,7 +1035,7 @@ password_file = "shared-secret.txt"
 
 def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path):
     data = tmp_path / "data"
-    data.mkdir()
+    data.mkdir(mode=0o700)
     secret = tmp_path / "secret.txt"
     secret.write_text("outside secret", encoding="utf-8")
     secret.chmod(0o600)
@@ -1397,21 +1414,22 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     page = admin.get("/backups/")
     assert page.status_code == 200
     visible = _page_text(page.text).casefold()
-    assert "dashboard-managed inventory files are not included" in visible
-    assert "copy the private inventory directory separately" in visible
-    assert "hidden archived clients inside it" in visible
-    assert "web assets also need separate copies" in visible
-    assert visible.count("verify checks only the files in the manifest") == 1
-    assert visible.count("restore does not include managed inventory files") == 1
+    assert "managed inventories, web assets data and archived clients" in visible
+    assert "included by default" in visible
+    assert "backups now hold client data and are larger" in visible
+    assert "if managed data cannot be captured, the backup still saves the databases and configuration" in visible
+    assert "records that managed data is missing and reports a failure" in visible
+    assert visible.count("verify checks every file in the manifest, including managed data, not separate copies") == 1
+    assert visible.count("restores leave live managed files in place") >= 1
     assert visible.index("how long backups are kept") < visible.index(
-        "restore does not include managed inventory files") < visible.index(
+        "restores replace databases and configuration only") < visible.index(
         created.id.casefold())
     assert "dashboard restore keeps the live account database and job-history database" in visible
     assert "command-line restore with the service stopped" in visible
     assert "only the databases recorded as present in the backup" in visible
-    assert "host-exposure consent stays inactive after any restore" in visible
-    assert "failed restore after the restore generation is written" in visible
-    assert "only if you choose" in visible
+    assert "host lookups stay off after any restore, even a failed one" in visible
+    assert "review the disclosure and enable a client again only if you choose" in visible
+    assert "restore generation" not in visible
     assert "downloads are for export only" in visible
     assert "original local backup directory" in visible
 
@@ -1422,27 +1440,35 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert created.id.casefold() not in viewer_visible
     assert second.id.casefold() not in viewer_visible
     for hidden_text in (
-        "hidden archived clients", "verify checks only the files in the manifest",
-        "downloads are for export only", "host-exposure consent", "command-line restore",
+        "archived clients", "verify checks every file in the manifest",
+        "downloads are for export only", "host lookups stay off", "command-line restore",
     ):
         assert hidden_text not in viewer_visible
 
 
-def test_backup_docs_cover_separate_copies_and_export_scope():
-    text = (Path(__file__).resolve().parents[1] / "docs" / "BACKUP.md").read_text(encoding="utf-8")
+def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "docs" / "BACKUP.md").read_text(encoding="utf-8")
     lowered = " ".join(text.split()).casefold()
     assert "pause all writes" in lowered and "same point in time" in lowered
     assert "hidden `.archive/`" in lowered and "`inventories/` directory" in lowered
     assert all(term in lowered for term in (
         "inventory history", "web sync state", "reporting marks",
+        "managed inventories, web assets data and archived clients",
+        "web-exposure/", "excluded", "--no-managed", "version 2",
     ))
-    assert "matching original account database" in lowered
+    assert "web-fingerprints/" in lowered and "configured inventory file" in lowered
+    assert "keep the live inventory directory matched to the account database" in lowered
     assert "invalid archive" in lowered and "investigation" in lowered
     assert "inventory validate" in lowered and "without an input path" in lowered
     assert "--config" in lowered and "does not resolve a pending change" in lowered
     assert "only the databases recorded as present in the backup" in lowered
-    assert "dashboard restore keeps its live account database and job-history database" in lowered
+    assert "in a dashboard restore, the live account database and job-history database" in lowered
     assert "failed restore after the restore generation" in lowered
     assert "only if you choose" in lowered and "enable a client again" in lowered
-    assert lowered.count("verify checks only the files in the manifest") == 1
+    assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
     assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    upgrading = " ".join(
+        (root / "docs" / "UPGRADING.md").read_text(encoding="utf-8").split()).casefold()
+    assert "earlier cvebeacon versions cannot read version 2 backups and may remove them as expired" in upgrading
+    assert "keep a verified copy elsewhere before going back to an older version" in upgrading

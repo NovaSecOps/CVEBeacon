@@ -100,8 +100,11 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("migrate", help="migrate and integrity-check local databases without network access")
     backup = commands.add_parser("backup", help="create, verify, download and restore local backups")
     backup_sub = backup.add_subparsers(dest="backup_command", required=True)
-    backup_create = backup_sub.add_parser("create", help="take a verified backup of state and configuration")
+    backup_create = backup_sub.add_parser(
+        "create", help="take a verified backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
+    backup_create.add_argument("--no-managed", action="store_true",
+                               help="Leave out managed inventories, Web assets data and archived clients")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")

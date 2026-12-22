@@ -173,10 +173,10 @@ client-assigned inventories, the configured shared file and the count of saved
 web asset results. The single no-client list can be added to or replaced like
 the other managed lists; open it from its **No client** row to review,
 download, restore or remove it. It lives in the same private `inventories/`
-directory as client-assigned files and follows the same backup rule: copy that
-directory manually with the matching state data. It is not included in the
-regular backup archive. Set `managed = false` under `[inventory]` to exclude
-dashboard uploads.
+directory as client-assigned files. New backups include managed inventory
+files, archived clients and Web assets data by default; use
+`backup create --no-managed` or the dashboard checkbox to leave them out. Set
+`managed = false` under `[inventory]` to exclude dashboard uploads from scans.
 Archived versions are used only when restored. The JSON download contains
 canonical inventory records and can be uploaded again. Run
 `cvebeacon inventory validate` or `cvebeacon doctor` to check the merged
@@ -201,8 +201,9 @@ blocks further writes for that client until its archive is restored with
 `restore-client`; a delete that stopped before its audit is still accounted for.
 `cvebeacon inventory archives` shows whether an archive is complete, unfinished
 or invalid. Remove a complete archive by hand only after checking that it is
-not needed; inspect an invalid folder before removing it. Backups do not
-include the `inventories/` directory, so copy it separately with the state data.
+not needed; inspect an invalid folder before removing it. Backups include the
+managed `inventories/` directory by default; use `backup create --no-managed` or
+the dashboard checkbox to leave it out.
 
 ### Optional Shodan host exposure
 

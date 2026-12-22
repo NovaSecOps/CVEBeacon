@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO
 
+from . import backup_managed as managed
+from . import backup_managed_payload as managed_payload
 from . import shodan_internetdb
 from .client_archive import ARCHIVE_DIRECTORY
 from .config import AppConfig, load_config
@@ -79,6 +81,8 @@ class Backup:
     total_size: int = 0
     databases: int = 0
     include_secrets: bool = False
+    managed: str = "not included"
+    managed_reason: str | None = None
     schema_versions: dict = field(default_factory=dict)
     valid: bool = True
     error: str | None = None
@@ -249,7 +253,7 @@ def _backup_store(path: Path) -> bool:
         value = json.loads(raw, object_pairs_hook=_unique_pairs)
     except (OSError, ValueError, UnicodeError):
         return False
-    return (isinstance(value, dict) and value.get("version") == 1
+    return (isinstance(value, dict) and value.get("version") in (1, 2)
             and value.get("id") == path.name
             and isinstance(value.get("databases"), list))
 
@@ -265,7 +269,7 @@ def _file_size(path: Path) -> int:
 
 
 def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
-            extra_databases=(), extra_secret_paths=()) -> Backup:
+            extra_databases=(), extra_secret_paths=(), include_managed: bool = True) -> Backup:
     root = backup_root(config)
     private_directory(root, owner_only=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -373,8 +377,23 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                     "mode": stat.S_IMODE(path.stat().st_mode),
                 })
                 files.append(_file_row(name, target))
+        managed_section = None
+        if include_managed:
+            try:
+                section = managed_payload.stage(config, destination)
+            except managed.ManagedSourceError as exc:
+                managed_section = {"status": "failed", "reason": str(exc)}
+            except Exception:
+                managed_section = {
+                    "status": "failed",
+                    "reason": "the managed files could not be copied",
+                }
+            else:
+                managed_section = section
+                files.extend({"name": row["name"], "size": row["size"],
+                              "sha256": row["sha256"]} for row in section["files"])
         manifest = {
-            "version": 1,
+            "version": 2 if include_managed else 1,
             "id": identifier,
             "created_at": created_at,
             "created_by": created_by,
@@ -387,7 +406,25 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             "files": files,
             "total_size": sum(item["size"] for item in files),
         }
-        _write_manifest(destination, manifest)
+        if include_managed:
+            manifest["managed"] = managed_section
+        try:
+            _write_manifest(destination, manifest)
+        except BackupError as exc:
+            if (not include_managed or managed_section.get("status") != "included"
+                    or "size limit" not in str(exc)):
+                raise
+            names = {row["name"] for row in managed_section["files"]}
+            for name in names:
+                (destination / name).unlink(missing_ok=True)
+            files[:] = [row for row in files if row["name"] not in names]
+            manifest["files"] = files
+            manifest["total_size"] = sum(row["size"] for row in files)
+            manifest["managed"] = {
+                "status": "failed",
+                "reason": "the managed files did not fit in the backup manifest",
+            }
+            _write_manifest(destination, manifest)
         _sync_directory(destination)
         _sync_directory(root)
     except BaseException:
@@ -415,11 +452,14 @@ def _normalize_sqlite_copy(path: Path) -> None:
 
 
 def _write_manifest(destination: Path, manifest: dict) -> None:
+    raw = json.dumps(manifest, ensure_ascii=True, sort_keys=True).encode("utf-8")
+    if len(raw) > MAX_MANIFEST:
+        raise BackupError("backup manifest exceeds the size limit")
     temporary = destination / ".manifest-completing"
     descriptor = private_file(temporary, create=True, exclusive=True)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(manifest, stream, ensure_ascii=True, sort_keys=True)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination / BACKUP_MANIFEST)
@@ -431,6 +471,15 @@ def _write_manifest(destination: Path, manifest: dict) -> None:
 
 
 def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
+    section = manifest.get("managed")
+    managed_status = "not included"
+    managed_reason = None
+    if isinstance(section, dict):
+        if section.get("status") == "failed":
+            managed_status = "failed"
+            managed_reason = section.get("reason")
+        else:
+            managed_status = "included"
     return Backup(
         id=identifier,
         path=path,
@@ -439,6 +488,8 @@ def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
         total_size=int(manifest.get("total_size") or 0),
         databases=sum(1 for row in manifest.get("databases") or () if row.get("exists")),
         include_secrets=bool(manifest.get("include_secrets")),
+        managed=managed_status,
+        managed_reason=managed_reason,
         schema_versions={key: value for key, value in (manifest.get("schema_versions") or {}).items()
                          if type(value) is int},
     )
@@ -517,8 +568,13 @@ def _unique_pairs(items):
 
 def _load_manifest(source: Path) -> dict:
     manifest = _read_manifest(source / BACKUP_MANIFEST)
-    if manifest.get("version") != 1 or manifest.get("id") != source.name:
+    version = manifest.get("version")
+    if type(version) is not int or version not in (1, 2) or manifest.get("id") != source.name:
         raise BackupError("invalid backup manifest version or identity")
+    if version == 1 and "managed" in manifest:
+        raise BackupError("invalid backup manifest managed data section")
+    if version == 2 and "managed" not in manifest:
+        raise BackupError("invalid backup manifest managed data section")
     created_at = manifest.get("created_at")
     try:
         datetime.fromisoformat(created_at)
@@ -591,6 +647,15 @@ def _load_manifest(source: Path) -> dict:
         if not _valid_size(row.get("size")) or not _valid_hash(row.get("sha256")) or type(row.get("mode")) is not int:
             raise BackupError("invalid backup secret checksum")
         expected[name] = (row["size"], row["sha256"])
+    if version == 2:
+        try:
+            managed_expected = managed_payload.validate_section(manifest["managed"])
+        except (CVEBeaconError, ValueError, TypeError):
+            raise BackupError("invalid backup managed data section") from None
+        for name, checksum in managed_expected.items():
+            if name in expected:
+                raise BackupError("invalid backup file name")
+            expected[name] = checksum
     if manifest.get("schema_versions") != schema_versions:
         raise BackupError("backup schema versions do not match its databases")
     files = manifest.get("files")
@@ -624,7 +689,13 @@ def _valid_hash(value) -> bool:
 def _verify(config: AppConfig, backup_id: str) -> tuple[Backup, dict]:
     source = backup_path(config, backup_id)
     manifest = _load_manifest(source)
+    managed_section = manifest.get("managed")
+    managed_names = set()
+    if isinstance(managed_section, dict) and managed_section.get("status") == "included":
+        managed_names = {row["name"] for row in managed_section["files"]}
     for row in manifest["files"]:
+        if row["name"] in managed_names:
+            continue
         path = source / row["name"]
         try:
             details = path.lstat()
@@ -647,6 +718,11 @@ def _verify(config: AppConfig, backup_id: str) -> tuple[Backup, dict]:
         detected = _schema_version(path, row["role"])
         if detected != row["schema"]:
             raise BackupError(f"backup database schema differs: {row['backup']}")
+    if managed_section is not None:
+        try:
+            managed_payload.verify(config, source, managed_section)
+        except (CVEBeaconError, ValueError, TypeError):
+            raise BackupError("backup managed data failed verification") from None
     return _backup(backup_id, source, manifest), manifest
 
 
@@ -677,10 +753,12 @@ def _failure(operation: str, exc: BaseException) -> BackupError:
     return BackupError(f"{operation} failed ({type(exc).__name__})")
 
 
-def create(config: AppConfig, *, include_secrets: bool = False, created_by: str = "cli") -> Backup:
+def create(config: AppConfig, *, include_secrets: bool = False, created_by: str = "cli",
+           include_managed: bool = True) -> Backup:
     try:
         with _locked(config, "backup-create"):
-            return _create(config, include_secrets=include_secrets, created_by=created_by)
+            return _create(config, include_secrets=include_secrets, created_by=created_by,
+                           include_managed=include_managed)
     except BackupError:
         raise
     except (CVEBeaconError, OSError, sqlite3.Error, shutil.Error) as exc:
@@ -1045,6 +1123,8 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 )
             skip_roles = {"users", "jobs"} if own_job is not None else set()
             preserved = _preserved_absent(manifest)
+            # Restore leaves managed files untouched, so a failed managed capture
+            # in the safety backup must not block restoring databases and config.
             safety = _create(
                 config,
                 include_secrets=bool(manifest["secrets"]),
@@ -1090,6 +1170,7 @@ def _restore_locked(config: AppConfig, backup_id: str) -> dict:
                 "safety": safety.id,
                 "databases": sum(1 for item in items if item.kind == "database"),
                 "secrets": [item.reference for item in items if item.kind == "secret"],
+                "managed": "left in place",
                 **({"skipped": skipped} if skipped else {}),
                 **({"preserved": preserved} if preserved else {}),
             }
@@ -1220,17 +1301,26 @@ def _cli(args, config: AppConfig) -> int:
             schema = ", ".join(
                 f"{name} {value}" for name, value in sorted(backup.schema_versions.items())
             ) or ("unknown" if backup.databases else "no databases")
+            managed = backup.managed
+            if backup.managed_reason:
+                managed += f": {backup.managed_reason}"
             print(f"{backup.id}  {created}  {backup.size_label}  "
                   f"{backup.databases} database(s)  {backup.created_by or 'unknown'}  "
-                  f"{schema}  {state}")
+                  f"{schema}  managed {managed}  {state}")
         return 0
     if command == "create":
         created_by = getattr(args, "created_by", None) or "cli"
         if not isinstance(created_by, str) or not re.fullmatch(r"[\w.@-]{1,64}", created_by, re.ASCII):
             raise BackupError("invalid backup creator")
+        include_managed = not getattr(args, "no_managed", False)
         backup = create(config, include_secrets=getattr(args, "include_secrets", False),
-                        created_by=created_by)
+                        created_by=created_by, include_managed=include_managed)
         print(f"created {backup.id}: {backup.databases} database(s), {backup.size_label}")
+        if include_managed and backup.managed == "failed":
+            reason = backup.managed_reason or "the managed files could not be copied"
+            print(f"warning: backup {backup.id} was saved without managed data: {reason}. "
+                  "Use --no-managed to leave managed data out.", file=sys.stderr)
+            return 1
         return 0
     if command == "verify":
         backup = verify(config, args.backup_id)
@@ -1239,7 +1329,8 @@ def _cli(args, config: AppConfig) -> int:
     if command == "restore":
         if not getattr(args, "yes", False):
             try:
-                answer = input(f"Restore backup {args.backup_id}? [y/N] ").strip().casefold()
+                answer = input(f"Restore backup {args.backup_id}? Databases and configuration "
+                               "are restored; live managed data is left in place. [y/N] ").strip().casefold()
             except EOFError:
                 answer = ""
             if answer not in {"y", "yes"}:
@@ -1247,6 +1338,7 @@ def _cli(args, config: AppConfig) -> int:
                 return 1
         result = restore(config, args.backup_id)
         print(f"restored {result['restored']}; safety backup {result['safety']}")
+        print("live managed data was left in place")
         if result.get("skipped"):
             print("preserved live dashboard job history: " + ", ".join(result["skipped"]))
         if result.get("preserved"):

@@ -1,7 +1,8 @@
-"""Read-only managed source selection under the caller's operation lock.
+"""Managed source selection after inventory journal recovery.
 
-Only deletion manifests are read. A copier must reopen without following links
-and recheck trust, identity and size against the open descriptors.
+Selection and journal recovery run under the caller's operation lock. A copier
+must reopen without following links and recheck trust, identity and size
+against the open descriptors.
 """
 
 from __future__ import annotations
@@ -9,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import re
 import stat
 from typing import Iterator
 
@@ -29,6 +29,7 @@ MANIFEST = ".manifest.json"
 PROFILE_BYTES = 16_384
 WEB_SUFFIXES = (".json", ".json" + MANIFEST, ".json.review.json",
                 ".json" + web_reported.SUFFIX, ".json.removed")
+ARCHIVE_HINT = "run cvebeacon inventory archives"
 
 
 class ManagedSourceError(CVEBeaconError):
@@ -63,7 +64,7 @@ class ManagedSources:
 def _absolute(path: Path) -> Path:
     path = Path(path).absolute()
     if ".." in path.parts or (os.name == "posix" and path.anchor != "/"):
-        raise ManagedSourceError("ambiguous managed storage location")
+        raise ManagedSourceError("the managed files are not in a usable location")
     return path
 
 
@@ -76,7 +77,7 @@ def _configured_paths(config: AppConfig) -> set[str]:
             target = Path(str(_absolute(directory)).casefold())
             if any(target.is_relative_to(Path(str(parent).casefold()) / role)
                    for role in (INVENTORIES, ASSETS, WEB)):
-                raise ManagedSourceError("configured directories overlap managed storage")
+                raise ManagedSourceError("a configured folder overlaps the managed files")
     paths = [config.config_path, config.database_path, config.watch.database,
              config.watch.users_database,
              config.inventory.path if config.inventory else None,
@@ -90,12 +91,12 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
     if client_archive._reparse(info) or not (
         stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     ):
-        raise ManagedSourceError("unsafe managed source type or link")
+        raise ManagedSourceError("a managed file or folder is a link or has an unsupported type")
     if os.name == "posix":
         required = 0o500 if directory else 0o400
         if (info.st_uid != os.geteuid() or info.st_mode & 0o077
                 or info.st_mode & required != required):
-            raise ManagedSourceError("managed storage must be private and readable")
+            raise ManagedSourceError("a managed file or folder is not private or cannot be read")
     elif os.name == "nt":
         from .windows_private import validate_readable_path
         validate_readable_path(path)
@@ -103,6 +104,8 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
 
 def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
     # Check from the volume down so lstat never traverses an unchecked ancestor.
+    # Only the managed folders themselves must be private; a shared parent or
+    # volume folder only has to be a real directory.
     parent = _absolute(parent)
     chain = []
     for path in (*reversed(parent.parents), parent):
@@ -111,11 +114,7 @@ def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
         except FileNotFoundError:
             return None
         if not stat.S_ISDIR(info.st_mode) or client_archive._reparse(info):
-            raise ManagedSourceError("unsafe managed storage location")
-        if os.name == "posix":
-            sticky_ancestor = path != parent and info.st_mode & stat.S_ISVTX
-            if info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o022 and not sticky_ancestor):
-                raise ManagedSourceError("untrusted managed storage location")
+            raise ManagedSourceError("a managed folder or its parent is a link or is not a folder")
         chain.append((info.st_dev, info.st_ino))
     return tuple(chain)
 
@@ -124,8 +123,9 @@ def _limit(role: str, name: str) -> int | None:
     """Recognize only producer basenames. Return None for unrelated entries."""
     key, _, tail = name.partition(".")
     if role == INVENTORIES:
-        if name.casefold().startswith(inventory_journal.MARKER):
-            raise ManagedSourceError("inventory journal requires recovery")
+        if name in (inventory_journal.MARKER, *inventory_journal.PARTS.values()):
+            raise ManagedSourceError(
+                "an inventory change is still pending; run cvebeacon inventory validate")
         if managed_inventory.is_managed_file(Path(name)):
             return PROFILE_BYTES if name.endswith(".client") else MAX_BYTES
     elif managed_inventory.KEY.fullmatch(key):
@@ -134,19 +134,6 @@ def _limit(role: str, name: str) -> int | None:
             return 128 if suffix == ".sync-mode" else MAX_BYTES
         if role == WEB and suffix in WEB_SUFFIXES:
             return 65536 if suffix.endswith(MANIFEST) else MAX_BYTES
-
-    folded = name.casefold().rstrip(" .")
-    if folded.endswith((".lock", ".tmp", ".bak", ".swp", ".swo", "~")):
-        return None
-    # Both Web readers glob *.json. An unknown JSON file there could be
-    # active data, whereas a named operator inventory can coexist with clients.
-    if ((role != INVENTORIES and folded.endswith(".json"))
-            or re.fullmatch(r"[0-9a-f]{32,}", key.casefold())
-            or key.casefold() == inventory_journal.UNASSIGNED_KEY
-            or folded == client_archive.ARCHIVE_DIRECTORY
-            or folded.endswith((".client", ".web-sync", ".sync-mode", MANIFEST,
-                                ".review.json", web_reported.SUFFIX, ".removed"))):
-        raise ManagedSourceError("unsupported managed storage entry")
     return None
 
 
@@ -162,11 +149,11 @@ class _Selection:
 
     def check(self, path: Path, info: os.stat_result, *, directory: bool) -> None:
         if str(path).casefold() in self.reserved:
-            raise ManagedSourceError("configured paths overlap managed storage")
+            raise ManagedSourceError("a configured folder overlaps the managed files")
         _check_private(path, info, directory=directory)
         identity = info.st_dev, info.st_ino
         if not info.st_ino or identity in self.identities:
-            raise ManagedSourceError("ambiguous managed source identity")
+            raise ManagedSourceError("a managed file or folder appears more than once")
         self.identities.add(identity)
         if directory:
             self.directories[path.relative_to(self.parent).as_posix()] = identity
@@ -177,44 +164,53 @@ class _Selection:
             for entry in entries:
                 self.inspected += 1
                 if self.inspected > MAX_ENTRIES:
-                    raise ManagedSourceError("managed storage exceeds entry limit")
+                    raise ManagedSourceError("the managed files exceed the entry limit")
                 path = directory / entry.name
                 yield path, path.lstat()
         current = directory.lstat()
         _check_private(directory, current, directory=True)
         if not os.path.samestat(info, current):
-            raise ManagedSourceError("managed directory changed during inspection")
+            raise ManagedSourceError("the managed files changed during backup")
 
     def add(self, path: Path, info: os.stat_result, role: str, limit: int,
             archive: str | None = None) -> None:
         self.check(path, info, directory=False)
         self.total += info.st_size
         if info.st_size > limit or self.total > MAX_TOTAL_BYTES:
-            raise ManagedSourceError("managed storage exceeds size limit")
+            raise ManagedSourceError("the managed files exceed the size limit")
         self.files.append(ManagedFile(role, path.name, archive, info.st_dev, info.st_ino,
                                       info.st_size, info.st_mtime_ns, info.st_ctime_ns))
 
     def archives(self, root: Path, info: os.stat_result) -> None:
         self.roots.append(ARCHIVES)
         for folder, details in self.entries(root, info):
-            match = client_archive.ARCHIVE_NAME.fullmatch(folder.name)
-            if not match:
-                raise ManagedSourceError("invalid client archive directory")
-            names = set()
-            for path, entry in self.entries(folder, details):
-                if path.name == client_archive.MANIFEST_NAME:
-                    limit = client_archive.MAX_MANIFEST_BYTES
-                else:
-                    if not client_archive._client_file_name(path.name, match["key"]):
-                        raise ManagedSourceError("unexpected client archive member")
-                    limit = PROFILE_BYTES if path.name.endswith(".client") else MAX_BYTES
-                self.add(path, entry, ARCHIVES, limit, folder.name)
-                names.add(path.name)
-            if client_archive.MANIFEST_NAME not in names:
-                raise ManagedSourceError("missing client archive manifest")
-            manifest = client_archive._read_manifest(folder, match["key"])
-            if names != {*manifest.files, client_archive.MANIFEST_NAME}:
-                raise ManagedSourceError("incomplete or inconsistent client archive")
+            try:
+                match = client_archive.ARCHIVE_NAME.fullmatch(folder.name)
+                if not match:
+                    raise ManagedSourceError("a client archive is incomplete or invalid")
+                names = set()
+                for path, entry in self.entries(folder, details):
+                    if path.name == client_archive.MANIFEST_NAME:
+                        limit = client_archive.MAX_MANIFEST_BYTES
+                    else:
+                        if not client_archive._client_file_name(path.name, match["key"]):
+                            raise ManagedSourceError("a client archive has unexpected files")
+                        limit = PROFILE_BYTES if path.name.endswith(".client") else MAX_BYTES
+                    self.add(path, entry, ARCHIVES, limit, folder.name)
+                    names.add(path.name)
+                if client_archive.MANIFEST_NAME not in names:
+                    raise ManagedSourceError("a client archive is unfinished")
+                try:
+                    manifest = client_archive._read_manifest(folder, match["key"])
+                except (CVEBeaconError, OSError, ValueError):
+                    raise ManagedSourceError("a client archive is incomplete or invalid") from None
+                if names != {*manifest.files, client_archive.MANIFEST_NAME}:
+                    raise ManagedSourceError("a client archive is unfinished or invalid")
+            except ManagedSourceError as exc:
+                text = str(exc)
+                if ARCHIVE_HINT not in text:
+                    raise ManagedSourceError(f"{text}; {ARCHIVE_HINT}") from None
+                raise
 
     def root(self, path: Path, role: str) -> None:
         try:
@@ -222,34 +218,33 @@ class _Selection:
         except FileNotFoundError:
             return
         self.roots.append(role)
-        snapshots, manifests = set(), set()
         for child, entry in self.entries(path, info):
             name = child.name
             if role == INVENTORIES and name == client_archive.ARCHIVE_DIRECTORY:
-                self.archives(child, entry)
+                try:
+                    self.archives(child, entry)
+                except ManagedSourceError as exc:
+                    if ARCHIVE_HINT in str(exc):
+                        raise
+                    raise ManagedSourceError(f"{exc}; {ARCHIVE_HINT}") from None
                 continue
             limit = _limit(role, name)
             if limit is None:
-                if client_archive._reparse(entry) or not (
-                    stat.S_ISDIR(entry.st_mode) or stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
-                ):
-                    raise ManagedSourceError("unsafe managed storage entry")
                 self.excluded += 1
                 continue
             self.add(child, entry, role, limit)
-            if role == WEB:
-                if name.endswith(MANIFEST):
-                    manifests.add(name.removesuffix(MANIFEST))
-                elif managed_inventory.KEY.fullmatch(child.stem):
-                    snapshots.add(name)
-        if snapshots != manifests:
-            raise ManagedSourceError("incomplete Web snapshot pair")
 
 
 def enumerate_sources(config: AppConfig) -> ManagedSources:
-    """List existing roots and eligible files, without recovering or creating state."""
+    """Recover any pending inventory change, then list existing managed files."""
     try:
         parent = _absolute(config.database_path).parent
+        try:
+            inventory_journal.recover(config.inventory_directory, config.watch.users_database)
+        except (CVEBeaconError, OSError, ValueError):
+            raise ManagedSourceError(
+                "a pending inventory change could not be recovered; run cvebeacon inventory validate"
+            ) from None
         selected = _Selection(config)
         chain = _directory_chain(parent)
         if chain is not None:
@@ -257,17 +252,17 @@ def enumerate_sources(config: AppConfig) -> ManagedSources:
                 selected.root(parent / role, role)
         selected.files.sort(key=lambda item: item.relative_path.as_posix())
         if _directory_chain(parent) != chain:
-            raise ManagedSourceError("managed storage changed during inspection")
+            raise ManagedSourceError("the managed files changed during backup")
         directories = tuple(sorted(selected.directories.items()))
         for name, identity in directories:
             directory = parent / name
             info = directory.lstat()
             _check_private(directory, info, directory=True)
             if (info.st_dev, info.st_ino) != identity:
-                raise ManagedSourceError("managed directory changed during inspection")
+                raise ManagedSourceError("the managed files changed during backup")
         return ManagedSources(tuple(selected.roots), tuple(selected.files), selected.excluded,
                               chain, directories)
     except ManagedSourceError:
         raise
     except (OSError, ValueError, CVEBeaconError):
-        raise ManagedSourceError("cannot safely inspect managed storage or archive manifest") from None
+        raise ManagedSourceError("the managed files could not be read safely") from None

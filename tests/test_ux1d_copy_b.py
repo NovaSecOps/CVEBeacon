@@ -184,7 +184,7 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
         assert old not in response.text, old
 
 
-def test_backups_describe_coverage_and_managed_inventory_separately(tmp_path, monkeypatch):
+def test_backups_describe_coverage_and_managed_data(tmp_path, monkeypatch):
     _, _, _, client = admin_app(tmp_path, monkeypatch)
     response = client.get("/backups/")
     assert response.status_code == 200
@@ -197,12 +197,16 @@ def test_backups_describe_coverage_and_managed_inventory_separately(tmp_path, mo
         "dashboard job history",
         "other SQLite databases CVEBeacon owns in its data directory",
         "the configuration file",
+        "managed inventories, Web assets data and archived clients",
+        "included by default",
+        "Backups now hold client data and are larger",
+        "If managed data cannot be captured, the backup still saves the databases and configuration",
         "password and key files the configuration refers to, only when you choose to include them.",
         "Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.",
-        "Dashboard-managed inventory files are not included",
-        "Copy the private inventory directory separately",
     ):
         assert expected in visible, expected
+    assert "Dashboard-managed inventory files are not included" not in visible
+    assert "Copy the private inventory directory separately" not in visible
     assert "every data file" not in visible
 
 
@@ -252,8 +256,11 @@ password_file = "missing-secret.txt"
     login(client)
     response = client.get("/backups/")
     assert response.status_code == 200
-    assert "<td>Requested</td>" in response.text
-    assert "<td>Included</td>" not in response.text
+    row = next(r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if created.id in r)
+    cells = [re.sub(r"<[^>]+>", "", cell).strip()
+             for cell in re.findall(r"<td[^>]*>.*?</td>", row, re.S)]
+    assert cells[3] == "Included"
+    assert cells[5] == "Requested"
 
 
 def test_updates_explain_signature_and_backup_without_feed_jargon(tmp_path, monkeypatch):

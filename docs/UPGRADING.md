@@ -8,6 +8,17 @@ preserve existing records. Back up before upgrading with
 `cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
 older executable against newer schemas.
 
+## Backup format version 2
+
+New backups include managed inventories, Web assets data and archived clients by
+default, so they hold client data and are larger. Leaving managed data out with
+`backup create --no-managed` or the dashboard checkbox keeps the version 1
+format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
+expired, so keep a verified copy elsewhere before going back to an older
+version. A version 2 backup can be verified, listed, downloaded and pruned by
+this version; restore still restores databases and configuration and leaves
+live managed files in place.
+
 ## Upgrading from 0.2.x to 0.3.0
 
 No database migration is needed: the state and watch schemas are unchanged from
@@ -30,11 +41,17 @@ requires the matching Extensions package. The native updater installs every
 previously installed package at the release version automatically.
 
 Back up first, including the inventory, Web assets and fingerprint files and
-folders that a backup does not contain. Keep a verified copy of the pre-upgrade
-backup outside the data directory: the installed 0.2.9 updater can rewrite
-backups stored inside it during a rollback, and they then fail
+folders that a backup does not contain. Copy the configured inventory file from
+`[inventory].path`, the private `inventories/` directory beside the state
+database, the `web-inventory/` directory of saved Web snapshots, the `web-assets/`
+directory of client allowlists and Web assets settings, the `web-fingerprints/`
+directory beside the state database, and any Web allowlist CA bundle stored
+outside those folders by hand. Backups made by a version with format 2 already
+include the managed folders. Keep a verified copy of the pre-upgrade backup
+outside the data directory: the installed 0.2.9 updater can rewrite backups
+stored inside it during a rollback, and they then fail
 `cvebeacon backup verify` although their contents are intact. See
-[backup and restore](BACKUP.md) for the exact list.
+[backup and restore](BACKUP.md) for more detail.
 
 To roll back to 0.2.9 later, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
@@ -289,8 +306,11 @@ fi
    assets data. Also copy the configured inventory file from `[inventory].path`,
    the private `inventories/` directory beside the monitoring database, the
    `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
-   allowlists and Web assets settings. Keep their owner-only permissions and
-   restore the inventory directory with the matching account database.
+   allowlists and Web assets settings. Also copy the `web-fingerprints/`
+   directory beside the state database and any Web allowlist CA bundle stored
+   outside those folders. Keep their owner-only permissions and restore the
+   inventory directory with the matching account database. Backups made by a
+   version with format 2 already include the managed folders.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the

@@ -525,10 +525,46 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
 
     upgrading = flat("UPGRADING.md")
     backup = flat("BACKUP.md")
+    dashboard = flat("DASHBOARD.md")
     assert "Upgrading from 0.2.x to 0.3.0" in upgrading
     assert "the state and watch schemas are unchanged from 0.2.x" in upgrading
     assert "cvebeacon>=0.3.0,<0.4" in upgrading
-    assert "it does not contain inventory or Web assets data" in upgrading
+    assert "Backup format version 2" in upgrading
+    assert (
+        "New backups include managed inventories, Web assets data and archived "
+        "clients by default"
+    ) in upgrading
+    assert (
+        "Backups made by a version with format 2 already include the managed "
+        "folders"
+    ) in upgrading
+    assert (
+        "Back up first, including the inventory, Web assets and fingerprint files "
+        "and folders that a backup does not contain."
+    ) in upgrading
+    assert (
+        "A backup contains only the databases, the configuration file and, when "
+        "selected, referenced secret files; it does not contain inventory or Web "
+        "assets data."
+    ) in upgrading
+    assert (
+        "Also copy the configured inventory file from `[inventory].path`, the "
+        "private `inventories/` directory beside the monitoring database, the "
+        "`web-inventory/` directory of saved Web snapshots and the `web-assets/` "
+        "directory of client allowlists and Web assets settings."
+    ) in upgrading
+    assert (
+        "Before an upgrade, stop the scanner/dashboard and back up the state "
+        "databases and the private `inventories/` directory."
+    ) in dashboard
+    assert (
+        "Keep the inventory directory and its retained versions with the matching "
+        "account database backup"
+    ) in dashboard
+    assert (
+        "Backups made by a version with format 2 already include the managed "
+        "folders"
+    ) in dashboard
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
         "0.2.9 never creates that file; 0.3.0 reads it as the No client inventory",
@@ -539,16 +575,17 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "Do not overlay them",
         "Restore the matching state, watch and account databases",
         "Automation also requires the matching Extensions package",
+        "Earlier CVEBeacon versions cannot read version 2 backups and may remove them as expired",
     ):
         assert sentence in upgrading
     for sentence in (
+        "managed data by default: managed inventory files",
+        "the private `inventories/` directory",
+        "`web-inventory/` snapshots",
+        "`web-assets/` data",
         "the configured inventory file named by `[inventory].path`",
-        "the `inventories/` directory beside the state database;",
-        "the `web-inventory/` directory, which holds saved Web detection snapshots",
-        "the `web-assets/` directory, which holds client allowlists and Web assets "
-        "settings",
         "the `web-fingerprints/` directory beside the state database, if you use "
-        "local Wappalyzer-format fingerprints;",
+        "local Wappalyzer-format fingerprints",
         "any Web allowlist CA bundle file that is stored outside the copied folders",
         "Restore writes to the database paths recorded in the backup",
         "Restore with the configuration that names those same paths",
@@ -574,6 +611,12 @@ def test_release_notes_include_the_030_operator_notes():
         assert f"- **{lead}**" in notes
     assert "No database migration." in notes
     assert "Automation also requires the matching Extensions package" in notes
+    assert (
+        "A backup holds the databases and the configuration file; copy the "
+        "inventory, Web assets, `web-fingerprints/` and any Web allowlist CA bundle "
+        "stored outside those folders as listed in the backup guide"
+    ) in notes
+    assert "managed inventories, Web assets data and archived clients" not in notes
     assert "docs/UPGRADING.md#upgrading-from-02x-to-030" in notes
     assert "docs/BACKUP.md" in notes
     assert "**Upgrading from 0.2.x to 0.3.0.**" in notes

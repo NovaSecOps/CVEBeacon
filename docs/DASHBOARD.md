@@ -782,8 +782,9 @@ restored with `restore-client ARCHIVE`; restore also records a missing deletion
 audit entry. `cvebeacon inventory archives` shows whether each archive is
 complete, unfinished or invalid. Remove a complete archive by hand only after
 checking that the client does not need restoring; inspect an invalid folder
-before removing it. Backups do not include the `inventories/` directory, so
-copy it separately with the state data if needed.
+before removing it. Backups include the managed `inventories/` directory by
+default; use `backup create --no-managed` or the dashboard checkbox to leave it
+out.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
@@ -1016,7 +1017,8 @@ private `dashboard-jobs/` directory beside the state database; the directory and
 its files are owner-only. Every account that can write the state directory is
 trusted with the databases and SQLite sidecar files in it; keep it writable only
 by trusted accounts. Before an
-upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Schema
+upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Also copy the configured inventory file from `[inventory].path`,
+`web-inventory/`, `web-assets/`, `web-fingerprints/` and any Web allowlist CA bundle stored outside those folders by hand. Backups made by a version with format 2 already include the managed folders. Schema
 upgrades preserve existing observations and delivery records; an older
 application requires its corresponding pre-upgrade backups. Keep the inventory directory and its
 retained versions with the matching account database backup, preserving

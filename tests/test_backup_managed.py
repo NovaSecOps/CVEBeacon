@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import stat
 from unittest.mock import Mock
 
 import pytest
@@ -15,8 +16,10 @@ from cvebeacon import client_archive, inventory_journal, managed_inventory
 from cvebeacon import web_assets, web_inventory_sync, web_reported
 from cvebeacon.config import AppConfig, InventoryConfig, WatchConfig
 from cvebeacon.errors import StateError
+from cvebeacon.models import Asset
 from cvebeacon.private_storage import private_directory
 from cvebeacon.watch.channels import ChannelConfig, SecretRef
+from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_operation_windows_acl import configure_acl, windows_acl
 
 CLIENT = "Ｅxample"
@@ -129,20 +132,46 @@ def test_nonhex_operator_stem_with_digest_length(config):
     assert result.excluded == 1
 
 
-@pytest.mark.parametrize("name", [inventory_journal.MARKER, *inventory_journal.PARTS.values()])
-def test_never_recovers_or_cleans_journals(config, name, tmp_path):
-    write(config.inventory_directory / name)
-    before = snapshot(tmp_path)
-    with pytest.raises(managed.ManagedSourceError, match="journal"):
-        managed.enumerate_sources(config)
-    assert snapshot(tmp_path) == before
+def test_pending_journal_is_recovered_before_selection(config, tmp_path):
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password="Synthetic password 123", is_admin=True, authorization=BOOTSTRAP)
+    actor = users.authenticate("admin", "Synthetic password 123")
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    current = directory / CURRENT
+    data = managed_inventory.encode_records(
+        [Asset("new-asset", "Example", "Widget", "1", client=CLIENT)])
+    with users.transaction() as db:
+        inventory_journal.stage_change(
+            directory, db, users, actor, "inventory_saved", KEY,
+            {"client": CLIENT, "row_count": 1, "mode": "replace"},
+            {"current": (current, data)},
+        )
+    assert inventory_journal.pending_exists(directory)
+    result = managed.enumerate_sources(config)
+    assert not inventory_journal.pending_exists(directory)
+    assert current.read_bytes() == data
+    assert [item.basename for item in result.files] == [CURRENT]
 
 
-@pytest.mark.parametrize("suffix", ["", ".manifest.json"])
-def test_incomplete_web_pair(config, suffix):
-    write(config.database_path.parent / "web-inventory" / (SNAPSHOT + suffix))
-    with pytest.raises(managed.ManagedSourceError, match="pair"):
+def test_failing_journal_recovery_is_a_managed_source_error(config):
+    write(config.inventory_directory / inventory_journal.MARKER, b"{}")
+    with pytest.raises(managed.ManagedSourceError, match="inventory change") as error:
         managed.enumerate_sources(config)
+    assert "private" not in str(error.value)
+    assert (config.inventory_directory / inventory_journal.MARKER).exists()
+
+
+@pytest.mark.parametrize("names", [
+    (SNAPSHOT,),
+    (SNAPSHOT + ".manifest.json",),
+    (SNAPSHOT, SNAPSHOT + ".manifest.json"),
+])
+def test_web_snapshot_files_are_selected_independently(config, names):
+    for name in names:
+        write(config.database_path.parent / "web-inventory" / name)
+    result = managed.enumerate_sources(config)
+    assert [item.basename for item in result.files] == sorted(names)
 
 
 @pytest.mark.parametrize("damage", ["missing", "extra", "manifest", "duplicate", "foreign", "bad-json", "folder"])
@@ -166,6 +195,7 @@ def test_incomplete_or_invalid_archive(config, damage):
         write(manifest, json.dumps(data).encode())
     with pytest.raises(managed.ManagedSourceError) as error:
         managed.enumerate_sources(config)
+    assert "cvebeacon inventory archives" in str(error.value)
     assert not any(value in str(error.value) for value in (KEY, CLIENT, str(folder)))
 
 
@@ -177,10 +207,11 @@ def test_incomplete_or_invalid_archive(config, damage):
     ("web-inventory", "other.json"), ("web-assets", "other.json"),
     ("inventories", f"{KEY[:-1]}.json"),
 ])
-def test_unsupported_managed_names(config, role, name):
+def test_unrecognized_names_are_skipped_and_counted(config, role, name):
     write(config.database_path.parent / role / name)
-    with pytest.raises(managed.ManagedSourceError, match="unsupported"):
-        managed.enumerate_sources(config)
+    result = managed.enumerate_sources(config)
+    assert result.files == ()
+    assert result.excluded == 1
 
 
 @pytest.mark.parametrize("kind", ["inventory", "api", "channel", "database", "backup", "output",
@@ -220,7 +251,7 @@ def test_wrong_type_or_link(config, kind):
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
 @pytest.mark.parametrize("kind", ["ancestor", "root", "dangling", "fifo", "public", "unreadable",
-                                  "unsafe-parent", "public-directory", "unsearchable"])
+                                  "public-directory", "unsearchable"])
 def test_unsafe_storage(config, tmp_path, kind):
     directory = config.inventory_directory
     path = directory / CURRENT
@@ -235,8 +266,6 @@ def test_unsafe_storage(config, tmp_path, kind):
             path.symlink_to(tmp_path / "missing")
         elif kind == "fifo":
             os.mkfifo(path)
-        elif kind == "unsafe-parent":
-            directory.parent.chmod(0o777)
         elif kind in ("public-directory", "unsearchable"):
             directory.chmod(0o755 if kind == "public-directory" else 0o600)
         else:
@@ -249,6 +278,30 @@ def test_unsafe_storage(config, tmp_path, kind):
             directory.chmod(0o700)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
+@pytest.mark.parametrize("mode", [0o775, 0o777])
+def test_shared_parent_directory_is_allowed(config, mode):
+    write(config.inventory_directory / CURRENT)
+    parent = config.database_path.parent
+    parent.chmod(mode)
+    try:
+        result = managed.enumerate_sources(config)
+        assert [item.basename for item in result.files] == [CURRENT]
+    finally:
+        parent.chmod(0o700)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
+def test_linked_parent_is_refused(config, tmp_path):
+    directory = config.inventory_directory
+    write(directory / CURRENT)
+    moved = directory.parent.with_name("real-data")
+    directory.parent.rename(moved)
+    directory.parent.symlink_to(moved)
+    with pytest.raises(managed.ManagedSourceError):
+        managed.enumerate_sources(config)
+
+
 def test_generic_io_failure(config, monkeypatch):
     write(config.inventory_directory / CURRENT)
     monkeypatch.setattr(os, "scandir", Mock(side_effect=PermissionError("private-value")))
@@ -258,20 +311,18 @@ def test_generic_io_failure(config, monkeypatch):
     assert error.value.__cause__ is None
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX sticky directory ownership")
-@pytest.mark.parametrize("owner", ["root", "current", "other"])
-def test_sticky_ancestor_must_have_a_trusted_owner(config, tmp_path, monkeypatch, owner):
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory ownership")
+def test_state_folder_owned_by_another_account_with_2775(config, monkeypatch):
     write(config.inventory_directory / CURRENT)
-    uid = os.geteuid()
-    details = Mock(st_mode=0o041777, st_uid={"root": 0, "current": uid, "other": uid + 1}[owner],
-                   st_file_attributes=0)
+    parent = config.database_path.parent
     original = Path.lstat
-    monkeypatch.setattr(Path, "lstat", lambda p: details if p == tmp_path else original(p))
-    if owner == "other":
-        with pytest.raises(managed.ManagedSourceError, match="untrusted"):
-            managed.enumerate_sources(config)
-    else:
-        assert len(managed.enumerate_sources(config).files) == 1
+    real = original(parent)
+    details = Mock(wraps=real, st_mode=stat.S_IFDIR | 0o2775,
+                   st_uid=os.geteuid() + 1, st_file_attributes=0)
+    monkeypatch.setattr(Path, "lstat",
+                        lambda p: details if p == parent else original(p))
+    result = managed.enumerate_sources(config)
+    assert [item.basename for item in result.files] == [CURRENT]
 
 
 @pytest.mark.parametrize("mask", [1, 0x80000000, 0x10000000])
@@ -319,8 +370,9 @@ def test_unlisted_but_canonical_archive_member(config):
     write(config.inventory_directory / CURRENT)
     folder = delete(config)
     write(folder / f"{KEY}.client")
-    with pytest.raises(managed.ManagedSourceError, match="inconsistent"):
+    with pytest.raises(managed.ManagedSourceError, match="client archive") as error:
         managed.enumerate_sources(config)
+    assert "cvebeacon inventory archives" in str(error.value)
 
 
 def test_archive_manifest_limit_and_overlap_before_read(config, monkeypatch):

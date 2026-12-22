@@ -59,16 +59,19 @@ def create_blueprint(config):
         return _render()
 
     def _submit(operation: str, *, backup_id: str | None = None,
-                include_secrets: bool = False, action: str):
+                include_secrets: bool = False, include_managed: bool = True, action: str):
         require_accounts()
         detail = backup_id or "new"
         if operation == "backup-create" and include_secrets:
             detail += ":secrets"
+        if operation == "backup-create" and not include_managed:
+            detail += ":omit-managed"
         _record(action, detail)
         try:
             argv = _manager().command_builder(
                 config, operation, backup_id=backup_id,
                 include_secrets=include_secrets,
+                include_managed=include_managed,
                 created_by=g.user.username if operation == "backup-create" else None,
             )
             job = _manager().submit(
@@ -90,8 +93,9 @@ def create_blueprint(config):
     @requires("admin")
     def create_backup():
         include = _text(request.form, "include_secrets", limit=8) == "yes"
+        omit = _text(request.form, "omit_managed", limit=8) == "yes"
         return _submit(
-            "backup-create", include_secrets=include,
+            "backup-create", include_secrets=include, include_managed=not omit,
             action="backup_create_requested",
         )
 
