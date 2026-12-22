@@ -150,7 +150,7 @@ def open_file(path, *, create=False, exclusive=False, readonly=False,
         raise
 
 
-def private_directory(path: Path, *, owner_only=False):
+def private_directory(path: Path, *, owner_only=False, create=True):
     current = path.absolute()
     while True:
         try:
@@ -165,7 +165,7 @@ def private_directory(path: Path, *, owner_only=False):
         if current.parent == current:
             break
         current = current.parent
-    if not path.exists():
+    if create and not path.exists():
         if path.parent == path:
             raise StateError("operation storage volume does not exist")
         private_directory(path.parent)

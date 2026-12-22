@@ -19,7 +19,7 @@ from .errors import CVEBeaconError, ConfigurationError
 from .identity import identity_conflict, normalize_asset, package_name, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
 from .inventory_journal import pending_exists, recover, remove_file
-from .managed_inventory import client_key, encode_records
+from .managed_inventory import client_key, encode_records, normalized_client
 from .models import Asset
 from .private_storage import private_directory
 from .sources.nvd import split_cpe23
@@ -129,6 +129,8 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
                 state_file = state_path(config, client)
                 try:
                     state = _read_state(state_file, client)
+                    if state:
+                        _encoded(state)
                 except ConfigurationError:
                     if new_mode == "auto":
                         raise
@@ -137,7 +139,7 @@ def save_mode(config, allowlist, client, value, removal, users, proof):
                     state = None
                 if state and state["binding"]:
                     previous_state = read_bytes(state_file)
-                    web_assets.replace_bytes(state_file, _encoded({**state, "binding": ""}))
+                    _revoke_binding(state_file, state)
     except BaseException:
         if changed:
             write(old.mode_override, old.removal_override)
@@ -162,7 +164,11 @@ def _inventory_path(config, client):
 
 
 def _empty_state(client):
-    return {"client": web_assets.client_key(client), "run": "", "blocked": "",
+    return _initial_state(web_assets.client_key(client))
+
+
+def _initial_state(web_key):
+    return {"client": web_key, "run": "", "blocked": "",
             "detecting": False, "confirmed": "", "binding": "", "applied": False, "entries": {}, "summary": None}
 
 
@@ -171,8 +177,9 @@ def _empty_entry(site, identity=None):
             "decision": "", "signature": ""}
 
 
-def _read_state(path, client, *, legacy=False):
-    initial = _empty_state(client)
+def _read_state(path, client=None, *, legacy=False):
+    web_key = web_assets.client_key(client) if client is not None else path.stem.rsplit(".", 1)[-1]
+    initial = _initial_state(web_key)
     try:
         state = decode_json(read_bytes(path), max_items=MAX_CONTRACT_ROWS * 10 + 32)
         if legacy and isinstance(state, dict) and _matches(_DIGEST, state.get("client")):
@@ -184,7 +191,11 @@ def _read_state(path, client, *, legacy=False):
                 set(initial) - {"confirmed"}, set(initial) - {"confirmed", "detecting"}):
             state.setdefault("detecting", False)
             state["confirmed"] = ""
-        if (not isinstance(state, dict) or set(state) != set(initial)
+        if isinstance(state, dict) and "confirmed_at" in state:
+            if not state.get("confirmed") or state["binding"]:
+                raise ValueError
+            _timestamp(state["confirmed_at"])
+        if (not isinstance(state, dict) or set(state) - {"confirmed_at"} != set(initial)
                 or state["client"] != initial["client"] or type(state["applied"]) is not bool
                 or type(state["detecting"]) is not bool
                 or (state["binding"] != "" and not _matches(_DIGEST, state["binding"]))
@@ -228,6 +239,27 @@ def _read_state(path, client, *, legacy=False):
         return None
     except (CVEBeaconError, OSError, ValueError):
         raise ConfigurationError(STATE_WARNING) from None
+
+
+def _revoke_binding(path, state):
+    state["binding"] = ""
+    if state["confirmed"]:
+        state["confirmed_at"] = _now().isoformat()
+    web_assets.replace_bytes(path, _encoded(state))
+
+
+def clear_restored_binding(path):
+    """Revoke a restored run without needing the original allowlist label."""
+    try:
+        state = _read_state(path)
+        if not state or not state["binding"]:
+            return
+        # A sync session must be able to encode the original state before applying it.
+        _encoded(state)
+    except ConfigurationError:
+        # Rejected state cannot authorize a retry. Preserve it for recovery.
+        return
+    _revoke_binding(path, state)
 
 
 def _load_state(path, client):
@@ -478,7 +510,7 @@ def _proposal(run_id, kind, identity, site_id, product, site, old=None, new=None
               since=None, due=None, kept=False, can_remove=False):
     signature = actions.digest([asset for asset in (old, new) if asset is not None])
     token = hashlib.sha256(json.dumps(
-        [run_id, kind, identity, signature, str(due), kept, can_remove],
+        [run_id, kind, identity, signature, kept, can_remove],
         separators=(",", ":")).encode("ascii")).hexdigest()
     return Proposal(kind, product, site, old, new, site_id, signature, token, since, due, kept, can_remove)
 
@@ -747,10 +779,17 @@ class Session:
         managed_coverage = {_row_coverage(asset) for asset in projected.values()}
         _, output = web_assets.read_paths(self.config, self.client)
         try:
-            rows, _ = read_web_snapshot(output)
+            rows, manifest = read_web_snapshot(output, preserve_client=True)
+            # The exchange contract normalizes labels. Only the original web
+            # source can establish ownership when that loses information.
+            source = manifest["source_id"]
+            expected = "web-" + web_assets.client_key(self.client)
+            normalized = normalized_client(self.client)
+            if (normalized != self.client or source.startswith("web-")) and source != expected:
+                rows = []
         except (CVEBeaconError, OSError, ValueError):
-            rows = []
-        snapshot = {asset.asset_id: asset for asset in rows if asset.client == self.client}
+            rows, normalized = [], ""
+        snapshot = {asset.asset_id: asset for asset in rows if asset.client == normalized}
         for identity, item in self.evidence.products.items():
             if not item["in_inventory"]:
                 continue
@@ -839,7 +878,9 @@ def session(config, client, *, confirmed_only=False):
     if confirmed_only and not bound:
         return None
     if observation is not None:
-        _advance(state, observation, client, web_rows, now)
+        confirmed_at = state.pop("confirmed_at", None)
+        flag_time = _timestamp(confirmed_at) if confirmed_at else now
+        _advance(state, observation, client, web_rows, flag_time)
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
         if settings.mode in {"review", "auto"}:
             proposals = _product_changes(observation, state["entries"], profile, assets, web_rows, snapshots_on)
@@ -871,6 +912,7 @@ def detection_started(config, client, run_id):
             for entry in state["entries"].values():
                 entry["misses"] = 0
         revision = settled_revision(config)
+        state.pop("confirmed_at", None)
         state.update(detecting=True, blocked=run_id, confirmed="", binding="")
         private_directory(path.parent, owner_only=True)
         web_assets.replace_bytes(path, _encoded(state))
@@ -920,6 +962,10 @@ def detection_finished(config, client, run_id, revision):
                 inventory = _inventory_path(config, client)
                 profile = _client_profile(config, client)
                 state["binding"] = _binding(state, observation, _current(inventory), profile, revision)
+        if not state["binding"]:
+            # A failed observation save must leave a stable manual deadline.
+            # Bound Auto retries still start grace when they apply the observation.
+            state["confirmed_at"] = _now().isoformat()
         web_assets.replace_bytes(path, _encoded(state))
         if state["binding"]:
             reconcile_locked(config, client)

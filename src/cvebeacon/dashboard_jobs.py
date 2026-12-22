@@ -19,6 +19,7 @@ import json
 import logging
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -157,6 +158,10 @@ class Job:
         return exit_meaning(self.exit_code, self.operation)
 
 
+class JobHistoryUnavailable(StateError):
+    """The existing history could not be opened for reading."""
+
+
 class JobStore:
     """A private directory holding the last ``MAX_JOBS`` jobs and their logs."""
 
@@ -165,21 +170,27 @@ class JobStore:
         self.path = self.directory / "dashboard-jobs.db"
         self.log_directory = self.directory
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, readonly=False) -> sqlite3.Connection:
         try:
-            private_directory(self.path.parent, owner_only=True)
+            private_directory(self.path.parent, owner_only=True, create=not readonly)
+            if readonly and not stat.S_ISREG(self.path.lstat().st_mode):
+                raise StateError("dashboard job history must be a regular file")
             if os.name == "posix":
                 # Process-lifetime pins avoid closing raw descriptors while
                 # another SQLite connection holds POSIX record locks.
-                descriptor, created = _pin_database(self.path, create=True)
+                descriptor, created = _pin_database(self.path, create=not readonly)
                 if created:
                     os.fchmod(descriptor, 0o600)
                 validate_file(descriptor, self.path)
             else:
-                descriptor = private_file(self.path, create=True)
+                descriptor = private_file(self.path, create=not readonly, readonly=readonly)
             expected = os.fstat(descriptor)
             try:
-                connection = sqlite3.connect(self.path, timeout=30)
+                if readonly:
+                    # Permit SQLite to recover a hot journal without creating a missing database.
+                    connection = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, timeout=30)
+                else:
+                    connection = sqlite3.connect(self.path, timeout=30)
                 actual = self.path.lstat()
                 if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
                     connection.close()
@@ -190,6 +201,9 @@ class JobStore:
                     os.close(descriptor)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA temp_store = MEMORY")
+            if readonly:
+                connection.execute("PRAGMA query_only = ON")
+                return connection
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS dashboard_job ("
                 "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -226,6 +240,7 @@ class JobStore:
             argv = tuple(json.loads(row["argv"] or "[]"))
         except (TypeError, ValueError):
             argv = ()
+        keys = row.keys()
         return Job(
             int(row["id"]),
             str(row["operation"]),
@@ -239,8 +254,8 @@ class JobStore:
             str(row["log_path"]),
             row["message"],
             argv,
-            row["audit_pending"],
-            row["cancelled_by"],
+            row["audit_pending"] if "audit_pending" in keys else None,
+            row["cancelled_by"] if "cancelled_by" in keys else None,
         )
 
     def initialize(self) -> None:
@@ -300,10 +315,16 @@ class JobStore:
 
     def _rows(self, sql: str, values: Iterable = ()) -> list[sqlite3.Row]:
         try:
-            with closing(self._connect()) as db:
-                return list(db.execute(sql, tuple(values)).fetchall())
-        except (OSError, sqlite3.Error) as exc:
-            raise StateError("cannot read dashboard job history") from exc
+            with closing(self._connect(readonly=True)) as db:
+                try:
+                    return list(db.execute(sql, tuple(values)).fetchall())
+                except sqlite3.OperationalError as exc:
+                    # A zero-byte database has no tables until the first write.
+                    if "no such table" in str(exc) and db.execute("PRAGMA page_count").fetchone()[0] == 0:
+                        return []
+                    raise
+        except (OSError, sqlite3.Error, StateError) as exc:
+            raise JobHistoryUnavailable("Job history is unavailable.") from exc
 
     def get(self, job_id: int) -> Job | None:
         rows = self._rows("SELECT * FROM dashboard_job WHERE id=?", (job_id,))
@@ -407,7 +428,7 @@ class JobStore:
             path = Path(job.log_path)
             if path != self.log_directory / f"job-{job.id}.log":
                 return ""
-            private_directory(self.log_directory, owner_only=True)
+            private_directory(self.log_directory, owner_only=True, create=False)
             descriptor = private_file(path, readonly=True)
             with os.fdopen(descriptor, "rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
@@ -816,6 +837,7 @@ class JobManager(_JobLane):
             if self._reserved:
                 raise ConfigurationError(
                     "a configuration change is in progress; try again")
+            self.store.initialize()
             active = self.store.active()
             if len(active) >= MAX_PENDING_JOBS:
                 raise JobQueueFull("the job queue is full; wait for a job to finish")
@@ -850,6 +872,8 @@ class JobManager(_JobLane):
     def cancel(self, job_id: int, *, actor: str | None = None) -> bool:
         try:
             with self._condition:
+                if self.store.path.exists():
+                    self.store.initialize()
                 job = self.store.get(job_id)
                 if job is None or not job.active:
                     return False

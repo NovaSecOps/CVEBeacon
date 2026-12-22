@@ -111,6 +111,8 @@ def test_raw_audit_write_errors_are_controlled(tmp_path, monkeypatch):
 def test_raw_job_query_errors_are_controlled(tmp_path, monkeypatch):
     store = jobs.JobStore(tmp_path / 'dashboard-jobs')
     class BrokenConnection:
+        def __init__(self, *, readonly):
+            assert readonly
         def execute(self, *args):
             raise sqlite3.OperationalError('synthetic read failure')
         def close(self):
