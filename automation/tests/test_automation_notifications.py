@@ -3,6 +3,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -676,6 +677,114 @@ def test_version_summary_retries_as_one_transaction(tmp_path, secrets):
     assert "No client" in json.loads(puts[0][3])["body"]
 
 
+def test_disabled_discovery_waits_per_destination_across_pages_and_restart(tmp_path, secrets):
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = replace(config(tmp_path), notifications=tuple(channel(p, batch_size=1) for p in ("slack", "discord")))
+    clock, wire = Clock(), Wire()
+    path = core(tmp_path, count=3)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET cve_id='CVE-2026-1000',payload_json=json_set(payload_json,'$.reason',?) "
+                   "WHERE event_id=1", (CVEDB_ONLY_REASON,))
+        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.applicability','affected') WHERE event_id>1")
+    for _ in range(2):
+        result = dispatch(cfg, path, wire, clock)
+        assert result["attempted"] == 2 and not result["unhealthy"] and not result["errors"]
+        assert all(item["waiting_for_source"] == 1 for item in result["channels"].values())
+    assert all(b"1000" not in call[3] for call in wire.calls)
+    with ledger(cfg, readonly=True) as db:
+        assert [row[0] for row in db.execute("SELECT cursor_id FROM destinations")] == [3, 3]
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+    for provider in ("slack", "discord"):
+        restarted = config(tmp_path, (provider,))
+        assert service.delivery_status(restarted)["channels"][provider]["waiting_for_source"] == 1
+        for expected in (1, 0):
+            result = service.dispatch(restarted, path, SimpleNamespace(cvedb_active=lambda: True),
+                                      transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+            assert result["attempted"] == expected
+            assert result["channels"][provider]["waiting_for_source"] == 0
+            assert result["channels"][provider]["states"]["accepted"] == 3
+            assert b"CVE-2026-1000" in wire.calls[-1][3]
+
+
+def test_waiting_event_survives_part_limit_and_core_retention(tmp_path, secrets, monkeypatch):
+    from cvebeacon_automation.notifications import ledger as ledger_module
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    clock, wire = Clock(), Wire()
+    path = core(tmp_path, count=2)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE events SET asset_id=?,cve_id=?,payload_json=json_set(payload_json,"
+                   "'$.asset.product',?,'$.reason',?) WHERE event_id=1", ("🌏" * 160,) * 3 + (CVEDB_ONLY_REASON,))
+    result = dispatch(cfg, path, wire, clock)
+    assert result["attempted"] == 1 and not result["unhealthy"]
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM events WHERE event_id=1")
+    enabled = SimpleNamespace(cvedb_active=lambda: True)
+    result = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert result["errors"] == {"discord": "event_preparation_failed"}
+    assert result["channels"]["discord"]["waiting_for_source"] == 1
+    cfg = config(tmp_path, ("discord",))
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_module, "MAX_ROWS", 2)
+        result = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+        assert "full (2/2 rows)" in result["errors"]["discord"]
+        assert result["channels"]["discord"]["waiting_for_source"] == 1
+    result = service.dispatch(cfg, path, enabled, transport_factory=wire.factory, clock=clock.now, sleeper=clock.sleep)
+    assert result["attempted"] == 2 and not result["unhealthy"]
+    assert result["channels"]["discord"]["waiting_for_source"] == 0
+
+
+def test_group_fits_single_part_when_long_labels_would_exhaust_ledger(tmp_path, secrets, monkeypatch):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon_automation.notifications import ledger as ledger_module
+
+    cfg = replace(config(tmp_path), notifications=(channel("discord", max_parts=1),))
+    clock, wire = Clock(), Wire()
+    path = core(tmp_path, count=3, payload={
+        "asset": {"product": "🌏" * 120, "client": "🌏" * 120, "vendor": "🌏" * 40,
+                  "cpe": "cpe:2.3:a:v:p:*:*:" + "🌏" * 40 + ":*:*:*:*:*"},
+        "vulnerability": {}, "applicability": "needs_review", "reason": VERSION_UNKNOWN_REASON,
+    })
+    with sqlite3.connect(path) as db:
+        db.executemany("UPDATE events SET cve_id=? WHERE event_id=?", [(chr(0x1F300 + i) * 32, i) for i in range(1, 4)])
+    monkeypatch.setattr(ledger_module, "MAX_ROWS", 3)
+    result = dispatch(cfg, path, wire, clock)
+    assert result["attempted"] == 1 and not result["errors"]
+    assert result["channels"]["discord"]["states"]["accepted"] == 3
+    assert b"3 possible advisories" in wire.calls[0][3]
+
+
+def test_group_fills_remaining_rows_and_replays_only_unprepared_members(tmp_path, secrets, monkeypatch):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon_automation.notifications import ledger as ledger_module
+
+    cfg = replace(config(tmp_path), notifications=(channel("slack", batch_size=2),))
+    path, clock, wire = tmp_path / "core.db", Clock(), Wire()
+    asset = Asset("a", "Acme", "Widget")
+    reviews = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i}", cisa_kev=i == 1004),
+                            Applicability.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+                    for i in range(1000, 1005))
+    StateStore(path).record_scan([QueryResult(asset, reviews, ())])
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_module, "MAX_ROWS", 3)
+        for expected in (1, 0):
+            result = dispatch(cfg, path, wire, clock)
+            assert result["attempted"] == expected and result["unhealthy"]
+            assert result["channels"]["slack"]["states"]["accepted"] == 3
+            assert result["errors"] == {"slack": "Notification ledger full (3/3 rows). Back up and archive accepted deliveries."}
+        text = json.loads(wire.calls[0][3])["text"]
+        assert "3 possible CVEs, 0 known exploited" in text
+        assert "1003" not in text and "1004" not in text
+    result = dispatch(cfg, path, wire, clock)
+    assert result["attempted"] == 1 and not result["errors"]
+    assert result["channels"]["slack"]["states"]["accepted"] == 5
+    text = json.loads(wire.calls[-1][3])["text"]
+    assert "2 possible CVEs, 1 known exploited" in text and "1003" in text and "1004" in text
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
+
+
 def test_group_cursor_replay_excludes_known_members_and_hidden_discovery(tmp_path, secrets):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
     from cvebeacon.optional_sources import CVEDB_ONLY_REASON
@@ -757,8 +866,10 @@ def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(
                    "sqlite_limit": original + " " * 200000, "invalid_label": json.dumps(damaged)}
             db.execute("UPDATE events SET payload_json=? WHERE event_id=3", (bad[failure],))
     result = dispatch(cfg, path, wire, clock)
-    assert result["errors"] == {"slack": "event_preparation_failed"} and result["unhealthy"]
-    expected = 1 if failure == "capacity" else 2
+    error = ("Notification ledger full (2/2 rows). Back up and archive accepted deliveries."
+             if failure == "capacity" else "event_preparation_failed")
+    assert result["errors"] == {"slack": error} and result["unhealthy"]
+    expected = 2
     assert result["attempted"] == result["channels"]["slack"]["states"]["accepted"] == expected
     assert "CVE-2026-1000" in json.loads(wire.calls[0][3])["text"]
     with ledger(cfg, readonly=True) as db:

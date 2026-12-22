@@ -57,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(prog="cvebeacon", description="Conservative vulnerability monitoring for component inventories")
     parser.add_argument("--version", action="version", version=f"cvebeacon {__version__}")
     parser.add_argument("--config", default="cvebeacon.toml", help="path to TOML configuration")
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--verbose", "--v", "--ve", "--ver", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write an on-demand report")

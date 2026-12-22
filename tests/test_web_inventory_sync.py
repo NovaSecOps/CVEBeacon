@@ -2419,6 +2419,39 @@ def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
     assert not auto_events(users)
 
 
+@pytest.mark.parametrize("kind", ["add", "update"])
+def test_legacy_auto_changes_link_to_fresh_detection(blank, monkeypatch, kind):
+    config, users, client = setup(blank, "auto")
+    write_managed(config, [row("sample", "1")])
+    items = [product("sample", "2" if kind == "update" else "1")]
+    if kind == "add":
+        items.append(product("extra", "1"))
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, items)
+    assert "Automatic inventory changes are pending" in page(client)
+    path = sync.state_path(config, "Acme")
+    state = json.loads(read_bytes(path))
+    del state["binding"]
+    web_assets.replace_bytes(path, sync._encoded(state))
+    before = inventory_tree(config)
+    for _ in range(3):
+        reconcile(config)
+    text = page(client)
+    assert inventory_tree(config) == before and not auto_events(users)
+    assert managed_rows(config) == [row("sample", "1")]
+    assert [proposal.kind for proposal in sync.inspect(config, "Acme").proposals.values()] == [kind]
+    assert "Automatic inventory changes are pending" not in text
+    assert 'Run a new complete scan in <a href="/web-assets/detection?client=Acme">Detection</a>' in text
+    complete(config, 2, items)
+    assert set(managed_rows(config)) == {row(item["product"], item["versions"][0]) for item in items}
+    assert "Run a new complete scan in" not in page(client)
+
+
 @pytest.mark.parametrize("alias", [False, True])
 def test_confirmed_completion_excludes_configured_input_before_read(blank, monkeypatch, alias):
     config, users, _ = setup(blank, "auto")
