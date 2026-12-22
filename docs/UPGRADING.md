@@ -29,6 +29,8 @@ version. The older version does not honor the restore marker. Keep CVEBeacon sto
 scheduled runs and standalone detectors. Before going back to 0.3.0, move
 `restore-kept/` and old backup stores out of the data directory. The older
 updater can mistake their contents for live databases or refuse linked files.
+Restore Core and Extensions together with the matching pre-upgrade accounts,
+inventory and Web assets data, including the web sync files.
 
 ## Upgrading from 0.2.x to 0.3.0
 

@@ -395,7 +395,12 @@ applies as the table below describes.
 | --- | --- |
 | Off | Flags missing products. Additions and version updates are manual. |
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
-| Auto | Adds ready products and updates changed versions after a complete detection. The page shows the last automatic changes. |
+| Auto | Adds ready products after a complete detection and shows the last automatic changes. |
+
+Auto updates or removes only unchanged rows it wrote, including older rows
+that exactly match what detection would have saved for their version.
+For manual or edited rows, including additions from **Products**, use
+**Update**, **Keep** or **Remove** on **Changes**.
 
 In every mode, a web-added product missing from two consecutive complete
 detections of its site gets a **Not detected since YYYY-MM-DD** badge: in

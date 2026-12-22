@@ -11,9 +11,11 @@
 <td role="cell" headers="sync-{{ group['kind'] }}-site" data-label="Site">{{ change.site }}</td>
 <td role="cell" headers="sync-{{ group['kind'] }}-change" data-label="Change">{% if change.kind == 'add' %}New · {{ change.new.version }}
 {% elif change.kind == 'update' %}Version changed · {{ change.old.version }} → {{ change.new.version }}
+{% if change.manual and sync_settings.mode == 'auto' %}<div>Manual review required.</div>{% endif %}
 {% else %}<span class="badge badge-warning">Not detected since {{ change.since.date().isoformat() }}</span> · {{ change.old.version }}
 {% if change.kept %}<div>Kept in inventory.</div>
 {% elif not change.can_remove %}<div>Waiting for two consecutive complete misses and a complete scan.</div>
+{% elif change.manual %}<div>Manual review required.</div>
 {% elif sync_settings.auto_remove and not sync_view.bound %}<div>Run detection again before automatic removal.</div>
 {% elif sync_settings.auto_remove %}<div>Pending removal from {{ watch_stamp(change.due.isoformat()) }}.</div>{% endif %}
 {% endif %}</td>

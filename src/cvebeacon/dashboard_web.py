@@ -541,6 +541,17 @@ def _client_profile(config, client):
     return {"name": normalized_client(client), "notes": "", "contact": ""}
 
 
+def _owned_inventory(config, client):
+    profile = _client_profile(config, client)
+    if web_assets.client_key(profile["name"]) != web_assets.client_key(client):
+        raise sync.OwnerMismatch
+    data, assets = _read_managed(config, client, preserve_client=True)
+    # read_inventory enforces a single stored owner across all rows.
+    if assets and assets[0].client != profile["name"]:
+        raise sync.OwnerMismatch
+    return profile, data, assets
+
+
 def _host(entry):
     try:
         host = entry.get("hostname") or urlsplit(entry.get("url", "")).hostname or ""
@@ -952,12 +963,12 @@ def create_web_blueprint(config):
             decision = item["decision"]
             item["status"], item["covered_ids"] = coverage.classify(item, decision)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
-            if item["status"] == "review" and (existing := coverage.plain_match(item, decision)):
+            if item["status"] == "review" and (existing := coverage.plain_match(item, decision.version)):
                 item["status_label"] += f" · Existing inventory row {existing}"
             item["status_badge"] = actions.STATUS_BADGES[item["status"]]
             item["pickable"] = (bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
                                 and not coverage.occupied(item))
-            distinct = list(dict.fromkeys(actions.detected_versions(item)))
+            distinct = list(dict.fromkeys(item["shown_versions"]))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
         covered = sorted({asset_id for item in products for asset_id in item["covered_ids"]})
         findings, findings_unavailable = {}, False
@@ -1122,7 +1133,7 @@ def create_web_blueprint(config):
         selectable_any = bool(selectable_products)
         sync_changes = [] if sync_view is None else sorted(
             ((identity, change) for identity, change in sync_view.proposals.items()
-             if sync_settings.mode == "review" or change.kind == "remove"),
+             if sync_settings.mode == "review" or change.kind == "remove" or change.manual),
             key=lambda item: (item[1].product.casefold(), item[1].site.casefold(), item[0]),
         )
         change_counts = {"add": 0, "update": 0, "remove": 0}
@@ -1682,12 +1693,8 @@ def create_web_blueprint(config):
         if mode == "selected" and not picks:
             raise ConfigurationError("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
+        profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
-        profile = _client_profile(config, client)
-        data, assets = _read_managed(config, profile["name"], preserve_client=True)
-        if (web_assets.client_key(profile["name"]) != web_assets.client_key(client)
-                or assets and web_assets.client_key(assets[0].client) != web_assets.client_key(client)):
-            raise ConfigurationError("The managed inventory owner does not match this web client.")
         coverage = WebCoverage(client, assets, snapshots)
         description = ""
         if mode == "filtered":
@@ -1813,19 +1820,18 @@ def create_web_blueprint(config):
                     "Nothing was added. Select the products again.")
             directory = config.inventory_directory
             private_directory(directory, owner_only=True)
-            seen = {asset.asset_id.casefold() for asset in assets}
-            added = [asset for asset in new_assets if asset.asset_id.casefold() not in seen]
-            if len(assets) + len(added) > MAX_CONTRACT_ROWS:
+            if len(assets) + len(new_assets) > MAX_CONTRACT_ROWS:
                 raise ConfigurationError("This inventory would exceed 100,000 rows. Add fewer products.")
             path = directory / f"{inventory_client_key(profile['name'])}.json"
-            _publish(config, path, profile, data, assets + added, "add")
+            _publish(config, path, profile, data, assets + new_assets, "add",
+                     sync=sync.manual_additions(config, client, rows), sync_client=client)
         except (ConfigurationError, ManagedInventoryCollision) as exc:
             return render(client, error=str(exc), status=409)
         except (OSError, ValueError, StateError, InventoryValidationError):
             return render(client, error="The inventory could not be saved. Check storage and retry.", status=503)
         finally:
             lock.release()
-        return redirect(url_for("web.products", client=client, added=len(added)), code=303)
+        return redirect(url_for("web.products", client=client, added=len(new_assets)), code=303)
 
     @blueprint.post("/reported")
     @requires("report")

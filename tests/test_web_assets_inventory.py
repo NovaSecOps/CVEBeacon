@@ -851,3 +851,50 @@ def test_small_unrelated_runs_skip_payload_batches(blank, monkeypatch):
     assert "Awaiting scan" in row(page(client), "nginx")
     reads = [sql for sql in statements if "FROM scan_assets " in sql and "payload_json" in sql]
     assert 0 < len(reads) <= 3
+
+
+@pytest.mark.parametrize("action", ["all", "filtered", "selected"])
+def test_preview_reserves_site_identity_and_version(blank, action):
+    items = [PRODUCTS[0], dict(PRODUCTS[0], asset_id="second", vendor="f5"),
+             dict(PRODUCTS[0], asset_id="third", hostname="b.example"),
+             dict(PRODUCTS[0], asset_id="fourth", versions=["1.25.4"])]
+    client = seed(blank, items)
+    result = preview(client, [item["asset_id"] for item in items], action=action)
+    assert confirmation(result)["pick"] == ["w-nginx", "third", "fourth"]
+    assert save_inventory(client, result).status_code == 303
+    assert len(managed_rows(blank[0])) == 3
+
+
+def test_package_checks_both_plain_names_but_allows_explicit_cpe(blank):
+    item = dict(PRODUCTS[1], vendor="vuejs", product="vue.js", package="vue", name="Vue", versions=["3.3.4"])
+    client = seed(blank, [item, PRODUCTS[0]])
+    plain = Asset("import", "vuejs", "vue", "3.3.4", client="Acme", system_id="a.example")
+    for spelling in ("vue", "vue.js"):
+        write_managed(blank[0], [replace(plain, product=spelling)])
+        assert "Existing inventory row import" in row(page(client), "Vue")
+        assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+        assert "/inventory/save" not in preview(client, ["w-lodash"], {"w-lodash": "3.3.4"}).text
+    cpe = "cpe:2.3:a:vuejs:vue.js:3.3.4:*:*:*:*:*:*:*"
+    write_managed(blank[0], [replace(plain, product="vue.js", cpe=cpe)])
+    assert "Ready to add" in row(page(client), "Vue")
+
+
+def test_conflicting_embedded_and_observed_versions_cannot_supply_a_row():
+    from cvebeacon.web_inventory import row_key, web_decision
+
+    cpe = "cpe:2.3:a:lib:lib:2.0:*:*:*:*:*:*:*"
+    assert web_decision(dict(versions=["1.2"], cpe=cpe)).conflict
+    assert row_key(Asset("a", "lib", "lib", "1.2", cpe=cpe)) is None
+    assert row_key(Asset("b", "lib", "lib", "1.2", purl="pkg:npm/lib@3.0")) is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_plain_and_package_spelling_in_one_selection(reverse):
+    from cvebeacon.web_inventory import WebCoverage
+
+    plain = dict(PRODUCTS[0], vendor="vuejs", product="vue", versions=["3.3.4"])
+    npm = dict(plain, asset_id="npm", product="vue.js", ecosystem="npm", package="vue")
+    items = [npm, plain] if reverse else [plain, npm]
+    rows, skipped, _ = actions.plan_rows(items, [], {}, "Acme", coverage=WebCoverage("Acme"), everything=True)
+    assert len(rows) == len(skipped) == 1
+    assert rows[0][0] == items[0]

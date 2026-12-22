@@ -13,7 +13,7 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_version
+from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_version, web_decision
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
@@ -27,12 +27,12 @@ class RowRefused(ValueError):
     """A product cannot become an inventory row; the message is safe to show."""
 
 
-def detected_versions(item):
-    return [version.strip() for version in item.get("versions", []) if version.strip()]
-
-
-def shown_versions(item, decision):
-    return detected_versions(item) or ([decision.version] if decision.version else [])
+def shown_versions(item, decision=None):
+    """Keep the original observations, falling back to an exact embedded version."""
+    versions = [version.strip() for version in item.get("versions", []) if version.strip()]
+    if not versions and (version := (decision or web_decision(item)).version):
+        return [version]
+    return versions
 
 
 def snapshot_index(client, rows, manifest):
@@ -123,7 +123,10 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False):
             continue
         try:
             version = ready_version(item) if status == "ready" else typed_version(versions.get(asset_id, ""))
-            rows.append((item, build_row(item, client, version)))
+            asset = build_row(item, client, version)
+            if coverage.reserve(item, asset):
+                raise RowRefused("This version is already in inventory or selected for this site.")
+            rows.append((item, asset))
         except RowRefused as exc:
             skipped.append((label, str(exc)))
     return rows, skipped, unknown

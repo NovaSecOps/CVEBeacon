@@ -288,6 +288,8 @@ class WebCoverage:
         self.ids = set()
         self.keys = {}
         self.rows = {}
+        self.reserved = {}
+        self.package_names = {}
         owner = client.strip().casefold()
         for asset in assets:
             self.ids.add(asset.asset_id.casefold())
@@ -325,14 +327,40 @@ class WebCoverage:
     def occupied(self, item):
         return (item.get("asset_id", "") + MANUAL_SUFFIX).casefold() in self.ids
 
-    def plain_match(self, item, decision):
+    @staticmethod
+    def _plain_keys(item, version):
+        if item.get("package") and version:
+            for name in (item.get("product", ""), item["package"]):
+                yield web_product_key(item.get("vendor", ""), name), version
+
+    def plain_match(self, item, version):
         # A plain row can be a duplicate, but cannot supply package findings.
-        if item.get("package") and decision.version:
-            site = item.get("hostname", "").casefold() if self.require_same_site else ""
-            key = web_product_key(item.get("vendor", ""), item.get("product", ""))
-            for asset_id in self.keys.get((site, (key, decision.version)), ()):
+        site = item.get("hostname", "").casefold()
+        for key in self._plain_keys(item, version):
+            for asset_id in self.keys.get((site if self.require_same_site else "", key), ()):
                 if not self.rows[asset_id].cpe:
                     return asset_id
+            selected = self.reserved.get((site, key))
+            if selected and not selected.cpe:
+                return selected.asset_id
+        return None
+
+    def reserve(self, item, asset, moving=()):
+        """Return the conflicting ID, or reserve this site, identity and version."""
+        site, key = asset.system_id.casefold(), row_key(asset)
+        if existing := self.plain_match(item, asset.version):
+            return existing
+        for asset_id in self.keys.get((site if self.require_same_site else "", key), ()):
+            if asset_id not in moving and self.rows[asset_id].system_id.casefold() == site:
+                return asset_id
+        if (site, key) in self.reserved:
+            return self.reserved[site, key].asset_id
+        if not asset.cpe and (site, key) in self.package_names:
+            return self.package_names[site, key]
+        self.reserved[site, key] = asset
+        self.ids.add(asset.asset_id.casefold())
+        for alias in self._plain_keys(item, asset.version):
+            self.package_names[site, alias] = asset.asset_id
         return None
 
     def classify(self, item, decision=None):
@@ -342,7 +370,7 @@ class WebCoverage:
         covered = self.covering(item, decision)
         if covered:
             return "monitored", covered
-        if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision):
+        if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision.version):
             return "ready", []
         return ("service" if decision.service else "review"), []
 

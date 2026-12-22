@@ -24,7 +24,7 @@
 {% endcall %}
 {% endif %}
 {% if sync_view and sync_view.conflicts %}
-{% call callout('warning', 'Inventory conflict') %}<p>Check the product, scope and site of {{ sync_view.conflicts[0] }}-m{% if sync_view.conflicts|length > 1 %} and {{ sync_view.conflicts|length - 1 }} other rows{% endif %}. Detection could not confirm the match. These rows stay in inventory.</p>{% endcall %}
+{% call callout('warning', 'Inventory conflict') %}<p>Check the product, scope, site and version of {{ sync_view.conflicts[0] }}{% if sync_view.conflicts|length > 1 %} and {{ sync_view.conflicts|length - 1 }} other rows{% endif %}. Detection could not confirm a unique match. These rows stay in inventory.</p>{% endcall %}
 {% endif %}
 {% if sync_view and sync_view.coverage_deferred %}
 {% call callout('warning') %}<p>{{ sync_coverage_warning }}</p>{% endcall %}
@@ -35,7 +35,7 @@
 {% set pending = sync_view and sync_view.bound and not sync_view.state.applied %}
 {% set needs_detection = sync_view and sync_settings.mode == 'auto' and not sync_view.bound and not sync_view.state.applied
         and sync_view.evidence and sync_view.evidence.complete and sync_view.state.run == sync_view.evidence.id
-        and sync_view.proposals.values()|selectattr('kind', 'in', ('add', 'update'))|first %}
+        and sync_view.proposals.values()|rejectattr('manual')|selectattr('kind', 'in', ('add', 'update'))|first %}
 {% if pending %}
 {% call callout('warning', 'Automatic inventory changes are pending') %}<p>The dashboard retries confirmed changes in the background. Opening this page does not apply them.</p>{% endcall %}
 {% elif needs_detection %}
@@ -46,7 +46,7 @@
 {{ empty_state('Inventory sync is unavailable', 'Managed inventories are turned off, so detection cannot propose inventory changes.', url_for('config_editor.inventory'), 'Inventory settings') }}
 {% elif sync_warning %}
 {{ empty_state('Inventory changes could not be read', sync_warning, url_for('web.detection', client=client), 'Open Detection') }}
-{% elif not sync_changes and not needs_detection %}
+{% elif not sync_changes and not needs_detection and not (sync_view and (sync_view.conflicts or sync_view.coverage_deferred)) %}
 {% if not sync_view or not sync_view.evidence %}
 {{ empty_state('No inventory changes yet', sync_waiting, url_for('web.detection', client=client), 'Open Detection') }}
 {% elif not sync_view.evidence.complete %}
