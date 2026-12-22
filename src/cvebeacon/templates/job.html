@@ -16,7 +16,7 @@
 <dl>
 <dt>Status</dt><dd>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if queue_detail %} <span class="muted">{{ queue_detail }}</span>{% endif %}</dd>
 <dt>Started by</dt><dd>{{ job.started_by }}</dd>
-<dt>Detail</dt><dd>{{ job.message or 'No detail recorded.' }}</dd>
+{% if show_output %}<dt>Detail</dt><dd>{{ job.message or 'No detail recorded.' }}</dd>{% endif %}
 </dl>
 {% endcall %}
 
@@ -53,7 +53,7 @@
 {% endcall %}
 {% endif %}
 
-{% call card('Log output', 'The last part of the job output is shown. Stored logs are bounded, so older output is discarded.') %}
+{% if show_output %}{% call card('Log output', 'The last part of the job output is shown. Stored logs are bounded, so older output is discarded.') %}
 <pre>{{ log or 'No output yet.' }}</pre>
-{% endcall %}
+{% endcall %}{% endif %}
 {% endblock %}

@@ -130,7 +130,7 @@ def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_S
 
 def databases(config, data, *, validate_known=True):
     from .backup import (
-        BACKUP_ID, BACKUP_MANIFEST, _load_manifest, backup_root, jobs_database,
+        BACKUP_ID, BACKUP_MANIFEST, STAGING_FILE, _load_manifest, backup_root, jobs_database,
     )
 
     data = Path(data).resolve(strict=True)
@@ -166,6 +166,8 @@ def databases(config, data, *, validate_known=True):
         kept = []
         for name in directories:
             candidate = here / name
+            if candidate == config.database_path.parent / "restore-kept" and not candidate.is_symlink():
+                continue
             if archive is not None and not candidate.is_symlink():
                 try:
                     if candidate.resolve() == archive:
@@ -205,6 +207,8 @@ def databases(config, data, *, validate_known=True):
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise SnapshotError("data directory contains a non-regular or linked file")
+            if path not in live and STAGING_FILE.fullmatch(name):
+                continue
             if path in paths and not validate_known:
                 continue
             try:
@@ -400,6 +404,18 @@ def restore(config, data, source):
     if digest(source / "config.toml") != manifest["config_sha256"]:
         raise SnapshotError("config snapshot checksum mismatch")
     managed = _managed_entries(config, source, manifest)
+    from .backup_restore import KEPT, save_pending
+    from .backup_managed import _pending_change
+
+    if _pending_change(config.inventory_directory):
+        root = config.database_path.parent / KEPT
+        private_directory(root, owner_only=True)
+        kept = root / ("update-" + secrets.token_hex(8))
+        private_directory(kept, owner_only=True)
+        if save_pending(config, kept):
+            sync_directory(root)
+            sync_directory(root.parent)
+            print(f"Unfinished inventory change saved in {KEPT}/{kept.name}", file=sys.stderr)
     if managed is not None:
         # Resolve the live decision before replacing its account audit database.
         recover(config.inventory_directory, config.watch.users_database)

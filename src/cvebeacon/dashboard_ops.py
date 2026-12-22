@@ -24,6 +24,7 @@ from .dashboard_jobs import (
     OPERATION_LABELS,
     RETRY_OPERATIONS,
     RUN_OPERATIONS,
+    JobHistoryUnavailable,
     JobManager,
     JobQueueFull,
     full_history_confirmation_required,
@@ -218,13 +219,18 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
     channels = tuple(
         channel.name for channel in config.watch.channels if channel.enabled
     )
+    try:
+        active = manager.store.active()
+        queue_details = manager.queue_details()
+    except JobHistoryUnavailable:
+        active, queue_details = None, {}
     return {
         "error": error,
-        "active": manager.store.active(),
+        "active": active,
         "external_runs": external_runs,
         "schedule_summary": schedule,
         "schedule_state": schedule_state,
-        "queue_details": manager.queue_details(),
+        "queue_details": queue_details,
         "full_history": full_history_confirmation_required(config),
         "channels": channels,
         "watch_enabled": config.watch.enabled,
@@ -542,15 +548,27 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
     def index():
         return _render_operations(config)
 
+    def show_output(job):
+        return not job.operation.startswith("backup-") or bool(g.accounts and g.user and g.user.is_admin)
+
     @blueprint.get("/jobs")
     @requires("view")
     def jobs():
+        try:
+            recent = _manager().store.recent(MAX_HISTORY)
+            details = _manager().queue_details()
+        except JobHistoryUnavailable:
+            recent, details = None, {}
         return render_template(
             "jobs.html",
-            jobs=_manager().store.recent(MAX_HISTORY),
+            jobs=recent, show_output=show_output,
             max_jobs=MAX_HISTORY,
-            queue_details=_manager().queue_details(),
+            queue_details=details,
         )
+
+    @blueprint.errorhandler(JobHistoryUnavailable)
+    def history_unavailable(exc):
+        return render_template("error.html", code=503, message="Job history is unavailable."), 503
 
     @blueprint.get("/jobs/<int:job_id>")
     @requires("view")
@@ -561,8 +579,9 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         if job is None:
             abort(404)
         return render_template(
-            "job.html", job=job, log=_manager().store.log_tail(job),
-            queue_detail=_manager().queue_details().get(job.id),
+            "job.html", job=job, show_output=show_output(job),
+            log=_manager().store.log_tail(job) if show_output(job) else "",
+            queue_detail=_manager().queue_details().get(job.id) if show_output(job) else None,
         )
 
     @blueprint.post("/run")

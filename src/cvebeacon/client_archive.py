@@ -3,7 +3,7 @@
 Every managed client file is either in its normal place or in the archive at
 every moment. Deletion renames files; restore links each archived file into
 place without replacing an existing destination and then removes the archive
-copy. File contents are never read, rewritten or validated here.
+copy. Before completing a restore, revoke saved web sync bindings.
 """
 
 from __future__ import annotations
@@ -837,6 +837,16 @@ def _restore_locked(config, archive, *, users, actor, fault=None):
     missing = [filename for filename in manifest.files if not _present(directory / filename)]
     if missing:
         raise StateError(f"restore did not put back {len(missing)} file(s)")
+    # All archive links are gone. Keep the unfinished manifest in place
+    # until every allowlist's old publication authority is durably revoked.
+    from .web_inventory_sync import clear_restored_binding
+
+    for filename in manifest.files:
+        if SYNC_STATE_NAME.fullmatch(filename):
+            clear_restored_binding(directory / filename)
+    # A previous attempt may have replaced the last binding but failed
+    # to sync the directory. A retry then has no further files to write.
+    sync_directory(directory)
     if not _audit_exists(users, "client_deleted", folder.name):
         _audit(
             users, actor, "client_deleted", folder.name, manifest.client,

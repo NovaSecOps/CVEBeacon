@@ -35,7 +35,7 @@ from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Asset, HealthStatus
-from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels
+from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
 from .scheduling import default_command, describe, install, make_plan, remove, status
 from .sources import CVEListSource, EPSSSource, KEVSource
@@ -100,14 +100,20 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("migrate", help="migrate and integrity-check local databases without network access")
     backup = commands.add_parser("backup", help="create, verify, download and restore local backups")
     backup_sub = backup.add_subparsers(dest="backup_command", required=True)
-    backup_create = backup_sub.add_parser("create", help="take a verified backup of state and configuration")
+    backup_create = backup_sub.add_parser(
+        "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
+    backup_create.add_argument(
+        "--no-managed", action="store_true",
+        help="Leave out managed inventories, Web assets data and archived clients; "
+             "a backup without managed data also counts for retention")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")
     backup_verify.add_argument("backup_id")
-    backup_restore = backup_sub.add_parser("restore", help="replace state and configuration from a backup")
+    backup_restore = backup_sub.add_parser("restore", help="restore databases, configuration, included keys and managed files")
     backup_restore.add_argument("backup_id")
+    backup_restore.add_argument("--no-managed", action="store_true", help="restore only databases, configuration and included keys")
     backup_restore.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
     backup_sub.add_parser("prune", help="apply backup retention while keeping the minimum")
     update = commands.add_parser("update", help="check or apply signed GitHub releases")
@@ -244,24 +250,27 @@ def _parser() -> argparse.ArgumentParser:
 def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, channel: str) -> int:
     rows = store.pending_events(channel)
     if not rows: return 0
-    items = alert_items(rows, vulncheck=config.vulncheck_active())
-    ids = [item.event_id for item in items]
-    try:
-        if channel == "teams":
-            TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(items)
-        else:
-            GraphMailNotifier(
-                http,
-                tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
-                client_id=config.secret(config.email.client_id_env, required=True) or "",
-                client_secret=config.secret(config.email.client_secret_env, required=True) or "",
-                sender=config.email.sender, recipients=config.email.recipients,
-            ).send(items)
-    except CVEBeaconError as exc:
-        store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
-        raise
-    store.mark_delivery(channel, ids, accepted=True)
-    return len(items)
+    items = alert_items(rows, vulncheck=config.vulncheck_active(), cvedb=config.cvedb_active())
+    delivered = 0
+    for batch in message_batches(items, channel):
+        ids = [identifier for item in batch for identifier in item.event_ids]
+        try:
+            if channel == "teams":
+                TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(batch)
+            else:
+                GraphMailNotifier(
+                    http,
+                    tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
+                    client_id=config.secret(config.email.client_id_env, required=True) or "",
+                    client_secret=config.secret(config.email.client_secret_env, required=True) or "",
+                    sender=config.email.sender, recipients=config.email.recipients,
+                ).send(batch)
+        except CVEBeaconError as exc:
+            store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
+            raise
+        store.mark_delivery(channel, ids, accepted=True)
+        delivered += len(ids)
+    return delivered
 
 
 def _print_sync_report(report) -> None:
@@ -333,7 +342,8 @@ def _run_users(args, config: AppConfig) -> int:
 
     command = args.users_command
     if command == "list":
-        users = store.users()
+        from .restore_marker import present
+        users = store.users(readonly=present(config.database_path.parent))
         if not users:
             print("no CVEBeacon users")
             return 0
@@ -960,8 +970,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
-    store.initialize()
-    with closing(store._connect()) as db:
+    with store.reading() as db:
         row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
@@ -1377,7 +1386,39 @@ def _lock_required(args: argparse.Namespace) -> bool:
     )
 
 
+def _restore_reader(args, config):
+    if args.command == "backup":
+        return args.backup_command in {"list", "verify", "restore"}
+    if args.command == "inventory":
+        if args.inventory_command == "archives":
+            return True
+        if args.inventory_command in {"inspect", "validate"}:
+            from .backup_managed import _pending_change
+            return args.path or not config.managed_inventory or not _pending_change(config.inventory_directory)
+    if args.command == "watch":
+        return args.watch_command in {"status", "rules", "events", "reported"}
+    if args.command == "users":
+        return args.users_command in {"list", "verify"}
+    return args.command in {"doctor", "serve", "history", "source-status"}
+
+
 def run(args: argparse.Namespace) -> int:
+    from . import restore_marker
+
+    # Some administrative commands can also run before a configuration exists.
+    if args.command in {"update", "setup", "schedule"}:
+        path = getattr(args, "setup_config", None) or args.config
+        readonly = (args.command == "schedule" and (args.schedule_command == "status"
+                    or getattr(args, "action", None) == "status")
+                    or args.command == "update" and args.update_command == "guard")
+        if not readonly and Path(path).is_file():
+            try:
+                current = load_config(path, allow_state_only=True)
+            except ConfigurationError:
+                pass
+            else:
+                if message := restore_marker.warning(current):
+                    raise CVEBeaconError(message)
     if args.command == "update":
         from .updater import cli as update_cli
         return update_cli(args)
@@ -1416,17 +1457,28 @@ def run(args: argparse.Namespace) -> int:
         and getattr(args, "export_command", None) == "stix"
     )
     state_only = stix_export or (
+        args.command == "backup" and args.backup_command in {"restore", "list"}
+    ) or (
         args.command == "inventory"
         and getattr(args, "inventory_command", None) in {"archives", "restore-client"}
     )
     try:
         config = load_config(args.config)
     except ConfigurationError:
-        if not state_only:
-            raise
-        # A state-only configuration is enough to read scan state or recover a
-        # client archive; neither needs an inventory path.
         config = load_config(args.config, allow_state_only=True)
+        if not (state_only or args.command in {"doctor", "serve"} or restore_marker.present(config.database_path.parent)):
+            raise
+    warning = restore_marker.warning(config)
+    if warning and not _restore_reader(args, config):
+        raise CVEBeaconError(warning)
+    if args.command in {"doctor", "serve"}:
+        if warning:
+            print(warning, file=sys.stderr)
+            if args.command == "doctor":
+                print(json.dumps({"configuration": "ok", "state": "not checked during restore"}))
+                return 0
+        elif not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+            raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
     if args.command == "run":
@@ -1451,6 +1503,8 @@ def run(args: argparse.Namespace) -> int:
             # so its manager can preserve the original queued wait budget.
             return DASHBOARD_LOCK_CONFLICT_EXIT if dashboard_job_id() is not None else 2
     try:
+        if lock is not None and (message := restore_marker.warning(config)):
+            raise CVEBeaconError(message)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label
@@ -1527,7 +1581,7 @@ def run(args: argparse.Namespace) -> int:
                 if name != "live_sources"
             )
             return 2 if failed_local or failed_live else 0
-        if args.command == "serve" and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+        if args.command == "serve" and not warning and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
             raise CVEBeaconError(
                 "serve requires an inventory or watch mode; add [inventory] path "
                 "or set [watch] enabled = true"

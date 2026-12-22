@@ -1038,9 +1038,10 @@ class UserStore:
             self._append_audit(db, f"{event}:{payload}", str(actor), stamp, actor=str(actor))
         return record
 
-    def users(self) -> tuple[User, ...]:
-        self.initialize()
-        with closing(self._connect()) as db:
+    def users(self, *, readonly=False) -> tuple[User, ...]:
+        if not readonly:
+            self.initialize()
+        with closing(self._connect(create=not readonly)) as db:
             rows = db.execute(
                 f"SELECT {_USER_COLUMNS} FROM cb_user ORDER BY username COLLATE NOCASE"
             ).fetchall()

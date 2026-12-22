@@ -1272,6 +1272,7 @@ def test_rule_actions_keep_pending_edits_in_all_rows(tmp_path, button):
     before = config.config_path.read_bytes()
     page = client.get("/config/rules")
     fields = page_form(page.text)
+    assert fields.pop("g0_enabled_on") == "yes"
     changes = {
         "b0_kev_value": "eu",
         "b0_events": "rejected",
@@ -1297,6 +1298,7 @@ def test_rule_actions_keep_pending_edits_in_all_rows(tmp_path, button):
     for key in ("g1_name", "g1_condition", "g1_events",
                 "b2_keyword_value", "remove2"):
         assert retained[key] == fields[key]
+    assert retained["g0_enabled"] == "false" and "g0_enabled_on" not in retained
     assert retained.get("g2_p_cna") == "cna"
     assert "g2_p_nvd" not in retained and "g2_p_euvd" not in retained
     if button == "match_rule":
@@ -1560,3 +1562,49 @@ def test_recent_check_withholds_credential_keyword_and_match_reasons(tmp_path):
     assert secret not in result.text
     assert row_summary(result.text, 0) is None
     assert "Some criterion values were withheld." in result.text
+
+def test_criteria_labels_and_optional_rule_round_trip(tmp_path):
+    rule = model_rule({"cvss_min": 7.0})
+    config, _, client = write_app(tmp_path, [rule])
+    page = client.get("/config/rules").text
+    assert "<summary>Add a rule</summary>" in page and ">Rule 2<" not in page
+    assert 'name="remove1"' not in page
+    region = re.search(r'<div [^>]*aria-label="Criteria for rule 1"[^>]*>', page)[0]
+    assert 'role="region"' in region and "tabindex" not in region
+    for criterion in CRITERIA:
+        prefix = f"b0_{criterion.key}"
+        for suffix in ("use", "value"):
+            name = f"{prefix}_{suffix}"
+            assert page.count(f'id="{name}"') == page.count(f'for="{name}"') == 1
+            tag = re.search(rf'<(?:select|input) id="{name}"[^>]+>', page)[0]
+            assert f'aria-describedby="{prefix}_help"' in tag
+        assert page.index(f'id="{prefix}_use"') < page.index(f'id="{prefix}_value"')
+    data = page_form(page)
+    assert data["g0_enabled"] == data["g1_enabled"] == ""
+    data.pop("g0_enabled_on")
+    review = client.post("/config/rules", data=data)
+    assert confirm(client, review).status_code == 303
+    saved = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+    assert saved["watch"]["rules"] == [dict(rule, enabled=False)]
+
+
+def test_rule_builder_error_has_no_link_when_directory_becomes_read_only(tmp_path, monkeypatch):
+    _, app, client = write_app(tmp_path)
+    page = client.get("/config/rules")
+    editor = app.extensions["dashboard_config"]
+    checks = iter((False, False, True))
+    monkeypatch.setattr(editor, "read_only", lambda: next(checks, True))
+
+    data = page_form(page.text)
+    data["g0_name"] = "test-rule"
+    data["b0_channels"] = "email"
+    data["b0_events"] = "match"
+    data["b0_cvss_min_use"] = "include"
+    data["b0_cvss_min_value"] = "11"
+    response = client.post("/config/rules", data=data)
+
+    assert response.status_code == 400
+    assert "Read-only configuration" in response.text
+    assert 'id="b0_cvss_min_value"' in response.text
+    assert "The rule was not saved" in response.text
+    assert 'href="#b0_cvss_min_value"' not in response.text

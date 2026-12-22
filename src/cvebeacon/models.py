@@ -26,6 +26,11 @@ class HealthStatus(StrEnum):
     DISABLED = "disabled"
 
 
+def _shallow(value: Any) -> dict[str, Any]:
+    """Return the fields of a record by name, without copying their values."""
+    return {name: getattr(value, name) for name in value.__dataclass_fields__}
+
+
 @dataclass(frozen=True, slots=True)
 class Asset:
     asset_id: str
@@ -57,6 +62,9 @@ class Asset:
             self.product.casefold().strip(),
             self.version.strip(),
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _shallow(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +126,7 @@ class Finding:
     conflicts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        value = asdict(self)
+        vulnerability = _shallow(self.vulnerability)
         # Optional source fields are omitted when the source produced no value,
         # so an off or absent source leaves the same keys as before it existed.
         for key in (
@@ -126,15 +134,21 @@ class Finding:
             "vulncheck_reported_exploits", "vulncheck_exploit_references",
             "shodan_cvedb_kev", "shodan_cvedb_ransomware",
         ):
-            if value["vulnerability"].get(key) is None:
-                value["vulnerability"].pop(key, None)
-        value["vulnerability"]["advisory_id"] = self.vulnerability.primary_id
-        value["applicability"] = self.applicability.value
+            if vulnerability.get(key) is None:
+                vulnerability.pop(key, None)
+        vulnerability["advisory_id"] = self.vulnerability.primary_id
         if self.vulnerability.epss_date:
-            value["vulnerability"]["epss_date"] = self.vulnerability.epss_date.isoformat()
-        for item in value["evidence"]:
-            item["retrieved_at"] = item["retrieved_at"].isoformat()
-        return value
+            vulnerability["epss_date"] = self.vulnerability.epss_date.isoformat()
+        return {
+            **_shallow(self),
+            "asset": self.asset.to_dict(),
+            "vulnerability": vulnerability,
+            "applicability": self.applicability.value,
+            "evidence": tuple(
+                {**asdict(item), "retrieved_at": item.retrieved_at.isoformat()}
+                for item in self.evidence
+            ),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,11 +170,11 @@ class QueryResult:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "asset": asdict(self.asset),
+            "asset": self.asset.to_dict(),
             "findings": [finding.to_dict() for finding in self.findings],
             "source_health": [
                 {
-                    **asdict(health),
+                    **_shallow(health),
                     "status": health.status.value,
                     "checked_at": health.checked_at.isoformat(),
                     "freshness_at": (

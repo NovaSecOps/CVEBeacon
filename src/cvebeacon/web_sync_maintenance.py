@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
 
-from . import inventory_journal, update_transaction, web_assets, web_inventory_sync
+from . import inventory_journal, restore_marker, update_transaction, web_assets, web_inventory_sync
 from .dashboard_config import _config_writer_lock
 from .locking import OperationLock
 from .managed_inventory import KEY
@@ -60,7 +60,7 @@ class Maintenance:
         config = self.jobs.maintenance_config()
         if not config:
             return
-        if not config.managed_inventory or self.stop.is_set():
+        if not config.managed_inventory or self.stop.is_set() or restore_marker.present(config.database_path.parent):
             self._close()
             return
         try:
@@ -98,6 +98,9 @@ class Maintenance:
             return
         try:
             update_transaction.ensure_ready("dashboard-write")
+            if restore_marker.present(config.database_path.parent):
+                self._close()
+                return
             if inventory_journal.pending_exists(config.inventory_directory):
                 inventory_journal.recover(config.inventory_directory, config.watch.users_database)
             directory, _ = web_assets.read_directories(config)

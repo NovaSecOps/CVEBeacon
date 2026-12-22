@@ -8,6 +8,7 @@ set of queries or a second identity system.
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from datetime import date
 from io import BytesIO, StringIO
@@ -42,6 +43,7 @@ from .clients import (
     explorer_cve_filter,
     impacts_for,
     latest_successful_scan,
+    scanned_client_keys,
     unassigned_impacts_for,
 )
 from .dashboard import _text, requires
@@ -58,7 +60,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -158,6 +160,7 @@ def register_watch(app, config: AppConfig) -> None:
     }
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["watch_identity"] = identity_label
+    app.jinja_env.globals["delivery_label"] = _delivery_label
     app.register_blueprint(bp)
 
 
@@ -287,7 +290,7 @@ def _cve_context(
         event_rows=[
             {
                 "event": row,
-                "deliveries": deliveries.get(row.id, EventDeliveries()),
+                "deliveries": deliveries[row.id],
             }
             for row in events
         ],
@@ -367,6 +370,33 @@ def overview():
     )
 
 
+_DELIVERY_LABELS = {
+    "failed": "Failed", "given_up": "Gave up", "ambiguous": "Unsure",
+    "sending": "Sending", "pending": "Waiting", "sent": "Sent",
+    "accepted": "Accepted by the service",
+}
+
+
+def _delivery_label(status: str, attempts: int = 0) -> str:
+    if status == "failed" and attempts >= DELIVERY_MAX_ATTEMPTS:
+        status = "given_up"
+    return _DELIVERY_LABELS.get(status, "Unsure")
+
+
+def _delivery_summary(bundle: EventDeliveries) -> str:
+    if bundle.truncated:
+        return "Unsure. Additional channel deliveries are not shown."
+    if not bundle.rows:
+        return "No deliveries recorded."
+    counts = Counter(_delivery_label(row.status, row.attempts) for row in bundle.rows)
+    if len(counts) == 1:
+        return next(iter(counts))
+    return " · ".join(
+        f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
+        for label in _DELIVERY_LABELS.values() if counts[label]
+    )
+
+
 @bp.get("/events")
 @requires("view")
 def events():
@@ -400,6 +430,7 @@ def events():
         except ConfigurationError:
             abort(400)
     available_clients, clients_incomplete = client_options(config.database_path)
+    available_clients = tuple(name for name in available_clients if name.strip())
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:
@@ -444,9 +475,17 @@ def events():
     )
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
-    marks = store.reported_marks({row.cve_id for row in rows})
+    with store.read() as db:
+        deliveries = store.event_deliveries((row.id for row in rows), db=db)
+        marks = store.reported_marks({row.cve_id for row in rows}, db=db)
+    active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
+        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
+        remove_urls={
+            key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
+            for key in active
+        },
         rows=rows,
         marks=marks,
         filters=filters,
@@ -471,6 +510,7 @@ def clients():
         config.database_path,
         limit=limit,
         offset=(page - 1) * limit,
+        include_cvedb_only=config.cvedb_active(),
     )
     from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
@@ -480,6 +520,13 @@ def clients():
             client_key(item["name"]): item
             for item in profiles(config.inventory_directory, config.watch.users_database)
         }
+        if scan and managed:
+            scanned = {item.name.casefold() for item in summaries}
+            if total > limit:
+                scanned.update(scanned_client_keys(
+                    config.database_path, scan.run_id, [item["name"] for item in managed.values()],
+                ))
+            managed = {key: item for key, item in managed.items() if item["name"].casefold() not in scanned}
     deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
@@ -488,7 +535,8 @@ def clients():
         managed_clients=managed,
         deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
         managed_enabled=config.managed_inventory,
-        client_links={client.name: client_key(client.name) for client in summaries},
+        client_links={client.name: client_key(client.name) for client in summaries
+                      if client.name.strip()},
         page=page,
         has_previous=page > 1,
         has_next=page * limit < total,

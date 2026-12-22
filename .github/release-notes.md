@@ -4,25 +4,54 @@ Released {{DATE}}.
 
 ## What's new in 0.4.0
 
-- **Deleting a client keeps its files.** Deleting a client moves its managed inventory files to a private archive under `inventories/.archive/`; Web assets data and scan history are kept. An administrator can list archives with `cvebeacon inventory archives` and restore one with `cvebeacon inventory restore-client ARCHIVE`; restore refuses to replace an existing file. See the [user guide](https://github.com/novasecops/cvebeacon/blob/main/docs/USER_GUIDE.md).
-- **Optional host exposure per client.** Shodan InternetDB host exposure lookups are off by default. They need the operator switch `sources.shodan_internetdb_enabled` and a per-client acknowledgement on the **Host exposure** page. A lookup sends only the public IP addresses resolved locally from that client's attested web allowlist to `internetdb.shodan.io`; hostnames are resolved locally, and client names and inventory are never sent. Results are informational, unverified, and never create inventory rows, findings or alerts. See the [dashboard guide](https://github.com/novasecops/cvebeacon/blob/main/docs/DASHBOARD.md).
-- **Read-only Web assets views and automatic changes.** Opening or exporting Web assets pages never changes inventory. Automatic inventory changes apply when a detection finishes or from a local check while the dashboard is running. Turning Auto off wins over earlier automatic retries and due removals; settings changes and turning Auto back on need a fresh detection.
-- **Only CVEBeacon detections count for automatic removal.** Only complete detections started and finished through CVEBeacon count as misses toward automatic removal; a standalone detector run is shown for review but does not count as a miss.
-- **Technology report views and exports are read-only.** Opening or exporting the Technology report never changes inventory or creates storage folders, and asks you to retry while an inventory change is pending.
-- **Streaming XLSX reports.** XLSX reports now write worksheet rows with bounded buffers, keeping the same sheets, formats and column widths. In one test with a synthetic report of 100,000 findings, export time fell from about 370 s to about 108 s and peak memory from about 5.5 GiB to about 1.0 GiB. Times depend on the machine.
-- **Credential-shaped inventory headings are hidden.** Inventory column headings that look like credentials or private links are hidden in Settings, previews and rollback previews. Untouched mappings are preserved.
-- **Clearer settings reviews.** Reviews of configuration changes show unusual line separators, so a changed line cannot be hidden.
-- **Home known-exploited counts.** Home known-exploited counts skip findings without a CVE number; those findings still count toward severity and review totals.
-- **Core version command.** Show the installed Core version with `cvebeacon --version`.
-- **Version pairing.** Extensions and Automation now require core `>=0.4.0,<0.5`, and Automation also requires the matching Extensions package. Update all installed packages together, as the updater does.
+### Daily work
 
-State and watch database schemas are unchanged from 0.3.0. Opening an existing account database (with `migrate`, `doctor`, an account command or the dashboard) creates the empty `cb_exposure_consent` table and keeps existing accounts, roles and audit records. Configuration files from 0.3.0 stay valid, except a configured `[inventory].path` that points inside `inventories/.archive/`, which must be moved out, and any non-boolean `sources.shodan_internetdb_enabled` value, which must be corrected or removed. Automatic inventory changes need one new detection per client after upgrading.
+- **Home, Findings and Alerts.** Home starts with the last successful scan and what needs attention. A count that cannot be confirmed says "Not known" instead of zero. Findings shows totals for every page of the current filters. Alerts shows whether each alert was sent and the highest CVSS score.
+- **One line per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. Now each product and client gets one summary with the number of possible and known exploited CVEs. Confirmed findings keep their own alerts and are sent first. This applies to email, Teams and all Automation channels.
+- **Client pages.** Findings and dates come first, inventory tasks after them. The upload preview says how many rows a replacement would add, change and remove.
+- **Settings.** Settings are grouped by topic and work without JavaScript.
+- **Phones.** Long tables stack into labelled rows instead of scrolling sideways.
 
-**Going back to 0.3.0.** If an update fails, the updater restores the previous version and its files by itself. To go back by hand, follow the rollback steps in the [0.4.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040): 0.3.0 cannot read the Web sync files (`*.web-sync`) that 0.4.0 writes.
+### Clients, backups and restore
 
-**Restoring a backup** turns off host exposure lookups for every client until an administrator enables them again. An unfinished client delete or restore blocks updates until it is finished with `cvebeacon inventory restore-client ARCHIVE`.
+- **Backups include client data.** New backups also hold managed inventories, Web assets data and archived clients, so they are larger and more sensitive. Use `backup create --no-managed` or the checkbox on the Backups page to leave them out.
+- **Safer restore.** Restore shows what it will replace, saves a safety backup first and keeps the old folders. If it is interrupted, everything else waits until it is finished or undone.
+- **Deleting a client keeps its files.** They move to a private archive. An administrator can list archives with `cvebeacon inventory archives` and bring a client back with `cvebeacon inventory restore-client ARCHIVE`.
 
-**Backups do not include everything.** A backup holds the databases and the configuration file. It does not include managed inventories, Web assets data or archived clients. Copy those separately as listed in the [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md), and keep a verified backup copy outside the data directory. Host exposure results (`web-exposure/`) are not included either; they are optional to keep, as the guide explains.
+### Web assets
+
+- **Looking never changes anything.** Opening or exporting Web assets pages and the Technology report never changes inventory. Automatic changes apply when a detection finishes or while the dashboard is running.
+- **Careful automatic removal.** Only complete detections started through CVEBeacon count toward automatic removal. A standalone detector run does not.
+- **Optional host exposure.** Shodan InternetDB lookups are off by default. They need `sources.shodan_internetdb_enabled` and an acknowledgement per client. Only public IP addresses resolved locally from that client's allowlist are sent to `internetdb.shodan.io`. Host names, client names and inventory are not. Results are informational and never create findings or alerts.
+
+### Speed with large inventories
+
+- With 100,000 assets, Home loads in about 3 seconds instead of 20.
+- With 100,000 findings, saving a scan takes about 40% less time and an Excel report about a third of the time and a fifth of the memory. STIX export is about 30% faster.
+- Processing 200,000 CVEs takes about 30% less time on the first load and about half when every record changed.
+
+These are measurements on one machine with synthetic data.
+
+### Smaller changes
+
+- `cvebeacon --version` shows the installed version.
+- Inventory column headings that look like credentials or private links are hidden in Settings.
+- Reviews of configuration changes show unusual line separators, so a changed line cannot be hidden.
+- Known exploited counts on Home skip findings without a CVE number.
+
+## Before you upgrade from 0.3.x
+
+1. **Back up and copy the data folders.** A 0.3.x backup does not include managed inventories or Web assets data. The [0.4.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040) lists what to copy.
+2. **Check two settings.** An `[inventory].path` inside `inventories/.archive/` must move out, and `sources.shodan_internetdb_enabled` must be `true` or `false` if it is present.
+3. **Update all installed packages together.** Extensions and Automation require core `>=0.4.0,<0.5`. The updater does this for you.
+
+After the upgrade:
+
+- **Run one new detection per client** that uses automatic inventory changes. Results saved by 0.3.x are shown but not applied.
+- **Waiting alerts** can arrive in up to five messages per channel, because summaries are sent separately.
+- **Inventory managers** can now archive clients. Check who has that role.
+
+The state and watch databases need no migration. **Going back to 0.3.0** by hand has extra steps: 0.3.0 cannot read the Web sync files (`*.web-sync`) or new backups that include client data, and it can delete those backups as expired. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040). If an update fails, the updater goes back by itself. Restoring a backup turns host exposure lookups off until an administrator enables them again. See the [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md).
 
 ## Artifacts
 

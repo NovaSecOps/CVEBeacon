@@ -36,8 +36,8 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ### Set up from the dashboard
 
-If you use the dashboard, start on **Home** and follow its **Getting started**
-checklist. It guides you through turning on watch data and completing the first
+On **Home**, follow the next step to the **Getting started** checklist
+at the bottom of the page. It guides you through turning on watch data and completing the first
 sync, setting up and testing an alert channel, choosing a rule, adding an
 inventory, installing a schedule, and making a backup. Inventory comes before
 client setup, and its client assignment is optional. The list reflects recorded
@@ -136,6 +136,19 @@ value directly. Aliases and merge keys are refused.
 
 ### Inventory and clients
 
+Open **Clients** to see each client once. **Currently affected** counts
+confirmed advisories from the latest successful scan. **Needs review** counts
+advisories awaiting confirmation. If the same advisory has both statuses on
+different assets, it counts once under **Currently affected**. Profiles absent
+from that scan appear separately.
+
+Select a client to see findings, saved assets and version history. The summary
+links each count to its list and shows the last inventory change, last
+successful scan and schedule. **More actions** includes Web assets and the
+technology report. **Update inventory** opens automatically for a first upload
+or after an upload error. Contact details and notes appear below it. The
+contact is for reference and receives no automatic notifications.
+
 1. In the dashboard, open **Clients → Inventory** and choose **Add inventory**.
    **Client** defaults to **No client**. Choose an existing client or enter a
    new client name only when you want the whole list grouped with that client.
@@ -150,16 +163,22 @@ value directly. Aliases and merge keys are refused.
 3. Check the first rows and choose the matching column for each field. For
    example, match **Product** to a column called **Application**. Select
    **Check column mapping** to see which rows are ready and which need a fix.
+   A missing column is listed once with a link to its selector. Empty cells
+   in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
-   only when the file is the full list; assets missing from it are removed.
+   only when the file is the full list. Assets missing from it are removed.
+   Check the replacement totals at the top and beside **Save inventory**.
+   These compare all validated rows with the saved list by asset ID, ignoring
+   case when matching IDs. If the counts are unavailable, check the saved
+   list before replacing it.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now** if you have the `run` permission. Scheduled
+5. Choose **Run a scan now for all clients** if you have the `run` permission. Scheduled
    scans pick up saved changes automatically. If your schedule runs only
    watch jobs, use **Operations → Schedule** and choose a schedule that includes
    scans when the **Install or update** form is shown; a monitoring timer's
@@ -170,13 +189,17 @@ value directly. Aliases and merge keys are refused.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved
-web asset results. The single no-client list can be added to or replaced like
+web asset results. **Saved** shows the last save or file modification time
+in UTC when available. For web results it shows when the newest file was
+written.
+Choose **Browse assets** to search the current inventory.
+The single no-client list can be added to or replaced like
 the other managed lists; open it from its **No client** row to review,
 download, restore or remove it. It lives in the same private `inventories/`
-directory as client-assigned files and follows the same backup rule: copy that
-directory manually with the matching state data. It is not included in the
-regular backup archive. Set `managed = false` under `[inventory]` to exclude
-dashboard uploads.
+directory as client-assigned files. New backups include managed inventory
+files, archived clients and Web assets data by default; use
+`backup create --no-managed` or the dashboard checkbox to leave them out. Set
+`managed = false` under `[inventory]` to exclude dashboard uploads from scans.
 Archived versions are used only when restored. The JSON download contains
 canonical inventory records and can be uploaded again. Run
 `cvebeacon inventory validate` or `cvebeacon doctor` to check the merged
@@ -201,8 +224,22 @@ blocks further writes for that client until its archive is restored with
 `restore-client`; a delete that stopped before its audit is still accounted for.
 `cvebeacon inventory archives` shows whether an archive is complete, unfinished
 or invalid. Remove a complete archive by hand only after checking that it is
-not needed; inspect an invalid folder before removing it. Backups do not
-include the `inventories/` directory, so copy it separately with the state data.
+not needed; inspect an invalid folder before removing it. Backups include the
+managed `inventories/` directory by default; use `backup create --no-managed` or
+the dashboard checkbox to leave it out.
+
+### Restoring a backup
+
+On **Backups**, check the date, included keys and list of clients that will
+become inactive, then type the backup identifier to confirm. Like
+`cvebeacon backup restore ID`, this replaces included managed folders. Select
+**Skip managed files** or use `--no-managed` to restore only databases,
+configuration and included keys. Dashboard restores preserve accounts and job
+history. Review warnings and the safety identifier in the job detail. The old
+folders remain in `restore-kept/<safety ID>/` beside the state database until
+you remove them by hand. Check your inventory and run a complete Web detection
+to resume automatic changes. If a restore did not finish, run the displayed
+restore command again. See [Backup and restore](BACKUP.md) for recovery steps.
 
 ### Optional Shodan host exposure
 
@@ -282,7 +319,7 @@ The run queries each identical component identity/version target once, then asso
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
 
-Exit codes are `0` for a successful operation, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
+Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
 Package/PURL identities, category and system grouping work in all four input formats; `examples/general.toml` demonstrates a mixed inventory. An optional `client` label assigns an asset to a client for alert and dashboard reporting; it never affects applicability or source queries. Assets with no client stay in scans and findings and can trigger alerts under the configured rules. No accounts or credentials are needed for core scans.
 
@@ -352,7 +389,23 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 
 ## 10. Degraded sources and diagnostics
 
-Source health is recorded per asset and source. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
+On **Home**, check the last successful scan and the latest attempt first.
+After an old, unfinished, incomplete or failed scan, Home shows a warning and
+the last known counts. A scan count that would be zero says **Not known**,
+including in the severity breakdown.
+In **Findings**, the totals include every page matching your filters. Use
+**Switch to** to change a filter. The coverage links above the list count
+assets with unresolved coverage separately from findings.
+
+**Notification delivery** separates scan alerts from CVE watch alerts by
+channel. Scan totals count findings, including those grouped into one row.
+Open **Alerts** to see each alert's delivery status. Mixed outcomes show
+channel counts. **Waiting** means queued and **Sending** means delivery is
+underway. A report mark records a separate action. Open the CVE for recent
+channel details or expand its highest score to compare versions and vectors.
+Select a filter chip to remove it.
+
+Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
@@ -420,9 +473,44 @@ cvebeacon notify test --channel email
 
 Graph HTTP 202 means Microsoft accepted the request for processing; it is not proof of final recipient delivery.
 
-Enable both channel tables to send one consolidated alert independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
+Enable both channel tables to send scan alerts independently to each channel. On split success, the successful channel stays accepted and only the failed channel retries on a later scan. Use `cvebeacon notify test` to test all enabled channels.
 
-Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database. Large notifications summarize the first 50 Teams items or 100 email items and direct the operator to history for the remaining changes.
+Remote acceptance and local SQLite acknowledgement are separate operations. A crash after remote acceptance but before local acknowledgement, or overlapping scanner processes, can produce a duplicate on retry. Delivery is at least once, not exactly once; run only one scheduled scanner per state database.
+
+A scan sends at most five messages per channel. A Teams card holds up to
+50 lines and an email up to 100. Long labels may be shortened and messages
+may split earlier to fit. Confirmed findings come first, with known exploited
+vulnerabilities ahead of the rest and higher CVSS scores first within each
+set. Product summaries follow, starting with those that include known
+exploitation. Other findings needing review come last.
+
+When the backlog exceeds five messages, the fifth makes room for up to 20
+product summaries and one other review item. It lists separate counts for
+omitted confirmed and review events. Acceptance of that message also clears
+the events counted as omitted. If a message fails, the next scan retries
+the failed and unsent events. Open **History** for individual details.
+
+### Products without a version
+
+When a missing version is the only reason for review, each product and client
+gets one summary line. Unassigned assets appear under **No client**. A
+summary might read
+
+> No client · Acme / Widget, no version: 1,234 possible CVEs, 12 known exploited · CVE-2026-0005, CVE-2026-0004, CVE-2026-0003
+
+The counts cover distinct IDs across the product’s assets. Up to three examples
+appear, with known exploited vulnerabilities first and higher CVSS scores
+first within each set. The known exploited count includes every match in the
+group, even when its ID is outside the examples. Disabled optional sources
+contribute no flags. Confirm the installed version to narrow the results.
+
+Later alerts cover new or materially changed findings and any outstanding
+delivery work. Other review reasons keep individual lines. The dashboard’s
+**Recent changes** and **Recent scan deliveries** link each summary
+to matching **Findings**. Each list examines up to 2,000 recent events or
+deliveries and displays up to 20 lines. At the limit, “at least” means the
+count covers only the records examined. **History** retains every event
+and delivery totals still count events. Watch rules and single-CVE statements are independent.
 
 ## 13. Automatic scheduling
 

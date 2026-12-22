@@ -18,8 +18,8 @@
 {% macro stat_grid() %}<div class="stat-grid">{{ caller() }}</div>{% endmacro %}
 
 {#- Stat tile. tone: none, 'critical', 'warning' or 'success'. href makes the tile a link. -#}
-{% macro stat(value, label, help=none, tone=none, href=none) %}
-{% if href %}<a class="stat{% if tone %} stat-{{ tone }}{% endif %}" href="{{ href }}">{% else %}<div class="stat{% if tone %} stat-{{ tone }}{% endif %}">{% endif %}<span class="stat-value">{{ value }}</span><span class="stat-label">{{ label }}</span>{% if help %}<span class="stat-help">{{ help }}</span>{% endif %}{% if href %}</a>{% else %}</div>{% endif %}
+{% macro stat(value, label, help=none, tone=none, href=none) %}{% set text = ' stat-text' if value is string and not value[:1].isdigit() %}
+{% if href %}<a class="stat{% if tone %} stat-{{ tone }}{% endif %}{{ text }}" href="{{ href }}">{% else %}<div class="stat{% if tone %} stat-{{ tone }}{% endif %}{{ text }}">{% endif %}<span class="stat-value">{{ value }}</span><span class="stat-label">{{ label }}</span>{% if help %}<span class="stat-help">{{ help }}</span>{% endif %}{% if href %}</a>{% else %}</div>{% endif %}
 {% endmacro %}
 
 {#- Badges. variant: neutral, critical, high, medium, low, kev, exploited, info, success, warning, danger. -#}

@@ -554,3 +554,191 @@ def test_non_loopback_binding_warns_about_access_control(setup, monkeypatch, cap
     monkeypatch.setattr(waitress, "create_server", lambda *args, **kwargs: Server())
     dashboard.serve(setup[0], host="0.0.0.0", allow_unauthenticated_remote=True)
     assert "no built-in authentication" in caplog.text
+
+
+def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
+    from html import unescape
+    from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+
+    _, store, client = setup
+    asset = Asset("b", "Acme", "Widget", client="North & South")
+    reviews = tuple(Finding(asset, Vulnerability(
+        f"CVE-2026-{i:04d}", cisa_kev=i == 1, vulncheck_kev=i == 2, shodan_cvedb_kev=i == 3,
+    ), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON) for i in range(1, 31))
+    other = replace(reviews[0], vulnerability=Vulnerability("CVE-2026-7000"), reason="conflict")
+    hidden = replace(other, vulnerability=Vulnerability("CVE-2026-8000"), reason=CVEDB_ONLY_REASON)
+    unassigned = replace(asset, asset_id="c", client="")
+    _, ids = store.record_scan([result(), QueryResult(asset, (other, hidden, *reviews), ()),
+        QueryResult(unassigned, (replace(reviews[0], asset=unassigned),), ())], channels=("teams",))
+    store.mark_delivery("teams", ids, accepted=True)
+    home = client.get("/").text
+    assert home.count("30 possible CVEs, 1 known exploited") == 2
+    assert "Totals count individual findings. A recent row can group several findings." in home
+    assert home.count("CVE-2026-1234") == 2 and home.count("CVE-2026-7000") == 2
+    assert "CVE-2026-8000" not in home and "North &amp; South" in home
+    assert home.index("CVE-2026-1234") < home.index("30 possible CVEs")
+    links = re.findall(r'href="([^"]+)">[^<]*30 possible CVEs', home)
+    assert len(links) == 2 and links[0] == links[1]
+    page = client.get(unescape(links[0]))
+    assert page.status_code == 200 and "30 matching findings in 1 asset" in page.text
+    assert "CVE-2026-7000" not in page.text and "CVE-2026-1234" not in page.text
+    assert len(store.history()) == 34
+    assert store.dashboard_snapshot()["delivery_counts"][0]["count"] == 34
+
+
+@pytest.mark.parametrize("identity", [
+    {"purl": "pkg:pypi/%ZZ@unknown"}, {"purl": "not-a-purl"}, {"cpe": "cpe:2.3:a:acme"},
+    {"cpe": "cpe:2.3:x:acme:widget:*:*:*:*:*:*:*:*"},
+])
+def test_unparseable_review_identity_stays_individual(setup, identity):
+    from cvebeacon.notifications import AlertItem, GroupedAlert, alert_items
+
+    _, store, client = setup
+    asset = Asset("a", "Acme", "Widget")
+    review = Finding(asset, Vulnerability("CVE-2026-1111"), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+    other = replace(review, vulnerability=Vulnerability("CVE-2026-2222"))
+    _, ids = store.record_scan([QueryResult(asset, (review, other), ())], channels=("teams",))
+    with store.transaction() as db:
+        for table in ("events", "current_findings"):
+            db.execute(f"UPDATE {table} SET payload_json=json_patch(payload_json, ?) WHERE cve_id=?",
+                       (json.dumps({"asset": identity}), "CVE-2026-2222"))
+    group, single = alert_items(store.pending_events("teams"))
+    assert isinstance(group, GroupedAlert) and group.event_ids == ids[:1]
+    assert isinstance(single, AlertItem) and single.event_id == ids[1]
+    snapshot = store.dashboard_snapshot()
+    for name in ("events", "deliveries"):
+        grouped, individual = snapshot[name]
+        assert "1 possible CVE" in grouped["summary"]
+        assert individual["event_id"] == ids[1] and "summary" not in individual
+    assert client.get(f"/findings?review_event={ids[1]}").status_code == 404
+    page = client.get(f"/findings?review_event={ids[0]}")
+    assert page.status_code == 200 and "CVE-2026-1111" in page.text and "CVE-2026-2222" not in page.text
+    assert client.get(f"/findings?review_event={ids[0]}&view=coverage").status_code == 200
+
+
+def test_recent_product_groups_do_not_displace_a_confirmed_change(setup):
+    _, store, client = setup
+    store.record_scan([result()], channels=("teams",))
+    results = []
+    for index in range(21):
+        asset = Asset(f"b{index}", "Acme", f"Other-{index}")
+        review = Finding(asset, Vulnerability("CVE-2026-5678"), A.NEEDS_REVIEW, "limited",
+                         VERSION_UNKNOWN_REASON)
+        results.append(QueryResult(asset, (review,), ()))
+    store.record_scan(results, channels=("teams",))
+    home = client.get("/").text
+    assert home.count("CVE-2026-1234") == 2
+    assert home.index("CVE-2026-1234") < home.index("possible CVE")
+
+
+def test_version_link_retains_matching_coverage_warnings(setup):
+    config, store, client = setup
+    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\nb,Acme,Other,\n",
+                                     encoding="utf-8", newline="\n")
+    asset = Asset("a", "Acme", "Widget")
+    review = Finding(asset, Vulnerability("CVE-2026-5678"), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+    store.record_scan([QueryResult(asset, (review,), (), A.NEEDS_REVIEW, VERSION_UNKNOWN_REASON)])
+    link = re.search(r'href="([^"]+)">[^<]*1 possible CVE', client.get("/").text)
+    assert link
+    page = client.get(link[1])
+    assert "1 asset has unresolved coverage" in page.text
+    assert "Review 1 asset with coverage needing review" in page.text
+
+
+def test_version_link_separates_purl_types_in_findings_and_coverage(setup):
+    from cvebeacon.identity import normalize_asset
+
+    config, store, client = setup
+    config.inventory.path.write_text("asset_id,purl\na,pkg:docker/nginx\nb,pkg:oci/nginx\n",
+                                     encoding="utf-8", newline="\n")
+    results = []
+    for name, kind, cve in (("a", "docker", "CVE-2026-1001"), ("b", "oci", "CVE-2026-1002")):
+        asset = normalize_asset(Asset(name, purl=f"pkg:{kind}/nginx"))
+        review = Finding(asset, Vulnerability(cve), A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON)
+        results.append(QueryResult(asset, (review,), (), A.NEEDS_REVIEW, VERSION_UNKNOWN_REASON))
+    _, ids = store.record_scan(results)
+    page = client.get(f"/findings?review_event={ids[0]}")
+    assert "CVE-2026-1001" in page.text and "CVE-2026-1002" not in page.text
+    assert "1 asset has unresolved coverage" in page.text
+
+
+@pytest.mark.parametrize(("path", "status"), [
+    ("/", 200), ("/findings", 503), ("/history", 503), ("/assets", 503),
+    ("/asset?asset_id=a", 503), ("/query", 503), ("/reports", 503),
+    ("/operations/", 503), ("/operations/schedule", 403),
+    ("/inventory/unassigned", 503), ("/absent", 404),
+])
+def test_pending_inventory_without_accounts_renders_home_or_error(setup, path, status, monkeypatch):
+    from cvebeacon import dashboard_ops, inventory_journal
+    from cvebeacon.errors import StateError
+    from cvebeacon.private_storage import private_directory
+
+    config, _, _ = setup
+    monkeypatch.setattr(dashboard_ops, "_schedule_overview", lambda config: ("Unknown", "unknown"))
+    config = replace(config, managed_inventory=True)
+    client = dashboard.create_app(config).test_client()
+    private_directory(config.inventory_directory, owner_only=True)
+    marker = config.inventory_directory / inventory_journal.MARKER
+    marker.touch()
+    assert not config.watch.users_database.exists()
+    with pytest.raises(StateError, match="account database is required"):
+        _ = config.effective_inventory
+
+    page = client.get(path)
+    assert page.status_code == status
+    expected = ("Scan data could not be checked. Inventory counts are not known." if path == "/"
+                else "This request could not be completed")
+    assert expected in page.text
+    if path == "/":
+        assert "Create the first administrator" in page.text
+        assert "Run a scan" not in page.text
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("kind", ["json", "xlsx"])
+def test_report_download_omits_disabled_source_health(setup, monkeypatch, kind):
+    _, _, client = setup
+    query_result = replace(result(status=A.NEEDS_REVIEW), coverage=A.COVERAGE_UNKNOWN,
+                           coverage_reason="Incomplete source coverage")
+    health = query_result.source_health + tuple(
+        SourceHealth(source, H.OK, utc_now(), "ok")
+        for source in ("vulncheck", "shodan_cvedb")
+    )
+    monkeypatch.setattr(cli, "_run_query",
+                        lambda config, assets: [replace(query_result, source_health=health)])
+
+    page = client.get("/reports")
+    assert page.status_code == 200
+    assert "vulncheck" not in page.text.casefold() and "cvedb" not in page.text.casefold()
+    response = post(client, "/reports", format=kind)
+    assert response.status_code == 200
+    if kind == "json":
+        assert [row["source"] for row in response.json[0]["source_health"]] == ["cve_list"]
+    else:
+        book = load_workbook(BytesIO(response.data))
+        for sheet in book:
+            cells = " ".join(str(cell) for row in sheet.values for cell in row).casefold()
+            assert "vulncheck" not in cells and "cvedb" not in cells, sheet.title
+        book.close()
+
+
+def test_pending_inventory_renders_home_error_after_account_database_disappears(setup):
+    from cvebeacon import inventory_journal
+    from cvebeacon.private_storage import private_directory
+    from cvebeacon.watch.users import BOOTSTRAP, UserStore
+
+    config, _, _ = setup
+    config = replace(config, managed_inventory=True)
+    UserStore(config.watch.users_database).add(
+        "admin", password="Synthetic administrator password", is_admin=True, authorization=BOOTSTRAP,
+    )
+    client = dashboard.create_app(config).test_client()
+    private_directory(config.inventory_directory, owner_only=True)
+    marker = config.inventory_directory / inventory_journal.MARKER
+    marker.touch()
+    config.watch.users_database.rename(config.watch.users_database.with_suffix(".missing"))
+
+    response = client.get("/")
+    assert response.status_code == 503
+    assert "This request could not be completed" in response.text
+    assert marker.exists()

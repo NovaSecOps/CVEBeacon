@@ -88,7 +88,7 @@ def test_report_formats_and_source_order(tmp_path, vulncheck, cvedb):
     assert evidence["G"][-1].value is health["E2"].value is None
     for cell in (evidence["G2"], evidence["G"][-1], health["D2"], health["E2"]):
         assert cell.number_format == "yyyy-mm-dd hh:mm:ss"
-    assert book["Uncertainty"]["E2"].value == "shodan_cvedb:ok; nvd:ok; vulncheck:ok"
+    assert book["Uncertainty"]["E2"].value == "; ".join(f"{source}:ok" for source in sources)
     assert book["Uncertainty"]["B3"].value == "CVE-2026-1234"
 
 

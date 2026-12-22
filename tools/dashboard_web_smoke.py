@@ -174,7 +174,7 @@ def smoke(directory):
               ", ".join(sorted({row.product + ' ' + row.version for row in rows})))
         page = client.get("/config/inventory")
         data = controls(page.text, "preview")
-        data.update(g0_web_snapshots="true", g0_path="")
+        data.update(g0_web_snapshots_on="yes", g0_path="")
         page = client.post("/config/inventory", data=data)
         assert page.status_code == 200, page.text
         data = controls(page.text, "confirm")

@@ -6,55 +6,91 @@ defaults to disabled and the optional `[backup]` section uses owner-only local
 defaults. Database changes run locally and preserve existing records. If you
 upgrade from 0.2.x, follow both the 0.3.x and 0.2.x sections below. Back up
 before upgrading with `cvebeacon backup create`; see
-[backup and restore](BACKUP.md). A backup does not include managed inventories,
-Web assets data or archived clients; copy them separately as listed there. Do
-not run an older executable against newer state; each section
-below states what an older release can and cannot read.
+[backup and restore](BACKUP.md). Do not run an older executable against newer
+state; each section below states what an older release can and cannot read.
 
 ## Upgrading from 0.3.x to 0.4.0
 
-No state or watch database migration is needed: their schemas are unchanged
-from 0.3.0. Opening an existing account database creates an empty
-`cb_exposure_consent` table and keeps existing accounts, roles and audit
-records. This happens when `migrate`, `doctor`, an account command or the
-dashboard opens the account store; no separate step is required.
+### Before the upgrade
 
-Existing configuration files stay valid, with two exceptions. A configured
-`[inventory].path` that resolves inside `inventories/.archive/` is rejected by
-0.4.0; move that file out of the archive and update `[inventory].path` before
-upgrading. The optional `[sources]` key `shodan_internetdb_enabled` must be true
-or false. 0.3.0 ignored this key, so remove it or correct its value if a
-0.3.0 configuration file already contains a non-boolean value; it defaults to
-false when absent.
+1. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
+   configuration file and selected secret files. Also copy the configured
+   inventory file, the whole `inventories/` directory including hidden entries
+   and `*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/`
+   and any allowlist CA bundle stored outside them. Take all copies at the same
+   point in time with the writers stopped, and keep a verified copy outside the
+   data directory.
+2. **Check `[inventory].path`.** A path that resolves inside
+   `inventories/.archive/` is rejected by 0.4.0. Move that file out of the
+   archive and update the setting.
+3. **Check `shodan_internetdb_enabled` in `[sources]`.** 0.3.0 ignored this key.
+   0.4.0 accepts only `true` or `false`, so correct or remove any other value.
+   It defaults to false when absent.
+4. **Update scripts that shorten `--verbose`.** `--v`, `--ve` and `--ver` are now
+   ambiguous with the new `--version`. Write the option in full.
+5. **Look at the space of the Automation ledger** if you use extra notification
+   channels and a large number of alerts is waiting. See
+   [notification extensions](NOTIFICATION_EXTENSIONS.md).
 
 Install the core, extensions and automation packages at the same version. The
 companion packages now require `cvebeacon>=0.4.0,<0.5`, and Automation also
 requires `cvebeacon-extensions>=0.4.0,<0.5`. The native updater installs every
 previously installed package at the release version automatically.
 
-Back up first. A backup made by 0.3.x or 0.4.0 does not contain managed
-inventories, Web assets data or archived clients. Also copy the configured
-inventory file, the whole `inventories/` directory including hidden entries and
-`*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/` and any
-allowlist CA bundle stored outside them, as listed in
-[backup and restore](BACKUP.md). Keep a verified copy outside the data
-directory.
+No state or watch database migration is needed: their schemas are unchanged
+from 0.3.0. Opening an existing account database creates an empty
+`cb_exposure_consent` table and keeps existing accounts, roles and audit
+records. `migrate` and `doctor` still check the integrity of every database.
+With large databases this takes a while and prints nothing until it is done.
 
-Automatic inventory changes need one new detection per client after upgrading.
-Saved 0.3.0 Web sync state has no binding to the current settings and saved
-detection, so the dashboard shows old results but does not apply them
-automatically. Run detection again for each client that uses automatic
-inventory changes.
+### After the upgrade
+
+- **Run detection again for each client that uses automatic inventory
+  changes.** Automatic inventory changes need one new detection per client after
+  upgrading. Results saved by 0.3.0 are shown but not applied, because they are
+  not tied to the current settings.
+- **Expect more than one message for alerts that were waiting.** A channel can
+  send up to five messages in a run. Possible matches of a product without a
+  version arrive as one summary per client and product. **History** still lists
+  every finding.
+- **Check who can manage inventories.** That role can now archive clients.
+- **Host exposure lookups are off.** They need the setting above and an
+  acknowledgement for each client.
+- **Excel reports** no longer list sources that are switched off on the
+  Uncertainty sheet.
+
+### Backup format version 2
+
+New backups include managed inventories, Web assets data and archived clients by
+default, so they hold client data and are larger. Leaving managed data out with
+`backup create --no-managed` or the dashboard checkbox keeps the version 1
+format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
+expired, so keep a verified copy elsewhere before going back to an older
+version. In particular, 0.3.0 can delete **every** expired version 2 backup
+during prune, including the last copy. Use a separate store for each installation.
+A version 2 backup can be verified, listed, downloaded and pruned by
+this version. Restore now replaces included managed folders by default. Use
+`backup restore ID --no-managed` to skip them. Check the private copies in
+`restore-kept/<safety ID>/` before removing them manually. Automatic changes
+wait for a new complete detection. Check that a backup shows managed data `included`;
+format 2 alone does not prove it.
+
+### Going back to 0.3.0
 
 If an update to 0.4.0 fails, the updater goes back to 0.3.0 by itself. It
 restores the earlier `*.web-sync` files and removes new ones, so the steps below
 apply only when you go back by hand.
 
-To roll back to 0.3.0 later, stop every writer and restore the matching state,
-watch and account databases, the configuration file, the configured inventory
-file, and the matching `inventories/`, `web-assets/`, `web-inventory/`,
-`web-fingerprints/` and allowlist CA bundle copies from the same point in time. Move the live data folders aside rather than
-overlaying them, as in the 0.2.x section below.
+Finish any pending restore with 0.4.0 first, because 0.3.0 does not honor the
+restore marker. Keep CVEBeacon stopped throughout, including scheduled runs and
+standalone detectors. Move `restore-kept/` and old backup stores out of the data
+directory: the older updater can mistake their contents for live databases or
+refuse linked files. Then restore the matching state, watch and account databases, the configuration file, the
+configured inventory file, and the matching `inventories/`, `web-assets/`,
+`web-inventory/`, `web-fingerprints/` and allowlist CA bundle copies from the
+same point in time, together with the Automation ledger if you use it. Move the
+live data folders aside rather than overlaying them, as in the 0.2.x section
+below. Changes made after those copies are lost.
 
 A 0.3.0 executable accepts the other data written by 0.4.0:
 
@@ -108,11 +144,19 @@ requires the matching Extensions package. The native updater installs every
 previously installed package at the release version automatically.
 
 Back up first, including the inventory, Web assets and fingerprint files and
-folders that a backup does not contain. Keep a verified copy of the pre-upgrade
-backup outside the data directory: the installed 0.2.9 updater can rewrite
-backups stored inside it during a rollback, and they then fail
+folders that a backup does not contain. Always copy by hand the configured inventory file from
+`[inventory].path`, the private `inventories/` directory beside the state
+database, the `web-inventory/` directory of saved Web snapshots, the `web-assets/`
+directory of client allowlists and Web assets settings, the `web-fingerprints/`
+directory beside the state database, any Web allowlist CA bundle, and custom
+snapshot files, wherever they are stored, including inside the managed folders.
+Backups made by a version with format 2 already include the managed folders.
+Check that a backup shows managed data `included`; format 2 alone does not prove
+it. Keep a verified copy of the pre-upgrade backup
+outside the data directory: the installed 0.2.9 updater can rewrite backups
+stored inside it during a rollback, and they then fail
 `cvebeacon backup verify` although their contents are intact. See
-[backup and restore](BACKUP.md) for the exact list.
+[backup and restore](BACKUP.md) for more detail.
 
 To roll back to 0.2.9 later, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
@@ -362,15 +406,29 @@ fi
    own documented procedure. Keep backups and configuration copies private.
    SQLite files may have live WAL contents: a simple file copy is insufficient.
    Record all paths and ownership.
+
+   **For backups from 0.3.0 or earlier, or with managed data omitted**
+
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
-   assets data, or archived clients. Also copy the configured inventory file from
-   `[inventory].path`, the private `inventories/` directory beside the monitoring
-   database including its hidden entries, the `web-inventory/` directory of saved
-   Web snapshots, the `web-assets/` directory of client allowlists and Web assets
-   settings, `web-fingerprints/` and any allowlist CA bundle stored elsewhere.
-   Keep their owner-only permissions and restore the inventory directory with the
-   matching account database. [Backup and restore](BACKUP.md) has the full list.
+   assets data. Also copy by hand the configured inventory file from `[inventory].path`,
+   the private `inventories/` directory beside the monitoring database, the
+   `web-inventory/` directory of saved Web snapshots, the `web-assets/` directory of client
+   allowlists and Web assets settings, the `web-fingerprints/`
+   directory beside the state database, any Web allowlist CA bundle, and custom
+   snapshot files, wherever they are stored, including inside the managed folders.
+
+   **For a backup with managed data included**
+
+   The backup already contains the managed folders. Still copy the configured
+   inventory file, local fingerprints, any Web allowlist CA bundle and custom
+   snapshots separately, even if they are inside those folders.
+
+   **For every backup**
+
+   Preserve owner-only permissions and keep the inventory directory with the
+   matching account database. Check the managed data status before relying on
+   the copy. A version 2 backup can record a failed attempt to save those files.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the

@@ -59,19 +59,37 @@ def _label(value, maximum=160):
     return text[:maximum] or "unknown"
 
 
-def render_event(row, client_impacts=None) -> tuple[str, str]:
+def decode_event(row) -> tuple[str, dict, dict]:
     try:
+        row = dict(row)
+        for field in ("run_id", "asset_id", "cve_id", "event_type"):
+            if row[field] is None:
+                raise ValueError()
+            row[field] = row[field].decode("utf-8")
         run = str(uuid.UUID(row["run_id"]))
         if run != row["run_id"] or type(row["event_id"]) is not int or row["event_id"] <= 0:
             raise ValueError()
         if row["event_type"] not in {"new", "changed"} or row["payload"] is None:
             raise ValueError()
-        payload = decode_json(row["payload"].encode("utf-8"))
+        payload = decode_json(row["payload"])
         if not isinstance(payload, dict) or not isinstance(payload.get("asset"), dict) or not isinstance(payload.get("vulnerability"), dict):
             raise ValueError()
         applicability = payload.get("applicability")
         if applicability not in {"affected", "not_affected", "needs_review", "coverage_unknown"}:
             raise ValueError()
+        return digest((run + ":" + str(row["event_id"])).encode("ascii")), row, payload
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        raise AutomationError("invalid_core_event") from None
+
+
+def render_event(row, client_impacts=None) -> tuple[str, str]:
+    key, row, payload = decode_event(row)
+    return key, event_text(row, payload, client_impacts)
+
+
+def event_text(row, payload, client_impacts):
+    try:
+        applicability = payload["applicability"]
         vulnerability, asset = payload["vulnerability"], payload["asset"]
         score = vulnerability.get("cvss_score")
         cvss = str(score) if type(score) in (int, float) and 0 <= score <= 10 and math.isfinite(score) else "unknown"
@@ -91,7 +109,7 @@ def render_event(row, client_impacts=None) -> tuple[str, str]:
         clients = format_affected_clients(safe_clients, limit=10)
         if clients:
             text += "\n" + clients
-        return digest((run + ":" + str(row["event_id"])).encode("ascii")), text
+        return text
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         raise AutomationError("invalid_core_event") from None
 
@@ -100,16 +118,25 @@ def event_batch(connection, cursor_id=0, cursor_run="", limit=64):
     if type(cursor_id) is not int or cursor_id < 0 or not 1 <= limit <= 256:
         raise AutomationError("invalid_notification_cursor")
     if cursor_id:
-        anchor = connection.execute("""SELECT CASE WHEN typeof(run_id)='text'
-            AND length(CAST(run_id AS BLOB))=36 THEN run_id END FROM events WHERE event_id=?""",
-            (cursor_id,)).fetchone()
-        if anchor is None or anchor[0] != cursor_run:
+        anchor = connection.execute("""SELECT 1 FROM events WHERE event_id=? AND run_id=?
+            AND typeof(run_id)='text' AND length(CAST(run_id AS BLOB))=36""",
+            (cursor_id, cursor_run)).fetchone()
+        if anchor is None:
             cursor_id = 0  # Replacement/retention: stable run UUID + event ID still deduplicate known rows.
-    rows = connection.execute("""SELECT event_id,
-        CASE WHEN typeof(run_id)='text' AND length(CAST(run_id AS BLOB))=36 THEN run_id END AS run_id,
-        substr(asset_id,1,161) AS asset_id,substr(cve_id,1,161) AS cve_id,
-        CASE WHEN typeof(event_type)='text' AND length(CAST(event_type AS BLOB))<=16 THEN event_type END AS event_type,
+    # Decode all text one event at a time so invalid UTF-8 cannot abort the page.
+    sql = """SELECT event_id,
+        CASE WHEN typeof(run_id)='text' AND length(CAST(run_id AS BLOB))=36 THEN CAST(run_id AS BLOB) END AS run_id,
+        CAST(substr(asset_id,1,161) AS BLOB) AS asset_id,CAST(substr(cve_id,1,161) AS BLOB) AS cve_id,
+        CASE WHEN typeof(event_type)='text' AND length(CAST(event_type AS BLOB))<=16
+             THEN CAST(event_type AS BLOB) END AS event_type,
         CASE WHEN typeof(payload_json)='text' AND length(CAST(payload_json AS BLOB))<=?
-             THEN payload_json ELSE NULL END AS payload FROM events WHERE event_id>? ORDER BY event_id LIMIT ?""",
-        (MAX_PAYLOAD, cursor_id, limit)).fetchall()
-    return rows
+             THEN CAST(payload_json AS BLOB) END AS payload FROM events WHERE event_id>? ORDER BY event_id LIMIT ?"""
+    while True:
+        try:
+            return connection.execute(sql, (MAX_PAYLOAD, cursor_id, limit)).fetchall()
+        except sqlite3.DataError:
+            # A row above SQLite's own length limit can fail before the CASE.
+            # Return a readable prefix without raising the connection limit.
+            if limit == 1:
+                raise AutomationError("invalid_core_event") from None
+            limit //= 2

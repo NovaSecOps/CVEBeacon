@@ -411,10 +411,14 @@ def test_setup_checklist_classes_are_styled_with_tokens():
         ".setup-attention .setup-title {",
         ".explain-body {",
         ".criteria {",
-        ".criterion {",
-        ".criterion-controls {",
+        '.criteria-table th[scope="row"] {',
+        ".criteria-table :is(input, select) {",
     ):
         assert selector in css, selector
+    heading = css.split('.criteria-table th[scope="row"] {', 1)[1].split("}", 1)[0]
+    assert "white-space: normal" in heading
+    stacked = css.split("@media (max-width: 1100px) {", 1)[1].split("\n}", 1)[0]
+    assert re.search(r"\.criteria-table tr,.*?\.criteria-table td \{\s*display: block", stacked, re.S)
     assert "@media (max-width: 40rem)" in css
     assert ".setup-row { grid-template-columns: 1fr; }" in css
 

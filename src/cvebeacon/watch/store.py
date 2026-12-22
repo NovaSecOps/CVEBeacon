@@ -9,9 +9,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -69,6 +70,7 @@ from .rules import (
 SCHEMA_VERSION = 10
 _CVE_LIST_SSVC = "CISA Vulnrichment (CVE List SSVC)"
 EUVD_MAX_AGE_DAYS = 30
+NVD_BATCH = 500
 EPSS_WRITE_BATCH = 5000
 KEV_CATALOGS = ("cisa", "eu")
 VIEW_POLICY_SOURCES = ("cisa_kev", "eu_kev", "euvd", "epss", "cve_list")
@@ -132,6 +134,23 @@ _NVD_CONTENT_COLUMNS = (
     "cisa_required_action",
     "cisa_ransomware",
 )
+
+_NVD_INSERT_COLUMNS = ("cve_id", *_NVD_CONTENT_COLUMNS, "first_seen", "updated_at")
+_NVD_INSERT = (
+    f"INSERT INTO watch_cve({','.join(_NVD_INSERT_COLUMNS)}) "
+    f"VALUES ({','.join('?' for _ in _NVD_INSERT_COLUMNS)})"
+)
+# Updating either score column fires the explorer projection trigger.
+_NVD_DETAILS = tuple(key for key in _NVD_CONTENT_COLUMNS if key not in ("cvss_json", "ssvc_exploitation"))
+_NVD_VIEW_COLUMNS = (
+    "status", "cvss_json", "ssvc_exploitation", "cisa_kev_added", "cisa_kev_due",
+    "cisa_required_action", "cisa_ransomware",
+)
+
+
+def _nvd_update(columns):
+    return "UPDATE watch_cve SET " + ",".join(f"{key}=?" for key in columns) + ",updated_at=? WHERE cve_id=?"
+
 
 _SCHEMA_THROUGH_8 = (
     """CREATE TABLE IF NOT EXISTS watch_origin (
@@ -1080,39 +1099,6 @@ class WatchStore:
             "SELECT * FROM watch_cve WHERE cve_id=?", (identifier,)
         ).fetchone()
 
-    def _write_nvd(
-        self,
-        db: sqlite3.Connection,
-        record: WatchRecord,
-        now: str,
-    ) -> str:
-        row = self._row(db, record.cve_id)
-        content = _nvd_content(record)
-        if row is None:
-            columns = (
-                "cve_id",
-                *_NVD_CONTENT_COLUMNS,
-                "first_seen",
-                "updated_at",
-            )
-            values = (record.cve_id, *content.values(), now, now)
-            marks = ",".join("?" for _ in columns)
-            db.execute(
-                f"INSERT INTO watch_cve({','.join(columns)}) VALUES ({marks})", values
-            )
-            return "new"
-        if all(row[column] == content[column] for column in _NVD_CONTENT_COLUMNS):
-            return "unchanged"
-        columns = (*_NVD_CONTENT_COLUMNS, "updated_at")
-        assignments = ", ".join(f"{column}=?" for column in columns)
-        values = (
-            *(content[column] for column in _NVD_CONTENT_COLUMNS),
-            now,
-            record.cve_id,
-        )
-        db.execute(f"UPDATE watch_cve SET {assignments} WHERE cve_id=?", values)
-        return "changed"
-
     @staticmethod
     def _euvd_candidates(db: sqlite3.Connection, identifier: str) -> tuple[EUVDUpdate, ...]:
         override = db.execute("SELECT items_json FROM watch_euvd_override WHERE cve_id=?", (identifier,)).fetchone()
@@ -1164,18 +1150,27 @@ class WatchStore:
             return None
         record, additional_cvss, ssvc_source = self._merged_record(db, identifier, catalogs)
         euvd_candidates = self._euvd_candidates(db, identifier) if "euvd" in catalogs else ()
+        return self._combined_view(
+            record, additional_cvss, ssvc_source, catalogs, euvd_candidates,
+            self._kev_row(db, "cisa", identifier), self._kev_row(db, "eu", identifier),
+            self._epss_row(db, identifier) if "epss" in catalogs else None, row["first_seen"],
+        )
+
+    @staticmethod
+    def _combined_view(record, additional_cvss, ssvc_source, catalogs, euvd_candidates,
+                       cisa, eu, epss=None, first_seen=None):
         euvd = max(euvd_candidates, key=EUVDUpdate.rank, default=None)
         extra_euvd = tuple(item.cvss for item in euvd_candidates
                            if item.cvss is not None and item is not euvd and item.cvss != euvd.cvss)
         return build_view(
             record,
             euvd=euvd,
-            cisa_kev=self._kev_row(db, "cisa", identifier),
-            eu_kev=self._kev_row(db, "eu", identifier),
+            cisa_kev=cisa,
+            eu_kev=eu,
             cisa_catalog="cisa_kev" in catalogs,
             eu_catalog="eu_kev" in catalogs,
-            epss=self._epss_row(db, identifier) if "epss" in catalogs else None,
-            first_seen=row["first_seen"],
+            epss=epss,
+            first_seen=first_seen,
             additional_cvss=normalized_cvss((*additional_cvss, *extra_euvd)),
             ssvc_source=ssvc_source,
         )
@@ -1302,7 +1297,8 @@ class WatchStore:
                 if self._row(db, record.cve_id) is None:
                     # Identity/first-seen placeholder only. Provider fields stay
                     # independent; legacy status constraints need no rebuild.
-                    self._write_nvd(db, WatchRecord(record.cve_id, "published"), now)
+                    placeholder = _nvd_content(WatchRecord(record.cve_id, "published"))
+                    db.execute(_NVD_INSERT, (record.cve_id, *placeholder.values(), now, now))
                     db.execute("INSERT INTO watch_origin VALUES (?,?)", (record.cve_id, source))
                 written.append(record.cve_id)
                 text = description_text(payload) if source == "cve_list" else payload.get("description") or ""
@@ -1327,7 +1323,10 @@ class WatchStore:
         if origin is not None:
             record = next((providers[name] for name in ("cve_list", "euvd", "cisa_kev", "eu_kev") if name in providers), WatchRecord(identifier, "reserved"))
             return record, (), _CVE_LIST_SSVC if official and official.ssvc_exploitation else None
-        primary = self._record(row)
+        return self._merge_nvd(self._record(row), official)
+
+    @staticmethod
+    def _merge_nvd(primary, official):
         nvd_ssvc = "NVD SSVC" if primary.ssvc_exploitation else None
         if official is None:
             return primary, (), nvd_ssvc
@@ -1346,27 +1345,150 @@ class WatchStore:
                        ssvc_exploitation=official.ssvc_exploitation if use_official_ssvc else primary.ssvc_exploitation)
         return merged, additional_cvss, _CVE_LIST_SSVC if use_official_ssvc else nvd_ssvc
 
+    def _nvd_fingerprints(self, db, records, catalogs):
+        """Use the parsed rows and fetch only supplemental fingerprint inputs."""
+        if not records:
+            return {}
+        ids = tuple(records)
+        marks = ",".join("?" for _ in ids)
+        official, kev, euvd = {}, {}, {}
+        if not catalogs or "cve_list" in catalogs:
+            for key, raw in db.execute(
+                "SELECT cve_id,record_json FROM watch_provider "
+                f"WHERE source='cve_list' AND cve_id IN ({marks})", ids
+            ):
+                official[key] = self._record({"cve_id": key, **json.loads(raw)})
+        for source in KEV_CATALOGS:
+            if f"{source}_kev" in catalogs:
+                for row in db.execute(
+                    f"SELECT * FROM watch_kev WHERE catalog=? AND cve_id IN ({marks})", (source, *ids)
+                ):
+                    kev[source, row["cve_id"]] = KEVFields(*_kev_tuple(row))
+        if "euvd" in catalogs:
+            overrides = dict(db.execute(
+                f"SELECT cve_id,items_json FROM watch_euvd_override WHERE cve_id IN ({marks})", ids
+            ))
+            for row in db.execute(
+                "SELECT a.cve_id,i.* FROM watch_euvd_alias a JOIN watch_euvd_item i USING(euvd_id) "
+                f"WHERE a.cve_id IN ({marks})", ids
+            ):
+                key = row["cve_id"]
+                if key not in overrides:
+                    euvd.setdefault(key, []).append(_euvd_from_row(row))
+            for key, raw in overrides.items():
+                euvd[key] = [_euvd_from_row(item) for item in json.loads(raw)]
+
+        fingerprints, cache = {}, {}
+        for key, (record, content) in records.items():
+            cisa, eu = kev.get(("cisa", key)), kev.get(("eu", key))
+            # Reuse equal alert inputs within this batch, including identical
+            # scores on different CVEs. Keep richer merges per identifier.
+            inputs = None
+            if key not in official and key not in euvd:
+                inputs = tuple(content[k] for k in _NVD_VIEW_COLUMNS), cisa, eu
+                if inputs in cache:
+                    fingerprints[key] = cache[inputs]
+                    continue
+            view = self._combined_view(
+                *self._merge_nvd(record, official.get(key)), catalogs, euvd.get(key, ()), cisa, eu
+            )
+            fingerprints[key] = view.fingerprint()
+            if inputs is not None:
+                cache[inputs] = fingerprints[key]
+        return fingerprints
+
+    def _write_nvd_batch(
+        self, db, batch, now, catalogs, new_ids, changed_ids, pending
+    ):
+        ids = tuple(dict.fromkeys(record.cve_id for record in batch))
+        marks = ",".join("?" for _ in ids)
+        origins = {row[0] for row in db.execute(
+            f"SELECT cve_id FROM watch_origin WHERE cve_id IN ({marks})", ids
+        )}
+        if origins:
+            db.execute(f"DELETE FROM watch_origin WHERE cve_id IN ({marks})", ids)
+        db.execute(f"DELETE FROM watch_lookup WHERE cve_id IN ({marks})", ids)
+        db.execute(f"DELETE FROM watch_source_check WHERE source='nvd' AND cve_id IN ({marks})", ids)
+        old = {row["cve_id"]: row for row in db.execute(
+            f"SELECT * FROM watch_cve WHERE cve_id IN ({marks})", ids
+        )}
+        views = dict(db.execute(
+            f"SELECT cve_id,fingerprint FROM watch_view WHERE cve_id IN ({marks})", ids
+        ))
+        # Count each observation in order, but persist only the final value per ID.
+        written = {}
+        unchanged = 0
+        origin_only = set()
+        for record in batch:
+            key = record.cve_id
+            content = _nvd_content(record)
+            previous = written[key][1] if key in written else old.get(key)
+            if previous is not None and all(previous[k] == v for k, v in content.items()):
+                if key not in origins or key in written:
+                    unchanged += 1
+                    continue
+                # Taking over an identical placeholder changes the view alone.
+                origin_only.add(key)
+            else:
+                origin_only.discard(key)
+            (new_ids if previous is None else changed_ids).append(key)
+            written[key] = record, content
+
+        inserts, updates, details, refresh = [], [], [], {}
+        for key, (record, content) in written.items():
+            before = old.get(key)
+            if key in origin_only:
+                refresh[key] = record, content
+                continue
+            if before is None:
+                inserts.append((key, *content.values(), now, now))
+            elif (before["cvss_json"] == content["cvss_json"]
+                  and before["ssvc_exploitation"] == record.ssvc_exploitation):
+                details.append((*(content[k] for k in _NVD_DETAILS), now, key))
+            else:
+                updates.append((*content.values(), now, key))
+            refresh[key] = record, content
+        if inserts:
+            db.executemany(_NVD_INSERT, inserts)
+        if updates:
+            db.executemany(_nvd_update(_NVD_CONTENT_COLUMNS), updates)
+        if details:
+            db.executemany(_nvd_update(_NVD_DETAILS), details)
+        # A later batch can revert an earlier observation. Compare with the
+        # pre-window view and leave its timestamp alone on a net zero change.
+        for key, value in self._nvd_fingerprints(db, refresh, catalogs).items():
+            if views.get(key) == value:
+                pending.pop(key, None)
+            else:
+                pending[key] = value, key not in views
+        return unchanged
+
     def upsert_nvd(self, records, *, meta=None, catalogs=()) -> StepCounts:
         self.initialize()
         now = _timestamp(self._clock)
-        written, new_ids, changed_ids, unchanged = [], [], [], 0
+        new_ids, changed_ids, pending = [], [], {}
+        unchanged = 0
         with self.transaction() as db:
-            for record in records:
-                origin = db.execute("DELETE FROM watch_origin WHERE cve_id=?", (record.cve_id,)).rowcount
-                outcome = self._write_nvd(db, record, now)
-                db.execute("DELETE FROM watch_lookup WHERE cve_id=?", (record.cve_id,))
-                db.execute("DELETE FROM watch_source_check WHERE cve_id=? AND source='nvd'", (record.cve_id,))
-                if outcome == "unchanged" and not origin:
-                    unchanged += 1
-                    continue
-                written.append(record.cve_id)
-                (new_ids if outcome == "new" else changed_ids).append(record.cve_id)
-            views = self._refresh_views(db, written, catalogs, now)
-            queued = self._mark_touched(db, written, now)
+            iterator = iter(records)
+            while batch := list(islice(iterator, NVD_BATCH)):
+                unchanged += self._write_nvd_batch(
+                    db, batch, now, catalogs, new_ids, changed_ids, pending
+                )
+            db.executemany(
+                "INSERT INTO watch_view(cve_id,fingerprint,updated_at) VALUES (?,?,?) "
+                "ON CONFLICT(cve_id) DO UPDATE SET fingerprint=excluded.fingerprint,updated_at=excluded.updated_at",
+                ((key, value, now) for key, (value, _) in pending.items()),
+            )
+            new = sum(is_new for _, is_new in pending.values())
+            changed = len(pending) - new
+            queued = tuple(sorted(set(new_ids).union(changed_ids)))
+            db.executemany(
+                "INSERT OR IGNORE INTO watch_touched(cve_id,touched_at) VALUES (?,?)",
+                ((key, now) for key in queued),
+            )
             if meta:
                 self._set_meta(db, meta)
-        return StepCounts(new=views.new, changed=views.changed, unchanged=unchanged,
-                          new_ids=tuple(new_ids), changed_ids=tuple(changed_ids), touched_ids=queued)
+        return StepCounts(new, changed, unchanged, tuple(new_ids), tuple(changed_ids), queued)
 
     def upsert_cve_list(self, records, *, meta=None, catalogs=(), initial=False) -> StepCounts:
         from .cve_list import parse_record
@@ -2132,7 +2254,7 @@ class WatchStore:
         return tuple(output)
 
     def event_deliveries(
-        self, event_ids: Iterable[int], *, per_event: int = 20
+        self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None
     ) -> dict[int, EventDeliveries]:
         """Return capped per-channel deliveries for the selected events.
 
@@ -2148,7 +2270,7 @@ class WatchStore:
         if len(identifiers) > 500:
             raise StateError("too many delivery events selected")
         marks = ",".join("?" for _ in identifiers)
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
                 "row_number FROM ("
@@ -2680,10 +2802,10 @@ class WatchStore:
         return output
 
     def reported_marks(
-        self, identifiers: Iterable[str]
+        self, identifiers: Iterable[str], *, db: sqlite3.Connection | None = None
     ) -> dict[str, ReportedMark]:
         """Return the current mark for each of ``identifiers`` that has one."""
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             db.text_factory = decode_text
             return self._reported_marks_in(db, identifiers)
 

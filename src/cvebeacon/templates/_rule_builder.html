@@ -8,7 +8,7 @@
     The server never builds a condition in the browser: this template only
     shows the stored (or re-posted) values, and dashboard_rule_builder.py is
     the only translator.  The optional rule_builder.js only tidies the rows. -#}
-{% from 'ui.html' import callout, table_wrap, explain %}
+{% from 'ui.html' import callout, explain %}
 {% set criteria = [
   {'key': 'kev', 'label': 'On a list of flaws known to be exploited', 'kind': 'enum', 'input': 'select',
    'help': 'KEV lists are published by CISA (US) and the EU. A flaw on a list is being attacked in the real world.'},
@@ -71,7 +71,7 @@
 
 {% if errors %}
   {% call callout('danger', 'The rule was not saved') %}
-  <ul>{% for key, message in errors.items() %}<li><a href="#{{ error_target(key, index) }}">{{ message }}</a></li>{% endfor %}</ul>
+  <ul>{% for key, message in errors.items() %}<li>{% if read_only %}{{ message }}{% else %}<a href="#{{ error_target(key, index) }}">{{ message }}</a>{% endif %}</li>{% endfor %}</ul>
   {% endcall %}
 {% endif %}
 
@@ -102,7 +102,7 @@
       {% if errors.get('join') %}<p class="field-error" id="b{{ index }}_join-error">{{ errors.get('join') }}</p>{% endif %}
       {% if errors.get('criteria') %}<p class="field-error" id="b{{ index }}_criteria-error">{{ errors.get('criteria') }}</p>{% endif %}
     </div>
-    {% call table_wrap('Criteria for rule ' ~ (index + 1)) %}
+    <div class="table-wrap" role="region" aria-label="Criteria for rule {{ index + 1 }}">
     <table class="criteria-table">
       <thead><tr><th scope="col">Criterion</th><th scope="col">Use</th><th scope="col">Value</th></tr></thead>
       <tbody>
@@ -114,14 +114,14 @@
         {% set schema = condition_schema.get(key, {}) %}
         <tr class="criterion" data-criterion="{{ key }}">
           <th scope="row">{{ criterion.label }}<p class="help" id="b{{ index }}_{{ key }}_help">{{ criterion.help }}{% if criterion.input == 'number' %} Enter a value from {{ schema.minimum }} to {{ schema.maximum }}.{% endif %}</p></th>
-          <td><label class="visually-hidden" for="b{{ index }}_{{ key }}_use">Use {{ criterion.label }}</label>
-            <select id="b{{ index }}_{{ key }}_use" name="b{{ index }}_{{ key }}_use" data-rule-use{% if read_only %} disabled{% endif %}>
+          <td><label for="b{{ index }}_{{ key }}_use">Use<span class="visually-hidden"> {{ criterion.label }}</span></label>
+            <select id="b{{ index }}_{{ key }}_use" name="b{{ index }}_{{ key }}_use" data-rule-use aria-describedby="b{{ index }}_{{ key }}_help"{% if read_only %} disabled{% endif %}>
               <option value=""{% if not use %} selected{% endif %}>Not used</option>
               <option value="include"{% if use == 'include' %} selected{% endif %}>Include</option>
               <option value="exclude"{% if use == 'exclude' %} selected{% endif %}>Exclude (never alert)</option>
             </select></td>
           <td><div class="criterion-controls">
-            <label class="visually-hidden" for="b{{ index }}_{{ key }}_value">Value for {{ criterion.label }}</label>
+            <label for="b{{ index }}_{{ key }}_value">Value<span class="visually-hidden"> for {{ criterion.label }}</span></label>
             {% if criterion.input == 'select' %}
               {% set schema_choices = schema.get('choices', ()) %}
               {% set lower_choices = schema_choices|map('string')|map('lower')|list %}
@@ -140,7 +140,7 @@
       {% endfor %}
       </tbody>
     </table>
-    {% endcall %}
+    </div>
     {% if not withheld %}<p class="muted" id="rule-{{ index }}-summary">{{ summary }}</p>{% endif %}
     <p class="help">An exclusion only applies when the information is known.</p>
     {% call explain('How conditions are written') %}
