@@ -20,7 +20,7 @@ from werkzeug.exceptions import HTTPException
 
 from .dashboard_config import (
     FieldValidationError,
-    dumps,
+    _diff_lines,
     get_table,
     groups_for,
     parse_form,
@@ -354,8 +354,8 @@ def _render_form(item: WizardType, version: str, *, index: int, name: str = "",
 
 def _review_diff(document, candidate) -> str:
     return "\n".join(difflib.unified_diff(
-        dumps(redacted(project_document(document, "channels"))).splitlines(),
-        dumps(redacted(project_document(candidate, "channels"))).splitlines(),
+        _diff_lines(redacted(project_document(document, "channels"))),
+        _diff_lines(redacted(project_document(candidate, "channels"))),
         fromfile="current", tofile="proposed", lineterm=""))
 
 
