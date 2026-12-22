@@ -14,9 +14,11 @@ from openpyxl import load_workbook
 import pytest
 from werkzeug.datastructures import MultiDict
 
-from cvebeacon import tech_report, web_assets
+from cvebeacon import inventory_journal, tech_report, web_assets
 from cvebeacon.dashboard import create_app
-from cvebeacon.models import Applicability, Asset, Finding, Vulnerability
+from cvebeacon.managed_inventory import client_key as managed_client_key, encode_records
+from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
@@ -944,5 +946,321 @@ def test_report_chooser_requires_view_before_it_renders(tmp_path):
         login(client, "viewer")
         response = client.get(PAGE)
         assert response.status_code == 200 and "Choose a client" in response.text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def _tree(directory):
+    if not directory.exists():
+        return {}
+    return {
+        path.relative_to(directory): None if path.is_dir() else path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+    }
+
+
+def _stage_pending_current(config, name, data):
+    users = UserStore(config.watch.users_database)
+    users.initialize()
+    directory = config.inventory_directory
+    private_directory(directory, owner_only=True)
+    key = managed_client_key(name)
+    current = directory / f"{key}.json"
+    with users.transaction() as db:
+        inventory_journal.stage_change(
+            directory, db, users, "example-operator", "inventory_saved", key,
+            {"client": name, "row_count": 1, "mode": "replace"},
+            {"current": (current, data)},
+        )
+    return users, key, current
+
+
+@pytest.mark.parametrize(("method", "target", "query"), [
+    ("get", PAGE, {}),
+    ("head", PAGE, {}),
+    ("get", PAGE, {"client": "Unknown"}),
+    ("head", PAGE, {"client": "Unknown"}),
+    ("get", PAGE, {"client": "Unknown", "print": "1"}),
+    ("head", PAGE, {"client": "Unknown", "print": "1"}),
+    ("get", EXPORT, {"client": "Unknown", "format": "json"}),
+    ("head", EXPORT, {"client": "Unknown", "format": "json"}),
+    ("get", EXPORT, {"client": "Unknown", "format": "csv"}),
+    ("head", EXPORT, {"client": "Unknown", "format": "xlsx"}),
+])
+def test_report_routes_leave_missing_storage_and_orphan_parts_untouched(tmp_path, method, target, query):
+    config = write_config(tmp_path, inventory=False)
+    app = create_app(config)
+    try:
+        UserStore(config.watch.users_database).initialize()
+        directory = config.inventory_directory
+        private_directory(directory, owner_only=True)
+        orphan = directory / inventory_journal.PARTS["current"]
+        orphan_data = b'[{"asset_id":"orphan"}]\n'
+        web_assets.replace_bytes(orphan, orphan_data)
+        data = config.database_path.parent
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+
+        response = getattr(app.test_client(), method)(target, query_string=query)
+        assert response.status_code == 200, response.text
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+        assert orphan.read_bytes() == orphan_data
+        assert not inventory_journal.pending_exists(directory)
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+@pytest.mark.parametrize(("method", "target", "query", "expected"), [
+    ("get", PAGE, {"client": CLIENT}, 503),
+    ("head", PAGE, {"client": CLIENT}, 503),
+    ("get", PAGE, {"client": CLIENT, "print": "1"}, 503),
+    ("head", PAGE, {"client": CLIENT, "print": "1"}, 503),
+    ("get", EXPORT, {"client": CLIENT, "format": "json"}, 503),
+    ("head", EXPORT, {"client": CLIENT, "format": "json"}, 503),
+    ("get", EXPORT, {"client": CLIENT, "format": "csv"}, 503),
+    ("head", EXPORT, {"client": CLIENT, "format": "xlsx"}, 503),
+])
+def test_report_does_not_consume_or_recover_a_pending_journal(seeded, method, target, query, expected):
+    config, client = seeded
+    pending = encode_records([Asset(
+        "pending-current", vendor="nginx", product="nginx", version="1.25.3", client=CLIENT)])
+    users, _, current = _stage_pending_current(config, CLIENT, pending)
+    directory = config.inventory_directory
+    marker = directory / inventory_journal.MARKER
+    part = directory / inventory_journal.PARTS["current"]
+    data = config.database_path.parent
+    assets_dir, inventory_dir = data / "web-assets", data / "web-inventory"
+    before = (_tree(assets_dir), _tree(inventory_dir), _tree(directory))
+    marker_before, part_before = marker.read_bytes(), part.read_bytes()
+    current_before = current.read_bytes()
+    audit_before = len(users.audit_entries())
+
+    response = getattr(client, method)(target, query_string=query)
+    assert response.status_code == expected, response.text
+    assert response.headers.get("Retry-After")
+    if method == "get":
+        assert "managed inventory change is pending" in response.text
+        assert "Ready to add" not in response.text
+
+    assert marker.exists() and marker.read_bytes() == marker_before
+    assert part.exists() and part.read_bytes() == part_before
+    assert current.read_bytes() == current_before
+    assert (_tree(assets_dir), _tree(inventory_dir), _tree(directory)) == before
+    assert len(users.audit_entries()) == audit_before
+
+
+def test_report_chooser_does_not_recover_a_pending_journal(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    app = create_app(config)
+    try:
+        UserStore(config.watch.users_database).initialize()
+        directory = config.inventory_directory
+        private_directory(directory, owner_only=True)
+        orphan = directory / inventory_journal.PARTS["current"]
+        orphan_data = b'[{"asset_id":"orphan"}]\n'
+        web_assets.replace_bytes(orphan, orphan_data)
+        marker = directory / inventory_journal.MARKER
+        web_assets.replace_bytes(marker, b"{}")
+        data = config.database_path.parent
+
+        for method in ("get", "head"):
+            response = getattr(app.test_client(), method)(PAGE)
+            assert response.status_code == 200, response.text
+            assert not (data / "web-assets").exists()
+            assert not (data / "web-inventory").exists()
+            assert orphan.read_bytes() == orphan_data
+            assert marker.read_bytes() == b"{}"
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_scanned_client_fallback_does_not_create_web_storage(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    StateStore(config.database_path).record_scan([QueryResult(
+        Asset("inventory-asset", vendor="Example", product="Widget", version="1", client="Acme Corp"),
+        (), ())])
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        response = client.get(PAGE, query_string={"client": "acme corp"})
+        assert response.status_code == 200, response.text
+        assert "Acme Corp" in response.text
+        exported = client.get(EXPORT, query_string={"client": "acme corp", "format": "json"})
+        assert exported.status_code == 200, exported.text
+        assert exported.json["client"] == "Acme Corp"
+        data = config.database_path.parent
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_keeps_an_existing_allowlist_label_without_forking_a_file(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    app = create_app(config)
+    try:
+        label = "Ａcme"
+        save_review(config, [dict(PRODUCTS[0])], client=label)
+        data = config.database_path.parent
+        before = _tree(data / "web-assets")
+        client = app.test_client()
+        response = client.get(PAGE, query_string={"client": label})
+        assert response.status_code == 200, response.text
+        assert f"Technology report · {label}" in response.text
+        exported = client.get(EXPORT, query_string={"client": label, "format": "json"})
+        assert exported.status_code == 200, exported.text
+        assert exported.json["client"] == label
+        assert _tree(data / "web-assets") == before
+        assert len(list((data / "web-assets").glob("*.json"))) == 1
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_valid_exports_keep_their_output(seeded):
+    for kind in ("json", "csv", "xlsx"):
+        response = seeded[1].get(EXPORT, query_string={"client": CLIENT, "format": kind})
+        assert response.status_code == 200, response.text
+        assert f".{kind}" in response.headers["Content-Disposition"]
+    assert cve_ids(seeded[1].get(
+        EXPORT, query_string={"client": CLIENT, "format": "json"})) == {id_for(i) for i in (1, 2, 3)}
+    assert "managed inventory could not be read" not in seeded[1].get(
+        PAGE, query_string={"client": CLIENT}).text.lower()
+
+
+def test_report_head_keeps_permissions_and_query_limit(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    admin = users.authenticate("admin", PASSWORD)
+    users.save_role("run-only", {"run"}, authorization=admin)
+    users.save_role("view-only", {"view"}, authorization=admin)
+    users.add("runner", password=PASSWORD, role="run-only")
+    users.add("viewer", password=PASSWORD, role="view-only")
+    app = create_app(config)
+    try:
+        anonymous = app.test_client()
+        assert anonymous.head(PAGE).status_code == 303
+        runner = app.test_client()
+        login(runner, "runner")
+        assert runner.head(PAGE).status_code == 403
+        viewer = app.test_client()
+        login(viewer, "viewer")
+        assert viewer.head(PAGE).status_code == 200
+        assert viewer.head(EXPORT, query_string={"client": "Unknown", "format": "json"}).status_code == 200
+        for method in (viewer.get, viewer.head):
+            response = method(PAGE, query_string={"client": "Unknown", "extra": "x" * 8192})
+            assert response.status_code == 414
+        assert "Report query string exceeds 8 KiB." in viewer.get(
+            PAGE, query_string={"client": "Unknown", "extra": "x" * 8192}).text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_report_denied_reads_leave_orphans_and_pending_journals_untouched(tmp_path, pending):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    admin = users.authenticate("admin", PASSWORD)
+    users.save_role("run-only", {"run"}, authorization=admin)
+    users.add("runner", password=PASSWORD, role="run-only")
+    app = create_app(config)
+    try:
+        client = app.test_client()
+        login(client, "runner")
+        directory = config.inventory_directory
+        private_directory(directory, owner_only=True)
+        if pending:
+            _, _, current = _stage_pending_current(
+                config, CLIENT, encode_records([Asset(
+                    "pending-current", vendor="nginx", product="nginx", version="1.25.3", client=CLIENT)]),
+            )
+        else:
+            current = None
+        orphan = directory / inventory_journal.PARTS["profile"]
+        orphan_data = b'{"name":"orphan"}'
+        web_assets.replace_bytes(orphan, orphan_data)
+        marker = directory / inventory_journal.MARKER
+        part = directory / inventory_journal.PARTS["current"]
+        marker_before = marker.read_bytes() if pending else None
+        part_before = part.read_bytes() if pending else None
+        data = config.database_path.parent
+        for method, target, query in (
+                ("get", PAGE, {"client": CLIENT}),
+                ("head", PAGE, {"client": CLIENT}),
+                ("get", EXPORT, {"client": CLIENT, "format": "json"}),
+                ("head", EXPORT, {"client": CLIENT, "format": "json"})):
+            response = getattr(client, method)(target, query_string=query)
+            assert response.status_code == 403, response.text
+            assert not (data / "web-assets").exists()
+            assert not (data / "web-inventory").exists()
+            assert orphan.read_bytes() == orphan_data
+            if pending:
+                assert marker.exists() and marker.read_bytes() == marker_before
+                assert part.exists() and part.read_bytes() == part_before
+                assert not current.exists()
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_report_profile_and_scanned_fallback_avoid_bulk_lookups(tmp_path, monkeypatch):
+    from cvebeacon import clients, dashboard_tech_report, managed_inventory
+
+    config = write_config(tmp_path, inventory=False)
+    write_managed(config, [Asset("zero-m", vendor="nginx", product="nginx", version="1", client="Client Zero")],
+                  "Client Zero")
+    write_managed(config, [Asset("other-m", vendor="nginx", product="nginx", version="1", client="Other Client")],
+                  "Other Client")
+    state = StateStore(config.database_path)
+    state.record_scan([QueryResult(
+        Asset("acme-asset", vendor="Example", product="Widget", version="1", client="Acme Corp"), (), ())])
+    app = create_app(config)
+    try:
+        def unexpected(*args, **kwargs):
+            raise AssertionError("unrelated client scan")
+
+        calls = []
+        original_read_profile = managed_inventory.read_profile
+
+        def tracked_read_profile(directory, key):
+            calls.append(key)
+            return original_read_profile(directory, key)
+
+        monkeypatch.setattr(managed_inventory, "read_profiles", unexpected)
+        monkeypatch.setattr(clients, "client_page", unexpected)
+        monkeypatch.setattr(managed_inventory, "read_profile", tracked_read_profile)
+        client = app.test_client()
+        data = config.database_path.parent
+
+        response = client.get(PAGE, query_string={"client": "client zero"})
+        assert response.status_code == 200, response.text
+        assert "Technology report · Client Zero" in response.text
+        assert calls == [managed_client_key("Client Zero")]
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+
+        calls.clear()
+        response = client.get(PAGE, query_string={"client": "acme corp"})
+        assert response.status_code == 200, response.text
+        assert "Technology report · Acme Corp" in response.text
+        assert calls == []
+        exported = client.get(EXPORT, query_string={"client": "acme corp", "format": "json"})
+        assert exported.status_code == 200, exported.text
+        assert exported.json["client"] == "Acme Corp"
+        assert calls == []
+        assert not (data / "web-assets").exists()
+        assert not (data / "web-inventory").exists()
+
+        save_review(config, [dict(PRODUCTS[0])], client="Client Zero")
+        calls.clear()
+        saved = client.get(PAGE, query_string={"client": "Client Zero"})
+        assert saved.status_code == 200, saved.text
+        assert calls == []
+        monkeypatch.setattr(dashboard_tech_report, "_saved_clients", unexpected)
+        printed = client.get(PAGE, query_string={"client": "Client Zero", "print": "1"})
+        assert printed.status_code == 200, printed.text
+        exported = client.get(EXPORT, query_string={"client": "Client Zero", "format": "json"})
+        assert exported.status_code == 200, exported.text
     finally:
         app.extensions["dashboard_jobs"].shutdown()

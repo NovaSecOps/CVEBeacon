@@ -15,12 +15,13 @@ from .dashboard_web import (
     _severity_level, _site_label, _snapshot_ids, section_show_changes, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
+from .inventory_journal import pending_exists
 from .models import Applicability
 from .optional_sources import CVEDB_ONLY_REASON
 from .watch.reported import normalize_cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
 from .watch.store import WatchStore
-from .web_assets import client_key, paths, read_allowlist
+from .web_assets import client_key, read_allowlist, read_paths
 from .web_inventory import decode_json, read_bytes, read_web_snapshot
 
 PRESETS = ("7", "30", "60", "90")
@@ -180,11 +181,22 @@ def _group_products(products, snapshot_ids, snapshots_on, managed_assets):
     return sorted(groups.values(), key=lambda row: (row["site"].casefold(), row["technology"].casefold()))
 
 
-def _read_technologies(config, client, notices):
+def managed_inventory_pending(config):
+    """Whether a directory-wide pending journal marker blocks consistent reads."""
+    if not getattr(config, "managed_inventory", False):
+        return False
+    try:
+        return pending_exists(config.inventory_directory)
+    except (CVEBeaconError, OSError, ValueError, TypeError):
+        return True
+
+
+def _read_technologies(config, client, notices, *, output=None):
     snapshot_ids = set()
     snapshots_on = config.inventory is not None and config.inventory.web_snapshots
     managed_assets = []
-    _, output = paths(config, client)
+    if output is None:
+        _, output = read_paths(config, client)
     review = output.with_name(output.name + ".review.json")
     try:
         detail = decode_json(read_bytes(review))
@@ -444,11 +456,11 @@ def build_report(config, client, args, *, export=False, now=None):
     output = None
     show_changes = False
     try:
-        allowlist, output = paths(config, client)
+        allowlist, output = read_paths(config, client)
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
         show_changes = section_show_changes(config, allowlist, document)
-        technologies = _read_technologies(config, client, notices)
+        technologies = _read_technologies(config, client, notices, output=output)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
         technologies = []

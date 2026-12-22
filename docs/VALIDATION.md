@@ -13,6 +13,17 @@ The test runner blocks socket connections and DNS before test collection. The sm
 
 Python 3.12 jobs also exercise a uniquely named native schedule on disposable hosted runners. They check installation, status, removal, and preservation of unrelated entries. These checks do not establish that a deployed machine will execute unattended jobs under its intended account; perform that acceptance check during deployment. The native mutation harness refuses to run outside GitHub-hosted runners.
 
+The Ubuntu 24.04 Python 3.12 test lane also installs the Extensions distribution, verifies it imports before pytest so a broken installation cannot be hidden by import skips, requires the existing offline browser layout tests to run with `CVEBEACON_REQUIRE_BROWSER=1`, and runs the local dashboard configuration and web smoke checks:
+
+```console
+python tools/test_offline.py -q tests/test_web_assets_browser.py
+python tools/dashboard_config_smoke.py
+python tools/dashboard_config_ux_smoke.py
+python tools/dashboard_web_smoke.py
+```
+
+Those browser layout tests use only local files and the runner's existing Chromium-family browser and system fonts. They fail clearly on that lane if no supported browser is installed; elsewhere they skip when browser discovery finds none. The three dashboard smoke tools use scratch files, loopback servers and local fixtures only, with external sources disabled and no schedules or notifications sent.
+
 After all test jobs pass, native packaging jobs build both one-folder and one-file applications with Python 3.13. They run the same isolated smoke checks and inspect the archives for operational data and embedded local application paths. Successful jobs retain platform-specific ZIP or tar archives for 14 days as workflow artifacts. The tar archive preserves Linux executable permissions. These artifacts are validation builds, not published releases.
 
 Dependency installation requires internet access. Normal tests do not require vulnerability-service availability, credentials, or live notification endpoints. Live source acceptance is a separate operation; use `cvebeacon doctor --live` to check enabled sources during deployment.
