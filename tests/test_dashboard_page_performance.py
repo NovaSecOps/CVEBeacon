@@ -250,7 +250,7 @@ def test_home_source_summary_matches_old_per_asset_rows_on_mixed_fixture(tmp_pat
         page = client.get("/").text
         card = _card(page, "Source observations")
         rows = _table_rows(card)
-        assert rows[0] == ["Source", "Last check result", "Checks", "Oldest check", "Newest check"]
+        assert rows[0] == ["Source", "Last check result", "Assets", "Oldest check", "Newest check"]
         assert rows[1:] == expected_rows
         assert len(old_rows) == 5
         assert sum(int(row[2]) for row in rows[1:]) == len(old_rows)
@@ -424,9 +424,9 @@ def test_findings_page_builds_details_only_for_rows_shown(tmp_path, monkeypatch)
     requested = []
     original = StateStore.finding_payloads
 
-    def counted(store, keys):
+    def counted(store, db, keys):
         requested.extend(keys)
-        return original(store, keys)
+        return original(store, db, keys)
 
     monkeypatch.setattr(StateStore, "finding_payloads", counted)
     try:
@@ -443,25 +443,56 @@ def test_findings_page_builds_details_only_for_rows_shown(tmp_path, monkeypatch)
         app.extensions["dashboard_jobs"].shutdown()
 
 
-@pytest.mark.parametrize("url", ["/findings", "/asset?asset_id={asset}"])
-def test_finding_removed_while_the_page_loads_is_left_out(tmp_path, monkeypatch, url):
+@pytest.mark.parametrize("change", [
+    "DELETE FROM current_findings",
+    "UPDATE current_findings SET payload_json=json_set(payload_json,'$.applicability','needs_review',"
+    f"'$.reason','{optional_sources.CVEDB_ONLY_REASON}','$.vulnerability.summary','Changed by a scan')",
+])
+def test_findings_page_shows_one_state_while_a_scan_changes_it(tmp_path, monkeypatch, change):
     config, app, client = _many_affected_findings(tmp_path, count=3)
     original = StateStore.finding_payloads
-    with closing(sqlite3.connect(config.database_path)) as db:
-        asset_id, cve_id = db.execute("SELECT asset_id,cve_id FROM current_findings ORDER BY asset_id,cve_id").fetchone()
 
-    def removed_first(store, keys):
-        with closing(sqlite3.connect(config.database_path)) as db, db:
-            db.execute("DELETE FROM current_findings WHERE asset_id=? AND cve_id=?", (asset_id, cve_id))
-        return original(store, keys)
+    def changed_first(store, db, keys):
+        with closing(sqlite3.connect(config.database_path)) as other, other:
+            other.execute(change)
+        return original(store, db, keys)
 
     try:
-        url = url.format(asset=asset_id)
-        assert cve_id in client.get(url).text
-        monkeypatch.setattr(StateStore, "finding_payloads", removed_first)
-        page = client.get(url)
-        assert page.status_code == 200
-        assert cve_id not in page.text
+        before = client.get("/findings?applicability=affected").text
+        monkeypatch.setattr(StateStore, "finding_payloads", changed_first)
+        during = client.get("/findings?applicability=affected").text
+        assert _finding_cves(during) == _finding_cves(before) and len(_finding_cves(during)) == 3
+        assert _summary_values(during) == _summary_values(before)
+        assert "Changed by a scan" not in during
+        monkeypatch.undo()
+        assert not _finding_cves(client.get("/findings?applicability=affected").text)
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+@pytest.mark.parametrize("damage", ["'{}'", "'null'", "json_set(payload_json,'$.vulnerability',NULL)",
+                                    "json_set(payload_json,'$.vulnerability',json('[]'))",
+                                    "json_set(payload_json,'$.asset',NULL)"])
+def test_damaged_finding_is_reported_instead_of_counted(tmp_path, damage):
+    config, app, client = _many_affected_findings(tmp_path, count=1)
+    try:
+        with closing(sqlite3.connect(config.database_path)) as db, db:
+            db.execute(f"UPDATE current_findings SET payload_json={damage}")
+        assert "Could not check" in client.get("/").text
+        for query in ("", "?severity=high", "?cvss=5", "?q=CVE"):
+            assert client.get("/findings" + query).status_code == 503
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_asset_page_says_when_source_results_are_for_an_earlier_version(tmp_path):
+    config, app, client, asset, _ = _mixed_source_health(tmp_path)
+    note = "These results are for an earlier version or identity of this asset."
+    try:
+        assert note not in client.get("/asset", query_string={"asset_id": asset.asset_id}).text
+        inventory = config.inventory.path
+        inventory.write_text(inventory.read_text(encoding="utf-8").replace("Widget,1,", "Widget,2,"), encoding="utf-8")
+        assert note in client.get("/asset", query_string={"asset_id": asset.asset_id}).text
     finally:
         app.extensions["dashboard_jobs"].shutdown()
 

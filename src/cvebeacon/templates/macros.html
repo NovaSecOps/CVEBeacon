@@ -99,7 +99,7 @@ path = "inventory.csv"</pre>
 {% macro health_summary_table(rows) %}
 {% call table_wrap('Source observations') %}
 <table>
-<thead><tr><th>Source</th><th>Last check result</th><th>Checks</th><th>Oldest check</th><th>Newest check</th></tr></thead>
+<thead><tr><th>Source</th><th>Last check result</th><th>Assets</th><th>Oldest check</th><th>Newest check</th></tr></thead>
 <tbody>
 {% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}<tr>
 <td>{{ row.source }}</td>

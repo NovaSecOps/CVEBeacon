@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -129,6 +129,14 @@ class StateStore:
             return connection
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"cannot open state database {self.path}: {exc}") from exc
+
+    @contextmanager
+    def reading(self) -> Iterator[sqlite3.Connection]:
+        """Give several reads one consistent view while scans continue to write."""
+        self.initialize()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            yield db
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -530,15 +538,15 @@ class StateStore:
         summarize_health: bool = False,
         asset_id: str | None = None,
         now: datetime | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> dict:
         """Read one consistent view without changing findings, events or delivery state.
 
         Parts that are not requested stay empty. Summarized findings hold only the
         fields that lists need; finding_payloads() reads the complete ones by key.
+        Pass one reading() connection to both for a consistent page.
         """
-        self.initialize()
-        with closing(self._connect()) as db:
-            db.execute("BEGIN")
+        with self.reading() if db is None else nullcontext(db) as db:
             def one(sql):
                 row = db.execute(sql).fetchone()
                 return dict(row) if row else None
@@ -559,7 +567,12 @@ class StateStore:
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
             if summarize_findings:
-                payload = f"json_extract(payload_json,{','.join('?' * len(_SUMMARY_PATHS))})"
+                # A damaged finding stays NULL here, so that decoding fails as it does for a complete one.
+                payload = (
+                    "CASE WHEN json_type(payload_json,'$.asset')='object' "
+                    "AND json_type(payload_json,'$.vulnerability')='object' "
+                    f"THEN json_extract(payload_json,{','.join('?' * len(_SUMMARY_PATHS))}) END"
+                )
                 payload_values, decode = _SUMMARY_PATHS, _finding_summary
             else:
                 payload, payload_values, decode = "payload_json", (), json.loads
@@ -633,19 +646,12 @@ class StateStore:
                         ),
                     )
                 ]
-            db.rollback()
             return snapshot
 
-    def finding_payloads(self, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], dict]:
-        """Read the complete findings for the rows a page shows."""
-        self.initialize()
-        with closing(self._connect()) as db:
-            db.execute("BEGIN")
-            rows = [
-                (key, db.execute("SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?", key).fetchone())
-                for key in keys
-            ]
-        return {key: json.loads(row[0]) for key, row in rows if row is not None}
+    def finding_payloads(self, db: sqlite3.Connection, keys: Sequence[tuple[str, str]]) -> list[dict]:
+        """Read the complete findings for the rows a page shows, in the same order."""
+        query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
+        return [json.loads(db.execute(query, key).fetchone()[0]) for key in keys]
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

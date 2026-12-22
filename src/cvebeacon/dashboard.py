@@ -485,7 +485,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
-                 asset_id: str | None = None, now: datetime | None = None):
+                 asset_id: str | None = None, now: datetime | None = None, db=None):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
@@ -497,6 +497,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             summarize_health=home,
             asset_id=asset_id,
             now=now,
+            db=db,
         )
         findings = []
         for row in data["findings"]:
@@ -560,6 +561,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not home:
                 coverage.append({
                     "asset": asdict(asset),
+                    "observed": observation is not None,
                     "coverage": current_coverage if observation else "coverage_unknown",
                     "reason": (
                         observation.get("coverage_reason")
@@ -609,21 +611,14 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["findings"] = []
         return data
 
-    def finding_rows(rows, data, now):
-        """Complete the rows a page shows. A scan may have removed one since the list was read."""
-        payloads = store.finding_payloads([row["key"] for row in rows])
+    def mark_findings(rows, data, now):
+        """Say which findings are for the current inventory and the latest scan."""
         matches_inventory = inventory_matcher(data["inventory"])
         latest = data["latest"]
-        shown = []
         for row in rows:
-            if row["key"] in payloads:
-                finding = filter_payload(
-                    payloads[row["key"]], vulncheck=data["vulncheck_on"], cvedb=data["cvedb_on"])
-                shown.append({
-                    **row, "finding": finding, "current_inventory": matches_inventory(finding["asset"]),
-                    "stale": _old(row["last_seen"], now) or not latest or row["last_seen"] != latest["completed_at"],
-                })
-        return shown
+            row["current_inventory"] = matches_inventory(row["finding"]["asset"])
+            row["stale"] = _old(row["last_seen"], now) or not latest or row["last_seen"] != latest["completed_at"]
+        return rows
 
     def inventory_required(title: str, *, status: int = 200):
         return render_template("inventory_required.html", title=title), status
@@ -741,12 +736,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         except ValueError:
             abort(400)
         field_keys = ("asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve")
-        now = datetime.now(timezone.utc)
-        data = snapshot(
-            parts={"findings", "assets"},
-            summarize_findings=True,
-            now=now,
-        )
 
         def kev_label(value):
             return "unknown" if value is None else "yes" if value else "no"
@@ -775,17 +764,18 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             return not (wanted or query) or text_matches(finding["asset"], vuln)
 
-        rows = []
-        summary_counts = Counter()
-        for row in data["findings"]:
-            if not matches(row):
-                continue
-            rows.append(row)
-            finding = row["finding"]
-            summary_counts[finding["applicability"]] += 1
-            if kev_label(finding["vulnerability"].get("cisa_kev")) == "yes":
-                summary_counts["cisa"] += 1
-        rows.sort(key=_finding_sort_key)
+        now = datetime.now(timezone.utc)
+        with store.reading() as db:
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db)
+            rows = sorted(filter(matches, data["findings"]), key=_finding_sort_key)
+            total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
+            start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
+            page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
+            for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
+                row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
+        mark_findings(page_rows, data, now)
+        summary_counts = Counter(row["finding"]["applicability"] for row in rows)
+        summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in rows)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
@@ -867,11 +857,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 clear_filters_url=findings_url(view="coverage"),
                 back_url=findings_url(),
             )
-        total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
         page = min(page, total_pages)
-        start = (page - 1) * _FINDINGS_PAGE_SIZE
-        page_rows = rows[start:start + _FINDINGS_PAGE_SIZE]
-        page_rows = finding_rows(page_rows, data, now)
         groups = _finding_groups(page_rows, data["inventory"])
         previous_url = findings_url(page=str(page - 1)) if page > 1 else None
         next_url = findings_url(page=str(page + 1)) if page < total_pages else None
@@ -963,16 +949,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return inventory_required("Inventory asset")
         identifier = _text(request.args, "asset_id", required=True)
         now = datetime.now(timezone.utc)
-        data = snapshot(
-            asset_id=identifier,
-            parts={"findings", "assets", "health"},
-            summarize_findings=True,
-            now=now,
-        )
+        data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now)
         if identifier not in data["inventory"]:
             abort(404)
         return render_template("asset.html", data=data, asset=data["inventory"][identifier],
-                               rows=finding_rows(data["findings"], data, now), coverage=data["coverage"][0])
+                               rows=mark_findings(data["findings"], data, now), coverage=data["coverage"][0])
 
     @app.route("/query", methods=["GET", "POST"])
     @requires("run", post=("run", "view"))
