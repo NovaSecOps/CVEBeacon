@@ -66,6 +66,7 @@ def test_search_filter_sort_and_pagination(tmp_path):
     store.upsert_cve_list([official(), official('CVE-2026-10002')])
     store.upsert_nvd([WatchRecord('CVE-2026-10003', 'published', published='2020-01-01')])
     store.replace_kev('cisa', {'CVE-2026-10001': KEVFields('2026-11-01')})
+    store.set_metadata({"sync_cisa_kev_success_at": "2026-11-02", "sync_eu_kev_success_at": "2026-11-02"})
     assert store.search(source='cve_list').total == 2
     assert store.search(source='nvd').total == 1
     assert store.search(severity='critical').total == 2
@@ -169,6 +170,7 @@ def test_explorer_combines_filters_and_matches_score_and_selectors_on_same_entry
     store.upsert_nvd([WatchRecord(first, "published", cvss=(CVSSEntry("nvd", "nvd", "2.0", 10.0),))])
     store.upsert_cve_list([vulnrichment_record(first), vulnrichment_record(second, "none"), official(third)])
     store.replace_kev("eu", {first: KEVFields("2026-11-02")})
+    store.set_metadata({"sync_cisa_kev_success_at": "2026-11-02", "sync_eu_kev_success_at": "2026-11-02"})
     with store.transaction() as db:
         db.execute("INSERT INTO watch_epss(cve_id,epss,percentile,score_date) VALUES (?,?,?,?)",
                    (first, .4, .9, "2026-11-02"))

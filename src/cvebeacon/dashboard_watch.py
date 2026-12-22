@@ -181,17 +181,20 @@ def _page_number(name: str = "page") -> int:
     return int(raw)
 
 
-def _date_filter(name: str) -> date | None:
-    raw = _text(request.args, name)
+def _filter_date(raw: str) -> date | None:
     if not raw:
         return None
+    parsed = date.fromisoformat(raw)
+    if parsed == date.max:
+        raise ValueError
+    return parsed
+
+
+def _date_filter(name: str) -> date | None:
     try:
-        parsed = date.fromisoformat(raw)
+        return _filter_date(_text(request.args, name))
     except ValueError:
         abort(400)
-    if parsed == date.max:
-        abort(400)
-    return parsed
 
 
 def _cve_from_path(value: str) -> str:
@@ -281,10 +284,12 @@ def _cve_context(
         banner = None
     if banner_key in {"unreported", "not_reported"} and mark is not None:
         banner = None
+    presence = store.source_presence(identifier)
     return render_template(
         "watch_cve.html",
         cve_id=identifier,
-        presence=store.source_presence(identifier),
+        presence=presence, checked={row["source"] for row in presence
+                                    if row["source"] in config.watch.sources and row["state"] == "absent"},
         scan_findings=cve_findings(config.database_path, identifier),
         provider_records=store.provider_records(identifier),
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
@@ -419,33 +424,47 @@ def events():
             "client",
         )
     }
-    if filters["kind"] and filters["kind"] not in EVENT_KINDS:
-        abort(400)
-    if filters["initial"] not in {"", "yes", "no"}:
-        abort(400)
+    available_clients, clients_incomplete = client_options(config.database_path)
+    available_clients = tuple(name for name in available_clients if name.strip())
     states = {"attention": "Needs attention", **_DELIVERY_LABELS}
     del states["accepted"]  # Scan deliveries only.
+    options = dict(states=states, kinds=EVENT_KINDS, rule_names=[rule.name for rule in config.watch.rules],
+                   filters=filters, clients_incomplete=clients_incomplete)
+
+    def invalid(message):
+        return render_template("watch_events.html", **options, client_names=available_clients,
+                               error=message), 400
+
+    if filters["kind"] and filters["kind"] not in EVENT_KINDS:
+        return invalid("Choose a type of alert from the list.")
+    if filters["initial"] not in {"", "yes", "no"}:
+        return invalid("Choose Any, Yes or No for From the first check.")
     if filters["state"] and filters["state"] not in states:
-        abort(400)
+        return invalid("Choose a delivery state from the list.")
     if filters["pending"] not in {"", "yes", "no"}:
-        abort(400)
-    since, until = _date_filter("since"), _date_filter("until")
+        return invalid("Choose Any, Yes or No for Queued delivery.")
+    try:
+        since = _filter_date(filters["since"])
+    except ValueError:
+        return invalid("From date must be a valid date in YYYY-MM-DD format.")
+    try:
+        until = _filter_date(filters["until"])
+    except ValueError:
+        return invalid("To date must be a valid date in YYYY-MM-DD format.")
     if since is not None and until is not None and since > until:
-        abort(400)
+        return invalid("From date must be on or before To date.")
     cve = None
     if filters["cve"]:
         try:
             cve = normalize_cve_id(filters["cve"])
         except ConfigurationError:
-            abort(400)
-    available_clients, clients_incomplete = client_options(config.database_path)
-    available_clients = tuple(name for name in available_clients if name.strip())
+            return invalid("Enter a CVE ID such as CVE-2026-1234.")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:
         chosen = client_name(config.database_path, filters["client"])
         if chosen is None:
-            abort(400)
+            return invalid("Choose a client from the list.")
         filters["client"] = chosen
         if chosen not in available_clients:
             available_clients = (*available_clients, chosen)
@@ -493,7 +512,7 @@ def events():
         marks = store.reported_marks({row.cve_id for row in rows}, db=db)
     active = {key: value for key, value in filters.items() if value}
     return render_template(
-        "watch_events.html", states=states,
+        "watch_events.html",
         delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
@@ -501,11 +520,8 @@ def events():
         },
         rows=rows,
         marks=marks,
-        filters=filters,
-        kinds=EVENT_KINDS,
-        rule_names=[rule.name for rule in config.watch.rules],
+        **options,
         client_names=available_clients,
-        clients_incomplete=clients_incomplete,
         results_incomplete=results_incomplete,
         page=page,
         has_previous=page > 1,
@@ -681,11 +697,23 @@ def cve(cve_id):
 def report_cve(cve_id):
     config, store = _state()
     identifier = _cve_from_path(cve_id)
+    note = _text(request.form, "note", limit=500)
+    if _text(request.form, "confirm") != identifier:
+        if not _can_report():
+            abort(403)
+        if store.view(identifier, catalogs=config.watch.sources) is None:
+            abort(404)
+        return render_template(
+            "confirm_action.html", title="Confirm mark for all clients", target=identifier,
+            question=f"Mark {identifier} as reported for all clients?",
+            explanation="Client filters do not limit this mark. Configured channels may receive a notice. "
+                        "The mark does not confirm that clients received it.",
+            fields={"note": note}, cancel=url_for("watch.cve", cve_id=identifier),
+        )
     try:
         with RunLock(run_lock_path(config), command="watch report"):
             if store.view(identifier, catalogs=config.watch.sources) is None:
                 abort(404)
-            note = _text(request.form, "note", limit=500)
             outcome = _reporting(config, store).report_cve(
                 identifier,
                 note=note,

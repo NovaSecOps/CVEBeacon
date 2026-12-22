@@ -52,7 +52,7 @@
     <dd>{% if count is not none %}<a href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
 </dl>
 <dl class="client-dates">
-  <dt>Last inventory change</dt><dd>{{ stamp(last_saved) }}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
+  <dt>Last inventory change</dt><dd>{% if restored %}Restored {% endif %}{% if last_saved %}<time>{{ stamp(last_saved) }}</time>{% else %}{{ stamp(last_saved) }}{% endif %}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
   {% if not is_unassigned %}<dt>Last successful scan</dt><dd>{{ stamp(scan.completed_at if summary else none) }}</dd>{% endif %}
   <dt>Scan schedule</dt>
   <dd>{% if scan_schedule == 'scan' and count is none %}Scans are scheduled.

@@ -1189,3 +1189,18 @@ def test_cross_volume_move_names_failing_directory(tmp_path, monkeypatch):
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, saved.id)
     assert "cross volume" in str(error.value) and str(cfg.inventory_directory) in str(error.value)
+
+
+def test_pending_restore_offers_only_recovery(tmp_path):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    app = dashboard.create_app(cfg)
+    admin = app.test_client()
+    _login(admin, "admin")
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    page = admin.get("/backups/").text
+    assert f'href="/backups/?restore={saved.id}">Finish restore' in page
+    for action in ("verify", "create", "prune", "download"):
+        assert f'action="/backups/{action}"' not in page
+    denied = admin.post("/backups/verify")
+    assert denied.status_code == 503 and "account-menu" in denied.text and "Finish restore" in denied.text

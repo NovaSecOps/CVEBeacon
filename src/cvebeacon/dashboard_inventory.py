@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 from io import BytesIO, StringIO
@@ -57,6 +57,8 @@ class PendingUpload:
     client: str = ""
     profile: dict | None = None
     mapping: tuple[tuple[str, str], ...] = ()
+    pasted: bool = False
+    new_client: str = ""
 
 
 class PendingUploads:
@@ -343,8 +345,14 @@ def create_blueprint(config):
             scan, summaries, status_info, counts = None, (), {}, None
         else:
             scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
-        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"])
-                  if data is not None and g.accounts else None)
+        last_saved = _saved_at(path) if count is not None else None
+        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"], _revision(data))
+                  if last_saved and g.accounts else None)
+        # A backup restore rewrites managed files but can preserve the live account audit.
+        generation = _saved_at(shodan_internetdb.restore_generation_path(config)) if last_saved else None
+        restored = bool(generation and last_saved >= generation and (not upload or upload[1] < generation))
+        if restored:
+            upload = None
         if unassigned:
             detail_href = url_for(".unassigned_detail")
             download_href = url_for(".unassigned_download")
@@ -391,7 +399,7 @@ def create_blueprint(config):
             "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
             current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
-            last_saved=upload[1] if upload else _saved_at(path) if count is not None else None,
+            last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),
             web_asset_count=web_asset_count,
             web_key=web_assets.client_key(profile["name"]),
             exposure_link=bool(
@@ -486,10 +494,9 @@ def create_blueprint(config):
                                     "last_saved": _saved_at(path),
                                 })
                             else:
-                                upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
                                 no_client = {
                                     "count": len(rows),
-                                    "last_saved": upload[1] if upload else _saved_at(path),
+                                    "last_saved": _saved_at(path),
                                 }
                             continue
                         profile = by_key.get(path.stem)
@@ -746,9 +753,9 @@ def create_blueprint(config):
         general=False, unassigned=False, previous_data=None,
     ):
         counts = None
+        pending = pending_uploads.get(token, key)
         if preview.assets and not preview.errors:
             try:
-                pending = pending_uploads.get(token, key)
                 if previous_data is None and (directory.exists() or directory.is_symlink()):
                     private_directory(directory, owner_only=True)
                     previous_data = _current(active_path(key))
@@ -771,6 +778,7 @@ def create_blueprint(config):
             client=client, target_name=target_name, back_url=back_url, back_label=back_label,
             review_url=review_url, general=general, is_unassigned=unassigned,
             token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
+            pasted=pending and pending.pasted, conflict=status == 409,
         ), status
 
     def handle_upload(key, client, profile, *, general=False, selected_client="", new_client=""):
@@ -815,6 +823,7 @@ def create_blueprint(config):
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
                 client=client, profile=profile, mapping=tuple(preview.mapping.items()),
+                pasted=bool(keep_pasted_text), new_client=new_client,
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
@@ -873,6 +882,13 @@ def create_blueprint(config):
                 return render_inventory_add(error=message, status=409)
             return render_detail(key, profile, error=message, status=409)
         action = _text(request.form, "action", required=True)
+        if action == "edit" and pending.pasted:
+            pending_uploads.remove(token)
+            paste = dict(pasted_text=pending.data.decode("utf-8"), paste_format=pending.suffix[1:])
+            if general:
+                return render_inventory_add(client="" if pending.new_client else pending.client,
+                                            new_client=pending.new_client, **paste)
+            return render_detail(key, profile, **paste)
         mode = _text(request.form, "mode", required=True)
         if mode not in {"replace", "add"} or action not in {"preview", "previous", "next", "jump", "save"}:
             abort(400)
@@ -886,10 +902,7 @@ def create_blueprint(config):
             preview = _preview(pending.data, pending.suffix, pending.client, choices, page=page)
             mapping = tuple(preview.mapping.items())
             if mapping != pending.mapping:
-                token = pending_uploads.add(PendingUpload(
-                    pending.session, pending.key, pending.data, pending.suffix, pending.previous,
-                    monotonic() + PREVIEW_TTL, client=pending.client, profile=pending.profile, mapping=mapping,
-                ))
+                token = pending_uploads.add(replace(pending, expires=monotonic() + PREVIEW_TTL, mapping=mapping))
                 if action == "save":
                     return preview_page(
                         key, profile, pending.client, preview, token, mode,
@@ -924,6 +937,10 @@ def create_blueprint(config):
             )
             return redirect(detail_url(key, profile, result="saved"), code=303)
         except InventoryRevisionConflict:
+            if pending.pasted:
+                return preview_page(key, profile, pending.client, preview, token, mode, general=general,
+                                    unassigned=unassigned, status=409,
+                                    error="This inventory changed. Edit the pasted rows and preview them again.")
             return render_detail(key, profile, error="This inventory changed. Upload the file again.",
                                  status=409, unassigned=unassigned)
         except InventoryPermissionDenied:

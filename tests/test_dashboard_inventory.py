@@ -1611,3 +1611,49 @@ def test_schedule_before_first_upload_and_unrelated_error_keeps_form_closed(depl
     failed = change(browser, detail, "remove")
     assert failed.status_code == 409
     assert 'id="upload-inventory" open' not in failed.text
+
+
+def test_edit_pasted_rows_requires_fresh_preview(deployment):
+    _, _, _, browser = deployment
+    detail = add(browser)
+    data = "asset_id,vendor,product,version\nn1,Example,Widget,1\n"
+    preview = paste_upload(browser, detail, data + "n1,Example,Widget,2\n")
+    assert "Edit pasted rows" in preview.text
+    edit = submit(browser, detail, preview, action="edit")
+    assert data in edit.text and 'value="save"' not in edit.text
+    stale = paste_upload(browser, detail, data)
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    conflict = submit(browser, detail, stale)
+    assert conflict.status_code == 409 and "Edit pasted rows" in conflict.text
+    assert "Go to save options" not in conflict.text and 'value="save"' not in conflict.text
+    edit = submit(browser, detail, conflict, action="edit")
+    assert data in edit.text and 'value="save"' not in edit.text
+    assert submit(browser, detail, paste_upload(browser, detail, data)).status_code == 303
+
+
+def test_restored_inventory_drops_discarded_author(deployment, monkeypatch):
+    from cvebeacon import backup
+
+    config, _, app, manager = deployment
+    detail = add(manager)
+    admin = app.test_client()
+    login(admin, "admin")
+    assert submit(admin, detail, upload(admin, detail)).status_code == 303
+    saved = backup.create(config)
+    assert submit(manager, detail, upload(manager, detail, CSV.replace(b",1,", b",2,"))).status_code == 303
+    assert "by manager" in manager.get(detail).text
+    monkeypatch.setenv("CVEBEACON_DASHBOARD_JOB", "1")
+    backup.restore(config, saved.id)
+    changed = manager.get(detail).text.split("Last inventory change")[1].split("</dd>")[0]
+    assert "Restored" in changed and "<time>" in changed and "by manager" not in changed
+
+
+def test_general_paste_edit_keeps_target_and_invalidates_preview(deployment):
+    _, _, _, browser = deployment
+    data = '[{"asset_id":"box","vendor":"V","product":"P","version":"1"}]'
+    preview = general_paste(browser, data, "json", new_client="New client")
+    assert "Edit pasted rows" in preview.text
+    edit = general_submit(browser, preview, action="edit")
+    assert data in html.unescape(edit.text) and 'value="New client"' in edit.text
+    assert 'value="json" selected' in edit.text
+    assert general_submit(browser, preview, review=False).status_code == 409
