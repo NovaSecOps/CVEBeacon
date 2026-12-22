@@ -1127,8 +1127,8 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
         if any(_inside(target, root) for root in archive_roots):
             raise BackupError("restore target must not be inside the client archive")
         if index >= len(databases):
-            # Version 1 safety copies also saved existing restore-only keys in the data tree.
-            legacy = (manifest["version"] == 1 and manifest["created_by"] == "pre-restore"
+            # Safety copies also hold key files that only the chosen backup refers to.
+            legacy = (manifest["created_by"] == "pre-restore"
                       and row["reference"] == "restore-target"
                       and (_inside(target, current_data) or _inside(target, restored_data)))
             if target not in current_secrets | restored_secrets and not legacy:

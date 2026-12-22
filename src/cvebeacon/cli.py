@@ -305,7 +305,15 @@ def _print_evaluation(result) -> None:
 
 
 def _run_users(args, config: AppConfig) -> int:
-    from .passwords import read_new_password, read_password
+    from . import passwords, restore_marker
+
+    def ask(read, *options, **choices):
+        # A restore can start while a person is typing.
+        value = read(*options, **choices)
+        if message := restore_marker.warning(config):
+            raise CVEBeaconError(message)
+        return value
+
     from .watch.users import (
         BOOTSTRAP,
         UserStore,
@@ -319,7 +327,7 @@ def _run_users(args, config: AppConfig) -> int:
     authenticated = config.watch.reporting_identity == "authenticated"
 
     def admin_login(name: str):
-        password = read_password(f"Admin password for {audit_name(name)}: ")
+        password = ask(passwords.read_password, f"Admin password for {audit_name(name)}: ")
         proof = store.authenticate(name, password)
         if proof is None or not proof.user.is_admin:
             raise CVEBeaconError("administrator login required")
@@ -415,7 +423,8 @@ def _run_users(args, config: AppConfig) -> int:
             raise CVEBeaconError("username or email is already registered")
         password = None
         if not args.no_password:
-            password = read_new_password(
+            password = ask(
+                passwords.read_new_password,
                 f"Password for {username} (12–1024 characters): ",
                 forbidden=(username, email),
             )
@@ -437,7 +446,8 @@ def _run_users(args, config: AppConfig) -> int:
             user = store.find(args.username)
             if user is None:
                 raise CVEBeaconError("user not found")
-            current = read_password(
+            current = ask(
+                passwords.read_password,
                 f"Current password for {audit_name(user.username)}: "
             )
             proof = store.authenticate(user.username, current)
@@ -453,7 +463,8 @@ def _run_users(args, config: AppConfig) -> int:
         user = store.find(args.username)
         if user is None:
             raise CVEBeaconError("user not found")
-        password = read_new_password(
+        password = ask(
+            passwords.read_new_password,
             f"New password for {user.username} (12–1024 characters): ",
             forbidden=(user.username, user.email),
         )

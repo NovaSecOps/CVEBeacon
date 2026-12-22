@@ -715,6 +715,57 @@ def test_undo_only_reinstates_unreferenced_key_and_removes_new_files(tmp_path, m
     assert backup.list_backups(cfg)[0].id == safety
 
 
+def test_manual_steps_work_with_an_unused_key_file(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    key = write(tmp_path / "secret.txt", b"unused now")
+    cfg = write_config(tmp_path, inventory=False)
+    original = cfg.config_path.read_bytes()
+    safety = stop_after_publication(cfg, saved, monkeypatch, managed=False)
+    assert key.read_bytes() != b"unused now"
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_replace_staged", fail)
+        with pytest.raises(backup.BackupError, match="Correct this first and run") as error:
+            backup.restore(cfg, saved.id, include_managed=False)
+    command = str(error.value).split("then run cvebeacon ")[1].split(". ")[0]
+    (tmp_path / folders.MARKER).unlink()
+    assert cli.main([*shlex.split(command), "--yes"]) == 0
+    assert safety in command and key.read_bytes() == b"unused now"
+    assert cfg.config_path.read_bytes() == original
+
+
+def test_account_command_checks_again_after_the_password_prompt(tmp_path, monkeypatch, capsys):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    plan = folders.Folders(cfg, saved, backup.create(cfg), None)
+
+    def typing(_):
+        if not folders.pending_restore(cfg):
+            plan.mark()
+        return "a synthetic password 123"
+
+    monkeypatch.setattr("cvebeacon.passwords.getpass.getpass", typing)
+    assert cli.main(["--config", str(cfg.config_path), "users", "add", "late", "--email", "late@example.com"]) == 2
+    assert "restore did not finish" in capsys.readouterr().err
+    from cvebeacon.watch.users import UserStore
+    assert UserStore(cfg.watch.users_database).find("late") is None
+
+
+def test_update_without_config_option_refuses_during_restore(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cvebeacon import updater
+
+    cfg, saved = example(tmp_path)
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    monkeypatch.setattr(updater, "unsupported_reason", lambda: None)
+    monkeypatch.setattr(updater.Policy, "read", lambda *_: SimpleNamespace(config=cfg.config_path))
+    monkeypatch.setattr(updater, "Updater", lambda _: pytest.fail("the update started"))
+    with pytest.raises(updater.UpdateError, match="restore did not finish"):
+        updater.cli(SimpleNamespace(update_command="apply", from_request=False, version=None,
+                                    config="missing.toml", policy="unused"))
+
+
 @pytest.mark.parametrize("lost", ["child", "parent", "safety", "store", "marker", "substitute"])
 def test_check_every_original_before_undo(tmp_path, monkeypatch, lost):
     cfg, saved = example(tmp_path)
