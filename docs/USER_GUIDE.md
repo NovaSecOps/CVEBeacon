@@ -136,6 +136,19 @@ value directly. Aliases and merge keys are refused.
 
 ### Inventory and clients
 
+Open **Clients** to see each client once. **Currently affected** counts
+confirmed advisories from the latest successful scan. **Needs review** counts
+advisories awaiting confirmation. If the same advisory has both statuses on
+different assets, it counts once under **Currently affected**. Profiles absent
+from that scan appear separately.
+
+Select a client to see findings, saved assets and version history. The summary
+links each count to its list and shows the last inventory change, last
+successful scan and schedule. **More actions** includes Web assets and the
+technology report. **Update inventory** opens automatically for a first upload
+or after an upload error. Contact details and notes appear below it. The
+contact is for reference and receives no automatic notifications.
+
 1. In the dashboard, open **Clients → Inventory** and choose **Add inventory**.
    **Client** defaults to **No client**. Choose an existing client or enter a
    new client name only when you want the whole list grouped with that client.
@@ -150,16 +163,22 @@ value directly. Aliases and merge keys are refused.
 3. Check the first rows and choose the matching column for each field. For
    example, match **Product** to a column called **Application**. Select
    **Check column mapping** to see which rows are ready and which need a fix.
+   A missing column is listed once with a link to its selector. Empty cells
+   in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
-   only when the file is the full list; assets missing from it are removed.
+   only when the file is the full list. Assets missing from it are removed.
+   Check the replacement totals at the top and beside **Save inventory**.
+   These compare all validated rows with the saved list by asset ID, ignoring
+   case when matching IDs. If the counts are unavailable, check the saved
+   list before replacing it.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now** if you have the `run` permission. Scheduled
+5. Choose **Run a scan now for all clients** if you have the `run` permission. Scheduled
    scans pick up saved changes automatically. If your schedule runs only
    watch jobs, use **Operations → Schedule** and choose a schedule that includes
    scans when the **Install or update** form is shown; a monitoring timer's
@@ -170,7 +189,10 @@ value directly. Aliases and merge keys are refused.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved
-web asset results. The single no-client list can be added to or replaced like
+web asset results. **Saved** shows the last save or file modification time
+in UTC when available. For web results it shows the latest snapshot time.
+Choose **Browse assets** to search the current inventory.
+The single no-client list can be added to or replaced like
 the other managed lists; open it from its **No client** row to review,
 download, restore or remove it. It lives in the same private `inventories/`
 directory as client-assigned files and follows the same backup rule: copy that

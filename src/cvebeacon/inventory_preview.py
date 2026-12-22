@@ -51,6 +51,7 @@ class Preview:
     page: int
     pages: int
     first_error: tuple[int, int] | None
+    missing_columns: tuple[str, ...]
 
 
 UPLOAD_PARSE_MESSAGES = {
@@ -136,6 +137,9 @@ def _row_result(row, mapping, client, seen, number):
         if value and (len(value) > MAX_CONTRACT_TEXT or any(0xD800 <= ord(char) <= 0xDFFF for char in value)):
             return None, "Error", f"{FIELD_LABELS[field]} contains unsupported text or is too long."
     required = ("asset_id",) if any(selected.get(key) for key in EXACT_IDENTITY_FIELDS) else ("asset_id", "vendor", "product")
+    missing = tuple(field for field in required if not mapping[field])
+    if missing:
+        return None, "Mapping", missing
     for field in required:
         if not (selected.get(field) or "").strip():
             return None, "Error", f"{FIELD_LABELS[field]} is missing. Check the column mapping and this row."
@@ -198,9 +202,12 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
     first = (page - 1) * ROWS_PER_PAGE
     assets, validation, sample, seen = [], [], [], {}
     errors = warnings = 0
+    missing_columns = {}
     first_error = None
     for index, (number, row) in enumerate(rows):
         asset, status, message = _row_result(row, mapping, client, seen, number)
+        if status == "Mapping":
+            missing_columns.update(dict.fromkeys(message))
         if status == "Error" and first_error is None:
             first_error = number, index // ROWS_PER_PAGE + 1
         errors += status == "Error"
@@ -209,6 +216,7 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
             assets.append(asset)
         if index < 10:
             sample.append((number, [_display(row.get(header)) if isinstance(row, Mapping) else "" for header in columns]))
-        if first <= index < first + ROWS_PER_PAGE:
+        if status != "Mapping" and first <= index < first + ROWS_PER_PAGE:
             validation.append((number, status, message))
-    return Preview(columns, mapping, sample, validation, assets, errors, warnings, page, pages, first_error)
+    return Preview(columns, mapping, sample, validation, assets, errors + len(missing_columns),
+                   warnings, page, pages, first_error, tuple(missing_columns))

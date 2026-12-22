@@ -88,6 +88,11 @@ class ClientSummary:
     assets: int
     findings: tuple[ClientFinding, ...]
     omitted_findings: int = 0
+    affected: int = 0
+
+    @property
+    def needs_review(self) -> int:
+        return len(self.findings) + self.omitted_findings - self.affected
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,8 +403,9 @@ def _client_page_rows(
         " GROUP BY sac.client_key, sf.advisory_id"
         ")"
         " SELECT client_key, client, COALESCE(cve, advisory_id) AS display_id,"
-        " assets, rank, total, rn FROM ("
+        " assets, rank, total, affected, rn FROM ("
         " SELECT grouped.*, COUNT(*) OVER (PARTITION BY client_key) AS total,"
+        " SUM(rank=1) OVER (PARTITION BY client_key) AS affected,"
         " ROW_NUMBER() OVER ("
         "PARTITION BY client_key ORDER BY COALESCE(cve, advisory_id)"
         ") AS rn FROM grouped"
@@ -462,11 +468,28 @@ def client_page(
                     int(row["assets"]),
                     items,
                     max(0, totals.get(key, len(items)) - len(items)),
+                    int(values[0]["affected"]) if values else 0,
                 )
             )
         return scan, tuple(clients), total
 
     return _read(path, read, (None, (), 0))
+
+
+def scanned_client_keys(path: str | Path, run_id: str, names: Sequence[str]) -> set[str]:
+    """Check managed profiles against the whole run, including later pages."""
+    def read(db: sqlite3.Connection):
+        found = set()
+        for start in range(0, len(names), 500):
+            batch = [name.casefold() for name in names[start:start + 500]]
+            marks = ",".join("?" for _ in batch)
+            found.update(row[0] for row in db.execute(
+                "SELECT DISTINCT client_key FROM scan_asset_clients "
+                f"WHERE run_id=? AND client_key IN ({marks})", (run_id, *batch),
+            ))
+        return found
+
+    return _read(path, read, set())
 
 
 def client_summaries(

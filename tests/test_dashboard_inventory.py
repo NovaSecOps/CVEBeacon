@@ -2,6 +2,7 @@
 
 import csv
 import hashlib
+import html
 import io
 import json
 import os
@@ -30,7 +31,12 @@ def deployment(tmp_path):
     users.save_role("inventory", {"view", "manage_inventory"}, authorization=admin)
     users.add("manager", password=PASSWORD, role="inventory")
     users.add("reader", password=PASSWORD, role="viewer")
+
+    def unavailable_scheduler(*args, **kwargs):
+        raise OSError("Scheduler unavailable")
+
     app = create_app(config)
+    app.extensions["dashboard_schedule_runner"] = unavailable_scheduler
     browser = app.test_client()
     login(browser, "manager")
     return config, users, app, browser
@@ -136,11 +142,12 @@ def test_guided_upload_to_watch_only_with_permissions_and_audit(deployment):
     assert preview.status_code == 200
     assert "wrong_title" in preview.text and "Product is missing" in preview.text
     assert 'aria-current="step">Review and save' in preview.text
-    assert 'aria-label="Inventory row validation" tabindex="0"' in preview.text
+    assert 'href="#column-product"' in preview.text
     assert 'name="action" value="save" disabled' in preview.text
     assert not path.exists()
     mapping = submit(manager, detail, preview, action="preview")
     assert mapping.status_code == 200 and "Ready to import" in mapping.text
+    assert 'aria-label="Inventory row validation" tabindex="0"' in mapping.text
     assert '<option value="2" selected>wrong_title</option>' in mapping.text
     assert not path.exists()
 
@@ -166,7 +173,7 @@ def test_guided_upload_to_watch_only_with_permissions_and_audit(deployment):
     reader = app.test_client()
     login(reader, "reader")
     assert reader.get(ADD).status_code == 403
-    assert "Upload inventory" not in reader.get(detail).text
+    assert "Update inventory" not in reader.get(detail).text
     assert upload(reader, detail).status_code == 403
     assert reader.post(path_for(detail, "inventory"), data={
         "csrf": csrf(reader, detail), "action": "remove", "confirm": "remove",
@@ -1116,6 +1123,7 @@ def test_labelled_reserved_inventory_is_a_read_only_client_source(deployment):
     assert "Example Team" in page.text
     assert "No client" not in page.text
     assert "Read-only reserved inventory" in page.text
+    assert re.search(r"Last saved <time>\d{4}-\d{2}-\d{2}", page.text)
     assert "reserved-named" not in page.text
     assert ">1</td>" in page.text
 
@@ -1335,7 +1343,7 @@ def test_inventory_read_only_permissions_csrf_and_upload_request_limit(deploymen
     assert list_page.status_code == 200 and "private-asset" not in list_page.text
     assert "Add inventory" not in list_page.text
     assert reader.get("/inventory/unassigned").status_code == 200
-    assert "Upload inventory" not in reader.get("/inventory/unassigned").text
+    assert 'href="/inventory/add"' not in reader.get("/inventory/unassigned").text
     assert reader.get("/inventory/add").status_code == 403
     assert reader.post("/inventory/upload", data={"csrf": "0" * 64}).status_code == 403
 
@@ -1423,6 +1431,7 @@ def test_inventory_page_lists_configured_and_web_asset_rows(tmp_path):
     page = create_app(config).test_client().get("/inventory")
     assert page.status_code == 200
     assert "Set in the configuration file" in page.text and "configured-row" not in page.text
+    assert len(re.findall(r"Last saved <time>\d{4}-\d{2}-\d{2}", page.text)) == 2
     assert "Web asset results" in page.text and 'href="/web-assets">Web assets</a>' in page.text
     assert ">1</td>" in page.text
 
@@ -1497,3 +1506,127 @@ def test_head_on_client_add_changes_nothing(deployment):
     assert after_files == before_files
     assert users.audit_entries() == before_audit
     assert "Head client" not in browser.get("/watch/clients").text
+
+
+def test_client_summary_and_actions_precede_update_and_danger_areas(deployment):
+    from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+    from cvebeacon.state import StateStore
+
+    config, _, app, browser = deployment
+    detail = add(browser)
+    opened = '<details class="card" id="upload-inventory" open>'
+    assert opened in browser.get(detail).text
+    for version in ("1", "2"):
+        data = f"asset_id,vendor,product,version\na,Example,Widget,{version}\n"
+        assert submit(browser, detail, paste_upload(browser, detail, data)).status_code == 303
+    asset = Asset("a", "Example", "Widget", "2", client="Example client")
+    findings = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i:04d}"), status, "high", "test")
+                     for i, status in enumerate((Applicability.NEEDS_REVIEW, Applicability.AFFECTED), 1))
+    StateStore(config.database_path).record_scan([QueryResult(asset, findings, ())])
+    text = _admin(app).get(detail).text
+    assert "Run a scan now for all clients" in text
+    assert opened not in text
+    for target in ("affected", "needs-review"):
+        assert f'href="#{target}">1</a>' in text and f'id="{target}"' in text
+    # Both links open their section on the server, for browsers that do not.
+    assert "<details>\n<summary>Show assets" in text
+    for link, section in ((r'href="([^"]*)#saved-inventory">1</a>', "<details open>\n<summary>Show assets"),
+                          (r'href="([^"]*)#upload-inventory">Update inventory', opened)):
+        assert section in browser.get(html.unescape(re.search(link, text).group(1))).text
+    labels = ["Last inventory change", "Last successful scan", "Scan schedule", "Latest findings for",
+              "CVE-2026-0001", "Version history", "Restore this version", "<summary>Update inventory",
+              "private-contact@", "private-notes-marker", "Remove this inventory", "Delete this client"]
+    positions = [text.index(label) for label in labels]
+    assert positions == sorted(positions)
+    assert opened in paste_upload(browser, detail, "bad", file=CSV).text
+    reader = app.test_client()
+    login(reader, "reader")
+    assert "Update inventory" not in reader.get(detail).text
+
+
+def test_inventory_saved_dates_and_add_instructions(deployment):
+    _, _, _, browser = deployment
+    detail = add(browser)
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    page = browser.get("/inventory").text
+    assert 'href="/assets">Browse assets</a>' in page
+    assert re.search(r'Example client</a>.*?<time>\d{4}-\d{2}-\d{2}', page, re.S)
+    form = browser.get("/inventory/add").text
+    assert "keep the selection above" in form
+    assert form.index("Download a CSV template") < form.index('id="inventory"')
+    assert "does not send alerts" in browser.get(ADD).text
+
+
+def test_missing_mapping_is_reported_once_but_empty_cells_remain_row_errors(deployment):
+    _, _, _, browser = deployment
+    data = b"asset_id,vendor,app,version\na,V,,1\nb,V,,2\nc,V,App,3\n"
+    preview = general_upload(browser, data)
+    assert preview.text.count("Product is missing") == 1
+    assert preview.text.index('href="#column-product"') < preview.text.index("First rows in your file")
+    assert "No rows to review" not in preview.text
+    assert 'value="save" disabled' in preview.text
+    checked = general_submit(browser, preview, action="preview")
+    assert checked.text.count("Product is missing") == 2
+    assert "First error at row 2" in checked.text
+    assert "added, " not in checked.text
+
+
+@pytest.mark.parametrize("assigned", [True, False])
+def test_replace_totals_cover_whole_inventory_and_follow_mapping(deployment, assigned):
+    _, _, _, browser = deployment
+    detail = add(browser) if assigned else None
+
+    def send(data):
+        return upload(browser, detail, data) if assigned else general_upload(browser, data)
+
+    def review(preview, **options):
+        if assigned:
+            return submit(browser, detail, preview, **options)
+        return general_submit(browser, preview, **options)
+
+    header = b"asset_id,vendor,product,version\n"
+    before = send(header + b"a,V,App,1\nb,V,App,2\nc,V,App,3\n")
+    assert before.text.count("3 added, 0 changed, 0 removed") == 2
+    assert review(before, mode="replace").status_code == 303
+    data = b"A,V,App,2\nc,V,App,3\n" + b"".join(f"x{i},V,App,1\n".encode() for i in range(50))
+    preview = send(header.replace(b"product", b"app") + data)
+    assert "added, " not in preview.text
+    checked = review(preview, action="next", mode="replace")
+    assert 'value="replace" checked' in checked.text
+    totals = "50 added, 1 changed, 1 removed"
+    assert checked.text.count(totals) == 2
+    assert checked.text.index(totals) < checked.text.index("First rows in your file")
+    assert checked.text.index('id="mode-replace"') < checked.text.rindex(totals) < checked.text.index('value="save"')
+
+
+def test_client_mobile_rows_and_version_labels_fit_without_word_breaks():
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parents[1] / "src/cvebeacon/static/dashboard.css").read_text(encoding="utf-8")
+    assert ".inventory-versions time, .inventory-versions button { white-space: nowrap; }" in css
+    mobile = css.split("@media (max-width: 640px)", 1)[1]
+    assert ".inventory-versions li, .client-row" in mobile
+    assert ".inventory-sources th" in mobile
+
+
+def test_preview_does_not_compare_against_a_different_revision(deployment):
+    _, _, _, browser = deployment
+    preview = general_upload(browser)
+    assert general_submit(browser, general_upload(browser)).status_code == 303
+    stale = general_submit(browser, preview, action="preview", mode="replace")
+    assert "Replacement counts unavailable" in stale.text
+    assert "added, " not in stale.text
+    assert general_submit(browser, stale, mode="replace", review=False).status_code == 409
+
+
+def test_schedule_before_first_upload_and_unrelated_error_keeps_form_closed(deployment, monkeypatch):
+    _, _, _, browser = deployment
+    monkeypatch.setattr(dashboard_inventory, "schedule_scan_state", lambda config: "scan")
+    detail = add(browser)
+    empty = browser.get(detail).text
+    assert "Scans are scheduled." in empty
+    assert "will include this inventory" not in empty
+    assert submit(browser, detail, upload(browser, detail)).status_code == 303
+    failed = change(browser, detail, "remove")
+    assert failed.status_code == 409
+    assert 'id="upload-inventory" open' not in failed.text
