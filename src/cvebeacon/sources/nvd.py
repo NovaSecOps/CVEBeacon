@@ -9,7 +9,7 @@ from typing import Any, Iterator
 from ..http import HttpClient
 from ..errors import SourceError
 from ..models import Asset, Evidence, Vulnerability
-from .common import as_float, cve_id, source_payload
+from .common import best_cvss, cve_id, source_payload
 
 CVE_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 CPE_URL = "https://services.nvd.nist.gov/rest/json/cpes/2.0"
@@ -162,20 +162,14 @@ class NVDSource:
             return None
         descriptions = raw.get("descriptions") or []
         summary = next((x.get("value") for x in descriptions if x.get("lang") == "en"), None)
-        score = vector = version = None
         metrics = raw.get("metrics") or {}
-        for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
-            entries = metrics.get(key) or []
-            if entries:
-                data = entries[0].get("cvssData", {})
-                score, vector, version = as_float(data.get("baseScore")), data.get("vectorString"), data.get("version")
-                break
+        score, vector, version = best_cvss("nvd", {"metrics": metrics})
         statuses = {str(item.get("status", "")).lower() for item in raw.get("vulnStatus", [])} if isinstance(raw.get("vulnStatus"), list) else {str(raw.get("vulnStatus", "")).lower()}
         rejected = "rejected" in statuses
         refs = tuple(str(x.get("url")) for x in raw.get("references", []) if x.get("url"))
         vuln = Vulnerability(
             identifier, summary, raw.get("published"), raw.get("lastModified"), rejected,
-            score, vector, str(version) if version else None, references=refs,
+            score, vector, version, references=refs,
         )
         evidence = Evidence(
             "nvd", "applicability_and_enrichment", statement,

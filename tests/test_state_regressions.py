@@ -10,6 +10,7 @@ from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, Healt
 from cvebeacon.state import StateStore, material_fingerprint
 from cvebeacon.errors import StateError
 from cvebeacon.notifications import alert_items
+from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 
 
 def finding():
@@ -67,7 +68,8 @@ def test_incomplete_refresh_alerts_on_new_kev_only_once(tmp_path, source, status
                       vulnerability=replace(item.vulnerability, cisa_kev=False, eu_kev=True,
                                             cvss_score=3.0, epss_score=.9, vulncheck_kev=True),
                       evidence=(eu, Evidence("vulncheck", "independent_enrichment", "listed")))
-    health = (SourceHealth(source, status, utc_now(), "offline"),)
+    health = (SourceHealth(source, status, utc_now(), "offline"),
+              SourceHealth("eu_kev", HealthStatus.OK, utc_now(), "loaded"))
     result = QueryResult(item.asset, (partial,), health)
     channels = ("teams", "email")
     run, ids = store.record_scan([result], channels=channels)
@@ -103,7 +105,8 @@ def test_alternating_outage_keeps_versionless_alerts_grouped(tmp_path, monkeypat
     for day in range(31):
         now = start + timedelta(days=day)
         monkeypatch.setattr("cvebeacon.state._timestamp", now.isoformat)
-        health = (SourceHealth("euvd", HealthStatus.FAILED, now, "offline"),) if day % 2 else ()
+        health = (SourceHealth("euvd", HealthStatus.FAILED, now, "offline"),
+                  SourceHealth("cisa_kev", HealthStatus.OK, now, "loaded")) if day % 2 else ()
         evidence = (Evidence("cisa_kev", "known_exploitation", "listed", retrieved_at=now),) if day else ()
         items = tuple(Finding(asset, Vulnerability(cve, cisa_kev=True if day else None),
                               A.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON, evidence)
@@ -134,6 +137,122 @@ def test_incomplete_refresh_defers_incomparable_scores_and_failed_catalog(tmp_pa
     assert not store.record_scan([QueryResult(item.asset, (changed,), health)])[1]
     assert store.latest_findings() == old
     assert len(store.record_scan([QueryResult(item.asset, (changed,), ())])[1]) == 1
+
+
+def partial_result(item):
+    health = tuple(SourceHealth(source, status, utc_now(), "test") for source, status in (
+        ("euvd", HealthStatus.FAILED), ("cisa_kev", HealthStatus.OK), ("eu_kev", HealthStatus.OK)))
+    return QueryResult(item.asset, (item,), health, A.COVERAGE_UNKNOWN)
+
+
+@pytest.mark.parametrize("missing", [
+    "cvss_score", "cvss_vector", "cvss_version", "cisa_kev", "eu_kev", "rejected",
+    "conflicts", "evidence", "role", "details", "source", "bad_entry",
+    "bad_conflicts", "bad_evidence", "bad_cve_id",
+])
+def test_incomplete_historical_rows_do_not_roll_back_other_assets(tmp_path, missing):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    before = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False),
+                     evidence=item.evidence[:1])
+    store.record_scan([QueryResult(item.asset, (before,), ())])
+    payload, = store.latest_findings()
+    if missing == "bad_entry":
+        payload["evidence"].append(None)
+    elif missing == "bad_cve_id":
+        payload["vulnerability"]["cve_id"] = ["invalid"]
+    elif missing.startswith("bad_"):
+        payload[missing[4:]] = 42
+    elif missing in {"role", "details", "source"}:
+        del payload["evidence"][0][missing]
+    elif missing in payload:
+        del payload[missing]
+    else:
+        del payload["vulnerability"][missing]
+    with store.transaction() as db:
+        db.execute("UPDATE schema_info SET version=2")
+        db.execute("UPDATE current_findings SET payload_json=?", (json.dumps(payload),))
+    other = replace(item, asset=replace(item.asset, asset_id="b"))
+    assert len(store.record_scan([partial_result(other), partial_result(before)])[1]) == 1
+    assert len(store.record_scan([partial_result(item)])[1]) == 1
+    assert len(store.latest_findings()) == 2
+    assert store.latest_findings()[0]["vulnerability"]["cisa_kev"] is True
+    assert store.latest_findings()[0]["vulnerability"]["cve_id"] == item.vulnerability.cve_id
+    store.record_scan([QueryResult(item.asset, (item,), ())])
+
+
+@pytest.mark.parametrize("score", ["bad", True, -2, [], 11])
+def test_invalid_previous_score_is_incomparable(tmp_path, score):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    initial = replace(item, vulnerability=replace(item.vulnerability, cvss_version="3.1", cvss_score=score))
+    store.record_scan([QueryResult(item.asset, (initial,), ())])
+    evidence = Evidence("cve_list", "cna", "test", details={"metrics": [
+        {"cvssV3_1": {"version": "3.1", "baseScore": 9}}]})
+    current = replace(item, vulnerability=replace(initial.vulnerability, cvss_score=9),
+                      evidence=item.evidence + (evidence,))
+    assert not store.record_scan([partial_result(current)])[1]
+    assert not store.record_scan([partial_result(current)])[1]
+
+
+@pytest.mark.parametrize("broken", ["{", "null", '{"vulnerability": []}'])
+def test_unreadable_history_is_isolated_for_review(tmp_path, broken):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    store.record_scan([partial_result(item)])
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=?", (broken,))
+    assert store.latest_findings()[0]["applicability"] == "needs_review"
+    other = replace(item, asset=replace(item.asset, asset_id="b"))
+    store.record_scan([partial_result(other), partial_result(item)])
+    assert len(store.latest_findings()) == 2
+    assert store.latest_findings()[0]["applicability"] == "needs_review"
+
+
+@pytest.mark.parametrize("change", [{"version": "2"}, {"product": "Different"}])
+def test_outage_alert_uses_the_current_target(tmp_path, change):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    previous = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False), evidence=())
+    store.record_scan([QueryResult(item.asset, (previous,), ())])
+    current = replace(item, asset=replace(item.asset, **change), applicability=A.NEEDS_REVIEW)
+    store.record_scan([partial_result(current)], channels=("teams",))
+    event, = store.pending_events("teams")
+    saved = json.loads(event["payload_json"])
+    assert saved["asset"] == current.asset.to_dict()
+    assert saved["applicability"] == "needs_review"
+
+
+def test_authoritative_listing_makes_a_cvedb_hint_visible(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    hint = replace(item, applicability=A.NEEDS_REVIEW, confidence="limited", reason=CVEDB_ONLY_REASON,
+                   vulnerability=Vulnerability(item.vulnerability.cve_id),
+                   evidence=(Evidence("shodan_cvedb", "independent_enrichment", "hint"),))
+    store.record_scan([QueryResult(item.asset, (hint,), ())])
+    store.record_scan([partial_result(item)], channels=("teams",))
+    alert, = alert_items(store.pending_events("teams"))
+    assert alert.applicability == "needs_review" and alert.cisa_kev
+    saved, = store.latest_findings()
+    assert saved["reason"] != CVEDB_ONLY_REASON and saved["confidence"] == "limited"
+
+
+@pytest.mark.parametrize("missing", ["health", "evidence", "both", "wrong_id", "wrong_role"])
+def test_early_listing_requires_healthy_catalogue_and_matching_evidence(tmp_path, missing):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    previous = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False), evidence=())
+    store.record_scan([QueryResult(item.asset, (previous,), ())])
+    if missing in {"evidence", "both"}:
+        item = replace(item, evidence=item.evidence[:1])
+    elif missing in {"wrong_id", "wrong_role"}:
+        listing = replace(item.evidence[1], details={"cveID": "CVE-2026-5678"}) if missing == "wrong_id" else replace(item.evidence[1], role="other")
+        item = replace(item, evidence=(listing,))
+    result = partial_result(item)
+    if missing in {"health", "both"}:
+        result = replace(result, source_health=result.source_health[:1])
+    assert not store.record_scan([result])[1]
+    assert store.latest_findings()[0]["vulnerability"]["cisa_kev"] is False
 
 
 def test_incomplete_refresh_still_records_new_and_rejected_findings(tmp_path):

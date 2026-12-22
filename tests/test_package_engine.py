@@ -214,6 +214,158 @@ def test_partial_osv_refresh_links_new_alias_and_alerts_once(tmp_path):
         assert not store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]
 
 
+def risk_sources(value, *, cisa=(), eu=(), scores=None):
+    value.config = replace(value.config, sources=replace(
+        value.config.sources, cve_enabled=True, cisa_kev_enabled=True, eu_kev_enabled=True))
+    value._catalog = lambda source: {
+        cve: Evidence(source, "known_exploitation", "listed", details={"cveID": cve})
+        for cve in (cisa if source == "cisa_kev" else eu)}
+    value._official_evidence = lambda identifier: (Evidence(
+        "cve_list", "cna", "test", details={"metrics": [{"cvssV3_1": {
+            "version": "3.1", "baseScore": scores[identifier]}}]}),) if scores and identifier in scores else ()
+
+
+@pytest.mark.parametrize("outage", [True, False])
+def test_incomplete_osv_link_keeps_separate_risk_and_withdrawal_lookups(tmp_path, outage):
+    store = StateStore(tmp_path / "s.db")
+    a, b = "CVE-2026-1111", "CVE-2026-2222"
+    first, second = record(aliases=[a]), record(id="OTHER-2026-2", aliases=[b])
+    with engine(tmp_path, [first, second]) as value:
+        risk_sources(value, cisa=[b], scores={a: 4.0, b: 9.8})
+        store.record_scan(value.scan([package()]))
+    linked = dict(first, aliases=[a, second["id"]])
+    with engine(tmp_path, [linked, second], error="one record failed") as value:
+        risk_sources(value, cisa=[b], eu=[a] if outage else [], scores={a: 4.0, b: 9.8})
+        if outage:
+            def unavailable(identifier):
+                if identifier == b:
+                    raise SourceError("cve_list", "offline")
+                return ()
+            value._official_evidence = unavailable
+            catalog = value._catalog
+            def load(source):
+                if source == "cisa_kev":
+                    raise SourceError(source, "offline")
+                return catalog(source)
+            value._catalog = load
+        partial = value.scan([package()], known_findings=store.latest_findings())
+        assert len(store.record_scan(partial, channels=("email",))[1]) == int(outage)
+        assert not store.record_scan(partial)[1]
+        left, right = [row["vulnerability"] for row in store.latest_findings()]
+        assert left["cvss_score"] == 4.0 and left["eu_kev"] is outage and not left["cisa_kev"]
+        assert right["cvss_score"] == 9.8 and right["cisa_kev"] and not right["eu_kev"]
+        assert left["source_ids"] == [first["id"]] and right["source_ids"] == [second["id"]]
+        assert len(store.history(cve_id=b)) == 1
+    with engine(tmp_path, [linked]) as value:
+        calls = []
+        def withdrawn(identifier):
+            calls.append(identifier)
+            return dict(second, withdrawn="2026-09-20T01:00:00Z")
+        value.osv.record = withdrawn
+        store.record_scan(value.scan([package()], known_findings=store.latest_findings()))
+        assert calls == [second["id"]]
+        saved, = store.latest_findings()
+        assert saved["vulnerability"]["rejected"]
+
+
+@pytest.mark.parametrize("signal", ["cisa", "eu", "score"])
+def test_healthy_negative_is_recorded_with_first_alias_rise(tmp_path, signal):
+    store = StateStore(tmp_path / "s.db")
+    cve = "CVE-2026-1234"
+    with engine(tmp_path, [record(aliases=[])]) as value:
+        store.record_scan(value.scan([package()]))
+    with engine(tmp_path, [record()], error="partial") as value:
+        risk_sources(value, cisa=[cve] if signal == "cisa" else [], eu=[cve] if signal == "eu" else [],
+                     scores={cve: 8.7} if signal == "score" else {})
+        partial = value.scan([package()], known_findings=store.latest_findings())
+        assert len(store.record_scan(partial)[1]) == 1
+        assert not store.record_scan(partial)[1]
+        value.osv.query_many = lambda assets: {a.target_key: OSVResult((record(),)) for a in assets}
+        assert not store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_stored_alias_enriches_only_existing_findings_during_osv_outage(tmp_path, monkeypatch, missing):
+    store = StateStore(tmp_path / "s.db")
+    cve = "CVE-2026-1234"
+    with engine(tmp_path, [record(aliases=[cve] if missing else [])]) as value:
+        store.record_scan(value.scan([package()]))
+    if not missing:
+        with engine(tmp_path, [record()], error="partial") as value:
+            monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T00:00:00+00:00")
+            with store.reading() as db:
+                before = db.execute("SELECT last_seen FROM current_findings").fetchone()[0]
+            assert not store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]
+            with store.reading() as db:
+                assert db.execute("SELECT last_seen FROM current_findings").fetchone()[0] == before
+                assert not db.execute("SELECT 1 FROM advisory_aliases WHERE alias=?", (cve,)).fetchone()
+            assert store.latest_findings()[0]["vulnerability"]["cve_id"] == cve
+    with engine(tmp_path, [] if missing else [record(aliases=[])], error="offline") as value:
+        risk_sources(value, cisa=[cve], eu=[cve], scores={cve: 9.1})
+        def unavailable(identifier):
+            raise SourceError("osv", "offline")
+        value.osv.record = unavailable
+        assets = [package(), replace(package(), asset_id="b")] if missing else [package()]
+        partial = value.scan(assets, known_findings=store.latest_findings())
+        assert partial[0].coverage == A.COVERAGE_UNKNOWN
+        assert len(store.record_scan(partial)[1]) == 1
+        assert not store.record_scan(partial)[1]
+        saved, = store.latest_findings()
+        assert saved["applicability"] == "affected"
+        vuln = saved["vulnerability"]
+        assert vuln["cisa_kev"] and vuln["eu_kev"] and vuln["cvss_score"] == 9.1
+        assert vuln["source_ids"] == [record()["id"]]
+        if missing:
+            assert not partial[1].findings
+
+
+def test_combined_partial_input_cannot_replace_two_independent_rows(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    first, second = record(), record(id="OTHER-2026-2", aliases=["CVE-2026-2222"])
+    with engine(tmp_path, [first, second]) as value:
+        risk_sources(value, cisa=second["aliases"], scores={"CVE-2026-2222": 9.8})
+        store.record_scan(value.scan([package()]))
+    before = store.latest_findings()
+    # A caller without the history can supply an already combined observation.
+    linked = dict(first, aliases=[*first["aliases"], second["id"]])
+    with engine(tmp_path, [linked, second], error="partial") as value:
+        risk_sources(value, cisa=second["aliases"], scores={"CVE-2026-2222": 9.8})
+        assert not store.record_scan(value.scan([package()]))[1]
+    assert store.latest_findings() == before
+
+
+def test_missing_osv_record_does_not_forget_source_id_on_rejection(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    with engine(tmp_path, [record()]) as value:
+        store.record_scan(value.scan([package()]))
+    with engine(tmp_path, error="offline") as value:
+        risk_sources(value)
+        def unavailable(identifier):
+            raise SourceError("osv", "offline")
+        value.osv.record = unavailable
+        value._official_evidence = lambda identifier: (Evidence(
+            "cve_list", "cna", "test", details={"state": "REJECTED"}),)
+        assert len(store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]) == 1
+    saved, = store.latest_findings()
+    assert saved["vulnerability"]["rejected"]
+    assert saved["vulnerability"]["source_ids"] == [record()["id"]]
+
+
+def test_alias_only_lookups_need_an_existing_actionable_asset(tmp_path):
+    with engine(tmp_path, [record()]) as value:
+        previous = value.scan([package()])[0].findings[0]
+    with engine(tmp_path, error="offline") as value:
+        risk_sources(value)
+        def unavailable(identifier):
+            raise SourceError("osv", "offline")
+        value.osv.record = unavailable
+        value._catalog = value._official_evidence = lambda _: pytest.fail("unexpected alias lookup")
+        for asset, old in [(replace(package(), asset_id="b"), previous),
+                           (package(), replace(previous, applicability=A.NOT_AFFECTED))]:
+            result, = value.scan([asset], known_findings=[old.to_dict()])
+            assert not result.findings and result.coverage == A.COVERAGE_UNKNOWN
+
+
 def test_schema2_upgrade_preserves_all_rows_and_no_alert_storm(tmp_path):
     store = StateStore(tmp_path / "s.db")
     legacy = Finding(Asset("a", "Acme", "Widget", "1"), Vulnerability("CVE-2026-1234"), A.AFFECTED, "high", "test")

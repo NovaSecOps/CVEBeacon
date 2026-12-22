@@ -120,6 +120,97 @@ def test_incomplete_scan_uses_the_selected_score_and_its_evidence(tmp_path, prov
     assert not store.record_scan(complete)[1]
 
 
+def nvd_score(value, score, *, key="cvssMetricV31", version="3.1", vector=None):
+    data = {"baseScore": score, "version": version, "vectorString": vector}
+    parsed = NVDSource.parse_cve({"id": ID, "metrics": {key: [{"cvssData": data}]}})
+    value.nvd.vulnerabilities = lambda **kw: NVDResult((parsed,))
+
+
+@pytest.mark.parametrize("score,version,vector", [
+    (True, "3.1", None), ("9", "3.1", None), (9, "7.8", None), (9, "4.0", None),
+    (9, 3.1, None), (9, "3.1", 42), (9, None, None),
+])
+def test_unsupported_nvd_metrics_cannot_raise_risk(tmp_path, score, version, vector):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    store.record_scan(value.scan([ASSET]))
+    value.euvd.search = lambda *a: []
+    nvd_score(value, score, version=version, vector=vector)
+    assert not store.record_scan(value.scan([ASSET]))[1]
+
+
+def test_missing_versions_do_not_make_two_scores_comparable(tmp_path):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    nvd_score(value, 5.5, version=None)
+    store.record_scan(value.scan([ASSET]))
+    value.euvd.search = lambda *a: []
+    nvd_score(value, 8.5, key="cvssMetricV40", version=None)
+    assert not store.record_scan(value.scan([ASSET]))[1]
+
+
+@pytest.mark.parametrize("provider,field,bad", [
+    ("nvd", "vectorString", []), ("nvd", "version", {}),
+    ("cve_list", "vectorString", []), ("cve_list", "version", {}),
+    ("euvd", "baseScoreVector", []), ("euvd", "baseScoreVersion", {}),
+])
+def test_malformed_metric_does_not_block_a_healthy_listing(tmp_path, provider, field, bad):
+    value = engine(tmp_path)
+    if provider == "nvd":
+        nvd_score(value, 9.0, **{"version" if field == "version" else "vector": bad})
+    elif provider == "cve_list":
+        data = {"version": "3.1", "baseScore": 9.0, field: bad}
+        value._official_evidence = lambda identifier: (Evidence(
+            "cve_list", "cna", "test", details={"metrics": [{"cvssV3_1": data}]}),)
+    else:
+        parsed = EUVDSource.parse_item({"id": ID, "baseScore": 9.0, "baseScoreVersion": "3.1", field: bad})
+        value.euvd.search = lambda *a: [parsed]
+    value._catalog = lambda source: {ID: Evidence(source, "known_exploitation", "listed")}
+    item, = value.query_asset(ASSET).findings
+    assert item.vulnerability.cisa_kev is True and item.vulnerability.cvss_score is None
+
+
+def test_only_supported_cve_list_keys_supply_score_evidence(tmp_path):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    store.record_scan(value.scan([ASSET]))
+    metric = {"version": "3.1", "baseScore": 8.8}
+    value.euvd.search = lambda *a: []
+    value._official_evidence = lambda identifier: tuple(Evidence(
+        "cve_list", role, "test", details={"provider": {"shortName": role}, "metrics": [{key: metric}]})
+        for role, key in (("cna", "cvssBogus"), ("adp", "cvssV3_1")))
+    assert len(store.record_scan(value.scan([ASSET]))[1]) == 1
+    saved, = store.latest_findings()
+    evidence, = [e for e in saved["evidence"] if e["role"] == "cvss"]
+    assert evidence["details"]["provider"] == {"shortName": "adp"}
+    assert evidence["statement"] == "Reported CVSS base score"
+
+
+@pytest.mark.parametrize("old_claim,new_claim", [(4.0, 7.7), (3.0, 8.5)])
+def test_current_disagreement_and_its_evidence_follow_the_raise(tmp_path, old_claim, new_claim):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    official, = value._official_evidence(ID)
+    def scan(score, claim):
+        nvd_score(value, score)
+        data = {"version": "3.1", "baseScore": claim}
+        value._official_evidence = lambda identifier: (replace(
+            official, details={**official.details, "metrics": [{"cvssV3_1": data}]}),)
+        return value.scan([ASSET])
+
+    store.record_scan(scan(4.0, old_claim))
+    complete = scan(8.5, new_claim)
+    value.euvd.search = lambda *a: []
+    assert len(store.record_scan(scan(8.5, new_claim))[1]) == 1
+    saved, = store.latest_findings()
+    assert saved["conflicts"] == list(complete[0].findings[0].conflicts)
+    if new_claim != 8.5:
+        assert any(e["role"] == "cvss" and e["source"] == "cve_list"
+                   and e["details"]["metrics"][0]["cvssV3_1"]["baseScore"] == new_claim
+                   for e in saved["evidence"])
+    assert not store.record_scan(complete)[1]
+
+
 def test_version_case_is_not_deduplicated():
     assert replace(ASSET, version="1.0.0-ALPHA").target_key != replace(ASSET, version="1.0.0-alpha").target_key
 

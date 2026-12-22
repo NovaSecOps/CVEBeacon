@@ -16,7 +16,7 @@ from .identity import identity_conflict, normalize_asset
 from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from .reconcile import CVSS_CONFLICT, merge_vulnerabilities, reconcile
 from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
-from .sources.common import now_health, as_float
+from .sources.common import cvss_metrics, now_health
 from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
 from .sources.osv import OSVSource, OSVResult
@@ -187,14 +187,9 @@ class QueryEngine:
                 try:
                     for item in self._official_evidence(identifier):
                         evidence[identifier].append(item)
-                        metrics = item.details.get("metrics", [])
-                        for metric in metrics if isinstance(metrics, list) else []:
-                            if not isinstance(metric, dict):
-                                continue
-                            for key in ("cvssV4_0", "cvssV3_1", "cvssV3_0", "cvssV2_0"):
-                                data = metric.get(key)
-                                if isinstance(data, dict):
-                                    claims[identifier].append(Vulnerability(identifier, cvss_score=as_float(data.get("baseScore")), cvss_vector=data.get("vectorString"), cvss_version=data.get("version")))
+                        for (score, vector, version), _ in cvss_metrics("cve_list", item.details):
+                            claims[identifier].append(Vulnerability(
+                                identifier, cvss_score=score, cvss_vector=vector, cvss_version=version))
                         references = item.details.get("references", [])
                         claims[identifier].append(Vulnerability(identifier, references=tuple(ref["url"] for ref in references if isinstance(ref, dict) and isinstance(ref.get("url"), str))))
                         decisions[identifier].append(evaluate_cve_evidence(asset, item))
@@ -289,18 +284,24 @@ class QueryEngine:
         self._known_targets: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         self._known_package_ids = defaultdict(set)
         self._known_package_aliases = defaultdict(list)
+        current = {(a.asset_id, a.target_key) for a in assets}
+        self._actionable_aliases = defaultdict(dict)
         for item in known_findings:
             if optional_sources.is_cvedb_only(item):
                 continue
             previous_asset = Asset(**item["asset"])
+            key = previous_asset.target_key
+            vulnerability = item["vulnerability"]
             if previous_asset.identity_path in {"purl", "ecosystem", "commit"}:
-                self._known_package_ids[previous_asset.target_key].update(item["vulnerability"].get("source_ids", ()))
-                vulnerability = item["vulnerability"]
-                self._known_package_aliases[previous_asset.target_key].append({identifier for identifier in (
+                self._known_package_ids[key].update(vulnerability.get("source_ids", ()))
+                identifiers = {identifier for identifier in (
                     vulnerability.get("advisory_id"), vulnerability.get("cve_id"),
-                    *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())) if identifier})
-            else:
-                self._known_targets[previous_asset.target_key].add(item["vulnerability"]["cve_id"])
+                    *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())) if identifier}
+                self._known_package_aliases[key].append(identifiers)
+                if (previous_asset.asset_id, key) in current and item.get("applicability") != Applicability.NOT_AFFECTED:
+                    self._actionable_aliases[key].setdefault(previous_asset.asset_id, set()).update(identifiers)
+            elif vulnerability.get("cve_id"):
+                self._known_targets[key].add(vulnerability["cve_id"])
         package_assets = {asset.target_key: asset for asset in assets if asset.identity_path in {"purl", "ecosystem", "commit"} and not identity_conflict(asset)}
         self._osv_results = self.osv.query_many(list(package_assets.values())) if package_assets and self.config.sources.osv_enabled else {}
         config = getattr(self, "config", None)
@@ -318,9 +319,16 @@ class QueryEngine:
                     self, asset, self.query_asset(asset), optional_context
                 )
             shared = cached[asset.target_key]
+            findings = shared.findings
+            if asset.target_key in package_assets:
+                # Only actual OSV records can introduce findings on another
+                # asset sharing this target. Alias-only results are historical.
+                known = self._actionable_aliases[asset.target_key].get(asset.asset_id, set())
+                findings = tuple(f for f in findings if f.vulnerability.source_ids
+                                 or known.intersection(f.vulnerability.identifiers))
             output.append(QueryResult(
                 asset,
-                tuple(replace(finding, asset=asset) for finding in shared.findings),
+                tuple(replace(finding, asset=asset) for finding in findings),
                 shared.source_health, shared.coverage, shared.coverage_reason,
             ))
         return output

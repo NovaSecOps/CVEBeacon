@@ -8,7 +8,7 @@ from dataclasses import replace
 from ..http import HttpClient
 from ..errors import SourceError
 from ..models import Evidence, Vulnerability
-from .common import as_float, cve_id, source_payload
+from .common import best_cvss, cve_id, source_payload
 
 SEARCH_URL = "https://euvdservices.enisa.europa.eu/api/search"
 
@@ -64,10 +64,10 @@ class EUVDSource:
         refs = item.get("references") or []
         if isinstance(refs, str):
             refs = [line.strip() for line in refs.splitlines() if line.strip()]
+        score, vector, version = best_cvss("euvd", {"cvss": item})
         vuln = Vulnerability(
             identifier, item.get("description"), item.get("datePublished"), item.get("dateUpdated"),
-            cvss_score=as_float(item.get("baseScore")), cvss_vector=item.get("baseScoreVector"),
-            cvss_version=str(item.get("baseScoreVersion")) if item.get("baseScoreVersion") else None,
+            cvss_score=score, cvss_vector=vector, cvss_version=version,
             references=tuple(str(x) for x in refs),
         )
         products = item.get("enisaIdProduct") or []
