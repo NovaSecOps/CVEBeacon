@@ -1501,7 +1501,13 @@ def run(args: argparse.Namespace) -> int:
             return _run_all(config, yes=args.yes)
         if args.command == "migrate" or (args.command == "doctor" and config.effective_inventory is None and args.allow_watch_only):
             from .update_state import migrate
-            migrate(config)
+            from .updater import disk_full
+            try:
+                migrate(config)
+            except (CVEBeaconError, OSError, sqlite3.Error) as exc:
+                if disk_full(exc):
+                    raise CVEBeaconError("disk or quota full") from None
+                raise
             print(json.dumps({"configuration": "ok", "state": "ok", "watch": "ok"}))
             return 0
         if args.command == "doctor" and config.effective_inventory is None:

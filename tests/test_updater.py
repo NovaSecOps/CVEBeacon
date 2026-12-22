@@ -507,7 +507,7 @@ def test_concurrent_update_is_refused_without_replacing_the_journal(transaction)
             updater.apply("0.1.1")
     assert not (updater.policy.prefix / "update-journal.json").exists()
     status = u.read_status(config)
-    assert status["last_attempt"]["reason"] == "lock-failed"
+    assert status["last_attempt"]["reason"] == "update-busy"
     assert "last_update" not in status
 
 

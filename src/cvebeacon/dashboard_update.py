@@ -5,10 +5,12 @@ from flask import Blueprint, abort, current_app, flash, g, redirect, render_temp
 
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
+from .updater import ADVICE, DISK, disk_message, space_message
 from .updater import EARLIEST, MAX_NOTES, check, diagnostic_version, read_status, request_update, status_time, unsupported_reason
 
 
 UPDATE_REASON_TEXT = {
+    **ADVICE, **DISK,
     "preflight-crontab-unreadable": "The crontab could not be read inside the update service.",
     "preflight-managed-crontab": "A managed schedule must be removed before the updater can continue.",
     "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with cvebeacon inventory restore-client before updating.",
@@ -91,6 +93,12 @@ def _display_status(config):
             continue
         entry = dict(value)
         entry["reason_text"] = _reason_text(entry.get("reason"))
+        if entry["reason_text"] and entry["reason"] in DISK:
+            pending = status.get("last_update", {}).get("finalization_reason") in (
+                "disk-full-finalize-archive", "disk-full-finalize-timers", "finalize-archive-failed", "finalize-timers-failed")
+            entry["reason_text"] = disk_message(entry["reason"], entry["result"], pending=pending)
+        elif entry.get("reason") == "space-low":
+            entry["reason_text"] = space_message(entry)
         when = status_time(entry)
         entry["time_display"] = when.strftime("%Y-%m-%d %H:%M UTC") if when is not None else ""
         status[key] = entry
@@ -98,15 +106,22 @@ def _display_status(config):
 
     _, latest = max(attempts, key=lambda item: item[0], default=(EARLIEST, {}))
     update = status.get("last_update", {})
+    if (latest.get("result") in ("refused", "busy", "rolled-back", "rollback-failed", "recovery-refused")
+            and not latest.get("reason_text") and not update.get("finalization_reason") and not update.get("recovery_reason")):
+        status["generic"] = UPDATE_REASON_TEXT["update-failed"]
     recovery = _reason_text(update.get("recovery_reason"))
     finalization = _reason_text(update.get("finalization_reason"))
     warning = update.get("warning")
     if recovery and update.get("result") == "rollback-failed":
         status["recovery_text"] = UPDATE_REASON_TEXT["recovery-incomplete"]
+        if update.get("reason") in DISK or update.get("recovery_reason") in DISK:
+            status["recovery_text"] += " The previous release is not confirmed running. Free space before recovery."
+            recovery = " ".join(DISK[key] for key in (update.get("reason"), update.get("recovery_reason")) if key in DISK)
         if recovery != status["recovery_text"]:
             status["recovery_detail"] = recovery
     elif recovery:
-        status["recovery_text"] = recovery
+        code = update["recovery_reason"]
+        status["recovery_text"] = disk_message(code, "rollback-failed") if code in DISK else recovery
     elif update.get("reason") == "recovery-incomplete":
         status["recovery_text"] = update["reason_text"]
     elif not finalization and warning == "completed update recovery could not verify the selected release":
@@ -114,6 +129,8 @@ def _display_status(config):
 
     if finalization:
         status["finalization_text"] = finalization
+        if update["finalization_reason"] in DISK:
+            status["finalization_text"] = disk_message(update["finalization_reason"], update["result"])
         status["finalization_recover"] = update.get("finalization_reason") in (
             "finalize-timers-failed", "finalize-archive-failed")
     elif not status.get("recovery_text"):
@@ -128,6 +145,8 @@ def _display_status(config):
     ):
         status["failure"] = latest["reason_text"]
         status["failure_action"] = "recover" if latest.get("reason") == "recovery-incomplete" else "apply"
+        if latest.get("reason") in ADVICE or latest.get("reason") in DISK or status.get("recovery_text") or finalization:
+            status["failure_action"] = None
     return status
 
 
@@ -176,7 +195,10 @@ def create_blueprint(config):
         try:
             request_update(config, _text(request.form, "version", required=True, limit=96), g.entry.proof,
                            current_app.extensions["dashboard_users"])
-        except (CVEBeaconError, OSError):
+        except (CVEBeaconError, OSError) as exc:
+            if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":
+                return render_template("error.html", code=400, queue_uncertain=True,
+                                       message="We could not confirm the update was queued. Check Updates before retrying."), 400
             return render_template("error.html", code=400, service_error=True, message="Update request refused."), 400
         return redirect(url_for("updates.index"), code=303)
 

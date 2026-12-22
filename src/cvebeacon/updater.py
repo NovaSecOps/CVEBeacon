@@ -21,6 +21,7 @@ import platform
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -34,6 +35,7 @@ import zipfile
 import httpx
 
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.tags import sys_tags
 from packaging.requirements import Requirement
 from packaging.version import InvalidVersion, Version
 
@@ -69,6 +71,7 @@ RELEASE_BYTES = 1024 * 1024
 RELEASE_LIST_BYTES = RELEASE_PAGE * RELEASE_BYTES
 MAX_ARTIFACT = 256 * 1024 * 1024
 MAX_TOTAL = 1024 * 1024 * 1024
+MIB = 1024 ** 2
 PACKAGES = ("cvebeacon", "cvebeacon-extensions", "cvebeacon-automation")
 SAFE_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 OPERATION_ERRORS = (CVEBeaconError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
@@ -118,7 +121,19 @@ REASON_STEPS = {
     "finalize-archive": "finalize-archive-failed",
     "finalize-cleanup": "finalize-cleanup-failed",
 }
-REASON_CODES = frozenset(REASON_STEPS.values()) | frozenset({
+ADVICE = {
+    "update-busy": "Another update is running. Wait for it to finish and retry.",
+    "config-busy": "A configuration change is in progress. Wait for it to finish and retry.",
+    "run-busy": "A scan or another job holds the run lock. Check Operations and retry when it finishes.",
+    "space-unknown": "Could not estimate update space. Check storage access and retry.",
+    "space-low": "Free space on the affected file system and retry.",
+}
+PHASE_NAMES = {"verify": "download and verification", "migrate": "migration", "quiesce": "stopping timers",
+               "freeze": "stopping the dashboard", "switch": "release selection", "start": "dashboard startup",
+               "finalize-timers": "timer restart", "finalize-archive": "archiving", "finalize-cleanup": "cleanup"}
+DISK = {"disk-full-" + step: f"Disk or quota full during {PHASE_NAMES.get(step, step)}."
+        for step in (*REASON_STEPS, "request", "commit")}
+REASON_CODES = frozenset(ADVICE | DISK) | frozenset(REASON_STEPS.values()) | frozenset({
     "preflight-crontab-unreadable",
     "preflight-managed-crontab",
     "preflight-unfinished-client-archive",
@@ -131,6 +146,36 @@ REASON_CODES = frozenset(REASON_STEPS.values()) | frozenset({
     "version-invalid",
     "update-failed",
 })
+
+
+def disk_full(error):
+    for _ in range(8):
+        if (getattr(error, "errno", None) in (errno.ENOSPC, getattr(errno, "EDQUOT", 122))
+                or getattr(error, "sqlite_errorcode", 0) & 255 == sqlite3.SQLITE_FULL):
+            return True
+        if (error := error.__cause__) is None:
+            break
+    return False
+
+
+def disk_message(reason, result, *, pending=False):
+    outcome = {"rolled-back": "The previous release is running again.",
+               "refused": "The previous release was left in place.",
+               "updated": "The new release is installed."}.get(result, "The previous release is not confirmed running.")
+    action = "retry" if result in {"refused", "rolled-back"} else "run cvebeacon update recover"
+    if pending or reason in ("disk-full-finalize-archive", "disk-full-finalize-timers"):
+        action = "run cvebeacon update recover"
+    elif reason == "disk-full-request":
+        action = "ask an administrator to rearm the update watcher"
+    elif result == "updated":
+        action = "check Updates before another update"
+    return f"{DISK[reason]} {outcome} Free space, then {action}."
+
+
+def space_message(entry):
+    if all(key in entry for key in ("storage", "needed_mib", "free_mib")):
+        return "Storage for {storage} needs {needed_mib} MiB, with {free_mib} MiB free. ".format(**entry) + ADVICE["space-low"]
+    return ADVICE["space-low"]
 
 
 def release_version(value):
@@ -325,8 +370,8 @@ def request_update(config, target, proof, users):
     try:
         private_directory(path.parent)
         atomic_json(path, request, mode=0o600)
-    except OSError:
-        raise UpdateError("cannot publish the update request") from None
+    except (OSError, CVEBeaconError) as exc:
+        raise UpdateError("cannot publish the update request", reason_code="queue-uncertain") from exc
 
 
 def control_paths(config_path):
@@ -372,6 +417,11 @@ def _outcome(entry):
     if not isinstance(entry, dict) or not isinstance(entry.get("result"), str) or entry["result"] not in OUTCOMES:
         return {}
     value = {"result": entry["result"], "version": diagnostic_version(entry.get("version"))}
+    for key in ("needed_mib", "free_mib", "snapshots", "releases"):
+        if type(entry.get(key)) is int and 0 <= entry[key] < 2**63:
+            value[key] = entry[key]
+    if entry.get("storage") in ("data", "snapshots", "releases", "temporary files"):
+        value["storage"] = entry["storage"]
     if status_time(entry) is not None:
         value["time"] = entry["time"]
     for key in ("reason", "recovery_reason", "finalization_reason"):
@@ -552,6 +602,7 @@ class Release:
     version: str
     notes: str
     assets: tuple[str, ...]
+    download_bytes: int = 0
 
 
 class Releases:
@@ -615,7 +666,10 @@ class Releases:
             notes = row.get("body") or ""
             if not isinstance(notes, str) or len(notes) > MAX_NOTES:
                 raise UpdateError("release notes exceed the size limit")
-            candidates.append(Release(str(parsed), notes, names))
+            limits = {"SHA256SUMS": 65536, "SHA256SUMS.sig": 16384}
+            sizes = {item["name"]: item.get("size") for item in assets}
+            download = sum(sizes.values()) if all(type(n) is int and 0 < n <= limits.get(k, MAX_ARTIFACT) for k, n in sizes.items()) else 0
+            candidates.append(Release(str(parsed), notes, names, download if download <= MAX_TOTAL + 81920 else 0))
         if not candidates:
             if target:
                 raise UpdateError("release must be newer, published and permitted by policy")
@@ -933,6 +987,10 @@ class Native:
         result = subprocess.run([str(a) for a in args], env=env, cwd="/", stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, umask=0o022, **options, **kwargs)
         if result.returncode not in accepted:
+            if ((result.returncode == 74 and "cvebeacon.update_state" in args)
+                    or re.search(rb"no space left on device|disk quota exceeded|database or disk is full|disk or quota full|\[Errno (28|122)\]",
+                                 result.stderr or b"", re.I)):
+                raise OSError(errno.ENOSPC, "disk or quota full")
             raise UpdateError("update subprocess failed (details withheld); inspect the transaction journal")
         return result if completed else result.stdout
 
@@ -1064,14 +1122,16 @@ for path in sys.argv[2:]:
             return lock.acquire()
 
     def install(self, venv, artifacts, packages, target, *, python=None):
-        self.run([python or sys.executable, "-I", "-S", "-m", "venv", venv])
+        env = {**SAFE_ENV, "TMPDIR": str(artifacts)}
+        self.run([python or sys.executable, "-I", "-S", "-m", "venv", venv], env=env)
         self.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--only-binary=:all:",
-                  "--find-links", artifacts, *[name + "==" + target for name in packages]])
-        self.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "check"])
+                  "--find-links", artifacts, *[name + "==" + target for name in packages]], env=env)
+        self.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "check"], env=env)
 
     def command(self, release, command):
         options = ["--allow-watch-only", "--local-state"] if command == "doctor" else []
-        return self.run([release / ".venv/bin/cvebeacon", "--config", self.policy.config, command, *options], service=True, timeout=None)
+        return self.run([release / ".venv/bin/cvebeacon", "--config", self.policy.config, command, *options],
+                        service=True, timeout=None, env={**SAFE_ENV, "SQLITE_TMPDIR": str(self.policy.data)})
 
     def state(self, python, action, backup, manifest_hash=None):
         # SQLite and config I/O runs with service privileges, even on rollback.
@@ -1171,8 +1231,9 @@ for path in sys.argv[2:]:
                             and self.process_start(pid) == started
                             and time.monotonic() < deadline):
                         return
-            except (OSError, ValueError, CVEBeaconError, subprocess.SubprocessError, httpx.HTTPError):
-                pass
+            except (OSError, ValueError, CVEBeaconError, subprocess.SubprocessError, httpx.HTTPError) as exc:
+                if disk_full(exc):
+                    raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -1225,8 +1286,8 @@ def consume_request(config_path):
         os.rename(request, claimed)
     except FileNotFoundError:
         return None
-    except OSError:
-        raise UpdateError("cannot claim the update request", reason_code="request-claim-failed") from None
+    except OSError as exc:
+        raise UpdateError("cannot claim the update request", reason_code="request-claim-failed") from exc
     try:
         try:
             return read_request(claimed)
@@ -1241,6 +1302,78 @@ def consume_request(config_path):
             log_warning("claimed update request could not be removed")
 
 
+def _volume(path):
+    while path != path.parent and not path.exists():
+        path = path.parent
+    info = os.statvfs(path)
+    return path.stat().st_dev, info.f_bavail * info.f_frsize
+
+
+def _space(policy, old, *, download=0, artifacts=None, wheels=()):
+    """Recalculate outstanding writes, sharing one margin per device across writers."""
+    from .update_state import databases, _managed_files
+    volumes = {}
+
+    def charge(path, role, size):
+        device, free = _volume(path)
+        total, available, roles = volumes.get(device, (0, free, {}))
+        roles[role] = roles.get(role, 0) + size
+        volumes[device] = total + size, min(available, free), roles
+
+    installed = sum((Path(root) / name).lstat().st_size
+                    for root, _, files in os.walk(old / ".venv") for name in files)
+    unpacked = 0
+    tags = set(sys_tags()) if wheels else set()
+    for name in wheels or ():
+        if parse_wheel_filename(name)[-1].isdisjoint(tags):
+            continue
+        with zipfile.ZipFile(artifacts / name) as wheel:
+            unpacked += sum(item.file_size for item in wheel.infolist())
+    charge(policy.prefix, "temporary files", download + 2 * MIB)  # ensurepip stages its bundled wheel here.
+    charge(policy.prefix / "releases", "releases", (5 * max(installed, unpacked) + 3) // 4)
+    with _service_credentials(policy):
+        config = load_config(policy.config)
+        paths = databases(config, policy.data)
+        snapshot = 8 * MIB
+        for path in paths:
+            size = 0
+            for source in (path, Path(str(path) + "-wal")):
+                try:
+                    size += source.stat().st_size
+                except FileNotFoundError:
+                    pass  # Databases can be absent, and WALs can disappear after checkpoint.
+            snapshot += size
+            charge(path.parent, "data", 2 * size)
+        for path in [policy.config, *_managed_files(config)]:
+            size = path.stat().st_size
+            snapshot += size
+            charge(path.parent, "data", size)
+        charge(policy.prefix / "backups", "snapshots", snapshot)
+        # Allow a brief writer to finish. The transaction still acquires every lock.
+        locks = [ConfigLock(policy.config.with_name(".config-" + policy.config.name + ".lock"))]
+        locks.extend(RunLock(parent / LOCK_NAME) for parent in {path.parent for path in paths})
+        for lock in locks:
+            if lock.probe() is not None:
+                time.sleep(0.1)
+                if lock.probe() is not None:
+                    raise _busy(lock)
+    for total, free, roles in volumes.values():
+        needed = total + max(100 * MIB, (total + 9) // 10)
+        if free < needed:
+            return dict(storage=max(roles, key=roles.get), needed_mib=(needed + MIB - 1) // MIB, free_mib=free // MIB)
+    return {}
+
+
+def _busy(lock):
+    code = "config-busy" if isinstance(lock, ConfigLock) else "run-busy"
+    return UpdateError(ADVICE[code], reason_code=code)
+
+
+class UpdateBusy(RunInProgress):
+    def __str__(self):
+        return ADVICE["update-busy"]
+
+
 class Updater:
     def __init__(self, policy, native=None, releases=None):
         self.policy = policy
@@ -1250,6 +1383,17 @@ class Updater:
         self.record = None
         self.failure_step = None
         self.failure_reason = None
+        self.space = {}
+
+    def _check_space(self, old, **sizes):
+        try:
+            self.space = _space(self.policy, old, **sizes)
+        except (OSError, CVEBeaconError, ValueError, zipfile.BadZipFile) as exc:
+            if disk_full(exc) or getattr(exc, "reason_code", None):
+                raise
+            raise UpdateError(ADVICE["space-unknown"], reason_code="space-unknown") from None
+        if self.space:
+            raise UpdateError(space_message(self.space), reason_code="space-low")
 
     def event(self, step, result="ok", *, reason=None):
         entry = {"time": stamp(), "step": step, "result": result,
@@ -1270,10 +1414,12 @@ class Updater:
                 stream.flush()
                 os.fsync(stream.fileno())
         except (OSError, CVEBeaconError):
-            log_warning("update audit is unavailable")
+            log_warning("update audit is unavailable: " + entry.get("reason", step))
 
     @staticmethod
     def _reason_code(step, error):
+        if disk_full(error) and "disk-full-" + step in DISK:
+            return "disk-full-" + step
         return diagnostic_reason(getattr(error, "reason_code", None)) or REASON_STEPS.get(step, "update-failed")
 
     def _record_failure(self, step, error):
@@ -1329,7 +1475,7 @@ class Updater:
             locks.append(lock)
             while not self.native.acquire_lock(lock):
                 if time.monotonic() >= deadline:
-                    raise UpdateError("timed out waiting for the run lock; no process was killed")
+                    raise _busy(lock)
                 time.sleep(0.1)
         try:
             acquire(ConfigLock(p.config.with_name(".config-" + p.config.name + ".lock"), command="update"))
@@ -1392,15 +1538,18 @@ class Updater:
             self._resume_timers(self.record)
             step = "finalize-archive"
             self._archive()
-        except OPERATION_ERRORS:
-            reason = REASON_STEPS[step]
+        except OPERATION_ERRORS as exc:
+            reason = self._reason_code(step, exc)
             self.event(step, "failed", reason=reason)
             warning = "update committed; run update recover to finish finalization"
+            if reason in DISK:
+                warning = disk_message(reason, self.record["result"])
             log_warning(warning)
+            self._retain_best_effort()
             outcome = self._completed_result(self.record, warning=warning, finalization_reason=reason)
         else:
+            self._retain_best_effort()
             outcome = self._completed_result(self.record)
-        self._retain_best_effort()
         return outcome
 
     def _resume_timers(self, record):
@@ -1413,14 +1562,16 @@ class Updater:
         try:
             if lock.acquire():
                 return lock
-            raise RunInProgress(lock.holder)
+            raise UpdateBusy()
         except OPERATION_ERRORS as exc:
             busy = requested and isinstance(exc, RunInProgress)
             result = "busy" if busy else "refused" if command == "update" else "recovery-refused"
-            entry = diagnostic_result(self.target, result, reason="lock-failed")
-            self.failure_reason = "lock-failed"
-            self.event("request_busy" if busy else "lock", "refused" if busy else "failed", reason="lock-failed")
+            self.failure_reason = "update-busy" if isinstance(exc, RunInProgress) else self._reason_code("lock", exc)
+            entry = diagnostic_result(self.target, result, reason=self.failure_reason)
+            self.event("request_busy" if busy else "lock", "refused" if busy else "failed", reason=self.failure_reason)
             _publish_advisory(self.policy, REQUEST_STATUS if requested else ATTEMPT_STATUS, entry)
+            if self.failure_reason in DISK:
+                raise UpdateError(disk_message(self.failure_reason, result)) from None
             raise
 
     def _read_pending(self, *, result):
@@ -1437,6 +1588,7 @@ class Updater:
             raise UpdateError("update recovery remains incomplete; inspect the active recovery record") from None
 
     def apply(self, target=None, *, from_request=False, _requested=False):
+        self.space = {}
         requested = from_request or _requested
         self.target = None
         self.record = self.failure_step = self.failure_reason = None
@@ -1478,11 +1630,13 @@ class Updater:
             if requested:
                 reason = self.failure_reason or "update-failed"
                 self.event("request_refused", "failed", reason=reason)
-                self._request_result(target, "refused", reason=reason)
+                outcome = (self.record or {}).get("result", "refused") if reason in DISK else "refused"
+                self._request_result(target, outcome, reason=reason)
             raise
         else:
             if requested:
-                self._request_result(target, "recovered; request again" if pending else result["result"])
+                self._request_result(target, "recovered; request again" if pending else result["result"],
+                                     reason=self.failure_reason if not pending and self.failure_reason in DISK else None)
             return result
         finally:
             lock.release()
@@ -1504,15 +1658,26 @@ class Updater:
                         log_warning("update failure reason could not be saved in the recovery record")
                 result = self._recover(pending)
                 if result["result"] == "updated":
+                    if pending["phase"] == "complete" and disk_full(exc) and not result.get("warning"):
+                        reason = self._record_failure("commit", exc)
+                        return self._completed_result(self.record, warning=disk_message(reason, "updated"))
                     return result
+                if result.get("warning"):
+                    raise UpdateError(result["warning"]) from None
+                if self.failure_reason in DISK:
+                    raise UpdateError(disk_message(self.failure_reason, result["result"])) from None
                 raise UpdateError("update failed; previous release and state restored") from None
             if self.record and self.record["phase"] == "complete":
-                reason = REASON_STEPS["finalize-cleanup"]
+                reason = self._reason_code("finalize-cleanup", exc)
                 self.event("finalize-cleanup", "failed", reason=reason)
                 warning = "update committed; temporary-file cleanup needs administrator review"
+                if reason in DISK:
+                    warning = disk_message(reason, self.record["result"])
                 return self._completed_result(self.record, warning=warning, finalization_reason=reason)
             reason = self._record_failure(self.failure_step or "recovery", exc)
             self._result(target, "refused", reason=reason)
+            if reason in DISK:
+                raise UpdateError(disk_message(reason, "refused")) from None
             raise
 
     def _apply(self, target):
@@ -1543,9 +1708,11 @@ class Updater:
             destination = p.prefix / "releases" / release.version
             if destination.exists() or destination.is_symlink():
                 raise UpdateError("release directory already exists; inspect or remove the failed install locally")
-            artifacts = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".verified-", dir=p.prefix)))
+            self.failure_step = "preflight"
+            self._check_space(old, download=release.download_bytes)
             self.failure_step = "verify"
-            remote.verify(release, artifacts, p.signers)
+            artifacts = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".verified-", dir=p.prefix)))
+            wheels = remote.verify(release, artifacts, p.signers)
             self.event("verify")
             self.failure_step = "quiesce"
             active = tuple(unit for unit in p.units if self.native.active(unit))
@@ -1553,6 +1720,8 @@ class Updater:
                 raise UpdateError("the configured dashboard must be running before applying an update")
             self.failure_step = "probe"
             self.native.probe(old.name)
+            self.failure_step = "preflight"
+            self._check_space(old, artifacts=artifacts, wheels=wheels)
             self.failure_step = "quiesce"
             self._begin(old.name, release.version, active)
             self.native.stop(p.units)
@@ -1602,10 +1771,12 @@ class Updater:
                 self.failure_step = "probe"
                 self.native.probe(release.version)
                 self.event("health")
+                self.failure_step = "commit"
                 self._finish("updated")
             return self._finalize()
 
     def recover(self):
+        self.space = {}
         self.target = None
         self.record = self.failure_step = self.failure_reason = None
         self.checked = {}
@@ -1674,7 +1845,7 @@ class Updater:
                         except BaseException as exc:
                             errors.append(exc)
                     if errors:
-                        raise UpdateError("restoration is incomplete")
+                        raise UpdateError("restoration is incomplete") from next(filter(disk_full, errors), errors[0])
                     self._checkpoint("rollback-health")
                     selected, release = record["old"], old
                 with self._recovery_dashboard():
@@ -1702,17 +1873,39 @@ class Updater:
                 warning = "completed update recovery could not verify the selected release"
                 self._completed_result(record, warning=warning, recovery_reason=reason)
                 self.failure_reason = "recovery-incomplete"
+                if reason in DISK:
+                    raise UpdateError(disk_message(reason, "rollback-failed")) from None
                 raise UpdateError("completed update verification remains incomplete; inspect the active recovery record") from None
             self._result(record["new"], "rollback-failed", reason=self.failure_reason or "recovery-incomplete",
                          recovery_reason=reason)
+            cause = reason if reason in DISK else self.failure_reason
             self.failure_reason = "recovery-incomplete"
+            if cause in DISK:
+                raise UpdateError(disk_message(cause, "rollback-failed")) from None
+            if reason in ADVICE:
+                raise UpdateError("Update recovery remains incomplete. " + ADVICE[reason] + " Run cvebeacon update recover.") from None
             raise UpdateError("update recovery remains incomplete; writers are blocked until recovery succeeds") from None
 
     def _request_result(self, target, result, *, reason=None):
-        _publish_advisory(self.policy, REQUEST_STATUS, diagnostic_result(target, result, reason=reason))
+        _publish_advisory(self.policy, REQUEST_STATUS, diagnostic_result(target, result, reason=reason) | self.space)
 
     def _result(self, target, result, *, warning=None, reason=None, recovery_reason=None, finalization_reason=None):
         value = diagnostic_result(target, result, reason=reason or self.failure_reason)
+        value.update(self.space)
+        for folder, key in (("backups", "snapshots"), ("releases", "releases")):
+            root = self.policy.prefix / folder
+            try:
+                if not root.is_symlink():
+                    folders = (p for p in root.iterdir() if not p.is_symlink() and p.is_dir())
+                    if key == "snapshots":
+                        manifests = (p / "manifest.json" for p in folders)
+                        value[key] = sum(not m.is_symlink() and m.is_file() for m in manifests)
+                    else:
+                        value[key] = sum(diagnostic_version(p.name) is not None and (p / ".venv").is_dir() for p in folders)
+            except FileNotFoundError:
+                value[key] = 0
+            except OSError:
+                log_warning("update storage count unavailable")
         if warning:
             value["warning"] = warning
         if code := diagnostic_reason(recovery_reason):
@@ -1837,7 +2030,7 @@ def _cli(args, config=None):
         except OPERATION_ERRORS:
             if not requested:
                 raise
-            if updater.failure_reason == "request-claim-failed":
+            if updater.failure_reason in ("request-claim-failed", "disk-full-request"):
                 return _suspend_requests(updater.failure_reason)
             return 0
 
