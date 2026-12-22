@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
 import stat
 import tarfile
 import threading
@@ -35,18 +36,18 @@ PASSWORD = "Synthetic backup password 123"
 def seed(config):
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch original')")
         db.commit()
 
 
 def values(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         return [row[0] for row in db.execute("SELECT value FROM backup_sentinel")]
 
 
@@ -134,7 +135,7 @@ def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys,
     assert created in capsys.readouterr().out
     assert cli.main(["--config", str(config.config_path), "backup", "verify", created]) == 0
     assert "verified" in capsys.readouterr().out
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.commit()
     monkeypatch.setattr("builtins.input", lambda *args: "no")
@@ -192,7 +193,7 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path, include_managed):
     finally:
         connection.close()
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
-    with sqlite3.connect(created.path / row["backup"]) as db:
+    with closing(sqlite3.connect(created.path / row["backup"])) as db, db:
         assert db.execute("SELECT value FROM wal_sentinel").fetchone()[0] == "committed to wal"
 
 
@@ -251,11 +252,11 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed
     seed(config)
     original_config = config.config_path.read_bytes()
     created = backup.create(config, include_managed=include_managed)
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('state changed')")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch changed')")
         db.commit()
@@ -270,7 +271,7 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed
     assert safety.id != created.id
     safety_manifest = manifest(safety)
     state_row = next(item for item in safety_manifest["databases"] if item["role"] == "state")
-    with sqlite3.connect(safety.path / state_row["backup"]) as db:
+    with closing(sqlite3.connect(safety.path / state_row["backup"])) as db, db:
         assert db.execute("SELECT value FROM backup_sentinel").fetchone()[0] == "state changed"
     assert (safety.path / "config.toml").read_text(encoding="utf-8").endswith("# local change\n")
 
@@ -771,7 +772,7 @@ def test_restored_consent_table_without_a_generation_is_no_consent(tmp_path):
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     key = web_assets.client_key("Acme")
-    with sqlite3.connect(config.watch.users_database) as db:
+    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
         db.execute("DROP TABLE cb_exposure_consent")
         db.execute(
             "CREATE TABLE cb_exposure_consent ("
@@ -801,14 +802,14 @@ def test_restore_migrates_an_older_account_store_without_consent(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    with sqlite3.connect(config.watch.users_database) as db:
+    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
         db.execute("DROP TABLE cb_exposure_consent")
         db.commit()
     created = backup.create(config)
     backup.restore(config, created.id)
     restored = UserStore(config.watch.users_database)
     assert restored.verify_audit() is None
-    with sqlite3.connect(config.watch.users_database) as db:
+    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
         row = db.execute(
             "SELECT 1 FROM sqlite_master "
             "WHERE type='table' AND name='cb_exposure_consent'"
@@ -821,10 +822,10 @@ def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_managed=include_managed)
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("UPDATE backup_sentinel SET value='live state'")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("UPDATE backup_sentinel SET value='live watch'")
         db.commit()
     original = config.config_path.read_bytes()
@@ -852,7 +853,7 @@ def test_restore_does_not_replace_database_files(tmp_path, monkeypatch, include_
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_managed=include_managed)
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
         db.commit()
@@ -875,7 +876,7 @@ def test_restore_works_with_an_open_database_connection(tmp_path, include_manage
     created = backup.create(config, include_managed=include_managed)
     connection = sqlite3.connect(config.database_path)
     try:
-        with sqlite3.connect(config.database_path) as db:
+        with closing(sqlite3.connect(config.database_path)) as db, db:
             db.execute("DELETE FROM backup_sentinel")
             db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
             db.commit()
@@ -1101,7 +1102,7 @@ def test_backup_discovery_ignores_the_client_archive(tmp_path, monkeypatch):
     archive = config.inventory_directory / ".archive" / (
         "a" * 64 + "-20260101T120000000000Z")
     archive.mkdir(parents=True)
-    with sqlite3.connect(archive / "archived.db") as db:
+    with closing(sqlite3.connect(archive / "archived.db")) as db, db:
         db.execute("CREATE TABLE archived(value TEXT)")
         db.execute("INSERT INTO archived VALUES ('not live state')")
     for index in range(20):
@@ -1161,7 +1162,7 @@ def test_discovery_skips_old_backup_directories(tmp_path):
     backup.create(config)
     stale = tmp_path / "backups-2025"
     stale.mkdir()
-    with sqlite3.connect(stale / "0.db") as db:
+    with closing(sqlite3.connect(stale / "0.db")) as db, db:
         db.execute("CREATE TABLE stale(value TEXT)")
         db.execute("INSERT INTO stale VALUES ('not state')")
         db.commit()
@@ -1402,7 +1403,7 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
     assert download.status_code == 200
     assert download.data[:2] == b"\x1f\x8b"
 
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('dashboard changed')")
         db.commit()

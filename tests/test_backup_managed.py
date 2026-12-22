@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -40,6 +41,29 @@ def write(path, data=b"opaque"):
     private_directory(path.parent, owner_only=True)
     web_assets.replace_bytes(path, data)
     return path
+
+
+def make_public(path):
+    if os.name == "nt":
+        # Grant the built-in Users group read access, independent of locale.
+        subprocess.run(["icacls", str(path), "/grant", "*S-1-5-32-545:R"], check=True)
+    else:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive managed names")
+@pytest.mark.parametrize("role, name", [
+    ("inventories", CURRENT.upper()), ("inventories", ".ARCHIVE"),
+    ("web-assets", SNAPSHOT.upper()), ("web-inventory", SNAPSHOT + ".MANIFEST.JSON"),
+])
+def test_managed_alias_cannot_be_silently_excluded(config, role, name):
+    path = config.database_path.parent / role / name
+    if name == ".ARCHIVE":
+        private_directory(path, owner_only=True)
+    else:
+        write(path)
+    with pytest.raises(managed.ManagedSourceError, match="case"):
+        managed.enumerate_sources(config)
 
 
 def snapshot(root):

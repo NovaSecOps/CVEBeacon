@@ -13,7 +13,7 @@ import pytest
 from cvebeacon import backup_managed as managed
 from cvebeacon import backup_managed_payload as payload
 from cvebeacon import private_storage, web_assets, web_inventory_sync
-from test_backup_managed import CLIENT, CURRENT, KEY, SNAPSHOT, WEB, config, delete, snapshot, write
+from test_backup_managed import CLIENT, CURRENT, KEY, SNAPSHOT, WEB, config, delete, make_public, snapshot, write
 from test_web_inventory import snapshot as web_snapshot
 
 ROOTS = ("inventories", "inventories/.archive", "web-assets", "web-inventory")
@@ -326,7 +326,7 @@ def test_changed_source_retries_once_then_fails_cleanly(config, destination, mon
         data = original(fd, count)
         if data and seen < 2:
             seen += 1
-            write(source, b"changed" + b"x" * seen)
+            source.write_bytes(b"changed" + b"x" * seen)
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -347,7 +347,7 @@ def test_changed_source_once_succeeds_on_retry(config, destination, monkeypatch)
         data = original(fd, count)
         if data and seen == 0:
             seen += 1
-            write(source, b"changed once")
+            source.write_bytes(b"changed once")
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -412,20 +412,19 @@ def test_managed_limits_with_existing_outer_files(config, destination, monkeypat
     assert len(payload.verify(config, destination, section)) == 1
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
 @pytest.mark.parametrize("kind", ["public", "link", "blob", "redirect"])
 def test_private_storage_required(config, destination, kind):
     write(config.inventory_directory / CURRENT)
     if kind == "public":
-        destination.chmod(0o755)
+        make_public(destination)
     elif kind == "link":
         original = destination.rename(destination.with_name("original"))
-        destination.symlink_to(original)
+        destination.symlink_to(original, target_is_directory=True)
     else:
         section = detached(destination, [("inventories", None, CURRENT, b"opaque")])
         blob = destination / "m000001.bin"
         if kind == "blob":
-            blob.chmod(0o644)
+            make_public(blob)
         else:
             blob.unlink()
             blob.symlink_to(config.inventory_directory / CURRENT)
@@ -495,12 +494,20 @@ def test_ambiguous_anchor_before_access(config, destination, tmp_path, kind):
     assert snapshot(tmp_path) == before
 
 
-def test_path_and_open_file_have_the_same_signature(tmp_path):
-    path = tmp_path / "file.json"
+@pytest.mark.parametrize("mtime", [None, 1700000000123456700])
+def test_path_and_open_file_have_the_same_signature(tmp_path, mtime):
+    path = tmp_path / "private" / "file.json"
     write(path, b"one")
     path.write_bytes(b"two more")
+    if mtime is not None:
+        os.utime(path, ns=(mtime, mtime))
     with path.open("rb") as stream:
         by_path, by_file = path.lstat(), os.fstat(stream.fileno())
-    names = [name for name in dir(by_path) if name.startswith("st_") and name.endswith(("_ns", "_dev", "_ino", "_size"))]
-    assert payload._signature(by_path) == payload._signature(by_file), [
-        (name, getattr(by_path, name), getattr(by_file, name)) for name in names]
+    assert by_path.st_mtime_ns == by_file.st_mtime_ns == payload._signature(by_path)[3]
+    assert payload._signature(by_path) == payload._signature(by_file)
+
+
+def test_posix_signature_preserves_metadata_change_time():
+    if os.name == "posix":
+        from types import SimpleNamespace
+        assert managed.changed_ns(SimpleNamespace(st_birthtime_ns=1, st_ctime_ns=2)) == 2
