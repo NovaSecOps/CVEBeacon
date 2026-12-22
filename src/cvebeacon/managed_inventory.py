@@ -324,6 +324,7 @@ def _publish_locked(
     extra_detail=None,
     audit_mode=None,
     blank_only=False,
+    before_commit=None,
 ):
     """Publish through the journal; the caller holds the inventory operation lock.
 
@@ -331,6 +332,7 @@ def _publish_locked(
     blank-or-one-label rule. ``blank_only`` narrows the reserved rule for the
     no-client dashboard pages, which must not change rows that name a client.
     Client profiles and web sync state are staged only for client targets.
+    ``before_commit`` runs inside the account transaction and may raise to cancel.
     """
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
 
@@ -540,6 +542,8 @@ def _publish_locked(
                     users.require_permission_in(db, proof, "view")
                 except ConfigurationError as exc:
                     raise InventoryPermissionDenied() from exc
+            if before_commit is not None:
+                before_commit()
             event = "inventory_saved" if data is not None else "inventory_removed"
             sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
             stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)

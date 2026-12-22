@@ -191,10 +191,11 @@ def run_detection(config, client, *, plan=False):
                                 fingerprints=fingerprints)
     environment = child_environment(config)
     environment.pop("CVEBEACON_WEB_RUN_ID", None)
+    revision = ""
     if run_id is not None:
         from . import web_inventory_sync
 
-        web_inventory_sync.detection_started(config, document["client"], run_id)
+        revision = web_inventory_sync.detection_started(config, document["client"], run_id)
         environment["CVEBEACON_WEB_RUN_ID"] = run_id
     # Popen's context manager waits without a timeout on exit.
     child = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=environment)
@@ -213,7 +214,7 @@ def run_detection(config, client, *, plan=False):
         raise ConfigurationError(RUN_TIMEOUT_REASON) from exc
     if not plan and code == 0:
         output.with_name(output.name + ".removed").unlink(missing_ok=True)
-        web_inventory_sync.detection_finished(config, document["client"], run_id)
+        web_inventory_sync.detection_finished(config, document["client"], run_id, revision)
         # Shodan host exposure is a separate opt-in; its failure never changes
         # the detection result. Both switches are checked before any DNS or HTTP.
         if config.sources.shodan_internetdb_enabled:

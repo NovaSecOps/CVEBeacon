@@ -154,7 +154,7 @@ def _commit_change(config, event, key, detail, changes, *, system=False, sync_cl
 
 
 def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_client=None,
-             detail=None, system=False):
+             detail=None, system=False, before_commit=None):
     """Publish a client change while the caller holds the inventory operation lock."""
     users = UserStore(config.watch.users_database) if system else _users()
     try:
@@ -162,7 +162,7 @@ def _publish(config, path, profile, previous, assets, mode, *, sync=None, sync_c
             config, path, assets, expected_revision=_revision(previous), users=users,
             proof=None if system else g.entry.proof,
             mode="replace", client=profile["name"], profile=profile, sync=sync, sync_client=sync_client,
-            system=system, extra_detail=detail, audit_mode=mode,
+            system=system, extra_detail=detail, audit_mode=mode, before_commit=before_commit,
         )
     except InventoryPermissionDenied:
         if system:

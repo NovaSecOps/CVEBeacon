@@ -18,7 +18,6 @@ from .dashboard_jobs import (
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError
 from .watch.store import WatchStore
-from .watch.users import UserStore
 
 RESULT_MESSAGES = {
     "enabled": "Shodan InternetDB host lookups are enabled for this client.",
@@ -136,7 +135,7 @@ def create_blueprint(config):
         consent_reset = False
         generation = None
         try:
-            users = UserStore(config.watch.users_database)
+            users = current_app.extensions["dashboard_users"]
             accounts_available = users.dashboard_accounts()
             if accounts_available:
                 consent = users.exposure_consent(key)
