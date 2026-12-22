@@ -8,6 +8,8 @@ Released {{DATE}}.
 
 - **Home, Findings and Alerts.** Home starts with the last successful scan and what needs attention. A count that cannot be confirmed says "Not known" instead of zero. Findings shows totals for every page of the current filters. Alerts shows whether each alert was sent and the highest CVSS score.
 - **One line per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. Now each product and client gets one summary with the number of possible and known exploited CVEs. Confirmed findings keep their own alerts and are sent first. This applies to email, Teams and all Automation channels.
+- **Counts open what they count.** A number on Home, Clients or Alerts opens a list with the same entries. New filters cover the exact client, the delivery state and the channel. A finding follows its asset when the asset moves to another client.
+- **Unknown is not "No".** When an exploitation list has not been checked, Home, CVE pages and written statements say "Unknown".
 - **Client pages.** Findings and dates come first, inventory tasks after them. The upload preview says how many rows a replacement would add, change and remove.
 - **Settings.** Settings are grouped by topic and work without JavaScript.
 - **Phones.** Long tables stack into labelled rows instead of scrolling sideways.
@@ -22,6 +24,7 @@ Released {{DATE}}.
 
 - **Looking never changes anything.** Opening or exporting Web assets pages and the Technology report never changes inventory. Automatic changes apply when a detection finishes or while the dashboard is running.
 - **Careful automatic removal.** Only complete detections started through CVEBeacon count toward automatic removal. A standalone detector run does not.
+- **Honest technology report.** Counts belong to the exact product and version in the inventory. A product that has not been scanned yet says "Awaiting scan". The printed report is readable on A4.
 - **Optional host exposure.** Shodan InternetDB lookups are off by default. They need `sources.shodan_internetdb_enabled` and an acknowledgement per client. Only public IP addresses resolved locally from that client's allowlist are sent to `internetdb.shodan.io`. Host names, client names and inventory are not. Results are informational and never create findings or alerts.
 
 ### Speed with large inventories
@@ -36,6 +39,8 @@ These are measurements on one machine with synthetic data.
 
 - `cvebeacon --version` shows the installed version.
 - Inventory column headings that look like credentials or private links are hidden in Settings.
+- Marking a CVE as reported to all clients and requesting an update both ask for confirmation.
+- Pasted inventory rows can be edited again after an error, and forms keep what you entered.
 - Reviews of configuration changes show unusual line separators, so a changed line cannot be hidden.
 - Known exploited counts on Home skip findings without a CVE number.
 

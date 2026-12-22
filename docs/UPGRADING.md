@@ -54,6 +54,12 @@ With large databases this takes a while and prints nothing until it is done.
 - **Check who can manage inventories.** That role can now archive clients.
 - **Host exposure lookups are off.** They need the setting above and an
   acknowledgement for each client.
+- **Check scripts that read the technology report as JSON.** A product without a
+  matching scan now has `coverage` set to `awaiting_scan` and `null` counts.
+- **Check statement templates.** Fields for the exploitation lists can now be
+  `Unknown` as well as `yes` and `no`.
+- **CVEDB alerts wait.** If Shodan CVEDB is off, Automation keeps alerts that
+  depend on it until the source is on again.
 - **Excel reports** no longer list sources that are switched off on the
   Uncertainty sheet.
 
