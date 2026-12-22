@@ -17,7 +17,7 @@
 <li>the configuration file; and</li>
 <li>password and key files the configuration refers to, only when you choose to include them. Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.</li>
 </ul>
-<p>Dashboard-managed inventory files are not included. Copy the private inventory directory separately, including hidden archived clients inside it. Web assets also need separate copies, as do host-exposure results.</p>
+<p>Dashboard-managed inventory files are not included. Copy the private inventory directory separately, including hidden archived clients inside it. Web assets also need separate copies. Host-exposure results are not included either, and scans do not need them.</p>
 <p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks only the files in the manifest, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">

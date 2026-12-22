@@ -7,8 +7,8 @@ defaults. Database changes run locally and preserve existing records. If you
 upgrade from 0.2.x, follow both the 0.3.x and 0.2.x sections below. Back up
 before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). A backup does not include managed inventories,
-Web assets data, archived clients or `web-exposure/`; copy them separately as
-listed there. Do not run an older executable against newer state; each section
+Web assets data or archived clients; copy them separately as listed there. Do
+not run an older executable against newer state; each section
 below states what an older release can and cannot read.
 
 ## Upgrading from 0.3.x to 0.4.0
@@ -32,25 +32,28 @@ companion packages now require `cvebeacon>=0.4.0,<0.5`, and Automation also
 requires `cvebeacon-extensions>=0.4.0,<0.5`. The native updater installs every
 previously installed package at the release version automatically.
 
-Back up first. A 0.4.0 backup contains the databases and the configuration
-file only; it does not contain managed inventories, Web assets data, archived
-clients or `web-exposure/`. Copy the configured inventory file, the whole
-`inventories/` directory (including hidden `.archive/` and Web sync state),
-`web-inventory/`, `web-assets/`, `web-fingerprints/`, any allowlist CA bundle
-stored outside them, and `web-exposure/` results if you want to keep them, as
-listed in [backup and restore](BACKUP.md). Keep a verified copy outside the data
+Back up first. A backup made by 0.3.x or 0.4.0 does not contain managed
+inventories, Web assets data or archived clients. Also copy the configured
+inventory file, the whole `inventories/` directory including hidden entries and
+`*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/` and any
+allowlist CA bundle stored outside them, as listed in
+[backup and restore](BACKUP.md). Keep a verified copy outside the data
 directory.
 
 Automatic inventory changes need one new detection per client after upgrading.
 Saved 0.3.0 Web sync state has no binding to the current settings and saved
-detection, so the dashboard records old results but does not apply them
+detection, so the dashboard shows old results but does not apply them
 automatically. Run detection again for each client that uses automatic
 inventory changes.
 
+If an update to 0.4.0 fails, the updater goes back to 0.3.0 by itself. It
+restores the earlier `*.web-sync` files and removes new ones, so the steps below
+apply only when you go back by hand.
+
 To roll back to 0.3.0 later, stop every writer and restore the matching state,
 watch and account databases, the configuration file, the configured inventory
-file, and the matching `inventories/`, `web-assets/` and `web-inventory/` copies
-from the same point in time. Move the live data folders aside rather than
+file, and the matching `inventories/`, `web-assets/`, `web-inventory/`,
+`web-fingerprints/` and allowlist CA bundle copies from the same point in time. Move the live data folders aside rather than
 overlaying them, as in the 0.2.x section below.
 
 A 0.3.0 executable accepts the other data written by 0.4.0:
@@ -138,12 +141,12 @@ regard to ASCII case, and rejected:
   `.inventory-pending-sync`
 
 The `inventories/.archive/` directory holds client deletion archives. Managed
-storage ignores it, and it is not part of the managed inventory or its reserved
-file names. Remove an archive folder by hand only after checking that its client
+storage ignores it when loading inventories, and a configured `[inventory].path`
+inside it is rejected. Remove an archive folder by hand only after checking that its client
 does not need restoring.
 
 Before upgrading, check `[inventory].path`. If it points to one of those names
-in the managed folder:
+in the managed folder, or inside `inventories/.archive/`:
 
 1. Move or rename the file to an ordinary name in the managed folder, or move
    it outside managed storage.
@@ -361,12 +364,13 @@ fi
    Record all paths and ownership.
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
-   assets data, archived clients or `web-exposure/`. Also copy the configured
-   inventory file from `[inventory].path`,
-   the private `inventories/` directory beside the monitoring database, the
-   `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
-   allowlists and Web assets settings. Keep their owner-only permissions and
-   restore the inventory directory with the matching account database.
+   assets data, or archived clients. Also copy the configured inventory file from
+   `[inventory].path`, the private `inventories/` directory beside the monitoring
+   database including its hidden entries, the `web-inventory/` directory of saved
+   Web snapshots, the `web-assets/` directory of client allowlists and Web assets
+   settings, `web-fingerprints/` and any allowlist CA bundle stored elsewhere.
+   Keep their owner-only permissions and restore the inventory directory with the
+   matching account database. [Backup and restore](BACKUP.md) has the full list.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the
@@ -632,6 +636,7 @@ update, the Updates page works again.
 | --- | --- |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
+| `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
 | `check-failed` | The release response could not be checked. |
@@ -666,7 +671,7 @@ verification it stops configured timers, waits for current oneshot services and
 run locks without killing syncs, then stops the dashboard. SQLite's online
 backup captures every database under the data directory, including WAL contents.
 The snapshot also captures the config and recognized managed inventory files,
-including profiles and version history. Rollback verifies and restores those
+including profiles, version history and Web sync files. Rollback verifies and restores those
 files alongside the corresponding account database. Snapshots made before
 managed inventory backup was added contain only the database and config
 copies. Symlinks and linked/non-regular data files are refused. All core
@@ -813,10 +818,10 @@ automatically. A new apply refuses an existing staging release directory;
 recover and inspect it before removing only that failed staging directory.
 For a deliberate later rollback, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
-taken from the same point in time. Do not overlay them: leftover 0.3.0
-inventory journals or No client files can make 0.2.9 reject validation or keep
-unreadable state. Restore the matching state, watch and account databases, the
-configuration file and the configured inventory file from that same point in
-time, then select the matching code release. For a release predating
+taken from the same point in time. Do not overlay them: 0.3.0 cannot read
+`*.web-sync` files written by 0.4.0, and leftover 0.3.0 inventory journals or No
+client files can make 0.2.9 reject validation or keep unreadable state. Restore
+the matching state, watch and account databases, the configuration file and the
+configured inventory file from that same point in time, then select the matching code release. For a release predating
 `run --if-due`, also restore compatible timer and service settings before
 restarting the monitoring timer.

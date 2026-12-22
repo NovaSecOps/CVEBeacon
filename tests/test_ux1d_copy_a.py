@@ -573,13 +573,14 @@ def test_release_notes_include_the_040_operator_notes():
     )
     assert "## What's new in 0.4.0" in notes
     for lead in (
-        "Delete client archives.",
+        "Deleting a client keeps its files.",
         "Optional host exposure per client.",
         "Read-only Web assets views and automatic changes.",
         "Only CVEBeacon detections count for automatic removal.",
         "Technology report views and exports are read-only.",
         "Streaming XLSX reports.",
         "Credential-shaped inventory headings are hidden.",
+        "Clearer settings reviews.",
         "Home known-exploited counts.",
         "Core version command.",
         "Version pairing.",
@@ -613,7 +614,10 @@ def test_release_notes_include_the_040_operator_notes():
         ">=0.4.0,<0.5",
         "Automation also requires the matching Extensions package",
         "cb_exposure_consent",
-        "does not include managed inventories, Web assets data, archived clients or `web-exposure/`",
+        "does not include managed inventories, Web assets data or archived clients",
+        "Host exposure results (`web-exposure/`) are not included either",
+        "0.3.0 cannot read the Web sync files (`*.web-sync`) that 0.4.0 writes",
+        "the updater restores the previous version and its files by itself",
         "docs/BACKUP.md",
         "docs/UPGRADING.md#upgrading-from-03x-to-040",
         "**Upgrading from 0.3.x to 0.4.0.**",

@@ -1400,7 +1400,7 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert "dashboard-managed inventory files are not included" in visible
     assert "copy the private inventory directory separately" in visible
     assert "hidden archived clients inside it" in visible
-    assert "web assets also need separate copies, as do host-exposure results" in visible
+    assert "web assets also need separate copies. host-exposure results are not included either, and scans do not need them" in visible
     assert visible.count("verify checks only the files in the manifest") == 1
     assert visible.count("restore does not include managed inventory files") == 1
     assert visible.index("how long backups are kept") < visible.index(
