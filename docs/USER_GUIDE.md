@@ -190,7 +190,8 @@ contact is for reference and receives no automatic notifications.
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved
 web asset results. **Saved** shows the last save or file modification time
-in UTC when available. For web results it shows the latest snapshot time.
+in UTC when available. For web results it shows when the newest file was
+written.
 Choose **Browse assets** to search the current inventory.
 The single no-client list can be added to or replaced like
 the other managed lists; open it from its **No client** row to review,

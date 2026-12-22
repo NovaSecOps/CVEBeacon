@@ -709,7 +709,8 @@ details.disclosure > summary { font-weight: 600; }
 
 /* Anchor targets below the sticky top bar. */
 .section-block { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
-[id="reviews"] { scroll-margin-top: 6rem; }
+/* Keep link targets clear of the sticky top bar. */
+:target, [id="reviews"] { scroll-margin-top: 6rem; }
 
 .breadcrumb {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -1043,7 +1044,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .topbar { padding: var(--space-2) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .brand { width: auto; }
-  [id="reviews"] { scroll-margin-top: 9rem; }
+  :target, [id="reviews"] { scroll-margin-top: 9rem; }
   .js .topbar .nav-toggle { display: inline-flex; }
   .global-search { order: 3; flex: 1 0 100%; max-width: none; }
   .account-name { display: none; }

@@ -57,8 +57,7 @@
     {% elif scan_schedule == 'watch' %}Your schedule runs watch jobs only.
     {% elif scan_schedule == 'none' %}There is no installed native schedule.
     {% else %}Unknown.{% endif %}
-    {% if scan_schedule and scan_schedule != 'scan' %}<a href="{{ url_for('operations.schedule') }}">Schedule</a>
-    {% if accounts and 'manage_schedule' not in permissions %}Ask an administrator to change the schedule.{% endif %}{% endif %}
+    {% if scan_schedule != 'scan' %}{% if accounts and 'manage_schedule' in permissions %}<a href="{{ url_for('operations.schedule') }}">Schedule</a>{% else %}Ask an administrator to change the schedule.{% endif %}{% endif %}
   </dd>
 </dl>
 </div>

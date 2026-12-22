@@ -588,7 +588,10 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
         assert "Your next scheduled scan will include this inventory." in page.text
     else:
         assert "runs watch jobs only" in page.text if installed == "watch" else "no installed native schedule" in page.text
-        assert 'href="/operations/schedule">Schedule</a>' in page.text
+        # Only link to the schedule for users who may open it.
+        assert 'href="/operations/schedule">Schedule</a>' not in page.text
+        assert "Ask an administrator to change the schedule." in page.text
+        assert 'href="/operations/schedule">Schedule</a>' in _admin(app).get(detail).text
         assert "Your next scheduled scan" not in page.text
 
 

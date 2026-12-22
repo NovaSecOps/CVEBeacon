@@ -68,6 +68,7 @@
   <p>First error at row {{ preview.first_error[0] }} on page {{ preview.first_error[1] }}.</p>
   {% endcall %}
   {% endif %}
+  {% if preview.missing_columns %}<p>Rows that need a missing column are not listed here. They are checked after you match it.</p>{% endif %}
   {% if preview.validation %}
   {% call table_wrap('Inventory row validation') %}
   <table>
