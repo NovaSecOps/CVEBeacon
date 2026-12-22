@@ -597,7 +597,7 @@ def _missing_products(observation, state, web_rows, grace, client):
         except OverflowError:
             raise ConfigurationError(STATE_WARNING) from None
         proposals[identity] = _proposal(
-            state["run"], "remove", identity, site, row.product, row.system_id, old=row,
+            observation.id if observation else state["run"], "remove", identity, site, row.product, row.system_id, old=row,
             since=since, due=due,
             kept=kept, can_remove=can_remove)
     return proposals

@@ -2700,6 +2700,25 @@ def test_standalone_miss_is_not_saved_by_undo_keep(blank, monkeypatch):
     assert {asset.product for asset in managed_rows(config)} == {"victim", "kept"}
 
 
+@pytest.mark.parametrize("action", ["remove", "keep-removal", "reconsider"])
+def test_open_page_cannot_act_on_a_newer_standalone_run(blank, monkeypatch, action):
+    config, _, client = setup(blank, "review")
+    monkeypatch.setattr(sync, "_now", lambda: NOW)
+    missing = product("missing", "1")
+    write_managed(config, [row("missing", "1")])
+    for number in (1, 2):
+        complete(config, number)
+    if action == "reconsider":
+        assert post(client, "keep-removal", **selection(page(client), missing)).status_code == 303
+    shown = selection(page(client), missing)
+    run(config, 3, [product("other", "2")])
+    before = read_bytes(sync.state_path(config, "Acme"))
+    assert post(client, action, **shown).status_code == 409
+    assert managed_rows(config) == [row("missing", "1")]
+    assert read_bytes(sync.state_path(config, "Acme")) == before
+    assert post(client, action, **selection(page(client), missing)).status_code == 303
+
+
 def test_two_confirmed_misses_still_flag_and_later_remove(blank, monkeypatch):
     config, _, client = setup(blank, "auto", auto_remove="on")
     clock = [NOW]
