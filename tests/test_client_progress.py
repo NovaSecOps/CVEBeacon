@@ -463,6 +463,34 @@ def test_event_from_incomplete_scan_cannot_prove_no_after_recovery(page, source,
     assert entry["previous"].exploited is None
 
 
+@pytest.mark.parametrize("source,cisa,eu", [("nvd", False, False), ("eu_kev", False, None)])
+def test_first_scan_outage_does_not_hide_later_complete_answers(page, source, cisa, eu):
+    path, browser = page
+    store = StateStore(path)
+    complete = dict.fromkeys(("nvd", "euvd", "cve_list", "cisa_kev", "eu_kev"), "ok")
+    scan(store, "2026-09-01", health(risk(cisa=cisa, eu=eu), **{**complete, source: "failed"}), failed=True)
+    prior = scan(store, THEN, health(risk(), **complete))
+    scan(store, NOW, health(risk(), **complete))
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (prior,)).fetchone()
+    assert "Known exploited 0 → 0" in plain(body(browser))
+    assert "Known exploited No → No" in plain(body(browser))
+
+
+def test_overview_names_findings_that_were_not_compared(page, monkeypatch):
+    path, browser = page
+    monkeypatch.setattr("cvebeacon.config.AppConfig.cvedb_active", lambda self: True)
+    store = StateStore(path)
+    other = result("two", client="Birch")
+    scan(store, THEN, health(shodan(), shodan_cvedb="ok"), health(other, shodan_cvedb="ok"))
+    scan(store, NOW, health(result("one"), shodan_cvedb="failed"), health(other, shodan_cvedb="failed"))
+    for query in ({}, {"print": "yes"}):
+        text = body(browser, **query)
+        assert overview(text)[0][0] == "Alder 1 not compared" and overview(text)[0][3] == "1 → 0"
+        assert overview(text)[1][0] == "Birch"
+        assert text.index("1 finding not compared") < text.index("<table")
+
+
 def test_printed_overview_precedes_client_pages(page):
     path, browser = page
     store = StateStore(path)
@@ -717,7 +745,8 @@ def expected(client, old, new, past, latest):
     def pair(left, right):
         return f"{left if before else '—'} → {right if after else '—'}"
 
-    row = (client + (" Partial checks" if partial else ""), pair(len(confirmed), len(affected)),
+    held = len(groups["Not compared"]) if before and after else 0
+    row = (client + (" Partial checks" if partial else "") + (f" {held} not compared" if held else ""), pair(len(confirmed), len(affected)),
            pair(sum(any(past[n][1:]) for n in confirmed), sum(any(latest[n][1:]) for n in affected)),
            pair(len(prior - confirmed), len(current - affected)),
            *(str(len(groups[label])) if before and after else "—" for label in ("New", "No longer found")),

@@ -17,6 +17,7 @@ from .applicability import known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
+from .state import _LISTS
 
 PAGE_SIZE = 50
 LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
@@ -229,12 +230,9 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
             finding.aliases.add(identifier)
 
     @lru_cache(maxsize=128)
-    def incomplete(origin, asset):
-        # After an outage, No can become unknown without a change event.
-        return any(source in lists or (source in CORE and status != "disabled")
-                   for source, status in db.execute(
-                       "SELECT source,status FROM source_health WHERE run_id=? AND asset_id=? AND status<>'ok'",
-                       (origin, asset)))
+    def unanswered(origin, asset):
+        return {source for source, in db.execute(
+            "SELECT source FROM source_health WHERE run_id=? AND asset_id=? AND status<>'ok'", (origin, asset))}
 
     def observe(finding, asset, first, score, cisa, eu, vc, reason, origin=None):
         only_shodan = reason == CVEDB_ONLY_REASON and finding.assets[asset] == "needs_review"
@@ -255,9 +253,16 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
         exploited = None
         if any(values[source] is True and (not origin or source not in unavailable) for source in lists):
             exploited = True
-        elif (lists and lists.isdisjoint(unavailable) and all(values[source] is False for source in lists)
-              and (not origin or origin == run_id or not incomplete(origin, asset))):
-            exploited = False
+        elif lists and lists.isdisjoint(unavailable):
+            missing = unanswered(origin, asset) if origin and origin != run_id else set()
+            if missing and finding.cve and finding.assets[asset] == "affected":
+                # A listing found after an outage always makes an event, so
+                # this scan's complete answer was No. Only a review can lose
+                # its answer without one, when Shodan alone still reports it.
+                values.update(dict.fromkeys(missing & _LISTS, False))
+                missing = set()
+            if missing.isdisjoint(lists | CORE) and all(values[source] is False for source in lists):
+                exploited = False
         finding.observe(first, score, exploited)
 
     # Older snapshots usually have no detail rows. Project only the display
@@ -365,7 +370,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
     after, hidden_now = _observations(db, new, key, cvedb, lists)
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still open": [], "No longer found": [], "Not compared": []}
-    added = gone = 0
+    added = gone = held = 0
     for prior, current, ambiguous in _matches(before, after):
         missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
         finding = current or prior
@@ -378,6 +383,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             finding.advisory in hidden or not hidden.isdisjoint(finding.aliases or ()))
         if missing or ambiguous or excluded or not (then and now):
             title = "Not compared"
+            held += then and now
         else:
             title = "Still open" if prior and current else "New" if current else "No longer found"
             added += not prior
@@ -401,7 +407,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             sections.append(dict(title=title, total=len(items), rows=rows))
     return dict(name=new.names.get(key) or old.names[key], sections=sections,
                 then=_counts(before) if then else None, now=_counts(after) if now else None,
-                added=added, gone=gone, comparable=then and now,
+                added=added, gone=gone, held=held, comparable=then and now,
                 gaps=len(gaps), unchecked=nsmallest(limit, gaps.items()))
 
 
@@ -414,6 +420,7 @@ def _totals(rows):
     return dict(name="All clients", then=side("then"), now=side("now"),
                 comparable=any(row["comparable"] for row in rows),
                 added=sum(row["added"] for row in rows), gone=sum(row["gone"] for row in rows),
+                held=sum(row["held"] for row in rows),
                 gaps=sum(row["gaps"] for row in rows),
                 one_scan=sum(not row["comparable"] for row in rows))
 
