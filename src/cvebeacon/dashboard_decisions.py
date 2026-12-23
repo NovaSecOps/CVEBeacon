@@ -84,7 +84,7 @@ def blocked(data, row, asset, *, confirm_in=None):
                if vuln.get(field) is not False or field in row["unanswered"]]
     if missing:
         row["missing"] = missing
-        return f"Unknown exploitation status. {', '.join(missing)} did not answer in the last scan."
+        return f"Unknown exploitation status. No answer from {', '.join(missing)} when this finding was last confirmed."
     if confirm_in is not None:
         latest = data["latest"]
         if (not latest or row.get("retained") or row["last_seen"] != latest["completed_at"]
@@ -155,7 +155,8 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
             row["score"] = vuln.get("cvss_score")
         row["blocked"] = blocked(data, row, asset)
         if prior:
-            reason = inactive(prior, now, row["limit"])
+            # The limit of an older identity may have been longer.
+            reason = inactive(prior, now, row["limit"] if prior["identity"] == row["identity"] else 90)
             if not reason:
                 reason = _changed(data, row, prior)
                 row["can_reopen"] = not reason
@@ -164,7 +165,8 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
             row["why"] = reason or row["blocked"] or end_reason(finding, prior)
             if row.get("missing") and not reason and not end_reason(finding, prior):
                 row["waiting"] = row["missing"]
-                row["why"] += " The dismissal returns automatically if a scan confirms no listing before the end date."
+                row["why"] += (" The dismissal returns automatically before its end date once a scan confirms the finding"
+                               " and all enabled lists answer no.")
             row["prior"] = {k: prior[k] for k in ("id", "action", "username", "end_date")}
             row["dismissed"] = not row["why"]
             count += row["dismissed"]

@@ -359,9 +359,11 @@ even if that scan found no matching advisory. Restoring a backup also
 reopens findings. Scan again before making a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
-eight days without confirmation or an answer from an enabled exploitation list.
-If EUVD has no record of a product, its findings can reopen after eight days,
-and package advisories without a CVE cannot be dismissed while CISA or EU KEV is enabled.
+eight days without confirmation. If an enabled exploitation list had no answer
+for the finding when it was last confirmed, it returns to Open work at once.
+If EUVD has no record of a product, its findings can reopen after eight days.
+Package advisories without a CVE cannot be dismissed while an enabled list
+requires a CVE.
 Use a named account with View and Dismiss findings. Keep explanations free
 of secrets. See [permissions and date limits](DASHBOARD.md#dismiss-or-reopen-a-finding).
 

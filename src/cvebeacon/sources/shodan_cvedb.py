@@ -63,6 +63,13 @@ def _text(value: Any) -> str | None:
     return text[:4096] or None
 
 
+def _listed(value: Any) -> bool | None:
+    """Only a real false is a negative answer. Text and numbers can still confirm a listing."""
+    if isinstance(value, bool):
+        return value
+    return True if str(value).strip().casefold() in {"true", "yes", "known", "1"} else None
+
+
 def _score(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -161,7 +168,7 @@ def parse_record(item: Any, *, expected: str | None = None) -> CVEDBRecord:
         score,
         None,
         _version(item.get("cvss_version")),
-        item["kev"] if isinstance(item.get("kev"), bool) else None,
+        _listed(item.get("kev")),
         _campaign(item.get("ransomware_campaign")),
         _probability(item.get("epss")),
         _percentile(item),

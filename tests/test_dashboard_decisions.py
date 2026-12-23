@@ -674,7 +674,7 @@ def test_page_budget_and_grouping(ready, monkeypatch):
         asset = observation().asset
         db.executemany(f"INSERT INTO cb_finding_decision({names}) SELECT {values} "
                        "FROM cb_finding_decision WHERE id=1",
-                       [(f"CVE-2026-{i}", decision_identity(asset, {"cve_id": f"CVE-2026-{i}"}))
+                       [(f"CVE-2026-{i}", decision_identity(asset, {"cve_id": f"CVE-2026-{i}", "advisory_id": f"CVE-2026-{i}"}))
                         for i in range(10001, 12000)])
     text = measure("?q=Widget&work=dismissed")
     assert "of 2000 matching findings" in text and "Example" in text
@@ -1027,7 +1027,7 @@ def test_missing_list_answer_and_recovery(ready, source, name, monkeypatch, scan
     assert not active(client)
     assert "1 dismissed" not in client.get("/").text
     for text in (client.get("/findings?work=open").text, client.get(ASSET).text, detail(client).text):
-        assert text.count(name + " did not answer in the last scan") == 1
+        assert text.count(f"No answer from {name} when this finding was last confirmed") == 1
         assert "dismissal returns automatically" in text
     scan_clock.instant += timedelta(days=1, seconds=1)
     assert not active(client)
@@ -1087,6 +1087,42 @@ def test_another_package_advisory_cannot_answer_for_an_omitted_cve(accounts, tmp
     assert "1 dismissed" not in client.get("/").text
     scan(sources, a, b)
     assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+def test_failed_package_record_keeps_a_dismissal_of_the_same_cves(accounts, tmp_path):
+    from test_package_engine import engine, package, record
+
+    config, _, _, client = accounts
+    config.inventory.path.write_text("asset_id,purl,system_id\na,pkg:pypi/example@1.0.0,private-system\n",
+                                     encoding="utf-8", newline="\n")
+    store = StateStore(config.database_path)
+
+    def scan(*aliases, error=None):
+        with engine(tmp_path, [record(id="A-2026-1", aliases=list(aliases))], error) as query:
+            store.record_scan(query.scan([package()]))
+
+    login(client, "admin")
+    scan("CVE-2026-10002")
+    scan("CVE-2026-10001", "CVE-2026-10002")
+    dismiss(client)
+    scan("CVE-2026-10001", "CVE-2026-10002", error="A record could not be read")
+    assert active(client)
+    scan("CVE-2026-10001", "CVE-2026-10002")
+    assert active(client)
+    scan("CVE-2026-10001", "CVE-2026-10002", "CVE-2026-10003")
+    assert not active(client)
+
+
+def test_removing_the_version_ends_a_longer_dismissal(ready):
+    config, store, _, client = ready
+    dismiss(client, end_date=day(30))
+    inventory(config, version="")
+    value = observation()
+    asset = replace(value.asset, version="")
+    store.record_scan([replace(value, asset=asset, findings=(replace(value.findings[0], asset=asset),))])
+    text = detail(client).text
+    assert "Dismissal ended" in text and "identity changed" in text and "history unavailable" not in text
+    assert "work=ended" in client.get("/").text or "ended in the last scan" in client.get("/").text
 
 
 @pytest.mark.parametrize("source", ["cisa_kev", "eu_kev", "vulncheck", "shodan_cvedb"])
@@ -1178,7 +1214,7 @@ def test_shodan_needs_a_negative_for_every_cve(accounts, tmp_path, scan_clock, m
     for day_number in (1, 7, 9, 16):
         assert scan(day_number, missing) is None
         assert not active(client) and "1 dismissed" not in client.get("/").text
-        assert "Shodan CVEDB did not answer" in detail(client).text
+        assert "No answer from Shodan CVEDB" in detail(client).text
     assert scan(16, False) is False and active(client)
     assert scan(17, True) is True and not active(client)
     assert scan(18, missing, True) is True
@@ -1204,7 +1240,7 @@ def test_unanswered_list_summary_counts_only_open_dismissals(ready):
     message = "2 dismissed findings are open"
     assert text.count(message) == 1
     summary = text.split(message)[1].split("</p>")[0]
-    assert "CISA KEV did not answer for 2 findings." in summary and "EU KEV did not answer for 1 finding." in summary
+    assert "No answer from CISA KEV for 2 findings." in summary and "No answer from EU KEV for 1 finding." in summary
     assert message not in client.get("/findings").text
     assert message not in client.get("/findings?work=open&cve=" + CVE).text
     store.record_scan([replace(observation(), findings=items)])
@@ -1235,7 +1271,7 @@ def test_a_core_outage_does_not_supply_an_answer_for_the_next_scan(ready, scan_c
     assert active(client)
     scan_clock.instant += timedelta(days=interval)
     scan(HealthStatus.OK, HealthStatus.FAILED)
-    assert not active(client) and "CISA KEV did not answer in the last scan" in detail(client).text
+    assert not active(client) and "No answer from CISA KEV" in detail(client).text
     scan(HealthStatus.OK, HealthStatus.OK)
     assert active(client)
 
@@ -1263,7 +1299,7 @@ def test_untracked_carried_false_cannot_hide_work_after_upgrade(ready, scan_cloc
     scan_clock.instant += timedelta(days=1)
     store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)])
     dismiss(client)
-    assert not active(enabled) and "CISA KEV did not answer" in detail(enabled).text
+    assert not active(enabled) and "No answer from CISA KEV" in detail(enabled).text
     store.record_scan([catalog_result("cisa_kev")])
     assert active(enabled)
     with store.transaction() as db:
@@ -2147,16 +2183,17 @@ def test_locked_scans_cannot_revive_a_dismissal(ready, change):
         assert [r[0] for r in db.execute("SELECT action FROM cb_finding_decision")] == ["dismissed"]
 
 
-@pytest.mark.parametrize("previous", [{"cve_id": None}, {"aliases": (CVE,)}, {"source_ids": (CVE,)}])
-def test_changed_binding_with_only_one_known_identifier(ready, previous):
+@pytest.mark.parametrize("previous,ended", [({"cve_id": None}, True), ({"aliases": (CVE,)}, False),
+                                            ({"source_ids": (CVE,)}, False)])
+def test_only_a_different_set_of_cves_ends_a_dismissal(ready, previous, ended):
     _, store, _, client = ready
     before = observation(advisory_id=CVE, **previous)
     store.record_scan([before])
     dismiss(client)
     _, events = store.record_scan([observation()])
     assert not events
-    assert "1 dismissal ended in the last scan" in client.get("/").text
-    assert "identity changed" in detail(client).text
+    assert ("1 dismissal ended in the last scan" in client.get("/").text) is ended
+    assert ("identity changed" in detail(client).text) is ended and active(client) is not ended
 
 
 @pytest.mark.parametrize("other", [True, False])

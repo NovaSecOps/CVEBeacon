@@ -21,9 +21,9 @@ def asset_key(asset):
 
 
 def binding(asset, vuln):
-    # A stable primary advisory can acquire or change its CVEs.
-    aliases = {v.upper() for k in ("aliases", "source_ids") for v in vuln.get(k, ())
-               if v.upper().startswith("CVE-")}
+    # A stable primary advisory can acquire or change its CVEs. It may be a CVE that is not an alias of itself.
+    names = (vuln.get("advisory_id") or "", *vuln.get("aliases", ()), *vuln.get("source_ids", ()))
+    aliases = {v.upper() for v in names if v.upper().startswith("CVE-")}
     return asset_key(asset), vuln.get("cve_id"), sorted(aliases)
 
 

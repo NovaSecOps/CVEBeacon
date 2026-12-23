@@ -194,14 +194,15 @@ by people and the total for the matching identity.
 The finding appears open while the asset or its product mapping differs.
 It also appears open once the stored observation is more than eight days
 old. If a scan keeps the previous observation during an outage, its age
-and answers stay with it.
+and its CISA KEV and EU KEV answers stay with it.
 
 If any enabled list did not answer in the stored observation, the finding
 appears in **Open work** immediately. An earlier answer, an answer for
 another advisory or a scan with that list switched off does not count.
-The finding names the missing list. Open work also shows a count when this
-affects several dismissals. A scan that gets all the negative answers
-restores the dismissal automatically if it has not ended or expired.
+The finding names the missing list, even if that list has answered for other
+findings since. Open work also shows a count when this affects several
+dismissals. A scan that confirms the finding and gets all the negative
+answers restores the dismissal automatically if it has not ended or expired.
 
 A lower or missing score, an outage alone and Watch updates leave the decision intact.
 If a later scan replaces a stored Needs review result with Affected, that

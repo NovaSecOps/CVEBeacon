@@ -992,9 +992,12 @@ def test_cvedb_record_parser_uses_documented_fields():
         shodan_cvedb.parse_record({"cve_id": "CVE-2026-0002"}, expected="CVE-2026-0001")
 
 
-@pytest.mark.parametrize("value", ["unknown", "", "false", "true", "yes", "no", 0, 1, None])
-def test_cvedb_accepts_only_boolean_kev(value):
-    assert shodan_cvedb.parse_record({"cve_id": "CVE-2026-1234", "kev": value}).kev is None
+@pytest.mark.parametrize("value,expected", [
+    (True, True), (False, False), ("true", True), ("Yes", True), ("known", True), (1, True),
+    ("unknown", None), ("", None), ("false", None), ("no", None), (0, None), (None, None),
+])
+def test_cvedb_takes_only_a_real_false_as_a_negative(value, expected):
+    assert shodan_cvedb.parse_record({"cve_id": "CVE-2026-1234", "kev": value}).kev is expected
 
 
 def test_partial_cvedb_lookup_corrects_old_negative_without_alert(tmp_path):
