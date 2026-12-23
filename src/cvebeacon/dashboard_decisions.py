@@ -2,6 +2,7 @@
 
 from contextlib import closing, nullcontext
 from datetime import date, datetime, timedelta
+from functools import cache
 import hashlib
 import hmac
 import json
@@ -56,7 +57,7 @@ def blocked(data, row, asset, *, starting=False):
     if (key, "") not in data["changes"]:
         return "Run a new scan. Scan history is missing or a backup was restored."
     if data["settings"] is None:
-        return "Settings unavailable."
+        return f"Cannot read the configuration file {data['config_name']}."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
     try:
@@ -74,13 +75,14 @@ def blocked(data, row, asset, *, starting=False):
         return "Invalid score."
     if reason := end_reason(finding):
         return reason
-    if any((key, source) not in data["answers"] for source in data["catalogs"]):
+    answers = data["answers"](key)
+    if len(answers) != len(data["catalogs"]):
         return "Unknown exploitation status. No answer from an enabled list within eight days."
     if starting:
         if (not data["latest"] or row["last_seen"] != data["latest"]["completed_at"]
                 or data["latest"]["run_id"] != next(reversed(data["runs"]), None)):
             return "Not confirmed by the latest completed scan."
-        if any(not data["answers"][key, s][0] or vuln.get(f) is not False for s, f in data["catalogs"].items()):
+        if any(not answers[s] or vuln.get(f) is not False for s, f in data["catalogs"].items()):
             return "Unknown exploitation status from an enabled list."
     return ""
 
@@ -94,8 +96,6 @@ def _changed(data, row, prior):
         return "Dismissal ended because scan history is missing or a backup was restored."
     identity_reason = "Asset identity changed or scan history restarted."
     run, reason = changes.get(key, (asset[0], identity_reason))
-    if run not in runs or asset[0] not in runs:
-        return UNAVAILABLE
     if runs[asset[0]] > runs[run]:
         run, reason = asset[0], identity_reason
     if runs[run] > runs[prior["run_id"]]:
@@ -104,33 +104,60 @@ def _changed(data, row, prior):
     return ""
 
 
-def assess(config, data, decisions, now, inventory, *, detail=False):
+def assess(config, data, decisions, now, inventory, db, *, detail=False):
     """Evaluate prior decisions before filtering. Require fresh answers for a new decision."""
-    rows = data["findings"]
     data["now"] = now
-    data["catalogs"] = {source: field for source, field, enabled in (
+    data["ended"] = 0
+    if not (decisions or detail or "dismiss_findings" in g.permissions):
+        return 0
+    catalogs = data["catalogs"] = {source: field for source, field, enabled in (
         ("cisa_kev", "cisa_kev", config.sources.cisa_kev_enabled),
         ("eu_kev", "eu_kev", config.sources.eu_kev_enabled),
         ("vulncheck", "vulncheck_kev", data["vulncheck_on"]),
         ("shodan_cvedb", "shodan_cvedb_kev", data["cvedb_on"])) if enabled}
-    if g.accounts or detail:
-        data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
-        for item in data["assets"]:
-            asset = Asset(**item["asset"])
-            if data["identities"].get(asset.asset_id) != asset_key(asset):
-                data["identities"].pop(asset.asset_id, None)
-        mappings = {}
-        try:
-            current = load_config(config.config_path, allow_state_only=True)
-            mappings = {(identity_text(m.vendor), identity_text(m.product)): m.cpe
-                        for m in reversed(current.product_mappings)}
-            data["settings"] = hashlib.sha256(config.config_path.read_bytes()).hexdigest()
-        except (ConfigurationError, OSError, ValueError, AttributeError):
-            data["settings"] = None
-    data["ended"] = 0
+    start, end = (now - timedelta(days=8)).isoformat(), now.isoformat()
+    latest = data["latest"] and data["latest"]["run_id"]
+    recent = [latest]
+    if catalogs and (decisions or detail):
+        older = ((stamp, order, run) for run, (order, stamp) in data["runs"].items()
+                 if run != latest and start <= stamp <= end)
+        recent.extend(run for _, _, run in sorted(older, reverse=True))
+
+    @cache
+    def answers(asset):
+        # The primary key is (run_id, asset_id, source). Stop at the first usable answer per list.
+        found = {}
+        for run in recent:
+            for source in catalogs.keys() - found.keys():
+                if db.execute("""SELECT 1 FROM source_health WHERE run_id=? AND asset_id=? AND source=?
+                        AND status='ok' AND checked_at BETWEEN ? AND ?
+                        AND (message NOT LIKE '%not requested%' OR message LIKE '%lookups completed%')""",
+                        (run, asset, source, start, end)).fetchone():
+                    found[source] = run == latest
+            if len(found) == len(catalogs):
+                break
+        return found
+
+    data["answers"] = answers
+    data["config_name"] = config.config_path.name
+    data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
+    for item in data["assets"]:
+        asset = Asset(**item["asset"])
+        if data["identities"].get(asset.asset_id) != asset_key(asset):
+            data["identities"].pop(asset.asset_id, None)
+    mappings = {}
+    try:
+        current = load_config(config.config_path, allow_state_only=True)
+        mappings = {(identity_text(m.vendor), identity_text(m.product)): m.cpe
+                    for m in reversed(current.product_mappings)}
+        data["settings"] = hashlib.sha256(config.config_path.read_bytes()).hexdigest()
+    except (ConfigurationError, OSError, ValueError, AttributeError):
+        data["settings"] = None
+    if not decisions and not detail:
+        return 0
     count = 0
-    for row in rows:
-        prior = (decisions or {}).get(row["key"])
+    for row in data["findings"]:
+        prior = decisions.get(row["key"])
         if not prior and not detail:
             continue
         row.update(prior=None, dismissed=False, ended=False)
@@ -154,11 +181,7 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
                           or end_reason(finding, prior))
             row["prior"] = {k: prior[k] for k in ("id", "action", "username", "end_date")}
             row["dismissed"] = not row["why"]
-            if row["dismissed"]:
-                count += 1
-                confirmations = [data["answers"][asset.asset_id, s][1] for s in data["catalogs"]]
-                data["oldest_confirmation"] = min(row["last_seen"], *confirmations,
-                                                   data.get("oldest_confirmation", row["last_seen"]))
+            count += row["dismissed"]
         if detail:
             row["blocked"] = blocked(data, row, asset, starting=True)
     return count
@@ -172,7 +195,7 @@ def _token(row, data, *fields):
     return hmac.new(current_app.secret_key, json.dumps(values, sort_keys=True).encode(), "sha256").hexdigest()
 
 
-def register(app, config, users, snapshot, clock):
+def register(app, config, users, store, snapshot, clock):
     app.jinja_env.globals["decision_reasons"] = REASONS
 
     @app.get("/findings/dismissal")
@@ -201,14 +224,15 @@ def register(app, config, users, snapshot, clock):
                     except ConfigurationError:
                         abort(403)
                 now = clock()
-                data = snapshot(asset_id=key[0], parts={"assets", "findings"}, now=now)
-                data["findings"] = [r for r in data["findings"] if r["key"] == key]
-                if not data["findings"]:
-                    return render_template("decision.html", error="Finding changed or no longer available."), 409 if writing else 404
                 decisions = latest(users, db, key[0])
                 if decisions is None:
                     abort(503)
-                assess(config, data, decisions, now, data["inventory"], detail=True)
+                with store.reading() as scan:
+                    data = snapshot(asset_id=key[0], parts={"assets", "findings", "reviews"}, now=now, db=scan)
+                    data["findings"] = [r for r in data["findings"] if r["key"] == key]
+                    if not data["findings"]:
+                        return render_template("decision.html", error="Finding changed or no longer available."), 409 if writing else 404
+                    assess(config, data, decisions, now, data["inventory"], scan, detail=True)
                 row = data["findings"][0]
                 today, limit = now.date(), row["limit"]
                 row.update(back=back, tomorrow=today + timedelta(days=1), maximum=today + timedelta(days=limit),

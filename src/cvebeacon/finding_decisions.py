@@ -35,8 +35,10 @@ def decision_identity(asset, vuln, mapping=None):
 def inactive(decision, now):
     try:
         start = datetime.fromisoformat(decision["at"])
-        if start.utcoffset() != timedelta(0) or start > now:
+        if start.utcoffset() != timedelta(0):
             return UNAVAILABLE
+        if start > now:
+            return "The decision is dated in the future. Check the system clock."
         if decision["action"] == "reopened":
             return f"Reopened manually · {start:%Y-%m-%d %H:%M UTC}"
         end = date.fromisoformat(decision["end_date"])
@@ -55,10 +57,10 @@ def inactive(decision, now):
         return UNAVAILABLE
 
 
-def end_reason(finding, prior=None, *, incomplete=False):
+def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     """Only positive changes count. A missing or lower score is inconclusive."""
     vuln = finding["vulnerability"]
-    if any(vuln.get(name) for name in FLAGS):
+    if any(vuln.get(name) and not (previous and previous.get(name)) for name in FLAGS):
         return "The advisory is listed as exploited."
     if vuln.get("rejected"):
         return "The advisory was rejected or withdrawn."
@@ -88,7 +90,7 @@ def review_change(finding, asset, old, incomplete):
         return "The previous observation was unreadable."
     vuln = old["vulnerability"]
     prior = {"score": score_or_none(vuln.get("cvss_score")), "applicability": old["applicability"]}
-    if reason := end_reason(finding, prior, incomplete=incomplete):
+    if reason := end_reason(finding, prior, incomplete=incomplete, previous=vuln):
         return reason
     if binding(asset, finding["vulnerability"]) != binding(Asset(**old["asset"]), vuln):
         return "Asset or CVE identity changed."

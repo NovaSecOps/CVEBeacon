@@ -178,11 +178,12 @@ Changing the observed client, site, software or version ends the dismissal
 even when that scan omits the advisory. Changing the CVE attached to an
 advisory also ends it. Returning to the original observation requires a new
 decision. A restore or missing scan history also puts findings back on
-Open work. Run a fresh scan after restoring a backup.
+Open work. Run a fresh scan after restoring a backup or scanning with an
+older release that does not track dismissals.
 
 Home and Findings link to dismissals ended in the last scan. The finding
-shows the most recent relevant change and its time. Repeated exploitation
-signals update that time. The account history shows the latest 50 decisions
+shows the most recent relevant change and its time. The same listing on
+consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
 The finding also appears open while the asset or its product mapping differs,

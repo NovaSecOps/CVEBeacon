@@ -106,31 +106,6 @@ def _unreadable_snapshot_directory(path: Path) -> bool:
     return False
 
 
-def _inventory_target_key(item: dict) -> tuple[str, ...]:
-    """Match stored asset data without rebuilding an Asset for every finding."""
-    identity_path = (
-        "purl" if item.get("purl") else "cpe" if item.get("cpe")
-        else "ecosystem" if item.get("ecosystem") else "commit" if item.get("commit")
-        else "product"
-    )
-    if identity_path != "product":
-        return (
-            identity_path,
-            item.get("purl", ""),
-            item.get("cpe", ""),
-            item.get("ecosystem", ""),
-            item.get("product", ""),
-            item.get("version", ""),
-            item.get("repository", ""),
-            item.get("commit", ""),
-        )
-    return (
-        item.get("vendor", "").casefold().strip(),
-        item.get("product", "").casefold().strip(),
-        item.get("version", "").strip(),
-    )
-
-
 def _page_number(values) -> int:
     """Parse a bounded one-based page number the way the watch pages do."""
     raw = _text(values, "page") or "1"
@@ -506,7 +481,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             nonlocal previous, result
             # The list projection reuses the same object for adjacent identical assets.
             if item is not previous:
-                result = keys.get(item["asset_id"]) == _inventory_target_key(item)
+                result = keys.get(item["asset_id"]) == Asset(**item).target_key
                 previous = item
             return result
 
@@ -518,14 +493,14 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
-        if "findings" in parts and (prior or (not home and g.accounts)):
+        if "findings" in parts and (prior or (not home and "dismiss_findings" in g.permissions)):
             parts = parts | {"reviews"}
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
             include_coverage_weeks=home,
-            parts=parts | {"catalogs"} if "findings" in parts and (
-                vulncheck_on or cvedb_on or config.sources.cisa_kev_enabled or config.sources.eu_kev_enabled) else parts,
+            parts=parts,
+            review_keys=prior or (),
             summarize_findings=summarize_findings,
             summarize_health=home,
             asset_id=asset_id,
@@ -667,25 +642,24 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["findings"] = findings
         if home:
             if prior:
-                # Only the totals and their freshness bound belong in the Home cache.
+                # Only the totals belong in the Home cache.
                 review = data.copy()
-                data["dismissed"] = decisions.assess(config, review, prior, now, assets)
+                data["dismissed"] = decisions.assess(config, review, prior, now, assets, db)
                 data["ended"] = review["ended"]
                 data["findings_incomplete"] = review["findings_incomplete"]
-                data["oldest_confirmation"] = review.get("oldest_confirmation")
-            for key in ("answers", "changes", "runs"):
+            for key in ("changes", "runs"):
                 data.pop(key)
             data["findings"] = []
             data["assets"] = []
         return data
 
-    decisions.register(app, config, users, snapshot, lambda: datetime.now(timezone.utc))
+    decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now):
         """Say which findings are for the current inventory and the latest scan."""
         latest = data["latest"]
         for row in rows:
-            if g.accounts:
+            if "dismiss_findings" in g.permissions:
                 row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), starting=True)
             observed = (row["finding"]["asset"].get("client") or "").strip()
             if row["display_client"] != observed:
@@ -719,13 +693,14 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         def build():
             now = datetime.now(timezone.utc)
-            data = snapshot(
-                home=True, prior=decisions.latest(users) if newest else None,
-                inventory_config=inventory_config,
-                inventory_resolved=True,
-                summarize_findings=True,
-                now=now,
-            )
+            with store.reading() as db:
+                data = snapshot(
+                    home=True, prior=decisions.latest(users) if newest else None,
+                    inventory_config=inventory_config,
+                    inventory_resolved=True,
+                    summarize_findings=True,
+                    now=now, db=db,
+                )
             home = build_home_context(
                 config,
                 data,
@@ -744,11 +719,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             newest = decisions.newest(users)
             now = datetime.now(timezone.utc)
 
-            def valid(cached):
-                oldest = cached[0].get("oldest_confirmation")
-                return not oldest or oldest >= (now - timedelta(days=8)).isoformat()
-
-            data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, now.date()), build, valid)
+            data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, now.date()), build)
         except Exception as exc:
             LOG.error("home metrics could not be checked (%s)", type(exc).__name__)
             data = {
@@ -888,7 +859,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 data["decision_error"] = decisions.UNAVAILABLE
             if not g.accounts or prior is None:
                 filters["work"] = ""
-            dismissed = decisions.assess(config, data, prior, now, data["inventory"])
+            dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
             exposure = list(filter(matches, data["findings"]))
             work = filters["work"]
 
@@ -912,7 +883,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 page_rows.append(row)
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
-        mark_findings(page_rows, data, now)
+            mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
@@ -1100,17 +1071,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return inventory_required("Inventory asset")
         identifier = _text(request.args, "asset_id", required=True)
         now = datetime.now(timezone.utc)
-        data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now)
-        if data["inventory_error"]:
-            return redirect(url_for("assets"))
-        if identifier not in data["inventory"]:
-            abort(404)
         prior = decisions.latest(users, asset=identifier)
-        if prior is None:
-            data["decision_error"] = decisions.UNAVAILABLE
-        decisions.assess(config, data, prior, now, data["inventory"])
+        with store.reading() as db:
+            data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now, db=db, prior=prior)
+            if data["inventory_error"]:
+                return redirect(url_for("assets"))
+            if identifier not in data["inventory"]:
+                abort(404)
+            if prior is None:
+                data["decision_error"] = decisions.UNAVAILABLE
+            decisions.assess(config, data, prior, now, data["inventory"], db)
+            rows = mark_findings(data["findings"], data, now)
         return render_template("asset.html", data=data, asset=data["inventory"][identifier],
-                               rows=mark_findings(data["findings"], data, now), coverage=data["coverage"][0])
+                               rows=rows, coverage=data["coverage"][0])
 
     @app.route("/query", methods=["GET", "POST"])
     @requires("run", post=("run", "view"))
