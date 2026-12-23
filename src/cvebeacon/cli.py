@@ -137,6 +137,7 @@ def _parser() -> argparse.ArgumentParser:
     web_detect = commands.add_parser("web-detect", help="observe a saved client web allowlist")
     web_detect.add_argument("client")
     web_detect.add_argument("--plan", action="store_true", help="show requests without sending them")
+    web_detect.add_argument("--reuse-archive", metavar="ARCHIVE", help="confirm reuse of a removed client's name")
     web = commands.add_parser("web", help="manage saved web assets and host exposure")
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
@@ -1536,7 +1537,14 @@ def run(args: argparse.Namespace) -> int:
                 return 1
             return 4 if summary.status == "partial" else 0
         if args.command == "web-detect":
+            from .client_archive import removed_client
             from .web_assets import run_detection
+            if not args.plan and config.managed_inventory and dashboard_job_id() is None:
+                archive = removed_client(config, args.client)
+                if archive and args.reuse_archive != archive:
+                    print(f"A removed client has this name. Run cvebeacon inventory restore-client {archive} "
+                          f"or repeat with --reuse-archive {archive} to continue.", file=sys.stderr)
+                    return 1
             return run_detection(config, args.client, plan=args.plan)
         if args.command == "backup":
             from .backup import cli as backup_cli
@@ -1684,7 +1692,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         if args.inventory_command == "restore-client":
             from .client_archive import restore_client
             name = restore_client(config, args.archive)
-            print(f"restored {name}")
+            print(f"restored {name}" if name else "Cleared empty folder. Nothing was restored.")
             return 0
         inventory_config = _inventory_for(config, args.path)
         if args.inventory_command == "inspect":

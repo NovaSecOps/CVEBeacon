@@ -517,6 +517,15 @@ def test_inventory_recovery_docs_state_restore_requirements():
     ) in flat("USER_GUIDE.md")
 
 
+def test_guides_explain_delivery_limits_and_optional_source_freshness():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    upgrading = " ".join((docs / "UPGRADING.md").read_text(encoding="utf-8").split())
+    guide = " ".join((docs / "USER_GUIDE.md").read_text(encoding="utf-8").split())
+    assert "32 delivery attempts" in upgrading
+    assert "Repeat `cvebeacon-auto notify run` until `cvebeacon-auto notify status` shows nothing pending" in upgrading
+    assert "Each scan replaces the previous VulnCheck and Shodan CVEDB answers" in guide
+
+
 def test_upgrade_and_backup_docs_state_the_files_to_copy():
     docs = Path(__file__).resolve().parents[1] / "docs"
 

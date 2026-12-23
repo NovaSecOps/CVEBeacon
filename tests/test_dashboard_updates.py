@@ -9,7 +9,7 @@ from cvebeacon.private_storage import private_directory
 from cvebeacon.config import UpdateConfig
 from cvebeacon.errors import StateError
 from cvebeacon.dashboard_config import check_document, dashboard_authority_changed
-from test_dashboard_operations import login, make_config, new_accounts, submit
+from test_dashboard_operations import PASSWORD, login, make_config, new_accounts, submit
 
 
 @pytest.fixture
@@ -495,6 +495,41 @@ def test_waiting_request_explains_retry_and_manual_upgrade_frees_next_version(up
     assert sum(row.action == "update_request:0.5.1" for row in users.audit_entries()) == 1
 
 
+def test_obsolete_request_cannot_be_removed(updates, monkeypatch):
+    config, users, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(path, dict(version="0.1.0", user="admin", time=updater.stamp()))
+    updater.atomic_json(status, {"available": "0.5.0"})
+    assert submit(client, "/updates/request", version="0.5.0").status_code == 200
+    unlink = type(path).unlink
+
+    def deny(file, *args, **kwargs):
+        if file == path:
+            raise PermissionError("private-error")
+        return unlink(file, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "unlink", deny)
+    response = submit(client, "/updates/request", version="0.5.0", confirm="0.5.0")
+    assert response.status_code == 303
+    page = client.get(response.location).text
+    assert "could not remove" in page and "update-request.json" in page and "permissions" in page
+    assert "private-error" not in page and updater.read_request(path) == "0.1.0"
+    assert not any(row.action.startswith("update_request:") for row in users.audit_entries())
+
+
+@pytest.mark.parametrize("target", ["0.4.0", "0.5.0"])
+def test_request_cannot_replace_waiting_file_with_non_newer_target(updates, target):
+    config, users, _ = updates
+    path, _ = updater.control_paths(config.config_path)
+    updater.atomic_json(path, dict(version="0.3.0", user="admin", time=updater.stamp()))
+    original = path.read_bytes()
+    proof = users.authenticate("admin", PASSWORD)
+    assert updater.request_update(config, target, proof, users, current="0.5.0") == "0.3.0"
+    assert path.read_bytes() == original
+    assert not any(row.action.startswith("update_request:") for row in users.audit_entries())
+
+
 def test_stale_request_does_not_offer_the_installed_version(updates, monkeypatch):
     config, users, client = updates
     login(client)
@@ -506,6 +541,7 @@ def test_stale_request_does_not_offer_the_installed_version(updates, monkeypatch
     page = client.get("/updates/").text
     assert "is waiting" not in page and "Request update" not in page
     assert submit(client, "/updates/request", version="0.5.0", confirm="0.5.0").status_code == 303
+    assert "The available version changed" in client.get("/updates/").text
     assert updater.read_request(path) == "0.5.0"
     assert not any(row.action.startswith("update_request:") for row in users.audit_entries())
 
