@@ -363,14 +363,14 @@ def test_missing_package_advisory_after_a_changed_entry(replies, entry):
 
 
 @pytest.mark.parametrize("command", ["doctor", "scan"])
-@pytest.mark.parametrize("operation", ["stat", "iterdir"])
+@pytest.mark.parametrize("operation", ["lstat", "iterdir"])
 def test_cannot_access_client_lists(tmp_path, monkeypatch, capsys, command, operation):
     config = config_file(tmp_path)
     write_managed(config.inventory_directory, "Other", "other")
     original = getattr(Path, operation)
 
     def deny(path, *args, **kwargs):
-        if (path.parent if operation == "stat" else path) == config.inventory_directory:
+        if (path.parent if operation == "lstat" else path) == config.inventory_directory:
             raise PermissionError("private detail")
         return original(path, *args, **kwargs)
 

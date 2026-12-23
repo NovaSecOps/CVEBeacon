@@ -1844,7 +1844,7 @@ listing counts even if another list fails. A missing answer from an enabled
 list, including a Shodan CVEDB lookup without a record, cannot confirm a
 negative result.
 
-The summary counts distinct CVEs that apply or need review. It shows the KEV lists checked,
+The summary counts distinct CVEs that apply or need review. It shows the enabled KEV lists,
 the count on those lists, the highest score and how many CVEs lack a score. A single
 advisory may cover several CVEs. Disputed CVEs count once under review.
 Advisories without a CVE have separate counts. Check for failed or cut-off

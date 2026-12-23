@@ -162,12 +162,12 @@ def _inventory(db, run):
             if source == "shodan_cvedb":
                 snapshot.shodan.add(asset)
             continue
-        snapshot.unavailable[asset].add(source)
-        if source in OPTIONAL_SOURCES or (status == "disabled" and source in LISTS):
-            continue
-        if status == "disabled":
+        if status == "disabled" and source in CORE:
+            # Scans without this source still save every change as an event.
             snapshot.disabled[source].add(asset)
-        else:
+            continue
+        snapshot.unavailable[asset].add(source)
+        if status != "disabled" and source not in OPTIONAL_SOURCES:
             item.gap = (item.gap + ", " if item.gap else "") + f"{source} {status}"
     return snapshot
 
@@ -305,7 +305,8 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
     @lru_cache(maxsize=128)
     def unanswered(origin, asset):
         return {source for source, in db.execute(
-            "SELECT source FROM source_health WHERE run_id=? AND asset_id=? AND status<>'ok'", (origin, asset))}
+            "SELECT source FROM source_health WHERE run_id=? AND asset_id=? AND status<>'ok' "
+            "AND NOT (status='disabled' AND source IN ('osv','nvd','euvd','cve_list'))", (origin, asset))}
 
     def observe(finding, asset, first, score, cisa, eu, vc, reason, origin=None):
         only_shodan = reason == CVEDB_ONLY_REASON and finding.assets[asset] == "needs_review"
