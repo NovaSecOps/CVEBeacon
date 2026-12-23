@@ -292,10 +292,11 @@ def test_wrong_type_or_link(config, kind):
 @pytest.mark.parametrize("kind", ["ancestor", "root", "dangling", "fifo", "public", "unreadable",
                                   "public-directory", "unsearchable"])
 def test_unsafe_storage(config, tmp_path, kind):
-    if os.name == "nt" and kind in ("fifo", "unreadable", "unsearchable"):
-        pytest.skip("POSIX FIFO and owner read/search mode bits")
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX named pipes require mkfifo")
     directory = config.inventory_directory
     path = directory / CURRENT
+    denied = None
     if kind == "ancestor":
         directory.parent.symlink_to(tmp_path / "missing", target_is_directory=True)
     elif kind == "root":
@@ -309,6 +310,10 @@ def test_unsafe_storage(config, tmp_path, kind):
             os.mkfifo(path)
         elif kind in ("public-directory", "public"):
             make_public(directory if kind == "public-directory" else write(path))
+        elif os.name == "nt":
+            # FILE_READ_DATA on a file is FILE_LIST_DIRECTORY on a directory.
+            denied = directory if kind == "unsearchable" else write(path)
+            subprocess.run(["icacls", str(denied), "/deny", "*S-1-1-0:(RD)"], check=True)
         elif kind == "unsearchable":
             directory.chmod(0o600)
         else:
@@ -317,26 +322,34 @@ def test_unsafe_storage(config, tmp_path, kind):
         with pytest.raises(managed.ManagedSourceError):
             managed.enumerate_sources(config)
     finally:
-        if kind == "unsearchable":
+        if denied is not None:
+            subprocess.run(["icacls", str(denied), "/remove:d", "*S-1-1-0"], check=True)
+        elif kind == "unsearchable":
             directory.chmod(0o700)
+
+
+@contextmanager
+def shared_parent(parent, mode):
+    if os.name == "nt":
+        principal = "*S-1-5-32-545" if mode == 0o775 else "*S-1-1-0"
+        subprocess.run(["icacls", str(parent), "/grant", principal + ":M"], check=True)
+    else:
+        parent.chmod(mode)
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            subprocess.run(["icacls", str(parent), "/remove:g", principal], check=True)
+        else:
+            parent.chmod(0o700)
 
 
 @pytest.mark.parametrize("mode", [0o775, 0o777])
 def test_shared_parent_directory_is_allowed(config, mode):
     write(config.inventory_directory / CURRENT)
-    parent = config.database_path.parent
-    if os.name == "nt":
-        grant = "*S-1-5-32-545:M" if mode == 0o775 else "*S-1-1-0:M"
-        subprocess.run(["icacls", str(parent), "/grant", grant], check=True)
+    with shared_parent(config.database_path.parent, mode):
         result = managed.enumerate_sources(config)
         assert [item.basename for item in result.files] == [CURRENT]
-        return
-    parent.chmod(mode)
-    try:
-        result = managed.enumerate_sources(config)
-        assert [item.basename for item in result.files] == [CURRENT]
-    finally:
-        parent.chmod(0o700)
 
 
 def test_linked_parent_is_refused(config, tmp_path):

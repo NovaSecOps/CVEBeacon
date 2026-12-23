@@ -498,7 +498,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                     continue
                 name = f"secrets/{index}"
                 target = destination / name
-                target.parent.mkdir(mode=0o700, exist_ok=True)
+                private_directory(target.parent, owner_only=True)
                 secrets_directory = True
                 os.close(private_file(target, create=True, exclusive=True))
                 shutil.copyfile(path, target)

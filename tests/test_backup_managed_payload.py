@@ -13,7 +13,7 @@ from cvebeacon import backup_managed as managed
 from cvebeacon import backup_managed_payload as payload
 from cvebeacon import private_storage, web_assets, web_inventory_sync
 from test_backup_managed import (
-    CLIENT, CURRENT, KEY, SNAPSHOT, WEB, assert_private, config, delete, make_public, snapshot, write,
+    CLIENT, CURRENT, KEY, SNAPSHOT, WEB, assert_private, config, delete, make_public, shared_parent, snapshot, write,
 )
 from test_web_inventory import snapshot as web_snapshot
 
@@ -445,16 +445,12 @@ def test_private_storage_required(config, destination, kind):
         payload.stage(config, destination)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 def test_shared_backup_parent_is_allowed(config, destination):
     write(config.inventory_directory / CURRENT)
-    destination.parent.chmod(0o777)
-    try:
+    with shared_parent(destination.parent, 0o777):
         section = payload.stage(config, destination)
         assert len(section["files"]) == 1
         assert len(payload.verify(config, destination, section)) == 1
-    finally:
-        destination.parent.chmod(0o700)
 
 
 def test_failed_section_verification_only_checks_shape(config, destination, tmp_path):

@@ -1205,6 +1205,7 @@ def test_windows_file_sync_uses_a_writable_handle(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", recording_open)
     monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", fsync=os.fsync))
     snapshot.sync_file(path)
+    snapshot.sync_directory(tmp_path)
     assert modes == ["rb+"]
 
 

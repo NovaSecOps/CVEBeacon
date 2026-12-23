@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -28,7 +28,7 @@ from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
-from test_backup_managed import make_public
+from test_backup_managed import make_public, shared_parent
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -168,25 +168,27 @@ def test_default_backup_includes_all_managed_folders_and_archives(tmp_path):
     assert backup.verify(config, created.id).managed == "included"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions and ownership")
 @pytest.mark.parametrize("kind", ["parent-0775", "parent-0777", "foreign-2775"])
 def test_shared_parent_and_foreign_state_folder_back_up_and_verify(tmp_path, kind, monkeypatch):
+    if kind == "foreign-2775" and os.name != "posix":
+        pytest.skip("POSIX foreign UID and setgid directory")
     workspace = tmp_path / "workspace"
     workspace.mkdir(mode=0o700)
     config = write_config(workspace, inventory=False)
     seed(config)
     write(config.inventory_directory / CURRENT, b"managed bytes")
     state = config.database_path.parent
-    original = Path.lstat
-    if kind.startswith("parent-"):
-        state.chmod(int(kind.split("-")[1], 8))
-    else:
+    permissions = nullcontext()
+    if kind == "foreign-2775":
+        original = Path.lstat
         real = original(state)
         details = Mock(wraps=real, st_mode=stat.S_IFDIR | 0o2775,
                        st_uid=os.geteuid() + 1, st_file_attributes=0)
         monkeypatch.setattr(Path, "lstat",
                             lambda p: details if p == state else original(p))
-    try:
+    else:
+        permissions = shared_parent(state, int(kind.split("-")[1], 8))
+    with permissions:
         assert cli.main(["--config", str(config.config_path), "backup", "create"]) == 0
         saved = backup.list_backups(config)[0]
         data = manifest(saved)
@@ -194,9 +196,6 @@ def test_shared_parent_and_foreign_state_folder_back_up_and_verify(tmp_path, kin
         assert data["managed"]["status"] == "included"
         assert any(row["basename"] == CURRENT for row in data["managed"]["files"])
         assert backup.verify(config, saved.id).managed == "included"
-    finally:
-        if kind.startswith("parent-"):
-            state.chmod(0o700)
 
 
 @pytest.mark.parametrize("case", ["missing-manifest", "missing-snapshot", "mismatched-manifest"])
