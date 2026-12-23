@@ -40,7 +40,7 @@ def _cell_text(value):
 
 def _table_rows(fragment):
     rows = []
-    for row in re.findall(r"<tr>(.*?)</tr>", fragment, re.S):
+    for row in re.findall(r'<tr(?: role="row")?>(.*?)</tr>', fragment, re.S):
         cells = [_cell_text(cell) for cell in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
         if cells:
             rows.append(cells)

@@ -251,7 +251,12 @@ def test_stale_chart_leaves_the_warning_at_the_top_and_says_where_its_counts_com
     assert chart
     parser = ChartMarkup()
     parser.feed(chart)
-    assert parser.bar_values and "From the last stored result. It may be incomplete." in chart
+    labels = ["Critical", "High", "Medium", "Low", "None", "Unknown score"]
+    values = ["Not known", "1", "Not known", "Not known", "Not known", "Not known"]
+    assert re.findall(r'<text class="home-chart-category"[^>]*>([^<]+)</text>', chart) == labels
+    assert parser.bar_values == values
+    assert parser.tables == [[[label, value] for label, value in zip(labels, values)]]
+    assert "From the last stored result. It may be incomplete." in chart
     assert "Stale scan data" not in chart
     assert client.get("/").text.count("Stale scan data") == 1
 

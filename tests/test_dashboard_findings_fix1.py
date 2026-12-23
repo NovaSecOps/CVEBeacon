@@ -126,14 +126,20 @@ def test_mixed_observations_keep_current_header_and_per_row_history(setup):
     assert "Version 2" in current and "Historical observation" not in current
 
 
-def stat_value(text, label):
+def stat_value(client, text, label):
     match = re.search(
-        r'<(?:a class="stat[^"]*" href="[^"]*"|div class="stat[^"]*")><span class="stat-value">(\d+)</span>'
+        r'<(?:a class="stat[^"]*" href="([^"]+)"|div class="stat[^"]*")><span class="stat-value">(\d+)</span>'
         r'<span class="stat-label">' + re.escape(label) + "</span>",
         text,
     )
     assert match, label
-    return match.group(1)
+    href, count = match.groups()
+    if int(count):
+        assert href
+        destination = client.get(html.unescape(href))
+        assert destination.status_code == 200
+        assert f"of {count} matching finding" in destination.text
+    return count
 
 
 def test_summary_tiles_count_only_rows_that_pass_active_filters(setup):
@@ -146,8 +152,8 @@ def test_summary_tiles_count_only_rows_that_pass_active_filters(setup):
 
     text = client.get("/findings?applicability=not_affected&cisa=no").text
     assert "0 matching findings in 0 assets" in text
-    assert stat_value(text, "Affected") == "0"
-    assert stat_value(text, "KEV") == "0"
+    assert stat_value(client, text, "Affected") == "0"
+    assert stat_value(client, text, "KEV") == "0"
     assert 'href="/findings?applicability=affected&amp;cisa=no"' in text
     assert 'href="/findings?applicability=not_affected&amp;cisa=yes"' in text
 
@@ -175,7 +181,9 @@ def test_findings_result_counts_distinct_assets_across_clients(setup):
 
     text = client.get("/findings").text
     assert "2 matching findings in 1 asset" in text
-    assert text.count('<span class="group-title">') == 2
+    assert text.count('<span class="group-title">') == 1
+    assert '<span class="group-title">Beta</span>' in text
+    assert text.count("Scanned for Acme") == 1
 
 
 def test_findings_paginate_server_side_with_full_totals(setup):
@@ -196,14 +204,14 @@ def test_findings_paginate_server_side_with_full_totals(setup):
     assert first.count('<tr class="finding-row"') == 100
     assert first.count('<tr class="finding-detail-row"') == 100
     assert "Showing 1–100 of 150 matching findings in 150 assets" in first
-    assert stat_value(first, "Affected") == "150"
+    assert stat_value(client, first, "Affected") == "150"
     assert 'href="/findings?page=2"' in first
     assert "a000" in first and "a099" in first and "a149" not in first
 
     second = client.get("/findings?page=2").text
     assert second.count('<tr class="finding-row"') == 50
     assert "Showing 101–150 of 150 matching findings in 150 assets" in second
-    assert stat_value(second, "Affected") == "150"
+    assert stat_value(client, second, "Affected") == "150"
     assert 'href="/findings?page=1"' in second
     assert "a149" in second and "a000" not in second
 
@@ -239,15 +247,32 @@ def test_findings_asset_sections_collapse_and_show_last_observed_once(setup):
 
 def test_filtered_counts_do_not_link_to_replacement_filters(setup):
     config, store, client = setup
-    write_inventory(config, ["a,Acme,Widget,1,", "b,Acme,Gadget,1,"])
+    write_inventory(config, ["a,Acme,Widget,1,", "b,Acme,Gadget,1,", "c,Acme,Server,1,"])
     add_finding(store, Asset("a", "Acme", "Widget", "1"), "CVE-2026-0001", cisa_kev=False)
     add_finding(store, Asset("b", "Acme", "Gadget", "1"), "CVE-2026-0002",
+                applicability=A.NEEDS_REVIEW, cisa_kev=True)
+    add_finding(store, Asset("c", "Acme", "Server", "1"), "CVE-2026-0003",
                 applicability=A.NEEDS_REVIEW, cisa_kev=True)
     text = client.get("/findings?applicability=affected&cisa=no").text
     assert "Findings matching all active filters" in text
     assert 'href="/findings?applicability=needs_review&amp;cisa=no"><span class="stat-value">' not in text
     assert 'href="/findings?applicability=affected&amp;cisa=yes"><span class="stat-value">' not in text
     assert "Switch to Needs review" in text and "Switch to CISA KEV" in text
+    filtered = client.get("/findings?applicability=affected").text
+    assert stat_value(client, filtered, "Affected") == "1"
+    switched = client.get(link_for(filtered, "Switch to Needs review"))
+    assert "of 2 matching findings" in switched.text and "CVE-2026-0002" in switched.text
+    assert "CVE-2026-0001" not in switched.text
+
+
+def test_zero_count_switches_omit_already_selected_filters(setup):
+    _, _, client = setup
+    page = client.get("/findings?q=absent&applicability=affected&cisa=yes").text
+    for label, help_text in (("Affected", "Known to apply"), ("KEV", "CISA known exploited")):
+        assert stat_value(client, page, label) == "0"
+        assert help_text in page
+    assert "Switch to Affected" not in page and "Switch to CISA KEV" not in page
+    assert "Switch to Needs review" in page
 
 
 def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setup):

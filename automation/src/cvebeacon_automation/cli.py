@@ -93,8 +93,11 @@ def main(argv=None):
                         result = service.test_channel(config, args.channel)
                         code = 0 if not result.get("unhealthy", False) else 5
                     else:
+                        from cvebeacon import restore_marker
                         from cvebeacon.config import load_config as load_core
                         core = load_core(config.core_config)
+                        if restore_marker.present(core.database_path.parent):
+                            raise AutomationError("core_restore_unfinished")
                         result = service.dispatch(config, core.database_path, core)
                         code = 0 if not result["unhealthy"] else 5
                 print(json.dumps(result, sort_keys=True, indent=2))

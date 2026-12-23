@@ -88,8 +88,24 @@ def test_report_formats_and_source_order(tmp_path, vulncheck, cvedb):
     assert evidence["G"][-1].value is health["E2"].value is None
     for cell in (evidence["G2"], evidence["G"][-1], health["D2"], health["E2"]):
         assert cell.number_format == "yyyy-mm-dd hh:mm:ss"
-    assert book["Uncertainty"]["E2"].value == "shodan_cvedb:ok; nvd:ok; vulncheck:ok"
+    assert book["Uncertainty"]["E2"].value == "; ".join(f"{source}:ok" for source in sources)
     assert book["Uncertainty"]["B3"].value == "CVE-2026-1234"
+
+
+@pytest.mark.parametrize("count", [0, 7, 201])
+def test_read_only_inspection_sees_report_dimensions(tmp_path, count):
+    from cvebeacon.inventory import inspect_inventory
+
+    path = reporting.write_xlsx((_result(str(i), {}) for i in range(count)),
+                                tmp_path / "report.xlsx", cvedb=True, vulncheck=True)
+    sizes = {sheet["name"]: (sheet["max_row"], sheet["max_column"])
+             for sheet in inspect_inventory(path)["sheets"]}
+    assert sizes == {
+        "Summary": (count + 1, 11), "Findings": (count + 1, 29),
+        "Uncertainty": (2 * count + 1, 5), "Evidence": (4 * count + 1, 9),
+        "Source Health": (3 * count + 1, 6), "Identities": (count + 1, 9),
+        "Advisory Details": (count + 1, 6),
+    }
 
 
 def test_empty_report_has_only_filtered_headers(tmp_path):

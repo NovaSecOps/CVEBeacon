@@ -15,7 +15,7 @@ from .dashboard import _cvss_severity, _text, requires
 from .errors import ConfigurationError, StateError
 from .locking import OperationLock
 from .models import Asset
-from .finding_decisions import REASONS, UNAVAILABLE, end_reason, inactive, valid_score
+from .finding_decisions import REASONS, UNAVAILABLE, end_reason, inactive
 from .watch.reported import validate_note
 from .watch.users import append_audit_row
 
@@ -54,7 +54,7 @@ def latest(users, db=None, asset=None):
 
 def _blocked(data, row, asset):
     """Conditions that prevent showing or starting a dismissal."""
-    finding = row["stored"]
+    finding = row.get("stored", row["finding"])
     vuln = finding["vulnerability"]
     key, advisory = row["key"]
     if data["settings"] is None:
@@ -70,9 +70,9 @@ def _blocked(data, row, asset):
         return "Only affected findings and findings needing review can be dismissed."
     if vuln.get("rejected") is None or not isinstance(finding.get("conflicts"), list):
         return "Advisory or conflict information unavailable."
-    if row["invalid_ids"] or vuln.get("advisory_id") != advisory:
+    if vuln.get("advisory_id") != advisory:
         return "Advisory identifiers unavailable."
-    if not valid_score(row["score"]):
+    if finding.get("invalid_score"):
         return "Invalid score."
     if reason := end_reason(finding):
         return reason
@@ -111,7 +111,7 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
         row.update(prior=prior, dismissed=False, ended=False)
         if not prior and not detail:
             continue
-        finding = row["stored"]
+        finding = row.get("stored", row["finding"])
         asset = Asset(**finding["asset"])
         vuln = finding["vulnerability"]
         mapping = mappings.get((identity_text(asset.vendor), identity_text(asset.product)))

@@ -6,22 +6,32 @@ from dataclasses import replace
 from typing import Iterable
 
 from .applicability import Decision
-from .models import Applicability, Asset, Evidence, Finding, Vulnerability
+from .models import Applicability, Asset, Evidence, Finding, Vulnerability, score_or_none, text_or_none
+
+
+def _claim_order(item: Vulnerability):
+    score = score_or_none(item.cvss_score)
+    return (1 if score is None else -score,
+            text_or_none(item.cvss_version) or "", text_or_none(item.cvss_vector) or "",
+            text_or_none(item.summary) or "", text_or_none(item.modified) or "")
 
 
 def merge_vulnerabilities(values: Iterable[Vulnerability]) -> Vulnerability:
     items = list(values)
     if not items:
         raise ValueError("at least one vulnerability is required")
-    items.sort(key=lambda item: (-(item.cvss_score if item.cvss_score is not None else -1), item.cvss_version or "", item.cvss_vector or "", item.summary or "", item.modified or ""))
+    items.sort(key=_claim_order)
     first = items[0]
+    # A missing score and its unusable vector/version must compare like a known ID alone.
+    if score_or_none(first.cvss_score) is None:
+        first = replace(first, cvss_score=None, cvss_vector=None, cvss_version=None)
+
     def preferred(field: str):
         return next((getattr(item, field) for item in items if getattr(item, field) is not None), None)
     return replace(
         first,
         summary=preferred("summary"), published=preferred("published"), modified=preferred("modified"),
-        rejected=any(item.rejected for item in items), cvss_score=first.cvss_score,
-        cvss_vector=first.cvss_vector, cvss_version=first.cvss_version,
+        rejected=any(item.rejected for item in items),
         epss_score=preferred("epss_score"), epss_percentile=preferred("epss_percentile"),
         epss_date=preferred("epss_date"), cisa_kev=True if any(item.cisa_kev for item in items) else (False if any(item.cisa_kev is False for item in items) else None),
         eu_kev=True if any(item.eu_kev for item in items) else (False if any(item.eu_kev is False for item in items) else None),

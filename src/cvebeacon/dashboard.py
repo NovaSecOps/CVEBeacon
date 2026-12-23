@@ -20,6 +20,8 @@ from threading import Lock
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.exceptions import HTTPException, SecurityError
 
+from . import restore_marker
+from .inventory_journal import InventoryUnavailable
 from .alert_groups import VersionSummary, version_group, version_product
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
@@ -157,7 +159,7 @@ _FINDINGS_MAX_PAGE = 100_000
 def _finding_sort_key(row: dict) -> tuple:
     """Stable client and asset order; the state order stays inside each asset."""
     asset = row["finding"]["asset"]
-    client = str(asset.get("client") or "").strip()
+    client = row["display_client"]
     asset_id = str(asset.get("asset_id") or "")
     return (client == "", client.casefold(), client, asset_id.casefold(), asset_id)
 
@@ -178,7 +180,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client = str(asset.get("client") or "").strip()
+        client = row["display_client"]
         client_key = client or None
         client_group = clients.setdefault(
             client_key, {"label": client or "No client", "assets": {}})
@@ -253,7 +255,8 @@ def _report_inventory_stamp(inventory, snapshot_directory):
 
 def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session_app=None) -> Flask:
     running_version = package_version("cvebeacon")
-    if config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+    if (not restore_marker.present(config.database_path.parent) and config.effective_inventory is None
+            and not (config.watch.enabled or config.has_managed_dashboard)):
         raise CVEBeaconError(
             "the dashboard requires an inventory or watch mode; add [inventory] path or set [watch] enabled = true"
         )
@@ -291,17 +294,25 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     )
     store = StateStore(config.database_path)
     from . import dashboard_decisions as decisions
+    from .dashboard_home import HomeContextCache
     from .dashboard_watch import register_watch
+    app.extensions["client_asset_counts"] = HomeContextCache()
     register_watch(app, config)
 
     @app.before_request
     def protect_request():
+        g.restore_record = restore_marker.pending_restore(config)
+        g.restore_warning = restore_marker.describe(config, g.restore_record)
+        if g.restore_warning:
+            g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        writing = request.method not in {"GET", "HEAD", "OPTIONS"}
+        restore_blocked = g.restore_warning and request.endpoint not in {"login", "logout", "backups.restore_backup"}
+        if writing and not restore_blocked:
             from .update_transaction import ensure_ready
             try:
                 ensure_ready("dashboard-write")
@@ -342,11 +353,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if not auth.valid(session.get("auth_id")):
                     session.clear()
                     return redirect(url_for("login"), code=303)
+        if writing and restore_blocked:
+            return render_template("error.html", code=503, restore_blocked=True), 503
         if request.endpoint in {"client_inventory.upload", "client_inventory.inventory_upload"} and (
             not g.accounts or not {"view", "manage_inventory"} <= g.permissions
         ):
             abort(403)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if writing:
             token = _text(request.form, "csrf", required=True)
             if account_mode:
                 expected = g.entry.csrf if g.entry else ""
@@ -471,6 +484,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.errorhandler(InventoryUnavailable)
+    def unavailable_inventory(exc):
+        return render_template("error.html", code=503, message=str(exc)), 503
+
     @app.errorhandler(Exception)
     def error(exc):
         if isinstance(exc, SecurityError):
@@ -503,21 +520,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             now=now,
             db=db,
         )
-        findings = []
-        for row in data["findings"]:
-            row["stored"] = row["finding"]
-            vuln = row["stored"]["vulnerability"]
-            row["invalid_ids"] = any(not isinstance(vuln.get(k), list) or not all(
-                isinstance(value, str) for value in vuln[k]) for k in ("aliases", "source_ids"))
-            if row["invalid_ids"]:
-                vuln["aliases"] = vuln["source_ids"] = None
-            row["finding"] = filter_payload(
-                row["finding"], vulncheck=vulncheck_on, cvedb=cvedb_on
-            )
-            if not cvedb_on and is_cvedb_only(row["finding"]):
-                continue
-            findings.append(row)
-        data["findings"] = findings
         data["health"] = filter_health(
             data["health"], vulncheck=vulncheck_on, cvedb=cvedb_on
         )
@@ -529,12 +531,14 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         )
         if inventory is not None and not snapshot_unreadable:
             try:
+                if home:
+                    stamp = _report_inventory_stamp(inventory, config.database_path.parent / "web-inventory")
                 assets = {asset.asset_id: asset for asset in load_inventory(
                     inventory, snapshot_directory=config.database_path.parent / "web-inventory",
                     managed_warnings=data["inventory_warnings"],
                 ) if asset_id in {None, asset.asset_id}}
                 data["inventory_error"] = False
-            except CVEBeaconError:
+            except (CVEBeaconError, OSError, UnicodeError):
                 assets = {}
                 data["inventory_error"] = True
         else:
@@ -543,11 +547,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["inventory_incomplete"] = bool(
             data["inventory_error"] or data["inventory_warnings"]
         )
+        if home and inventory is not None and not data["inventory_incomplete"]:
+            # The directory can reuse the counts from this exact inventory revision.
+            app.extensions["client_asset_counts"].get(
+                stamp, lambda: Counter(asset.client.casefold() for asset in assets.values())
+            )
         if not home:
             data["inventory"] = assets
         data["categories"] = Counter(asset.category or "Uncategorized" for asset in assets.values())
         latest, attempt = data["latest"], data["attempt"]
-        data["stale"] = latest is None or _old(latest["completed_at"], now)
+        data["stale"] = bool(latest and _old(latest["completed_at"], now))
         data["failed"] = bool(latest and latest["status"] != "completed") or bool(attempt and attempt["status"] != "completed")
         data["unfinished"] = bool(attempt and attempt["status"] == "running")
         matches_inventory = inventory_matcher(assets)
@@ -570,7 +579,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 coverage_review += 1
             if not home:
                 coverage.append({
-                    "asset": asdict(asset),
+                    "asset": asset.to_dict(),
                     "observed": observation is not None,
                     "coverage": current_coverage if observation else "coverage_unknown",
                     "reason": (
@@ -586,9 +595,25 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cisa_kev = set()
         eu_kev = set()
         vulncheck_kev = set()
-        for row in data["findings"] if home else ():
-            if matches_inventory(row["finding"]["asset"]):
-                finding = row["finding"]
+        unknown_cisa, unknown_eu, unknown_vulncheck = set(), set(), set()
+        findings = []
+        for row in data["findings"]:
+            finding = row["finding"]
+            if not cvedb_on and is_cvedb_only(finding):
+                continue
+            asset = finding["asset"]
+            current = matches_inventory(asset)
+            if home and home_decisions and row["key"] in home_decisions:
+                findings.append(row)
+            if not home:
+                if not summarize_findings:
+                    row["stored"] = finding
+                    row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
+                row["current_inventory"] = current
+                row["display_client"] = (assets[asset["asset_id"]].client if current
+                                         else asset.get("client") or "").strip()
+                findings.append(row)
+            elif current:
                 if finding["applicability"] == "affected":
                     affected += 1
                     affected_severity[_cvss_severity(finding["vulnerability"].get("cvss_score"))] += 1
@@ -600,10 +625,16 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     cve_id = cve_id.strip()
                     if vulnerability.get("cisa_kev") is True:
                         cisa_kev.add(cve_id)
+                    elif vulnerability.get("cisa_kev") is None:
+                        unknown_cisa.add(cve_id)
                     if vulnerability.get("eu_kev") is True:
                         eu_kev.add(cve_id)
+                    elif vulnerability.get("eu_kev") is None:
+                        unknown_eu.add(cve_id)
                     if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
                         vulncheck_kev.add(cve_id)
+                    elif vulncheck_on and vulnerability.get("vulncheck_kev") is None:
+                        unknown_vulncheck.add(cve_id)
         for row in data["health"] if not home else ():
             row["freshness"] = "stale" if _old(row["checked_at"], now) else "cached observation"
         data["vulncheck_on"] = vulncheck_on
@@ -614,23 +645,30 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "CISA KEV CVEs": len(cisa_kev),
             "EU KEV CVEs": len(eu_kev)}
         data["affected_severity"] = dict(affected_severity)
+        data["kev_unknown"] = {
+            "CISA KEV CVEs": len(unknown_cisa - cisa_kev),
+            "EU KEV CVEs": len(unknown_eu - eu_kev),
+            "VulnCheck KEV CVEs": len(unknown_vulncheck - vulncheck_kev),
+        }
         if vulncheck_on:
             data["counts"]["VulnCheck KEV CVEs"] = len(vulncheck_kev)
+        data["findings"] = findings
         if home:
             if home_decisions:
                 data["dismissed"] = decisions.assess(config, data, home_decisions, now, assets)
-            data["assets"] = []
             data["findings"] = []
+            data["assets"] = []
         return data
 
     decisions.register(app, config, users, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now):
         """Say which findings are for the current inventory and the latest scan."""
-        matches_inventory = inventory_matcher(data["inventory"])
         latest = data["latest"]
         for row in rows:
-            row["current_inventory"] = matches_inventory(row["finding"]["asset"])
+            observed = (row["finding"]["asset"].get("client") or "").strip()
+            if row["display_client"] != observed:
+                row["scanned_for"] = observed or "No client"
             row["stale"] = _old(row["last_seen"], now) or not latest or row["last_seen"] != latest["completed_at"]
         return rows
 
@@ -651,11 +689,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         inventory_config = None
         inventory_configured = config.inventory is not None or config.managed_inventory
         links = {
-            "findings": url_for("findings", applicability="affected"),
-            "review": url_for("findings", applicability="needs_review"),
-            "coverage": url_for("assets"),
+            "findings": url_for("findings", applicability="affected", current="yes"),
+            "review": url_for("findings", applicability="needs_review", current="yes"),
+            "coverage": url_for("findings", view="coverage", applicability="coverage_unknown"),
             "inventory": url_for("client_inventory.index"),
-            "alerts": url_for("watch.events"),
+            "alerts": url_for("watch.events", state="attention"),
         }
 
         def build():
@@ -730,9 +768,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @requires("view")
     def findings():
         if config.effective_inventory is None:
-            return inventory_required("Findings")
+            from .clients import latest_successful_scan
+            if latest_successful_scan(config.database_path) is None:
+                return inventory_required("Findings")
         vulncheck_on = config.vulncheck_active()
-        filter_keys = ["work", "review_event", "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu"]
+        filter_keys = [
+            "work", "review_event", "current", "client", "exact_asset", "exact_advisory", "exact_cve",
+            "q", "asset", "vendor", "product", "version", "category", "system_id", "ecosystem",
+            "purl", "advisory", "cve", "applicability", "cvss", "severity", "cisa", "eu",
+        ]
         if vulncheck_on:
             filter_keys.append("vulncheck")
         filters = {key: _text(request.args, key) for key in filter_keys}
@@ -748,7 +792,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             summary = VersionSummary.from_asset(event["finding"]["asset"])
             review_label = f"{summary.product} · {summary.client or 'No client'}"
         view = _text(request.args, "view")
-        if view not in {"", "coverage"}:
+        if view not in {"", "coverage"} or filters["current"] not in {"", "yes"}:
             abort(400)
         page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
@@ -774,16 +818,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         wanted = {key: filters[key].casefold() for key in field_keys if filters[key]}
         query = filters["q"].casefold()
 
-        def text_matches(asset, vuln):
-            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *(vuln.get("aliases") or []), *(vuln.get("source_ids") or [])) if value}
-            fields = {"asset": asset["asset_id"], **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
+        client = filters["client"].casefold()
+        search = wanted or query or client or filters["exact_asset"] or filters["exact_advisory"] or filters["exact_cve"]
+
+        def text_matches(asset, vuln, label):
+            if client and client != label.casefold():
+                return False
+            if filters["exact_asset"] and filters["exact_asset"] != asset["asset_id"]:
+                return False
+            if filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
+                return False
+            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
+            if filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
+                return False
+            if not (wanted or query):
+                return True
+            fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items())
                     and query in " ".join(str(value) for value in fields.values()).casefold())
 
+        active_kev = [(filters[key], field) for key, field in kev_filters if filters[key]]
+
         def matches(row):
             finding = row["finding"]
             vuln = finding["vulnerability"]
+            if filters["current"] and not row["current_inventory"]:
+                return False
             if filters["applicability"] and finding["applicability"] != filters["applicability"]:
                 return False
             if review_key is not None and version_group(finding) != review_key:
@@ -793,9 +854,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if filters["severity"] and _cvss_severity(score) != filters["severity"]:
                 return False
-            if any(filters[key] and kev_label(vuln.get(field)) != filters[key] for key, field in kev_filters):
-                return False
-            return not (wanted or query) or text_matches(finding["asset"], vuln)
+            for expected, field in active_kev:
+                if kev_label(vuln.get(field)) != expected:
+                    return False
+            return not search or text_matches(finding["asset"], vuln, row["display_client"])
 
         now = datetime.now(timezone.utc)
         with store.reading() as db:
@@ -816,22 +878,25 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             hidden = dismissed - sum(row["dismissed"] for row in rows)
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
-            page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
-            for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
-                if row["invalid_ids"]:
-                    payload["vulnerability"].update(aliases=None, source_ids=None)
+            selected = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
+            page_rows = []
+            for row, payload in zip(selected, store.finding_payloads(db, [row["key"] for row in selected])):
+                if payload is None:
+                    data["findings_incomplete"] = True
+                    continue
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
+                page_rows.append(row)
+            if len(page_rows) != len(selected):
+                rows[start:start + len(selected)] = page_rows
         mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
-        summary_counts["cisa"] = sum(bool(row["finding"]["vulnerability"].get("cisa_kev")) for row in exposure)
+        cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             (review_key is None or version_product(row["asset"]) == review_key) and
             filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
             filters["severity"] in {"", "unknown"} and
             all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
-            all(filters[key].casefold() in row["asset"].get(field, "").casefold() for key, field in
-                (("asset", "asset_id"), *((key, key) for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")))) and
-            filters["q"].casefold() in " ".join(row["asset"].values()).casefold()]
+            (not search or text_matches(row["asset"], {}, row["asset"]["client"]))]
 
         def findings_url(**changes):
             values = {key: value for key, value in filters.items() if value}
@@ -855,8 +920,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             {"label": "Coverage unknown", "value": summary_counts["coverage_unknown"],
              "help": "The scan could not check these", "tone": "warning",
              "url": findings_url(work="", applicability="coverage_unknown")},
-            {"label": "KEV", "value": summary_counts["cisa"],
-             "help": "CISA known exploited", "tone": None,
+            {"label": "KEV", "value": cisa[True],
+             "help": f"CISA known exploited · confirmed · {cisa[None]} unknown", "tone": None,
              "url": findings_url(work="", cisa="yes")},
             {"label": "Not affected", "value": summary_counts["not_affected"],
              "help": "No match found", "tone": "success",
@@ -865,7 +930,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         filter_labels = {
             "work": "Work list",
-            "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
+            "client": "Client", "exact_asset": "Exact asset", "exact_advisory": "Exact advisory",
+            "exact_cve": "Exact CVE", "review_event": "No version", "q": "Search", "asset": "Asset", "vendor": "Vendor", "product": "Product",
             "version": "Version", "category": "Category", "system_id": "System",
             "ecosystem": "Ecosystem", "purl": "PURL", "advisory": "Advisory",
             "cve": "CVE alias", "applicability": "Applies to", "cvss": "CVSS at least",
@@ -888,7 +954,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if key == "review_event":
                 shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
-            filter_chips.append({"label": f"{filter_labels[key]}: {shown}",
+            label = "Current inventory only" if key == "current" else f"{filter_labels[key]}: {shown}"
+            filter_chips.append({"label": label,
                                  "url": findings_url(**changes)})
         clear_filters_url = url_for("findings")
         if view == "coverage":
@@ -910,7 +977,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 previous_url=findings_url(view="coverage", page=str(page - 1)) if page > 1 else None,
                 next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
                 filter_chips=filter_chips, active_filter_count=len(filter_chips),
-                clear_filters_url=findings_url(view="coverage"),
+                clear_filters_url=url_for("findings", view="coverage"),
                 back_url=findings_url(),
             )
         page = min(page, total_pages)
@@ -923,7 +990,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         coverage_review = coverage_counts.get("needs_review", 0)
         return render_template(
             "findings.html", data=data, rows=page_rows, total_findings=len(rows),
-            filters=filters, summary=summary, hidden=hidden, findings_url=findings_url,
+            filters=filters, summary=summary, hidden=hidden, findings_url=findings_url, current_url=findings_url(),
             filter_chips=filter_chips, active_filter_count=len(filter_chips),
             clear_filters_url=clear_filters_url, groups=groups,
             asset_count=len({str(row["finding"]["asset"].get("asset_id") or "") for row in rows}),
@@ -972,10 +1039,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data = snapshot(parts={"assets"})
         query = _text(request.args, "q")
         page = _page_number(request.args)
-        rows = [row for row in data["coverage"] if query.casefold() in " ".join(row["asset"].values()).casefold()]
+        client = _text(request.args, "client")
+        rows = [row for row in data["coverage"]
+                if (not client or client.casefold() == row["asset"]["client"].casefold())
+                and (not query or query.casefold() in " ".join(row["asset"].values()).casefold())]
 
         def assets_url(**changes):
-            values = {"q": query} if query else {}
+            values = {key: value for key, value in (("q", query), ("client", client)) if value}
             for key, value in changes.items():
                 if value:
                     values[key] = value
@@ -991,7 +1061,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         previous_url = assets_url(page=str(page - 1)) if page > 1 else None
         next_url = assets_url(page=str(page + 1)) if page < total_pages else None
         return render_template(
-            "assets.html", data=data, rows=page_rows, query=query,
+            "assets.html", data=data, rows=page_rows, query=query, client=client,
+            clear_client=assets_url(client=""), clear_query=assets_url(q=""),
             total_assets=total_assets, page=page,
             page_start=start + 1 if page_rows else 0,
             page_end=start + len(page_rows),
@@ -1006,6 +1077,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         identifier = _text(request.args, "asset_id", required=True)
         now = datetime.now(timezone.utc)
         data = snapshot(asset_id=identifier, parts={"findings", "assets", "health"}, now=now)
+        if data["inventory_error"]:
+            return redirect(url_for("assets"))
         if identifier not in data["inventory"]:
             abort(404)
         prior = decisions.latest(users, asset=identifier)
@@ -1026,18 +1099,26 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             abort(400)
         keys = {"product": ("vendor", "product", "version"), "package": ("ecosystem", "product", "version"), "purl": ("purl",)}[mode]
         values = {key: "" for key in keys}
+        error = None
         if request.method == "POST":
-            values = {key: _text(request.form, key, required=True, limit=2048 if key == "purl" else 256) for key in values}
-            try:
-                target = normalize_asset(Asset("manual-query", **values))
-            except ValueError:
-                abort(400)
-            from .cli import _run_query
-            result = _run_query(config, [target])[0].to_dict()
-            for health in result["source_health"]:
-                health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode,
-                               vulncheck_on=config.vulncheck_active())
+            values = {key: _text(request.form, key, limit=2048 if key == "purl" else 256) for key in values}
+            prompts = {"vendor": "a vendor", "product": "a package name" if mode == "package" else "a product",
+                       "version": "a version", "ecosystem": "an ecosystem", "purl": "a valid package URL"}
+            missing = next((key for key, value in values.items() if not value), None)
+            if missing:
+                error = f"Enter {prompts[missing]}."
+            else:
+                try:
+                    target = normalize_asset(Asset("manual-query", **values))
+                except ValueError:
+                    error = "Enter a valid package URL, for example pkg:pypi/requests@2.31.0."
+                else:
+                    from .cli import _run_query
+                    result = _run_query(config, [target])[0].to_dict()
+                    for health in result["source_health"]:
+                        health["asset_id"] = result["asset"]["asset_id"]
+        return render_template("query.html", result=result, values=values, mode=mode, error=error,
+                               vulncheck_on=config.vulncheck_active()), 400 if error else 200
 
     report_cache = None
     report_cache_lock = Lock()
@@ -1194,8 +1275,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         account_required()
         error = None
         if request.method == "POST":
-            name = _text(request.form, "name", required=True, limit=32)
             action = _text(request.form, "action", required=True)
+            name = _text(request.form, "name", required=action != "save", limit=32)
             try:
                 if action == "save":
                     users.save_role(name, request.form.getlist("permission"), authorization=g.entry.proof)

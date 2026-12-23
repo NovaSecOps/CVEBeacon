@@ -108,6 +108,19 @@ def validate_handle(handle, *, owner_only=True):
         _free(descriptor)
 
 
+def validate_readable_path(path: Path) -> None:
+    """Check effective read access and the owner-only ACL without reading data."""
+    # READ_CONTROL | FILE_READ_DATA (FILE_LIST_DIRECTORY for directories).
+    # OPEN_EXISTING with OPEN_REPARSE_POINT and BACKUP_SEMANTICS.
+    handle = _create(str(path), 0x20001, 7, None, 3, 0x02200000, None)
+    if handle == c.c_void_p(-1).value:
+        raise StateError("operation storage must be readable")
+    try:
+        validate_handle(handle)
+    finally:
+        _close(handle)
+
+
 def open_file(path, *, create=False, exclusive=False, readonly=False,
               owner_only=True, share_delete=False):
     import msvcrt
@@ -137,7 +150,7 @@ def open_file(path, *, create=False, exclusive=False, readonly=False,
         raise
 
 
-def private_directory(path: Path, *, owner_only=False):
+def private_directory(path: Path, *, owner_only=False, create=True, exclusive=False):
     current = path.absolute()
     while True:
         try:
@@ -152,12 +165,12 @@ def private_directory(path: Path, *, owner_only=False):
         if current.parent == current:
             break
         current = current.parent
-    if not path.exists():
+    if create and (exclusive or not path.exists()):
         if path.parent == path:
             raise StateError("operation storage volume does not exist")
         private_directory(path.parent)
         with _attributes(directory=True) as attributes:
-            if not _mkdir(str(path), c.byref(attributes)) and c.get_last_error() != 183:
+            if not _mkdir(str(path), c.byref(attributes)) and (exclusive or c.get_last_error() != 183):
                 raise c.WinError(c.get_last_error())
     details = path.lstat()
     if details.st_file_attributes & 0x400 or not path.is_dir():

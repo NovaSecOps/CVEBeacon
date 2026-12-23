@@ -50,6 +50,8 @@ def _unescape(value: str) -> str:
 def split_cpe23(value: str, *, keep_escapes: bool = False) -> tuple[str, ...]:
     if not value.startswith("cpe:2.3:"):
         return ()
+    if "\\" not in value:
+        return tuple(value[8:].split(":"))
     fields: list[str] = []
     current: list[str] = []
     escaped = False
@@ -170,7 +172,10 @@ class NVDSource:
                 break
         statuses = {str(item.get("status", "")).lower() for item in raw.get("vulnStatus", [])} if isinstance(raw.get("vulnStatus"), list) else {str(raw.get("vulnStatus", "")).lower()}
         rejected = "rejected" in statuses
-        refs = tuple(str(x.get("url")) for x in raw.get("references", []) if x.get("url"))
+        references = raw.get("references")
+        if not isinstance(references, list):
+            references = []
+        refs = tuple(x["url"] for x in references if isinstance(x, dict) and isinstance(x.get("url"), str) and x["url"])
         vuln = Vulnerability(
             identifier, summary, raw.get("published"), raw.get("lastModified"), rejected,
             score, vector, str(version) if version else None, references=refs,

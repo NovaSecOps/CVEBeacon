@@ -91,7 +91,7 @@ def replace_file(created, name, data):
 def test_create_list_and_verify(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config, created_by="tester")
+    created = backup.create(config, created_by="tester", include_managed=False)
     assert created.valid and created.databases == 2
     assert (tmp_path / "backups" / created.id / "manifest.json").is_file()
     listed = backup.list_backups(config)
@@ -99,6 +99,8 @@ def test_create_list_and_verify(tmp_path):
     assert listed[0].created_by == "tester"
     data = manifest(created)
     assert data["version"] == 1
+    assert "managed" not in data
+    assert created.managed == "not included"
     assert data["created_by"] == "tester"
     assert data["schema_versions"]["state"] == STATE_SCHEMA
     assert data["schema_versions"]["watch"] == WATCH_SCHEMA
@@ -106,6 +108,21 @@ def test_create_list_and_verify(tmp_path):
     assert all(len(item["sha256"]) == 64 for item in data["files"])
     assert all(item["size"] == (created.path / item["name"]).stat().st_size for item in data["files"])
     assert backup.verify(config, created.id).id == created.id
+
+    current = backup.create(config, created_by="tester")
+    current_data = manifest(current)
+    assert current.valid and current.databases == 2
+    assert current_data["version"] == 2
+    assert current_data["managed"]["status"] == "included"
+    assert current.managed == "included"
+    assert current_data["created_by"] == "tester"
+    assert current_data["schema_versions"]["state"] == STATE_SCHEMA
+    assert current_data["schema_versions"]["watch"] == WATCH_SCHEMA
+    assert current_data["include_secrets"] is False
+    assert all(len(item["sha256"]) == 64 for item in current_data["files"])
+    assert all(item["size"] == (current.path / item["name"]).stat().st_size
+               for item in current_data["files"])
+    assert backup.verify(config, current.id).id == current.id
 
 
 def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys, monkeypatch):
@@ -128,10 +145,11 @@ def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys,
     assert cli.main(["--config", str(config.config_path), "backup", "prune"]) == 0
 
 
-def test_tampered_file_is_detected(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_tampered_file_is_detected(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
     path = created.path / row["backup"]
     raw = bytearray(path.read_bytes())
@@ -141,11 +159,12 @@ def test_tampered_file_is_detected(tmp_path):
         backup.verify(config, created.id)
 
 
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 @pytest.mark.parametrize("target", ["config", "database"])
-def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target):
+def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     value = manifest(created)
     if target == "config":
         value["config"]["sha256"] = "0" * 64
@@ -159,7 +178,8 @@ def test_manifest_row_hashes_must_match_the_file_list(tmp_path, target):
         backup.restore(config, created.id)
 
 
-def test_live_wal_rows_are_included_in_the_backup(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_live_wal_rows_are_included_in_the_backup(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     StateStore(config.database_path).initialize()
     connection = sqlite3.connect(config.database_path)
@@ -168,7 +188,7 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path):
         connection.execute("CREATE TABLE wal_sentinel(value TEXT)")
         connection.execute("INSERT INTO wal_sentinel VALUES ('committed to wal')")
         connection.commit()
-        created = backup.create(config)
+        created = backup.create(config, include_managed=include_managed)
     finally:
         connection.close()
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
@@ -176,10 +196,11 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path):
         assert db.execute("SELECT value FROM wal_sentinel").fetchone()[0] == "committed to wal"
 
 
-def test_retention_keeps_the_minimum(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_retention_keeps_the_minimum(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = [backup.create(config) for _ in range(3)]
+    created = [backup.create(config, include_managed=include_managed) for _ in range(3)]
     ids = [item.id for item in created]
     for item in created:
         delay(item, 30)
@@ -192,13 +213,13 @@ def test_retention_keeps_the_minimum(tmp_path):
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=1, keep_min=3)))
     assert result["removed"] == []
     assert len(backup.list_backups(config)) == 2
-    recent = backup.create(config)
+    recent = backup.create(config, include_managed=include_managed)
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=7, keep_min=0)))
     assert set(result["removed"]) == set(ids[1:])
     assert [item.id for item in backup.list_backups(config)] == [recent.id]
 
 
-def test_prune_ages_invalid_backups_without_consuming_keep_min(tmp_path):
+def test_prune_leaves_unknown_installations_without_consuming_keep_min(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     valid = backup.create(config)
@@ -206,7 +227,7 @@ def test_prune_ages_invalid_backups_without_consuming_keep_min(tmp_path):
     invalid = tmp_path / "backups" / "20250101T000000Z"
     invalid.mkdir(mode=0o700)
     result = backup.prune(replace(config, backup=BackupConfig(retention_days=1, keep_min=1)))
-    assert "20250101T000000Z" in result["removed"]
+    assert invalid.exists() and "20250101T000000Z" not in result["removed"]
     assert valid.id not in result["removed"]
     assert valid.id in {item.id for item in backup.list_backups(config)}
 
@@ -224,11 +245,12 @@ def test_prune_takes_the_backup_lock(tmp_path):
         lock.release()
 
 
-def test_restore_round_trip_and_safety_backup_contents(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     original_config = config.config_path.read_bytes()
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('state changed')")
@@ -550,7 +572,11 @@ shodan_internetdb_enabled = {str(enabled).lower()}
     created = backup.create(config_a)
     config_b = write_config_for("data_b", False)
     assert shodan_internetdb.restore_generation(config_b) is None
-    backup.restore(config_b, created.id)
+    with pytest.raises(backup.BackupError, match="folder layout.*--no-managed"):
+        backup.restore(config_b, created.id)
+    assert load_config(path).database_path == config_b.database_path
+    assert shodan_internetdb.restore_generation(config_a) == before
+    backup.restore(config_b, created.id, include_managed=False)
     live = load_config(path)
     after = shodan_internetdb.restore_generation(live)
     assert after and after != before
@@ -680,8 +706,8 @@ def test_failed_restore_rollback_does_not_reactivate_consent(tmp_path, monkeypat
     assert shodan_internetdb.is_enabled(config, "Acme") is False
 
 
-@pytest.mark.parametrize("stage", ["_verify", "_stage_restore"])
-def test_restore_interruption_after_the_generation_write_keeps_consent_inactive(
+@pytest.mark.parametrize("stage", ["_verify", "_create", "_stage_restore"])
+def test_restore_interruption_rotates_consent_only_after_validation(
         tmp_path, monkeypatch, stage):
     config = write_config(
         tmp_path,
@@ -699,6 +725,10 @@ def test_restore_interruption_after_the_generation_write_keeps_consent_inactive(
     with pytest.raises(backup.BackupError):
         backup.restore(config, created.id)
     after = shodan_internetdb.restore_generation(config)
+    if stage == "_verify":
+        assert after == before
+        assert shodan_internetdb.is_enabled(config, "Acme") is True
+        return
     assert after and after != before
     restored = UserStore(config.watch.users_database).exposure_consent(key)
     assert restored["enabled"] is True
@@ -786,10 +816,11 @@ def test_restore_migrates_an_older_account_store_without_consent(tmp_path):
     assert row is not None
 
 
-def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("UPDATE backup_sentinel SET value='live state'")
         db.commit()
@@ -816,10 +847,11 @@ def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch
     assert config.config_path.read_bytes() == original
 
 
-def test_restore_does_not_replace_database_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_does_not_replace_database_files(tmp_path, monkeypatch, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
@@ -836,10 +868,11 @@ def test_restore_does_not_replace_database_files(tmp_path, monkeypatch):
     assert values(config.database_path) == ["state original"]
 
 
-def test_restore_works_with_an_open_database_connection(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_works_with_an_open_database_connection(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     connection = sqlite3.connect(config.database_path)
     try:
         with sqlite3.connect(config.database_path) as db:
@@ -864,10 +897,11 @@ def test_restore_checks_the_lock_before_verification(tmp_path, monkeypatch):
         lock.release()
 
 
-def test_restore_leaves_live_data_recorded_absent(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_leaves_live_data_recorded_absent(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     store = JobStore(tmp_path / "dashboard-jobs")
     store.initialize()
     job = store.create("scan", "tester", ["cvebeacon", "scan"])
@@ -954,7 +988,8 @@ def test_restore_is_refused_while_dashboard_jobs_are_active(tmp_path):
         backup.restore(config, created.id)
 
 
-def test_secret_files_are_excluded_by_default(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_secret_files_are_excluded_by_default(tmp_path, include_managed):
     secret = tmp_path / "smtp-secret.txt"
     secret.write_text("synthetic secret", encoding="utf-8")
     secret.chmod(0o600)
@@ -968,11 +1003,11 @@ password_file = "smtp-secret.txt"
 """
     config = write_config(tmp_path, inventory=False, channels=channels)
     assert config.watch.channels[0].secret("password").file == secret
-    plain = backup.create(config)
+    plain = backup.create(config, include_managed=include_managed)
     assert plain.include_secrets is False
     assert manifest(plain)["secrets"] == []
     assert not (plain.path / "secrets").exists()
-    included = backup.create(config, include_secrets=True)
+    included = backup.create(config, include_secrets=True, include_managed=include_managed)
     data = manifest(included)
     assert included.include_secrets is True
     assert data["secrets"][0]["reference"] == "watch.channels.mail.password"
@@ -982,7 +1017,9 @@ password_file = "smtp-secret.txt"
         assert stat.S_IMODE(copied.stat().st_mode) & 0o077 == 0
 
 
-def test_duplicate_secret_references_share_one_entry_and_restore(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_duplicate_secret_references_share_one_entry_and_restore(
+        tmp_path, include_managed):
     secret = tmp_path / "shared-secret.txt"
     secret.write_text("shared value", encoding="utf-8")
     secret.chmod(0o600)
@@ -1002,7 +1039,7 @@ to = ["security@example.com"]
 password_file = "shared-secret.txt"
 """
     config = write_config(tmp_path, inventory=False, channels=channels)
-    created = backup.create(config, include_secrets=True)
+    created = backup.create(config, include_secrets=True, include_managed=include_managed)
     data = manifest(created)
     assert len(data["secrets"]) == 1
     assert data["secrets"][0]["references"] == [
@@ -1016,7 +1053,8 @@ password_file = "shared-secret.txt"
     assert (safety.path / safety_secret["file"]).read_text(encoding="utf-8") == "live value"
 
 
-def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path, include_managed):
     data = tmp_path / "data"
     data.mkdir()
     secret = tmp_path / "secret.txt"
@@ -1046,7 +1084,7 @@ password_file = "secret.txt"
     path.chmod(0o600)
     from cvebeacon.config import load_config
     config = load_config(path)
-    created = backup.create(config, include_secrets=True)
+    created = backup.create(config, include_secrets=True, include_managed=include_managed)
     secret.unlink()
     path.write_text(path.read_text(encoding="utf-8").replace(
         '\n[watch.channels.mail]\ntype = "smtp"\nhost = "smtp.example.com"\nfrom = "alerts@example.com"\nto = ["security@example.com"]\npassword_file = "secret.txt"\n', "\n"
@@ -1136,12 +1174,13 @@ def test_discovery_skips_old_backup_directories(tmp_path):
     assert len(paths) == 4
 
 
-def test_backup_permissions_are_private(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_backup_permissions_are_private(tmp_path, include_managed):
     if os.name != "posix":
         pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config, include_secrets=False)
+    created = backup.create(config, include_secrets=False, include_managed=include_managed)
     assert stat.S_IMODE((tmp_path / "backups").stat().st_mode) == 0o700
     assert stat.S_IMODE(created.path.stat().st_mode) == 0o700
     for path in created.path.rglob("*"):
@@ -1229,10 +1268,11 @@ def test_config_editor_saves_backup_settings(tmp_path):
     assert saved.backup.keep_min == 5
 
 
-def test_download_archive_manifest_has_no_absolute_paths(tmp_path):
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
+def test_download_archive_manifest_has_no_absolute_paths(tmp_path, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     stream = backup.build_archive(config, created.id)
     try:
         with tarfile.open(fileobj=stream, mode="r:gz") as archive:
@@ -1247,16 +1287,17 @@ def test_download_archive_manifest_has_no_absolute_paths(tmp_path):
     assert all(not Path(row["path"]).is_absolute() for row in archived["databases"])
 
 
+@pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 @pytest.mark.parametrize("change", [
     lambda value: value["databases"][0].__setitem__("path", "relative.db"),
     lambda value: value["databases"][0].__setitem__("role", ["state"]),
     lambda value: value["config"].__setitem__("name", "../config.toml"),
     lambda value: value["files"][0].__setitem__("name", "../escape"),
 ])
-def test_malformed_manifests_are_refused(tmp_path, change):
+def test_malformed_manifests_are_refused(tmp_path, change, include_managed):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    created = backup.create(config)
+    created = backup.create(config, include_managed=include_managed)
     value = manifest(created)
     change(value)
     write_manifest(created, value)
@@ -1397,21 +1438,26 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     page = admin.get("/backups/")
     assert page.status_code == 200
     visible = _page_text(page.text).casefold()
-    assert "dashboard-managed inventory files are not included" in visible
-    assert "copy the private inventory directory separately" in visible
-    assert "hidden archived clients inside it" in visible
-    assert "web assets also need separate copies" in visible
-    assert visible.count("verify checks only the files in the manifest") == 1
-    assert visible.count("restore does not include managed inventory files") == 1
+    assert "managed inventories, web assets data and archived clients" in visible
+    assert "included by default" in visible
+    assert "backups now hold client data and are larger" in visible
+    assert "if managed data cannot be captured, the backup still saves the databases and configuration" in visible
+    assert "records that managed data is missing and reports a failure" in visible
+    assert visible.count("verify checks every file in the manifest, including managed data, not separate copies") == 1
+    assert "restore also replaces managed files by default when included" in visible
     assert visible.index("how long backups are kept") < visible.index(
-        "restore does not include managed inventory files") < visible.index(
+        "restores replace the databases, the configuration and any password and key files "
+        "included in the backup.") < visible.index(
         created.id.casefold())
     assert "dashboard restore keeps the live account database and job-history database" in visible
     assert "command-line restore with the service stopped" in visible
     assert "only the databases recorded as present in the backup" in visible
-    assert "host-exposure consent stays inactive after any restore" in visible
-    assert "failed restore after the restore generation is written" in visible
-    assert "only if you choose" in visible
+    assert (
+        "host lookups stay off after a restore that starts, even if it later fails; "
+        "a restore refused before it starts leaves them unchanged"
+    ) in visible
+    assert "review the disclosure and enable a client again only if you choose" in visible
+    assert "restore generation" not in visible
     assert "downloads are for export only" in visible
     assert "original local backup directory" in visible
 
@@ -1422,27 +1468,35 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert created.id.casefold() not in viewer_visible
     assert second.id.casefold() not in viewer_visible
     for hidden_text in (
-        "hidden archived clients", "verify checks only the files in the manifest",
-        "downloads are for export only", "host-exposure consent", "command-line restore",
+        "archived clients", "verify checks every file in the manifest",
+        "downloads are for export only", "host lookups stay off", "command-line restore",
     ):
         assert hidden_text not in viewer_visible
 
 
-def test_backup_docs_cover_separate_copies_and_export_scope():
-    text = (Path(__file__).resolve().parents[1] / "docs" / "BACKUP.md").read_text(encoding="utf-8")
+def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "docs" / "BACKUP.md").read_text(encoding="utf-8")
     lowered = " ".join(text.split()).casefold()
     assert "pause all writes" in lowered and "same point in time" in lowered
     assert "hidden `.archive/`" in lowered and "`inventories/` directory" in lowered
     assert all(term in lowered for term in (
         "inventory history", "web sync state", "reporting marks",
+        "managed inventories, web assets data and archived clients",
+        "web-exposure/", "excluded", "--no-managed", "version 2",
     ))
-    assert "matching original account database" in lowered
+    assert "web-fingerprints/" in lowered and "configured inventory file" in lowered
+    assert "keep the live inventory directory matched to the account database" in lowered
     assert "invalid archive" in lowered and "investigation" in lowered
     assert "inventory validate" in lowered and "without an input path" in lowered
     assert "--config" in lowered and "does not resolve a pending change" in lowered
     assert "only the databases recorded as present in the backup" in lowered
-    assert "dashboard restore keeps its live account database and job-history database" in lowered
+    assert "in a dashboard restore, the live account database and job-history database" in lowered
     assert "failed restore after the restore generation" in lowered
     assert "only if you choose" in lowered and "enable a client again" in lowered
-    assert lowered.count("verify checks only the files in the manifest") == 1
+    assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
     assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    upgrading = " ".join(
+        (root / "docs" / "UPGRADING.md").read_text(encoding="utf-8").split()).casefold()
+    assert "earlier cvebeacon versions cannot read version 2 backups and may remove them as expired" in upgrading
+    assert "keep a verified copy elsewhere before going back to an older version" in upgrading

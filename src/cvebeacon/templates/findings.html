@@ -21,23 +21,24 @@
 <p>Exposure totals, alerts, reports, exports, STIX and command line results include dismissed findings.</p>
 {% if not can('dismiss_findings') %}<p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>{% endif %}
 <h2 class="section-heading">{{ 'Exposure across all work lists' if filters.work else 'Findings matching all active filters' if active_filter_count else 'All recorded findings' }}</h2>
+{% if not data.findings_incomplete and (not data.inventory_error or total_findings) %}
 {% call stat_grid() %}
 {% for item in summary %}
 {% if active_filter_count and not item.value %}
-{% set switch %}<a href="{{ item.url }}">Switch to {{ 'CISA KEV' if item.label == 'KEV' else item.label }}</a>{% endset %}
+{% set switch %}{% if item.url == current_url or item.label == 'KEV' %}{{ item.help }}{% endif %}{% if item.url != current_url %} <a href="{{ item.url }}">Switch to {{ 'CISA KEV' if item.label == 'KEV' else item.label }}</a>{% endif %}{% endset %}
 {{ stat(item.value, item.label, switch, item.tone) }}
 {% else %}
 {{ stat(item.value, item.label, item.help, item.tone, item.url) }}
 {% endif %}
 {% endfor %}
 {% endcall %}
+{% endif %}
 <details class="filter-panel findings-filter-panel" data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <form method="get" class="filter-bar" action="{{ url_for('findings') }}" role="search" aria-label="Filter findings">
-{% if filters.work %}<input type="hidden" name="work" value="{{ filters.work }}">{% endif %}
-{% if filters.review_event %}<input type="hidden" name="review_event" value="{{ filters.review_event }}">{% endif %}
+{% for key in ['work', 'review_event', 'current', 'exact_asset', 'exact_advisory', 'exact_cve'] %}{% if filters[key] %}<input type="hidden" name="{{ key }}" value="{{ filters[key] }}">{% endif %}{% endfor %}
 <div class="filter-fields">
-{% for key, label in [('q','Search all fields'),('asset','Asset ID'),('vendor','Vendor'),('product','Product'),('version','Version'),('category','Category'),('system_id','System'),('ecosystem','Ecosystem'),('purl','PURL (software package)'),('advisory','Advisory or alias'),('cve','CVE alias'),('cvss','Minimum severity score (CVSS 0-10)')] %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><input id="f-{{ key }}" name="{{ key }}" value="{{ filters[key] }}" maxlength="256"></div>{% endfor %}
+{% for key, label in [('q','Search all fields'),('client','Exact client'),('asset','Asset ID'),('vendor','Vendor'),('product','Product'),('version','Version'),('category','Category'),('system_id','System'),('ecosystem','Ecosystem'),('purl','PURL (software package)'),('advisory','Advisory or alias'),('cve','CVE alias'),('cvss','Minimum severity score (CVSS 0-10)')] %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><input id="f-{{ key }}" name="{{ key }}" value="{{ filters[key] }}" maxlength="256"></div>{% endfor %}
 <div class="field"><label for="f-applicability">Applies to this asset?</label><select id="f-applicability" name="applicability">{% for value, label in [('', 'All'), ('affected', 'Affected'), ('not_affected', 'Not affected'), ('needs_review', 'Needs review'), ('coverage_unknown', 'Coverage unknown')] %}<option value="{{ value }}" {% if filters.applicability == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-severity">Severity score</label><select id="f-severity" name="severity">{% for value, label in [('', 'All'), ('critical', 'Critical (9 and above)'), ('high', 'High (7 to below 9)'), ('medium', 'Medium (4 to below 7)'), ('low', 'Low (above 0 to below 4)'), ('none', 'None (0)'), ('unknown', 'Unknown')] %}<option value="{{ value }}" {% if filters.severity == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 {% for key, label in [('cisa','CISA known exploited'),('eu','EU known exploited')] + ([('vulncheck','VulnCheck known exploited')] if data.vulncheck_on else []) %}<div class="field"><label for="f-{{ key }}">{{ label }}</label><select id="f-{{ key }}" name="{{ key }}">{% for value, text in [('', 'All'), ('yes', 'Yes'), ('no', 'No'), ('unknown', 'Unknown')] %}<option value="{{ value }}" {% if filters[key] == value %}selected{% endif %}>{{ text }}</option>{% endfor %}</select></div>{% endfor %}
@@ -46,9 +47,11 @@
 </form>
 </details>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
-<p class="summary-line">{% if total_findings %}Showing {{ page_start }}–{{ page_end }} of {{ total_findings }} matching finding{{ '' if total_findings == 1 else 's' }} in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% else %}0 matching findings in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% endif %}{% if active_filter_count %}. Filters are active; clear them to see the full list.{% endif %}</p>
+{% if total_findings or not (data.inventory_error or data.findings_incomplete) %}<p class="summary-line">{% if total_findings %}Showing {{ page_start }}–{{ page_end }} of {{ total_findings }} {% if data.findings_incomplete %}readable {% endif %}matching finding{{ '' if total_findings == 1 else 's' }} in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% else %}0 matching findings in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% endif %}{% if active_filter_count %}. Filters are active; clear them to see the full list.{% endif %}</p>{% endif %}
 {% call callout('warning' if coverage_total else 'info', 'Coverage warnings for current assets') %}
-{% if coverage_total %}
+{% if not inventory_configured %}<p>No current inventory. Only stored observations are available.</p>
+{% elif data.inventory_error %}<p>Could not check coverage.</p>
+{% elif coverage_total %}
 <p><strong>{{ coverage_total }} asset{{ ' has' if coverage_total == 1 else 's have' }} unresolved coverage.</strong> The latest scan could not fully check {{ 'it' if coverage_total == 1 else 'them' }}, so {{ 'its' if coverage_total == 1 else 'their' }} status is not known. This is not a complete list of assets, and unknown coverage is not the same as no vulnerabilities.</p>
 {% if coverage_unknown or coverage_review %}<p>{% if coverage_unknown %}<a href="{{ coverage_url_unknown }}">Review {{ coverage_unknown }} asset{{ '' if coverage_unknown == 1 else 's' }} with unknown coverage</a>{% endif %}{% if coverage_unknown and coverage_review %} · {% endif %}{% if coverage_review %}<a href="{{ coverage_url_review }}">Review {{ coverage_review }} asset{{ '' if coverage_review == 1 else 's' }} with coverage needing review</a>{% endif %}</p>{% endif %}
 {% else %}
@@ -57,6 +60,6 @@
 {% endcall %}
 <h2 class="section-heading">Latest known findings</h2>
 <p class="card-description">Stored observations, grouped by client and asset. Open a row for the assessment and any evidence that was recorded.</p>
-{% if rows %}{{ findings_groups(groups, data.vulncheck_on) }}{% elif active_filter_count %}{{ empty_state('No findings match these filters', 'Try removing a filter. This result is not proof of complete vulnerability coverage, so check scan age and source status above before treating the inventory as clear.', clear_filters_url, 'Clear filters') }}{% else %}{{ empty_state('No findings recorded yet', 'No vulnerability matched the latest scan, or no scan has run yet. This is not proof that the inventory is clean; check scan age and source status above.') }}{% endif %}
+{% if rows %}{{ findings_groups(groups, data.vulncheck_on) }}{% elif data.findings_incomplete %}<p>Could not check all findings. None of the readable findings match these filters.</p>{% elif data.inventory_error %}<p>Could not check the inventory.</p>{% elif active_filter_count %}{{ empty_state('No findings match these filters', 'Try removing a filter. This result is not proof of complete vulnerability coverage, so check scan age and source status above before treating the inventory as clear.', clear_filters_url, 'Clear filters') }}{% else %}{{ empty_state('No findings recorded yet', 'No vulnerability matched the latest scan, or no scan has run yet. This is not proof that the inventory is clean; check scan age and source status above.') }}{% endif %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'findings') }}{% endif %}
 {% endblock %}

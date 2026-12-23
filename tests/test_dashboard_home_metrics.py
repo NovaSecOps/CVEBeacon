@@ -286,10 +286,10 @@ def test_home_shows_four_linked_kpis_and_four_secondary_numbers(tmp_path):
         "Watch deliveries needing attention",
     ):
         assert title in kpis
-    assert 'href="/findings?applicability=affected"' in kpis
-    assert 'href="/findings?applicability=needs_review"' in kpis
-    assert 'href="/assets"' in kpis
-    assert 'href="/watch/events"' in kpis
+    assert 'href="/findings?applicability=affected&amp;current=yes"' in kpis
+    assert 'href="/findings?applicability=needs_review&amp;current=yes"' in kpis
+    assert 'href="/findings?view=coverage&amp;applicability=coverage_unknown"' in kpis
+    assert 'href="/watch/events?state=attention"' in kpis
     assert "Latest scan" not in kpis
     secondary = home_secondary(page.text)
     for restored in ("Assets", "Assets to check", "CISA KEV CVEs", "EU KEV CVEs"):
@@ -422,7 +422,9 @@ def test_home_marks_stale_inventory_counts_with_age_and_warning(tmp_path):
 
 def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     config, _, client = make_home(tmp_path)
-    asset = Asset("a", "Acme", "Widget", "1")
+    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\n",
+                                     encoding="utf-8", newline="\n")
+    asset = Asset("a", "Acme", "Widget")
     result = QueryResult(asset, (finding(asset, "CVE-2026-2222", A.AFFECTED),
                                  finding(asset, "CVE-2026-2223", A.NEEDS_REVIEW)), (),
                          coverage=A.NEEDS_REVIEW, coverage_reason="Version not known")
@@ -432,6 +434,7 @@ def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
     assert '<span class="stat-value">1</span><span class="stat-label">Needs review</span>' in kpis
     assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
+    assert home_severity(page).count(">Not known<") == 10
     assert page.count("coverage was incomplete") == 1
 
 
@@ -458,6 +461,11 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
     store.initialize()
     with store.transaction() as db:
         db.executemany(
+            "INSERT INTO watch_event(id,rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+            "VALUES(?, 'all', 'CVE-2026-1111', 'match', '[]', ?, 0, ?)",
+            [(i, str(i), utc_now().isoformat()) for i in range(1, 6)],
+        )
+        db.executemany(
             "INSERT INTO watch_delivery(event_id,channel,status,attempts,updated_at) VALUES(?,?,?,?,?)",
             [
                 (1, "email", "pending", 0, "2026-11-01T00:00:00+00:00"),
@@ -465,6 +473,8 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
                 (3, "email", "sent", 1, "2026-11-01T00:00:00+00:00"),
                 (4, "email", "failed", 99, "2026-11-01T00:00:00+00:00"),
                 (5, "email", "ambiguous", 1, "2026-11-01T00:00:00+00:00"),
+                (10, "loose", "sent", 1, "2026-11-01T00:00:00+00:00"),
+                (11, "loose", "failed", 1, "2026-11-01T00:00:00+00:00"),
             ],
         )
     page = client.get("/").text
@@ -472,7 +482,7 @@ def test_home_attention_count_excludes_sent_and_counts_gave_up_once(tmp_path):
     assert '<span class="stat-value">4</span><span class="stat-label">Watch deliveries needing attention' in kpis
     for label in ("Waiting", "Sending", "Gave up", "Unsure", "Sent"):
         assert f"email · {label}: 1" in page
-    assert "email · Failed: 1" not in page
+    assert "email · Failed: 1" not in page and "loose" not in page
     assert "Accepted by the service does not confirm that a person received it." in page
     assert "Accepted by the service" not in kpis
 
@@ -544,8 +554,11 @@ def test_home_does_not_repeat_an_attempt_that_matches_the_latest_scan(tmp_path):
     assert page.count("Latest attempt") == 1
 
 
-def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, monkeypatch):
-    _, _, client = make_home(tmp_path)
+@pytest.mark.parametrize("initialized", [True, False])
+def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, monkeypatch, initialized):
+    config, _, client = make_home(tmp_path)
+    if initialized:
+        StateStore(config.database_path).initialize()
     original = StateStore.dashboard_snapshot
     calls = 0
 
@@ -556,8 +569,12 @@ def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, mon
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
-    assert client.get("/").status_code == 200
     assert calls == 1
+    # Creating the database during the first read changes the cache key.
+    assert client.get("/").status_code == 200
+    assert calls == (1 if initialized else 2)
+    assert client.get("/").status_code == 200
+    assert calls == (1 if initialized else 2)
 
 
 @pytest.mark.parametrize("source", ["managed", "web"])
@@ -655,6 +672,21 @@ def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
     assert "VulnCheck KEV CVEs" in secondary
     assert ('<strong class="home-secondary-value">1</strong>'
             '<span class="home-secondary-label">VulnCheck KEV CVEs</span>') in secondary
+
+
+@pytest.mark.parametrize("next_key", ["before", "after"])
+def test_home_cache_discards_a_mixed_read_under_both_keys(next_key):
+    cache = HomeContextCache()
+    revision = "before"
+
+    def build():
+        nonlocal revision
+        revision = "after"
+        return "mixed"
+
+    assert cache.get(lambda: revision, build) == "mixed"
+    revision = next_key
+    assert cache.get(lambda: revision, lambda: "fresh") == "fresh"
 
 
 def test_home_cache_expires_and_failed_refresh_does_not_reuse_old_value():
@@ -809,10 +841,18 @@ def test_home_first_scan_has_one_action_and_no_repeated_scan_prompts(tmp_path):
     page = client.get("/").text
     intro = page.split("<h1>Home</h1>")[1].split('class="callout-body"')[1].split("</div>")[0]
     assert intro.count("<a ") == 1
-    assert 'href="/operations/"' in intro
+    assert 'href="/operations/">View operations</a>' in intro
     assert page.count("No scan results recorded") == 1
     assert "No scan recorded" not in page
     assert "No source observations recorded" not in page
+
+
+def test_empty_managed_inventory_omits_empty_delivery_card(tmp_path):
+    config, _, _ = make_home(tmp_path, inventory=False, watch_enabled=True)
+    config = replace(config, managed_inventory_explicit=True, watch=replace(config.watch, enabled=False))
+    page = dashboard.create_app(config).test_client().get("/")
+    assert page.status_code == 200 and "No inventory is set up yet" in page.text
+    assert "Notification delivery" not in page.text
 
 
 @pytest.mark.parametrize("reason", ["old", "failed", "both"])
@@ -859,7 +899,7 @@ def test_home_separates_scan_and_watch_channels_and_excludes_notices(tmp_path):
     assert section.index("zulu · Failed") < section.index("alpha · Accepted by the service")
     assert section.index("web · Failed") < section.index("mail · Sent")
     assert "digest · Gave up" in section and "notice ·" not in section
-    assert 'href="/watch/events">web · Failed: 1</a>' in section
+    assert 'href="/watch/events?state=failed&amp;channel=web">web · Failed: 1</a>' in section
     assert 'href="#recent-deliveries">zulu · Failed: 1</a>' in section
     assert 'class="table-dense review-table" role="table"' in section
     for label in ("Channel", "State", "Asset / advisory", "Attempts", "Updated"):
@@ -879,3 +919,13 @@ def test_watch_only_starts_with_inventory_notice_and_keeps_watch_counts(tmp_path
     assert text.index("No inventory is set up yet.") < text.index('id="home-kpis"') < text.index('id="getting-started"')
     assert "mail · Waiting" in text
     assert "Add inventory to see" not in text and "No scan recorded" not in text
+
+
+def test_unknown_catalog_totals(tmp_path):
+    config, _, client = make_home(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    StateStore(config.database_path).record_scan([
+        QueryResult(asset, (finding(asset, "CVE-2026-0001", A.AFFECTED),), ()),
+    ])
+    assert client.get("/").text.count("confirmed · 1 unknown") >= 2
+    assert "confirmed · 1 unknown" in client.get("/findings").text

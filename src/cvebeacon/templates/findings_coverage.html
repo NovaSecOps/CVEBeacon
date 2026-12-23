@@ -6,6 +6,7 @@
 {{ status(data) }}
 <p class="page-actions">{{ link_button('Back to findings', back_url, kind='secondary') }}</p>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
+{% if not data.inventory_error %}
 <p class="summary-line">{% if total_coverage %}Showing {{ page_start }}–{{ page_end }} of {{ total_coverage }} coverage record{{ '' if total_coverage == 1 else 's' }} for current inventory assets.{% else %}0 coverage records for current inventory assets.{% endif %}</p>
 {% if rows %}
 {% call table_wrap('Coverage by asset') %}
@@ -22,5 +23,6 @@
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'coverage records') }}{% endif %}
 {% else %}
 {{ empty_state('No coverage records match these filters', 'Remove a filter or return to the findings list. This result is not proof of complete vulnerability coverage.', back_url, 'Back to findings') }}
+{% endif %}
 {% endif %}
 {% endblock %}

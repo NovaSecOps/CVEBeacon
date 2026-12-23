@@ -71,7 +71,7 @@
 
 {% if errors %}
   {% call callout('danger', 'The rule was not saved') %}
-  <ul>{% for key, message in errors.items() %}<li><a href="#{{ error_target(key, index) }}">{{ message }}</a></li>{% endfor %}</ul>
+  <ul>{% for key, message in errors.items() %}<li>{% if read_only %}{{ message }}{% else %}<a href="#{{ error_target(key, index) }}">{{ message }}</a>{% endif %}</li>{% endfor %}</ul>
   {% endcall %}
 {% endif %}
 

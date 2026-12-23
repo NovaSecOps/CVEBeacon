@@ -11,11 +11,30 @@ path = "inventory.csv"</pre>
 {% endcall %}
 {% endmacro %}
 
+{% macro scan_warning(data) %}
+{% if data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
+{% if data.unfinished %}The scan may be running or interrupted. {% elif data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}
+{% endmacro %}
+
+{% macro client_warning(data) %}
+{% if data.stale or data.failed or data.unfinished or data.inventory_error %}
+{% call callout('warning') %}
+<p>{% if data.inventory_error %}Could not check the <a href="{{ url_for('client_inventory.index') }}">current inventory</a>. {% endif %}{{ scan_warning(data) }}Current coverage is not known.</p>
+{% endcall %}
+{% endif %}
+{% endmacro %}
+
+{% macro current_assets(name, count) %}
+{% if count %}<a href="{{ url_for('assets', client=name) }}" aria-label="{{ name }} · {{ count }} current asset{{ '' if count == 1 else 's' }}">{{ count }} current asset{{ '' if count == 1 else 's' }}</a>
+{% elif count == 0 %}<span class="muted">No longer in the inventory</span>{% else %}Could not check{% endif %}
+{% endmacro %}
+
 {% macro status(data) %}
 {% for warning in data.inventory_warnings %}
 {% call callout('warning') %}<p>{{ warning }}</p>{% endcall %}
 {% endfor %}
-{% if data.inventory_error %}{% call callout('warning', 'Inventory unavailable') %}<p>Current asset coverage cannot be established; inspect scanner configuration and logs. Fix the inventory file, then run a scan.</p>{% endcall %}{% endif %}
+{% if data.inventory_error %}{% call callout('warning', 'Inventory unavailable') %}<p>Could not check current coverage. Check the <a href="{{ url_for('client_inventory.index') }}">inventory</a> and run a scan.</p>{% endcall %}{% endif %}
+{% if data.findings_incomplete %}{% call callout('warning', 'Totals are incomplete') %}<p>Some stored findings could not be read. <a href="{{ url_for('assets') }}">Browse assets</a>.</p>{% endcall %}{% endif %}
 {% if not data.latest %}{% call callout('warning', 'No scan results recorded') %}<p>Coverage is unknown. Run a scan to compare your inventory with known vulnerabilities.</p>{% endcall %}
 {% elif data.stale %}{% call callout('warning', 'Stale scan data') %}<p>The last result is over 24 hours old or its timestamp cannot be trusted. Current coverage is unknown. Run a new scan for an up-to-date view.</p>{% endcall %}{% endif %}
 {% if data.failed %}{% call callout('warning', 'The latest scan needs attention') %}<p>{% if data.unfinished %}A scan has no recorded completion. It may be running or interrupted; check the scanner process.{% else %}The latest scan or delivery failed, or coverage was incomplete.{% endif %} Retained observations are not proof of current coverage. Review source status and the scan log, then run a new scan.</p>{% endcall %}{% endif %}
@@ -32,7 +51,7 @@ path = "inventory.csv"</pre>
 <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ f.vulnerability.epss_score if f.vulnerability.epss_score is not none else 'Unknown' }} · Percentile {{ f.vulnerability.epss_percentile if f.vulnerability.epss_percentile is not none else 'unknown' }} · Date {{ f.vulnerability.epss_date or 'unknown' }}</dd>
 <dt>Known exploitation</dt><dd>CISA {{ term('KEV', 'on the list of flaws known to be actively exploited') }}: {{ kev(f.vulnerability.cisa_kev) }} · EU KEV: {{ kev(f.vulnerability.eu_kev) }}{% if vulncheck_on %} · VulnCheck KEV: {{ kev(f.vulnerability.get('vulncheck_kev')) }}{% if f.vulnerability.get('vulncheck_date_added') %} (added {{ f.vulnerability.get('vulncheck_date_added') }}){% endif %}{% if f.vulnerability.get('vulncheck_ransomware') %} · known ransomware use{% endif %}{% if f.vulnerability.get('vulncheck_reported_exploits') %} · {{ f.vulnerability.get('vulncheck_reported_exploits') }} reported exploitation reference{{ '' if f.vulnerability.get('vulncheck_reported_exploits') == 1 else 's' }}{% endif %}{% endif %}</dd>
 <dt>Advisory and {{ term('CVE', 'a public ID for one known security flaw') }}</dt><dd>{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }} · {{ f.vulnerability.cve_id or 'No CVE assigned' }}</dd>
-<dt>Aliases and source IDs</dt><dd>{% if f.vulnerability.aliases is none or f.vulnerability.source_ids is none %}Identifiers unavailable{% else %}{% set aliases = f.vulnerability.aliases | default([]) | join(', ') %}{% set source_ids = f.vulnerability.source_ids | default([]) | join(', ') %}{% if aliases %}{{ aliases }}{% endif %}{% if aliases and source_ids %} · {% endif %}{% if source_ids %}{{ source_ids }}{% endif %}{% if not aliases and not source_ids %}None recorded{% endif %}{% endif %}</dd>
+<dt>Aliases and source IDs</dt><dd>{% set aliases = f.vulnerability.aliases | default([]) | join(', ') %}{% set source_ids = f.vulnerability.source_ids | default([]) | join(', ') %}{% if aliases %}{{ aliases }}{% endif %}{% if aliases and source_ids %} · {% endif %}{% if source_ids %}{{ source_ids }}{% endif %}{% if not aliases and not source_ids %}None recorded{% endif %}</dd>
 {% if f.vulnerability.fixed_versions %}<dt>Fixed versions and boundaries</dt><dd>{{ f.vulnerability.fixed_versions | join(', ') }} — review the source ranges and branch before choosing an upgrade.</dd>{% endif %}
 {% for key, label in [('category','Category'),('system_id','System'),('ecosystem','Ecosystem')] %}{% if f.asset[key] %}<dt>{{ label }}</dt><dd>{{ f.asset[key] }}</dd>{% endif %}{% endfor %}
 {% if f.asset['purl'] %}<dt>{{ term('PURL', 'a standard name for a software package') }}</dt><dd class="break">{{ f.asset['purl'] }}</dd>{% endif %}
@@ -57,7 +76,7 @@ path = "inventory.csv"</pre>
 </tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set f = row.finding %}{% set score = f.vulnerability.cvss_score %}<tr class="finding-row" role="row">
-<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ f.asset.asset_id }}</a>{% else %}<span class="break">{{ f.asset.asset_id }}</span>{% endif %} · {{ asset_identity(f.asset) }}{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}</td>
+<td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ f.asset.asset_id }}</a>{% else %}<span class="break">{{ f.asset.asset_id }}</span>{% endif %} · {{ asset_identity(f.asset) }}{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
 <td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ applicability_badge(f.applicability) }}
 {% if row.dismissed %}<p class="break">Dismissed by {{ row.prior.username }} until {{ row.prior.end_date }} UTC</p>
 {% elif row.why %}<p class="break">Open · {{ row.why }}</p>{% else %}<p>Open</p>{% endif %}
@@ -101,16 +120,16 @@ path = "inventory.csv"</pre>
 
 {% macro health_summary_table(rows) %}
 {% call table_wrap('Source observations') %}
-<table>
-<thead><tr><th>Source</th><th>Last check result</th><th>Assets</th><th>Oldest check</th><th>Newest check</th></tr></thead>
-<tbody>
-{% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}<tr>
-<td>{{ row.source }}</td>
-<td>{{ badge(status_label, variant) }}</td>
-<td class="num">{{ row.count }}</td>
-<td>{{ watch_stamp(row.oldest) if row.oldest else 'Not recorded' }}</td>
-<td>{{ watch_stamp(row.newest) if row.newest else 'Not recorded' }}</td>
-</tr>{% else %}<tr><td colspan="5">No source observations recorded. Availability is unknown.</td></tr>{% endfor %}
+<table class="table-dense review-table" role="table">
+<thead role="rowgroup"><tr role="row"><th role="columnheader">Source</th><th role="columnheader">Last check result</th><th role="columnheader">Assets</th><th role="columnheader">Oldest check</th><th role="columnheader">Newest check</th></tr></thead>
+<tbody role="rowgroup">
+{% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}<tr role="row">
+<td role="cell" data-label="Source">{{ row.source }}</td>
+<td role="cell" data-label="Last check result">{{ badge(status_label, variant) }}</td>
+<td role="cell" data-label="Assets" class="num">{{ row.count }}</td>
+<td role="cell" data-label="Oldest check">{{ watch_stamp(row.oldest) if row.oldest else 'Not recorded' }}</td>
+<td role="cell" data-label="Newest check">{{ watch_stamp(row.newest) if row.newest else 'Not recorded' }}</td>
+</tr>{% else %}<tr role="row"><td role="cell" colspan="5">No source observations recorded. Availability is unknown.</td></tr>{% endfor %}
 </tbody></table>
 {% endcall %}
 {% endmacro %}

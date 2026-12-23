@@ -19,7 +19,7 @@ from .rules import _first_match
 
 SOURCES = ("nvd", "euvd", "cve_list", "cisa_kev", "eu_kev", "epss")
 MAX_QUERY = 256
-KEV_FILTERS = ("cisa", "eu", "either", "neither")
+KEV_FILTERS = ("cisa", "eu", "either", "neither", "unknown")
 EXPLOITATION_FILTERS = (*SSVC_EXPLOITATION, "unknown")
 SEVERITY_MINIMA = {"critical": 9, "high": 7, "medium": 4, "low": 0.1, "none": 0}
 SEVERITY_BANDS = (*SEVERITY_MINIMA, "unknown")
@@ -34,6 +34,30 @@ class SearchResult:
     records: tuple
     total: int | None
     fts: bool = False
+    unchecked: frozenset[tuple[str, str]] = frozenset()
+
+
+def _synced(meta, source):
+    return bool(meta.get(f"sync_{source}_success_at") or (
+        meta.get(f"sync_{source}_requests", "0") != "0" and not meta.get(f"sync_{source}_error")
+    ))
+
+
+def _source_checks(db, identifier):
+    meta = dict(db.execute("SELECT key,value FROM watch_meta"))
+    checks = {row["source"]: row for row in db.execute("SELECT * FROM watch_source_check WHERE cve_id=?", (identifier,))}
+    return meta, checks
+
+
+def _checked(meta, checks, source):
+    check = checks.get(source)
+    return _synced(meta, source) or (check is not None and check["present"] == 0 and not check["error"])
+
+
+def checked_catalogs(db, identifier, catalogs):
+    meta, checks = _source_checks(db, identifier)
+    return frozenset(source for source in ("cisa_kev", "eu_kev")
+                     if source in catalogs and _checked(meta, checks, source))
 
 
 def _choices(values, allowed, label):
@@ -337,9 +361,23 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
         cisa = presence["cisa_kev"] if "cisa_kev" in active else "c.cisa_kev_added IS NOT NULL"
         eu = presence["eu_kev"] if "eu_kev" in active else "0"
         kev_sql = f"({cisa} OR {eu})"
-        kev_clauses = {"cisa": cisa, "eu": eu, "either": kev_sql, "neither": f"NOT {kev_sql}",
-                       "yes": kev_sql, "no": f"NOT {kev_sql}"}
-        positive_kev = bool(kev and not {"neither", "no"}.intersection(kev))
+        meta = dict(db.execute("SELECT key,value FROM watch_meta WHERE key='explorer_storage' "
+                               "OR key LIKE 'sync_%kev_%'"))
+
+        def unchecked(source, present):
+            if source not in active:
+                return f"NOT ({present})"
+            if _synced(meta, source):
+                return "0"
+            return (f"NOT ({present}) AND NOT EXISTS (SELECT 1 FROM watch_source_check s "
+                    f"WHERE s.cve_id=c.cve_id AND s.source='{source}' AND s.present=0 AND coalesce(s.error,'')='')")
+
+        cisa_unknown, eu_unknown = unchecked("cisa_kev", cisa), unchecked("eu_kev", eu)
+        unknown = f"(({cisa_unknown}) OR ({eu_unknown}))"
+        neither = f"NOT {kev_sql} AND NOT {unknown}"
+        kev_clauses = {"cisa": cisa, "eu": eu, "either": kev_sql, "neither": neither,
+                       "yes": kev_sql, "no": neither, "unknown": unknown}
+        positive_kev = bool(kev and not {"neither", "no", "unknown"}.intersection(kev))
         if kev:
             either = bool({"either", "yes"}.intersection(kev))
             requested = tuple(name for name in ("cisa", "eu") if either or name in kev)
@@ -350,8 +388,7 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
                 where.append("(" + " OR ".join(kev_clauses[name] for name in kev) + ")")
 
         score_filter = bool(cvss_version or cvss_provider or cvss_min is not None or cvss_max is not None)
-        marker = db.execute("SELECT value FROM watch_meta WHERE key='explorer_storage'").fetchone()
-        indexed = bool(marker and marker[0] == explorer_index.STORAGE)
+        indexed = meta.get("explorer_storage") == explorer_index.STORAGE
         maximum_only = bool(indexed and score_filter and not cvss_version and not cvss_provider
                             and (cvss_max is None or cvss_max == 10))
         metric_filter = bool(exploitation or severity or sort == "cvss" or maximum_only)
@@ -500,15 +537,18 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
         total = None
         if count_total:
             total = db.execute(cte + "SELECT count(*)" + search_from + condition, values).fetchone()[0]
-        rows = db.execute(cte + "SELECT c.cve_id" + search_from + condition + " ORDER BY " + orders[sort] + " DESC,c.cve_id DESC LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
-        return SearchResult(tuple(store._view(db, row[0], catalogs) for row in rows), total, fts)
+        rows = db.execute(cte + f"SELECT c.cve_id, ({cisa_unknown}), ({eu_unknown})" + search_from
+                          + condition + " ORDER BY " + orders[sort] + " DESC,c.cve_id DESC LIMIT ? OFFSET ?",
+                          (*values, limit, offset)).fetchall()
+        unchecked_rows = frozenset((row[0], name) for row in rows
+                                   for i, name in enumerate(("CISA", "EU"), 1) if row[i])
+        return SearchResult(tuple(store._view(db, row[0], catalogs) for row in rows), total, fts, unchecked_rows)
 
 
 def source_presence(store, identifier):
     with store.read() as db:
-        meta = {row[0]: row[1] for row in db.execute("SELECT key,value FROM watch_meta")}
+        meta, checks = _source_checks(db, identifier)
         providers = {row['source']: row for row in db.execute("SELECT source,source_updated,checked_at FROM watch_provider WHERE cve_id=?", (identifier,))}
-        checks = {row["source"]: row for row in db.execute("SELECT * FROM watch_source_check WHERE cve_id=?", (identifier,))}
         output = []
         for source in SOURCES:
             updated = None
@@ -547,8 +587,8 @@ def source_presence(store, identifier):
             check_is_latest = check is not None and (not checked or check["checked_at"] >= checked)
             if check_is_latest:
                 checked = check["checked_at"]
-            synced = bool(meta.get(f"sync_{source}_success_at")) or bool(meta.get(f"sync_{source}_requests", "0") != "0" and not meta.get(f"sync_{source}_error"))
-            state = "present (last check absent)" if present and check_is_latest and check["present"] == 0 else "present" if present else "absent" if synced or (check is not None and check["present"] == 0) else "not synced"
+            absent = _checked(meta, checks, source)
+            state = "present (last check absent)" if present and check_is_latest and check["present"] == 0 else "present" if present else "absent" if absent else "not synced"
             output.append({"source": source, "state": state,
                            "updated": updated, "checked": checked, "error": bool(check["error"] if check_is_latest else meta.get(f"sync_{source}_error"))})
         return tuple(output)

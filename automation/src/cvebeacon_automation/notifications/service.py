@@ -14,7 +14,10 @@ from cvebeacon.alert_groups import VersionSummary, version_group
 from cvebeacon.clients import affected_clients_on_connection
 from cvebeacon.optional_sources import cvedb_active, is_cvedb_only, vulncheck_active
 from .adapters import Outcome, bind, split_message, validate_channels
-from .ledger import check_paths, claim, destination, due, enforce_replay_scope, finish, ledger, next_due, prepare, recover, summary
+from .ledger import (
+    LedgerFull, available_rows, check_paths, claim, defer, destination, due, enforce_replay_scope,
+    finish, ledger, next_due, prepare, recover, summary, waiting,
+)
 from .reader import core_reader, decode_event, event_batch, event_text
 
 
@@ -92,27 +95,56 @@ def _send_due(connection, targets, *, transport_factory, clock, sleeper, random_
     return count
 
 
+def _prepare_group(connection, target, summary, members, clock):
+    space = available_rows(connection)
+    if space <= 0:
+        raise LedgerFull(space)
+    partial = len(members) > space
+    if partial:
+        members = members[:space]
+        # Each priority includes earlier occurrences of the same advisory,
+        # but never a later member that did not fit.
+        summary.priorities = {cve: priority for _, cve, priority in members}
+    keys = [key for key, _, _ in members]
+    try:
+        parts = split_message(summary.text(), target.channel)
+    except AutomationError as exc:
+        if exc.category != "notification_parts_limit":
+            raise
+        parts = ()
+    if not parts or len(parts) * len(keys) > space:
+        # Shorter labels keep even a non-BMP Discord summary in one part.
+        parts = split_message(summary.text(label_limit=96), target.channel)
+    key = digest("".join(keys).encode("ascii"))
+    prepare(connection, target, key, parts, _timestamp(clock), members=keys, exploited=bool(summary.exploited))
+    if partial:
+        raise LedgerFull(0)
+
+
 def _prepare_events(reader, connection, target, cursor, clock, core_config):
     """Read bounded pages, charging ordinary messages separately from summaries."""
     channel = target.channel
     vulncheck, cvedb = vulncheck_active(core_config), cvedb_active(core_config)
+    if cvedb:
+        for held in waiting(connection, target):
+            parts = split_message(held["text"], channel)
+            prepare(connection, target, held["event_key"], parts, _timestamp(clock),
+                    other=True, waiting_row=held["rowid"])
     position = (cursor["cursor_id"], cursor["cursor_run"])
     resume = None
-    individual, groups = [], {}
+    confirmed, other, deferred, groups = [], [], [], {}
     remaining = 10_000
     failure = None
     try:
-        while remaining and len(individual) < channel.batch_size:
+        while remaining and len(confirmed) + len(other) < channel.batch_size:
             rows = event_batch(reader, *position, min(remaining, 256 if groups else channel.batch_size))
             if not rows:
                 break
             for row in rows:
-                key, payload = decode_event(row)
+                key, row, payload = decode_event(row)
                 previous = position
                 position = (row["event_id"], row["run_id"])
                 remaining -= 1
-                if not cvedb and is_cvedb_only(payload):
-                    continue
                 if connection.execute("""SELECT 1 FROM deliveries WHERE event_key=? AND channel=?
                         AND destination=? LIMIT 1""", (key, channel.id, target.destination)).fetchone():
                     continue
@@ -127,26 +159,31 @@ def _prepare_events(reader, connection, target, cursor, clock, core_config):
                         groups[group] = (VersionSummary.from_asset(payload["asset"]), [])
                     summary, members = groups[group]
                     vuln = payload["vulnerability"]
-                    summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
-                    members.append(key)
+                    cve = summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
+                    members.append((key, cve, summary.priorities[cve]))
                 else:
                     clients = affected_clients_on_connection(reader, (row["cve_id"],))
                     text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
-                    individual.append((payload["applicability"] != "affected", key, text))
-                    if len(individual) == channel.batch_size:
+                    if not cvedb and is_cvedb_only(payload):
+                        deferred.append((key, text))
+                        continue
+                    queue = confirmed if payload["applicability"] == "affected" else other
+                    queue.append((key, split_message(text, channel)))
+                    if len(confirmed) + len(other) == channel.batch_size:
                         break
     except (ValueError, TypeError) as exc:
         # Keep the valid prefix, but never move the cursor beyond a damaged event.
         failure = exc
 
-    for other, key, text in sorted(individual, key=lambda item: item[0]):
-        prepare(connection, target, key, split_message(text, channel), _timestamp(clock), other=other)
+    for key, parts in confirmed:
+        prepare(connection, target, key, parts, _timestamp(clock))
     for summary, members in sorted(groups.values(), key=lambda pair: not pair[0].exploited):
-        if not members:
-            continue
-        key = digest("".join(members).encode("ascii"))
-        prepare(connection, target, key, split_message(summary.text(), channel), _timestamp(clock),
-                members=members, exploited=bool(summary.exploited))
+        if members:
+            _prepare_group(connection, target, summary, members, clock)
+    for key, parts in other:
+        prepare(connection, target, key, parts, _timestamp(clock), other=True)
+    if deferred:
+        defer(connection, target, deferred, _timestamp(clock))
     if failure:
         raise failure
     # Advance only after every message is durable. A restart during preparation
@@ -195,8 +232,8 @@ def _deliver(config, *, core_db=None, core_config=None, messages=(), selected=No
                             for event_key, text in messages:
                                 prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
                                         purpose="test" if selected is not None else "operational")
-                        except (AutomationError, OSError, ValueError, TypeError):
-                            errors[target.channel.id] = "event_preparation_failed"
+                        except (AutomationError, OSError, ValueError, TypeError) as exc:
+                            errors[target.channel.id] = exc.category if isinstance(exc, LedgerFull) else "event_preparation_failed"
                             if reader is None:
                                 continue
                         # Durable event messages remain due even if a later group failed.

@@ -8,6 +8,28 @@ preserve existing records. Back up before upgrading with
 `cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
 older executable against newer schemas.
 
+## Backup format version 2
+
+New backups include managed inventories, Web assets data and archived clients by
+default, so they hold client data and are larger. Leaving managed data out with
+`backup create --no-managed` or the dashboard checkbox keeps the version 1
+format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
+expired, so keep a verified copy elsewhere before going back to an older
+version. In particular, 0.3.0 can delete **every** expired version 2 backup
+during prune, including the last copy. Use a separate store for each installation.
+A version 2 backup can be verified, listed, downloaded and pruned by
+this version. Restore now replaces included managed folders by default. Use
+`backup restore ID --no-managed` to skip them. Check the private copies in
+`restore-kept/<safety ID>/` before removing them manually. Automatic changes
+wait for a new complete detection. Check that a backup shows managed data `included`;
+format 2 alone does not prove it.
+
+Before going back to 0.3.0, finish any pending restore with the current
+version. The older version does not honor the restore marker. Keep CVEBeacon stopped throughout the update and any rollback, including
+scheduled runs and standalone detectors. Before going back to 0.3.0, move
+`restore-kept/` and old backup stores out of the data directory. The older
+updater can mistake their contents for live databases or refuse linked files.
+
 ## Upgrading from 0.2.x to 0.3.0
 
 No database migration is needed: the state and watch schemas are unchanged from
@@ -30,11 +52,19 @@ requires the matching Extensions package. The native updater installs every
 previously installed package at the release version automatically.
 
 Back up first, including the inventory, Web assets and fingerprint files and
-folders that a backup does not contain. Keep a verified copy of the pre-upgrade
-backup outside the data directory: the installed 0.2.9 updater can rewrite
-backups stored inside it during a rollback, and they then fail
+folders that a backup does not contain. Always copy by hand the configured inventory file from
+`[inventory].path`, the private `inventories/` directory beside the state
+database, the `web-inventory/` directory of saved Web snapshots, the `web-assets/`
+directory of client allowlists and Web assets settings, the `web-fingerprints/`
+directory beside the state database, any Web allowlist CA bundle, and custom
+snapshot files, wherever they are stored, including inside the managed folders.
+Backups made by a version with format 2 already include the managed folders.
+Check that a backup shows managed data `included`; format 2 alone does not prove
+it. Keep a verified copy of the pre-upgrade backup
+outside the data directory: the installed 0.2.9 updater can rewrite backups
+stored inside it during a rollback, and they then fail
 `cvebeacon backup verify` although their contents are intact. See
-[backup and restore](BACKUP.md) for the exact list.
+[backup and restore](BACKUP.md) for more detail.
 
 To roll back to 0.2.9 later, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
@@ -284,13 +314,29 @@ fi
    own documented procedure. Keep backups and configuration copies private.
    SQLite files may have live WAL contents: a simple file copy is insufficient.
    Record all paths and ownership.
+
+   **For backups from 0.3.0 or earlier, or with managed data omitted**
+
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
-   assets data. Also copy the configured inventory file from `[inventory].path`,
+   assets data. Also copy by hand the configured inventory file from `[inventory].path`,
    the private `inventories/` directory beside the monitoring database, the
-   `web-inventory/` directory of saved Web snapshots and the `web-assets/` directory of client
-   allowlists and Web assets settings. Keep their owner-only permissions and
-   restore the inventory directory with the matching account database.
+   `web-inventory/` directory of saved Web snapshots, the `web-assets/` directory of client
+   allowlists and Web assets settings, the `web-fingerprints/`
+   directory beside the state database, any Web allowlist CA bundle, and custom
+   snapshot files, wherever they are stored, including inside the managed folders.
+
+   **For a backup with managed data included**
+
+   The backup already contains the managed folders. Still copy the configured
+   inventory file, local fingerprints, any Web allowlist CA bundle and custom
+   snapshots separately, even if they are inside those folders.
+
+   **For every backup**
+
+   Preserve owner-only permissions and keep the inventory directory with the
+   matching account database. Check the managed data status before relying on
+   the copy. A version 2 backup can record a failed attempt to save those files.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the
