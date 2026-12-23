@@ -11,7 +11,7 @@ import json
 import re
 import unicodedata
 
-from .web_inventory import decode_json
+from .web_inventory import decode_json, shown_versions
 
 SUFFIX = ".reported.json"
 MAX_MARKS = 20_000
@@ -35,8 +35,7 @@ def _clean(value, limit):
 
 def shown_version(item):
     """The version text a mark records and later compares against."""
-    versions = [version.strip() for version in item.get("versions", []) if version.strip()]
-    return ", ".join(versions)[:MAX_VERSION]
+    return ", ".join(shown_versions(item))[:MAX_VERSION]
 
 
 def parse(data, client_key_of, client):

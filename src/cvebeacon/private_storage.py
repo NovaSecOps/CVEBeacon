@@ -10,16 +10,17 @@ from .errors import StateError
 from .watch.directories import ensure_private_directory
 
 
-def private_directory(path: Path, *, owner_only: bool = False) -> None:
+def private_directory(path: Path, *, owner_only: bool = False, create: bool = True) -> None:
     if os.name == "nt":
         from .windows_private import private_directory as windows_directory
-        windows_directory(path, owner_only=owner_only)
+        windows_directory(path, owner_only=owner_only, create=create)
         return
-    existing = path.absolute()
-    while not existing.exists() and not existing.is_symlink():
-        existing = existing.parent
-    _check_directory_chain(existing)
-    ensure_private_directory(path)
+    if create:
+        existing = path.absolute()
+        while not existing.exists() and not existing.is_symlink():
+            existing = existing.parent
+        _check_directory_chain(existing)
+        ensure_private_directory(path)
     _check_directory_chain(path)
     if owner_only:
         details = path.lstat()
@@ -65,7 +66,7 @@ def validate_file(descriptor: int, path: Path,
 
 def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
                  readonly: bool = False, owner_only: bool = True,
-                 share_delete: bool = False) -> int:
+                 share_delete: bool = False, share_write: bool = True) -> int:
     """Open without following links; new files are private unless relaxed."""
     try:
         current = path.lstat()
@@ -80,7 +81,7 @@ def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
         from .windows_private import open_file
         descriptor = open_file(
             path, create=create, exclusive=exclusive, readonly=readonly,
-            owner_only=owner_only, share_delete=share_delete,
+            owner_only=owner_only, share_delete=share_delete, share_write=share_write,
         )
     else:
         flags = (os.O_RDONLY if readonly else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK

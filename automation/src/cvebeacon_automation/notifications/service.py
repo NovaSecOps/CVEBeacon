@@ -10,10 +10,15 @@ import uuid
 
 from ..common import AutomationError, digest, lock
 from ..http import HTTPS
+from cvebeacon.alert_groups import VersionSummary, version_group
 from cvebeacon.clients import affected_clients_on_connection
+from cvebeacon.optional_sources import cvedb_active, is_cvedb_only, vulncheck_active
 from .adapters import Outcome, bind, split_message, validate_channels
-from .ledger import check_paths, claim, destination, due, enforce_replay_scope, finish, ledger, next_due, prepare, recover, summary
-from .reader import core_reader, event_batch, render_event
+from .ledger import (
+    LedgerFull, available_rows, check_paths, claim, defer, destination, due, enforce_replay_scope,
+    finish, ledger, next_due, prepare, recover, summary, waiting,
+)
+from .reader import core_reader, decode_event, event_batch, event_text
 
 
 MAX_ATTEMPTS_PER_RUN = 32
@@ -50,8 +55,9 @@ def _send_due(connection, targets, *, transport_factory, clock, sleeper, random_
                 continue
             if row["attempts"] >= bound.channel.max_attempts:
                 with connection:
-                    connection.execute("UPDATE deliveries SET state='ambiguous',error='attempts_exhausted',updated_at=? WHERE rowid=?",
-                                       (timestamp, row["rowid"]))
+                    connection.execute("""UPDATE deliveries SET state='ambiguous',error='attempts_exhausted',updated_at=?
+                        WHERE channel=? AND destination=? AND transaction_id=? AND state IN ('pending','retryable')""",
+                        (timestamp, row["channel"], row["destination"], row["transaction_id"]))
                 progressed = True
                 continue
             # Reserve time for every other configured channel before retrying this one.
@@ -89,7 +95,105 @@ def _send_due(connection, targets, *, transport_factory, clock, sleeper, random_
     return count
 
 
-def _deliver(config, *, core_db=None, messages=(), selected=None, only_event=None, transport_factory=HTTPS,
+def _prepare_group(connection, target, summary, members, clock):
+    space = available_rows(connection)
+    if space <= 0:
+        raise LedgerFull(space)
+    partial = len(members) > space
+    if partial:
+        members = members[:space]
+        # Each priority includes earlier occurrences of the same advisory,
+        # but never a later member that did not fit.
+        summary.priorities = {cve: priority for _, cve, priority in members}
+    keys = [key for key, _, _ in members]
+    try:
+        parts = split_message(summary.text(), target.channel)
+    except AutomationError as exc:
+        if exc.category != "notification_parts_limit":
+            raise
+        parts = ()
+    if not parts or len(parts) * len(keys) > space:
+        # Shorter labels keep even a non-BMP Discord summary in one part.
+        parts = split_message(summary.text(label_limit=96), target.channel)
+    key = digest("".join(keys).encode("ascii"))
+    prepare(connection, target, key, parts, _timestamp(clock), members=keys, exploited=bool(summary.exploited))
+    if partial:
+        raise LedgerFull(0)
+
+
+def _prepare_events(reader, connection, target, cursor, clock, core_config):
+    """Read bounded pages, charging ordinary messages separately from summaries."""
+    channel = target.channel
+    vulncheck, cvedb = vulncheck_active(core_config), cvedb_active(core_config)
+    if cvedb:
+        for held in waiting(connection, target):
+            parts = split_message(held["text"], channel)
+            prepare(connection, target, held["event_key"], parts, _timestamp(clock),
+                    other=True, waiting_row=held["rowid"])
+    position = (cursor["cursor_id"], cursor["cursor_run"])
+    resume = None
+    confirmed, other, deferred, groups = [], [], [], {}
+    remaining = 10_000
+    failure = None
+    try:
+        while remaining and len(confirmed) + len(other) < channel.batch_size:
+            rows = event_batch(reader, *position, min(remaining, 256 if groups else channel.batch_size))
+            if not rows:
+                break
+            for row in rows:
+                key, row, payload = decode_event(row)
+                previous = position
+                position = (row["event_id"], row["run_id"])
+                remaining -= 1
+                if connection.execute("""SELECT 1 FROM deliveries WHERE event_key=? AND channel=?
+                        AND destination=? LIMIT 1""", (key, channel.id, target.destination)).fetchone():
+                    continue
+                group = version_group(payload)
+                if group is not None:
+                    if group not in groups and len(groups) >= channel.batch_size:
+                        # Keep looking for individual alerts without advancing the
+                        # durable cursor past the first deferred product.
+                        resume = resume or previous
+                        continue
+                    if group not in groups:
+                        groups[group] = (VersionSummary.from_asset(payload["asset"]), [])
+                    summary, members = groups[group]
+                    vuln = payload["vulnerability"]
+                    cve = summary.add(vuln.get("advisory_id") or row["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
+                    members.append((key, cve, summary.priorities[cve]))
+                else:
+                    clients = affected_clients_on_connection(reader, (row["cve_id"],))
+                    text = event_text(row, payload, clients.get(str(row["cve_id"]).strip().upper()))
+                    if not cvedb and is_cvedb_only(payload):
+                        deferred.append((key, text))
+                        continue
+                    queue = confirmed if payload["applicability"] == "affected" else other
+                    queue.append((key, split_message(text, channel)))
+                    if len(confirmed) + len(other) == channel.batch_size:
+                        break
+    except (ValueError, TypeError) as exc:
+        # Keep the valid prefix, but never move the cursor beyond a damaged event.
+        failure = exc
+
+    for key, parts in confirmed:
+        prepare(connection, target, key, parts, _timestamp(clock))
+    for summary, members in sorted(groups.values(), key=lambda pair: not pair[0].exploited):
+        if members:
+            _prepare_group(connection, target, summary, members, clock)
+    for key, parts in other:
+        prepare(connection, target, key, parts, _timestamp(clock), other=True)
+    if deferred:
+        defer(connection, target, deferred, _timestamp(clock))
+    if failure:
+        raise failure
+    # Advance only after every message is durable. A restart during preparation
+    # excludes already prepared event keys, including every member of a group.
+    with connection:
+        connection.execute("UPDATE destinations SET cursor_id=?,cursor_run=? WHERE channel=? AND destination=?",
+                           (*(resume or position), channel.id, target.destination))
+
+
+def _deliver(config, *, core_db=None, core_config=None, messages=(), selected=None, only_event=None, transport_factory=HTTPS,
              clock=time.time, sleeper=time.sleep, random_value=random.random):
     channels = _channels(config)
     check_paths(config, core_db)
@@ -124,22 +228,16 @@ def _deliver(config, *, core_db=None, messages=(), selected=None, only_event=Non
                         enforce_replay_scope(connection, target, _timestamp(clock))
                         try:
                             if reader is not None:
-                                rows = event_batch(reader, cursor["cursor_id"], cursor["cursor_run"], target.channel.batch_size)
-                                for row in rows:
-                                    event_key, text = render_event(
-                                        row,
-                                        affected_clients_on_connection(
-                                            reader, (row["cve_id"],)
-                                        ).get(str(row["cve_id"]).strip().upper()),
-                                    )
-                                    prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
-                                            cursor=(row["event_id"], row["run_id"]))
+                                _prepare_events(reader, connection, target, cursor, clock, core_config)
                             for event_key, text in messages:
                                 prepare(connection, target, event_key, split_message(text, target.channel), _timestamp(clock),
                                         purpose="test" if selected is not None else "operational")
-                            prepared.append(target)
-                        except (AutomationError, OSError, ValueError, TypeError):
-                            errors[target.channel.id] = "event_preparation_failed"
+                        except (AutomationError, OSError, ValueError, TypeError) as exc:
+                            errors[target.channel.id] = exc.category if isinstance(exc, LedgerFull) else "event_preparation_failed"
+                            if reader is None:
+                                continue
+                        # Durable event messages remain due even if a later group failed.
+                        prepared.append(target)
             except (AutomationError, OSError, ValueError, TypeError):
                 # The shared read snapshot is an integrity gate for every alert channel.
                 errors.update((target.channel.id, "event_preparation_failed") for target in targets)
@@ -153,8 +251,8 @@ def _deliver(config, *, core_db=None, messages=(), selected=None, only_event=Non
             return result
 
 
-def dispatch(config, core_db, *, transport_factory=HTTPS, clock=time.time, sleeper=time.sleep, random_value=random.random):
-    return _deliver(config, core_db=core_db, transport_factory=transport_factory, clock=clock,
+def dispatch(config, core_db, core_config=None, *, transport_factory=HTTPS, clock=time.time, sleeper=time.sleep, random_value=random.random):
+    return _deliver(config, core_db=core_db, core_config=core_config, transport_factory=transport_factory, clock=clock,
                     sleeper=sleeper, random_value=random_value)
 
 

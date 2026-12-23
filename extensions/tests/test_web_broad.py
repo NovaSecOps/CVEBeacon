@@ -145,7 +145,6 @@ def test_file_name_does_not_duplicate_a_specific_detection():
 
 
 def test_generic_results_never_become_inventory_rows():
-    from cvebeacon_extensions.web import _preferred_version  # noqa: F401
     found = _generic(_page(_res("script", "/*! Swiperish 8.4.5 */")))
     assert found and all(i.versions and not i.package and not i.cpe for i in found)
     assert all(i.vendor in webrules.REVIEW_ONLY_VENDORS for i in found)

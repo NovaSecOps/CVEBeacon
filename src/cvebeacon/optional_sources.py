@@ -365,29 +365,44 @@ def filter_payload(
     vulncheck: bool,
     cvedb: bool,
 ) -> dict[str, Any]:
-    """Return a deep copy without disabled-source metadata or evidence."""
-    value = copy.deepcopy(payload)
-    vulnerability = value.get("vulnerability")
+    """Hide disabled-source metadata and evidence without deep copying."""
+    vulnerability = payload.get("vulnerability")
+    filtered_vulnerability = vulnerability
+    changed = False
     if isinstance(vulnerability, dict):
+        hidden_fields = set()
         if not vulncheck:
-            for key in VULNCHECK_FIELDS:
-                vulnerability.pop(key, None)
+            hidden_fields.update(VULNCHECK_FIELDS)
         if not cvedb:
-            for key in CVEDB_FIELDS:
-                vulnerability.pop(key, None)
-    if not vulncheck or not cvedb:
+            hidden_fields.update(CVEDB_FIELDS)
+        if hidden_fields and any(key in vulnerability for key in hidden_fields):
+            filtered_vulnerability = {
+                key: item for key, item in vulnerability.items() if key not in hidden_fields
+            }
+            changed = True
+    evidence = payload.get("evidence")
+    filtered_evidence = evidence
+    if (not vulncheck or not cvedb) and isinstance(evidence, (list, tuple)):
         hidden = set()
         if not vulncheck:
             hidden.add("vulncheck")
         if not cvedb:
             hidden.add("shodan_cvedb")
-        evidence = value.get("evidence")
-        if isinstance(evidence, (list, tuple)):
-            value["evidence"] = [
-                item
-                for item in evidence
-                if not (isinstance(item, dict) and item.get("source") in hidden)
-            ]
+        filtered = [
+            item
+            for item in evidence
+            if not (isinstance(item, dict) and item.get("source") in hidden)
+        ]
+        if len(filtered) != len(evidence):
+            filtered_evidence = filtered
+            changed = True
+    if not changed:
+        return payload
+    value = dict(payload)
+    if filtered_vulnerability is not vulnerability:
+        value["vulnerability"] = filtered_vulnerability
+    if filtered_evidence is not evidence:
+        value["evidence"] = filtered_evidence
     return value
 
 

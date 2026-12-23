@@ -1279,6 +1279,20 @@ def test_state_only_configuration_can_export(tmp_path):
     assert len(bundle["objects"]) == 8
 
 
+def test_read_scan_keeps_only_what_the_bundle_uses(tmp_path):
+    database = tmp_path / "state.db"
+    build_fixture_database(database)
+    snapshot = read_latest_successful_scan(database)
+    assert snapshot.findings and snapshot.history
+    for item in (*snapshot.findings, *snapshot.history):
+        assert set(item.finding) <= {"vulnerability", "applicability", "confidence", "evidence"}
+        assert set(item.finding["vulnerability"]) <= {
+            "cve_id", "advisory_id", "aliases", "source_ids", "summary",
+        }
+        assert all(set(value) == {"source"} for value in item.finding["evidence"])
+    assert any(item.finding["evidence"] for item in snapshot.findings)
+
+
 def test_empty_result_is_a_valid_bundle(tmp_path):
     StateStore(tmp_path / "state.db").initialize()
     bundle = _export(tmp_path)

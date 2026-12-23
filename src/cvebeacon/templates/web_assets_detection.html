@@ -63,9 +63,11 @@
 {% if run.get('fingerprint_error') %}{% call callout('warning', 'Fingerprint analysis error') %}<p>Fingerprint analysis encountered an error. Saved results include the evidence collected successfully.</p>{% endcall %}{% endif %}
 <p class="help">Response bodies and cookies are never stored or displayed.</p>
 {% else %}<p>No detection has run yet. Detection is manual; open the run controls above when the saved sites are ready.</p>{% endif %}
-{% if versions_hidden %}{% call callout('info', 'Version numbers are hidden') %}<p>Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory.</p>{% endcall %}{% endif %}
+{% if versions_hidden %}{% call callout('info', 'Version numbers are hidden') %}<p>Many sites hide version numbers. For products marked Needs review, enter a version or choose Add without a version when available. Possible matches need review.</p>{% endcall %}{% endif %}
 {% if truncated %}<p class="muted">Showing the first 1,000 saved entries per table. Additional saved entries are in the private data directory.</p>{% endif %}
-{% if last_job %}<p><a href="{{ url_for('operations.job_detail', job_id=last_job.id) }}">{{ last_job.label }}</a>: {{ last_job.status }} · {{ watch_stamp(last_job.created_at) }} · {{ last_job.exit_meaning }}</p>{% else %}<p class="muted">No detection job recorded yet.</p>{% endif %}
+{% if history_unavailable %}{% call callout('warning') %}<p>Job history is unavailable.</p>{% endcall %}
+{% elif last_job %}<p><a href="{{ url_for('operations.job_detail', job_id=last_job.id) }}">{{ last_job.label }}</a>: {{ last_job.status }} · {{ watch_stamp(last_job.created_at) }} · {{ last_job.exit_meaning }}</p>
+{% else %}<p class="muted">No detection job recorded yet.</p>{% endif %}
 {% endcall %}
 
 {% call card('Entries to review', 'Detection results that need a person to decide. Compare each one with the site before relying on it.', id='reviews') %}

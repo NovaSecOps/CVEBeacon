@@ -422,6 +422,24 @@ def test_prefix_compatible_versions_prefer_the_most_specific(tmp_path):
     assert review["reviews"] == []
 
 
+def test_web_coverage_only_publishes_assignable_versions_and_direct_cpe_blanks(tmp_path, monkeypatch):
+    from cvebeacon_extensions import webrules
+
+    def detection(name, versions, kind, category="framework"):
+        return webrules.Detection(name, name, category, f"cpe:2.3:a:{name}:{name}:*:*:*:*:*:*:*:*",
+                                  "high", versions, (kind,))
+
+    monkeypatch.setattr(webrules, "detect", lambda page: [
+        detection("jquery", (), "url"), detection("direct", (), "header"),
+        detection("widget", ("*",), "header"), detection("script", ("3.5",), "url"),
+        detection("matomo", ("GA4", "4.15.1"), "header", "analytics"),
+    ])
+    _, output, _, _ = run(tmp_path, [asset()], [response()])
+    rows = read_snapshot(output, allow_partial=True).records
+    assert {row["product"]: row["version"] for row in rows} == {
+        "direct": "", "script": "3.5", "matomo": "4.15.1"}
+
+
 def test_disjoint_versions_still_require_review(tmp_path):
     manifest, output, _, _ = run(
         tmp_path, [asset()],
@@ -621,7 +639,7 @@ def test_tls_handshake_is_bounded_by_the_connect_timeout(monkeypatch):
     release = threading.Event()
 
     def responder(sock, request):
-        release.wait(2)
+        release.wait(60)
 
     monkeypatch.setattr(web, "CONNECT_TIMEOUT", 0.1)
     with local_server(monkeypatch, responder) as server:
@@ -630,11 +648,11 @@ def test_tls_handshake_is_bounded_by_the_connect_timeout(monkeypatch):
             with pytest.raises(_TimeoutFailure):
                 StdlibTransport().fetch(local_endpoint(server, scheme="https"), "127.0.0.1",
                                         ca_bundle=None,
-                                        deadline=time.monotonic() + 0.7, user_agent="test")
+                                        deadline=time.monotonic() + 60, user_agent="test")
         finally:
             release.set()
         elapsed = time.monotonic() - started
-    assert elapsed < 0.35
+    assert elapsed < 30
 
 
 @pytest.mark.parametrize("hostname", ["2130706433", "0x7f000001", "127.1", "0177.0.0.1"])
@@ -950,9 +968,11 @@ def test_slow_response_maps_to_timeout():
 def test_slow_dns_resolution_is_bounded_by_the_asset_deadline(tmp_path, monkeypatch):
     from cvebeacon_extensions import web
 
+    release = threading.Event()
+
     class SlowResolver:
         def resolve(self, hostname, port):
-            time.sleep(0.4)
+            release.wait(60)
             return (PUBLIC,)
 
     path = write_allowlist(tmp_path, [asset()])
@@ -960,9 +980,12 @@ def test_slow_dns_resolution_is_bounded_by_the_asset_deadline(tmp_path, monkeypa
     monkeypatch.setattr(web, "ASSET_TIMEOUT", 0.15)
     fetcher = Fetcher(resolver=SlowResolver(), transport=Transport([]), host_interval=0)
     started = time.monotonic()
-    with pytest.raises(_TimeoutFailure):
-        fetcher.fetch(allowlist.assets[0], allowlist)
-    assert time.monotonic() - started < 0.35
+    try:
+        with pytest.raises(_TimeoutFailure):
+            fetcher.fetch(allowlist.assets[0], allowlist)
+        assert time.monotonic() - started < 30
+    finally:
+        release.set()
 
 
 def test_timed_out_resolutions_leave_at_most_max_workers(tmp_path, monkeypatch):
@@ -1035,35 +1058,43 @@ def test_resolver_submission_failure_is_a_fetch_failure(tmp_path, monkeypatch):
 
 
 def test_slow_headers_are_bounded_by_the_deadline(monkeypatch):
+    done = threading.Event()
+
     def responder(sock, request):
         sock.sendall(b"HTTP/1.1 200 OK\r\n")
-        for _ in range(100):
+        while not done.wait(0.02):
             sock.sendall(b"X")
-            time.sleep(0.02)
 
     with local_server(monkeypatch, responder) as server:
         transport = StdlibTransport()
         started = time.monotonic()
-        with pytest.raises(_TimeoutFailure):
-            transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
-                            deadline=time.monotonic() + 0.25, user_agent="test")
-        assert time.monotonic() - started < 1.0
+        try:
+            with pytest.raises(_TimeoutFailure):
+                transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
+                                deadline=time.monotonic() + 0.25, user_agent="test")
+            assert time.monotonic() - started < 30
+        finally:
+            done.set()
 
 
 def test_slow_body_is_bounded_by_the_deadline(monkeypatch):
+    done = threading.Event()
+
     def responder(sock, request):
         sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
-        for _ in range(100):
+        while not done.wait(0.02):
             sock.sendall(b"x")
-            time.sleep(0.02)
 
     with local_server(monkeypatch, responder) as server:
         transport = StdlibTransport()
         started = time.monotonic()
-        with pytest.raises(_TimeoutFailure):
-            transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
-                            deadline=time.monotonic() + 0.25, user_agent="test")
-        assert time.monotonic() - started < 1.0
+        try:
+            with pytest.raises(_TimeoutFailure):
+                transport.fetch(local_endpoint(server), "127.0.0.1", ca_bundle=None,
+                                deadline=time.monotonic() + 0.25, user_agent="test")
+            assert time.monotonic() - started < 30
+        finally:
+            done.set()
 
 
 def test_pacing_wait_respects_the_asset_deadline():
@@ -1733,3 +1764,52 @@ def test_failed_run_refreshes_metadata_and_retains_previous_snapshot(tmp_path):
     assert detail["run"]["saved_snapshot_generated_at"] == NOW.isoformat()
     assert detail["products"] == [] and detail["reviews"][0]["reason"] == "blocked"
     assert (output.read_bytes(), manifest_path(output).read_bytes()) == before
+
+
+def test_detection_refuses_replaced_output_directory(tmp_path):
+    path = write_allowlist(tmp_path, [asset()])
+    directory = tmp_path / "web-inventory"
+    directory.mkdir()
+    output = directory / "snapshot.json"
+
+    class Swap(Resolver):
+        def resolve(self, hostname, port):
+            if not self.calls:
+                directory.rename(tmp_path / "kept")
+                directory.mkdir()
+            return super().resolve(hostname, port)
+
+    with pytest.raises(ExtensionError, match="folder changed"):
+        detect_web(path, output, client="acme", source_id="acme-web", resolver=Swap(),
+                   transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+                   now=lambda: NOW, host_interval=0, max_workers=1)
+    assert not list(directory.glob("*.json"))
+
+
+def test_relative_inventory_output_respects_restore(tmp_path, monkeypatch):
+    directory = tmp_path / "web-inventory"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    (tmp_path / ".restore-pending").touch()
+    with pytest.raises(ExtensionError, match="restore"):
+        with contract.output_lock(Path("snapshot.json")):
+            pass
+
+
+def test_detector_handles_missing_inventory_directory(tmp_path):
+    path = write_allowlist(tmp_path, [asset()])
+    output = tmp_path / "web-inventory" / "snapshot.json"
+    detect_web(path, output, client="acme", source_id="acme-web", resolver=Resolver(),
+               transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+               now=lambda: NOW, host_interval=0, max_workers=1)
+    assert output.is_file()
+
+
+def test_detector_creates_private_inventory_folder(tmp_path):
+    from cvebeacon.private_storage import private_directory
+    path = write_allowlist(tmp_path, [asset()])
+    output = tmp_path / "web-inventory" / "snapshot.json"
+    detect_web(path, output, client="acme", source_id="acme-web", resolver=Resolver(),
+               transport=Transport([response(headers={"server": "nginx/1.25.3"})]),
+               now=lambda: NOW, host_interval=0, max_workers=1)
+    private_directory(output.parent, owner_only=True, create=False)

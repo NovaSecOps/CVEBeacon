@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,20 +11,93 @@ import os
 from pathlib import Path
 import re
 
+from packageurl import PackageURL
+
+from .applicability import known_version
 from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS
 from .errors import InventoryValidationError, ValidationIssue
-from .identity import identity_conflict, validate_client_name
-from .inventory import MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, validate_records
+from .identity import identity_conflict, normalize_asset, parse_purl, purl_string, validate_client_name
+from .inventory import MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, normalize_version, validate_records
+from .models import Asset
 from .private_storage import private_directory, private_file
 from .sources.nvd import split_cpe23
 
 LOG = logging.getLogger("cvebeacon")
 MAX_BYTES = 32 * 1024 * 1024
+_CONTRACT_FIELDS = frozenset(CANONICAL_FIELDS + OPTIONAL_FIELDS)
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 MANIFEST_KEYS = {"contract", "collector", "collector_version", "source_id", "generated_at",
                  "observed_at", "sha256", "record_count", "status", "omissions"}
 WEB_ASSET_ID = re.compile(r"web-[0-9a-f]{32}")
 WEB_SYNC_SCHEMA = 2
 UNSAFE_ID_TEXT = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+# A row added by hand never reuses the ID of the row a web snapshot would create for the
+# same product. If web snapshots are switched on later, both rows can coexist in one scan
+# instead of stopping it with an asset ID collision.
+MANUAL_SUFFIX = "-m"
+GENERIC_VENDORS = frozenset({"banner", "file-name"})
+SERVICE_CATEGORIES = frozenset({"hosted-platform", "analytics", "edge"})
+_DISPLAY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
+
+
+def web_system_id(client, hostname):
+    return "web-" + hashlib.sha256(f"{client}\0{hostname}".encode("utf-8")).hexdigest()[:16]
+
+
+def preferred_version(versions):
+    """Prefer a more specific version only when every other value is its prefix."""
+    if len(versions) < 2:
+        return versions[0] if versions else ""
+    longest = max(versions, key=lambda value: (value.count("."), len(value), value))
+    if all(v == longest or longest.startswith((v + ".", v + "-")) for v in versions):
+        return longest
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class WebDecision:
+    # None means the evidence cannot identify an inventory version, even a blank.
+    version: str | None
+    conflict: bool = False
+    service: bool = False
+
+
+def assignable_versions(versions):
+    return [v for v in versions if known_version(v) and not _DISPLAY_LABEL.fullmatch(v)]
+
+
+def inferred_only(item):
+    kinds = set(item.get("evidence_types", ()))
+    return kinds == {"implied"} or (not kinds and bool(item.get("implied_by")))
+
+
+def web_decision(item):
+    """Interpret one detection independently of whether its row was published."""
+    if inferred_only(item):
+        return WebDecision(None)
+    try:
+        versions = [normalize_version(v) for v in item.get("versions", ())]
+    except ValueError:
+        return WebDecision(None)
+    if any(v and not known_version(v) for v in versions):
+        return WebDecision(None)
+    version = preferred_version(assignable_versions(versions))
+    if item.get("vendor") in GENERIC_VENDORS:
+        return WebDecision(None, conflict=version is None)
+    if cpe := item.get("cpe"):
+        fields = web_cpe_fields(cpe)
+        if not fields or item.get("package"):
+            return WebDecision(None)
+        if fields[3] not in {"*", "-"}:
+            if not known_version(fields[3]) or version not in ("", fields[3]):
+                return WebDecision(None, conflict=True)
+            version = fields[3]
+    if version:
+        return WebDecision(version)
+    service = (item.get("category") in SERVICE_CATEGORIES and not item.get("package")
+               and not item.get("cpe"))
+    direct = set(item.get("evidence_types", ())) - {"implied", "url"}
+    return WebDecision("" if direct and not service else None, version is None, service)
 
 
 def web_asset_id(client, scheme, hostname, port, path, vendor="", product=""):
@@ -102,6 +175,8 @@ REVIEWED_ALIASES = {
     ("recaptcha", "recaptcha"): ("google", "recaptcha"),
     ("microsoft_clarity", "microsoft_clarity"): ("microsoft", "clarity"),
 }
+
+
 def web_cpe_fields(cpe: str, *, keep_escapes: bool = False) -> tuple[str, ...]:
     fields = split_cpe23(cpe, keep_escapes=keep_escapes)
     if (len(fields) == 11 and fields[0] in {"a", "o", "h"}
@@ -134,6 +209,252 @@ def web_product_key(vendor: str, product: str, *, cpe: str = "", ecosystem: str 
     if name_only and name and pair not in REVIEWED_ALIASES:
         return "name", name.casefold()
     return "product", *REVIEWED_ALIASES.get(pair, pair)
+
+
+def ready_version(item, decision=None):
+    # Older reviews have no publication flag. Exact evidence remains addable.
+    if item.get("inventory", True) is True:
+        return (decision or web_decision(item)).version or None
+    return None
+
+
+def npm_purl(package, version):
+    namespace, _, name = package.rpartition("/")
+    return purl_string(PackageURL(type="npm", namespace=namespace or None, name=name, version=version))
+
+
+def _identity(vendor, product, version, cpe="", ecosystem="", package=""):
+    if ecosystem or package:
+        if ecosystem != "npm" or cpe or not valid_npm_name(package):
+            return None
+        return npm_purl(package, "")
+    if cpe:
+        key = web_product_key(vendor, product, cpe=cpe)
+        # Only exact versions can bridge plain names and application CPEs.
+        return key if version else ("cpe", *key)
+    if vendor and product:
+        return web_product_key(vendor, product)
+    return None
+
+
+def inventory_vendor(item):
+    vendor = item.get("vendor", "")
+    return item.get("product", "") if vendor in GENERIC_VENDORS else vendor
+
+
+def observation_key(item, version):
+    if version is None:
+        return None
+    identity = _identity(inventory_vendor(item), item.get("product", ""), version,
+                         item.get("cpe", ""), item.get("ecosystem", ""), item.get("package", ""))
+    return (identity, version) if identity else None
+
+
+def technology_key(item):
+    """Group endpoints of a technology while keeping package and CPE identities distinct."""
+    return (item.get("vendor", "").casefold(), (item.get("product") or item.get("name", "")).casefold(),
+            item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""))
+
+
+def row_key(asset):
+    """Use the validator's effective version, including a version outside a PURL."""
+    if asset.commit or identity_conflict(asset):
+        return None
+    if asset.purl:
+        parsed = parse_purl(asset.purl)
+        if parsed.version and asset.version and parsed.version != asset.version:
+            return None
+        return purl_string(parsed._replace(version=None)), asset.version or parsed.version or ""
+    if asset.cpe:
+        fields = web_cpe_fields(asset.cpe)
+        if not fields or (asset.version and fields[3] not in {"*", "-", asset.version}):
+            return None
+        if not asset.version and fields[3] not in {"*", "-"}:
+            asset = normalize_asset(asset)
+    identity = _identity(asset.vendor, asset.product, asset.version, asset.cpe, asset.ecosystem,
+                         asset.product if asset.ecosystem else "")
+    return (identity, asset.version) if identity else None
+
+
+def matches_target(expected, stored, *, check_owner=True):
+    """Compare a saved observation or finding with its validated inventory row."""
+    try:
+        if (expected is None or stored["asset_id"] != expected.asset_id
+                or stored.get("system_id", "") != expected.system_id
+                or (check_owner and stored.get("client", "").strip().casefold() != expected.client.strip().casefold())):
+            return False
+        asset = Asset(**stored)
+        if asset.target_key == expected.target_key:
+            return True
+        if asset.purl or asset.cpe:
+            asset = normalize_asset(asset)
+        if asset.purl or expected.purl or asset.ecosystem or expected.ecosystem:
+            key = row_key(expected)
+            return key is not None and asset.repository == expected.repository and row_key(asset) == key
+        return asset.target_key == expected.target_key
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def unknown_release(asset):
+    """Validated inventory already includes any embedded CPE or package version."""
+    return not asset.commit and not known_version(asset.version)
+
+
+def web_associated(item, asset):
+    """An update may change the version, never the site or product."""
+    key = row_key(asset)
+    return bool(key and asset.system_id == item.get("hostname")
+                and key == observation_key(item, key[1]))
+
+
+def shown_versions(item, decision=None):
+    """Compare assignable observations, falling back to an exact embedded version."""
+    versions = assignable_versions(v.strip() for v in item.get("versions", ()))
+    if not versions and (version := (decision or web_decision(item)).version):
+        return [version]
+    return versions
+
+
+def product_key(item):
+    """The same product on different start pages shares a site and identity."""
+    vendor, product = item.get("vendor", ""), item.get("product") or item.get("name", "")
+    identity = web_product_key(product if vendor in GENERIC_VENDORS else vendor, product,
+                               cpe=item.get("cpe", ""), ecosystem=item.get("ecosystem", ""),
+                               package=item.get("package", ""))
+    return item.get("hostname", "").casefold(), identity
+
+
+def matches_version(version, detected):
+    return not detected or any(version == v or version.startswith((v + ".", v + "-")) for v in detected)
+
+
+def plain_keys(item, version):
+    """Also reserve the package spelling when the display name is different."""
+    if item.get("package") and version:
+        names = item.get("product", ""), item["package"]
+        yield from dict.fromkeys((web_product_key(item.get("vendor", ""), name), version) for name in names)
+
+
+class WebCoverage:
+    """One client's rows, indexed by site, strongest identity and effective version."""
+
+    def __init__(self, client, assets=(), snapshots=None, *, products=(), require_same_site=False):
+        self.require_same_site = require_same_site
+        self.ids = set()
+        self.keys = {}
+        self.rows = {}
+        self.reserved = {}
+        self.package_names = {}
+        self.releases = {}
+        owner = client.strip().casefold()
+        for asset in assets:
+            if asset.client.strip().casefold() == owner:
+                self.ids.add(asset.asset_id.casefold())
+                self._index(asset.system_id.casefold(), asset)
+        for item in products:
+            self.releases.setdefault(product_key(item), set()).update(shown_versions(item))
+            if snapshots and (row := snapshots.get(item.get("asset_id"))):
+                host = item.get("hostname", "")
+                if (host and row.asset_id.casefold() not in self.ids and row.asset_id not in self.rows
+                        and row.system_id.casefold() in (host.casefold(), web_system_id(client, host))):
+                    self._index(host.casefold(), row)
+
+    def _index(self, site, asset):
+        key = row_key(asset)
+        if not key:
+            return
+        self.rows[asset.asset_id] = asset
+        if asset.cpe:
+            self.keys.setdefault((site, ("cpe", *web_product_key("", "", cpe=asset.cpe))), []).append(asset)
+            if not asset.vendor or not asset.product:
+                return
+            identity = web_product_key(asset.vendor, asset.product)
+        else:
+            identity = key[0]
+        self.keys.setdefault((site, identity), []).append(asset)
+
+    def _at_site(self, site, key):
+        if site:
+            yield from self.keys.get((site, key), ())
+        if not self.require_same_site:
+            yield from self.keys.get(("", key), ())
+
+    def _candidates(self, item, site):
+        if item.get("package"):
+            yield from self._at_site(site, npm_purl(item["package"], ""))
+        if cpe := item.get("cpe"):
+            yield from self._at_site(site, ("cpe", *web_product_key("", "", cpe=cpe)))
+        identity = web_product_key(inventory_vendor(item), item.get("product", ""))
+        for asset in self._at_site(site, identity):
+            if not (cpe and asset.cpe):
+                yield asset
+
+    def covering(self, item, decision):
+        key = product_key(item)
+        seen = self.releases.get(key, ())
+        item["shown_versions"] = shown_versions(item, decision)
+        versions = item["releases"] = item["shown_versions"] or sorted(seen)
+        covered, pending = [], set()
+        for asset in self._candidates(item, key[0]):
+            if self.require_same_site:
+                # Displacing a monitored row requires proof of the exact scan target.
+                if row_key(asset) == observation_key(item, decision.version):
+                    covered.append(asset.asset_id)
+            elif matches_version(asset.version, versions):
+                covered.append(asset.asset_id)
+            elif asset.version and not matches_version(asset.version, seen or versions):
+                pending.add(asset.version)
+        item["inventory_versions"] = [] if covered else sorted(pending)
+        return covered
+
+    def occupied(self, item):
+        return (item.get("asset_id", "") + MANUAL_SUFFIX).casefold() in self.ids
+
+    def plain_match(self, item, version):
+        site = item.get("hostname", "").casefold()
+        for key in plain_keys(item, version):
+            for asset in self._at_site(site, key[0]):
+                if not asset.cpe and asset.version == version and asset.asset_id.casefold() in self.ids:
+                    return asset.asset_id
+            selected = self.reserved.get((site, key))
+            if selected and not selected.cpe:
+                return selected.asset_id
+        return None
+
+    def reserve(self, item, asset, moving=()):
+        """Return the conflicting ID, or reserve this site, identity and version."""
+        site, key = asset.system_id.casefold(), row_key(asset)
+        if existing := self.plain_match(item, asset.version):
+            return existing
+        for existing in self._candidates(item, site):
+            if (existing.asset_id.casefold() in self.ids and existing.asset_id not in moving
+                    and matches_version(existing.version, [asset.version])):
+                return existing.asset_id
+        if (site, key) in self.reserved:
+            return self.reserved[site, key].asset_id
+        if not asset.cpe and (site, key) in self.package_names:
+            return self.package_names[site, key]
+        self.reserved[site, key] = asset
+        self.ids.add(asset.asset_id.casefold())
+        for alias in plain_keys(item, asset.version):
+            self.package_names[site, alias] = asset.asset_id
+        return None
+
+    def classify(self, item, decision=None):
+        decision = decision or web_decision(item)
+        item["id_in_use"] = self.occupied(item)
+        item["plain_match"] = None
+        covered = self.covering(item, decision)
+        if covered:
+            return "monitored", covered
+        if item["inventory_versions"] or item["id_in_use"] or not item.get("asset_id"):
+            return "review", []
+        if ready_version(item, decision):
+            item["ready_key"] = product_key(item), decision.version
+            item["plain_match"] = self.plain_match(item, decision.version)
+            return ("review" if item["plain_match"] else "ready"), []
+        return ("service" if decision.service else "review"), []
 
 
 def sync_identity_matches(inputs, item):
@@ -247,23 +568,29 @@ def read_web_snapshot(path: Path, *, preserve_client=False):
     return assets, manifest
 
 
+def valid_web_text(value, limit):
+    return (isinstance(value, str) and len(value) <= limit
+            and (value.isascii() or not _SURROGATE.search(value)))
+
+
 def read_contract(data: bytes, *, preserve_client=False):
     """Validate the canonical record list used by the inventory exchange contract."""
     rows = decode_json(data)
     if not isinstance(rows, list) or not 0 < len(rows) <= MAX_CONTRACT_ROWS:
         raise ValueError("snapshot must contain 1–100000 records")
     for row in rows:
-        if (not isinstance(row, dict) or set(row) - set(CANONICAL_FIELDS + OPTIONAL_FIELDS)
-                or any(not isinstance(value, str) or len(value) > MAX_CONTRACT_TEXT
-                       or any(0xD800 <= ord(char) <= 0xDFFF for char in value) for value in row.values())):
+        if (not isinstance(row, dict) or not _CONTRACT_FIELDS.issuperset(row)
+                or not all(valid_web_text(value, MAX_CONTRACT_TEXT) for value in row.values())):
             raise ValueError("invalid snapshot row")
     assets = validate_records(rows)
     if len(assets) != len(rows) or any(identity_conflict(asset) for asset in assets):
         raise ValueError("invalid snapshot identity")
     if preserve_client:
-        assets = [replace(asset, client=validate_client_name(row.get("client", "")))
-                  for asset, row in zip(assets, rows)]
-    if any(len(value) > MAX_CONTRACT_TEXT for asset in assets for value in asdict(asset).values()):
+        for index, (asset, row) in enumerate(zip(assets, rows)):
+            original = row.get("client", "")
+            if asset.client != original:
+                assets[index] = replace(asset, client=validate_client_name(original))
+    if any(len(value) > MAX_CONTRACT_TEXT for asset in assets for value in asset.to_dict().values()):
         raise ValueError("normalized inventory value exceeds text limit")
     return assets
 

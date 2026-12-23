@@ -16,7 +16,7 @@ from cvebeacon.dashboard_config_fields import FIELD_LABELS
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.permissions import PERMISSIONS
-from test_dashboard_operations import login, make_config, new_accounts
+from test_dashboard_operations import login, make_config, new_accounts, submit
 
 BANNED_WORDS = re.compile(r"\b(safe|protected|working|healthy|all set|not affected)\b", re.I)
 RAW_DETAILS = ("SIGINT", "TOML", "cron", "watch notify", "cvebeacon users add", "[inventory]")
@@ -159,9 +159,9 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
     response = client.get("/backups/")
     assert response.status_code == 200
     for expected in (
-        "<th>Files</th>",
+        "<th>Databases</th>",
         "<th>Passwords and keys</th>",
-        "<th>Format version</th>",
+        "<th>Database versions</th>",
         "Delete expired backups",
         "Readable is not proof it can be restored. Use Verify.",
         ">Readable<",
@@ -175,7 +175,8 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
         "Prune expired backups",
         "<th>Secrets</th>",
         "<th>Schema</th>",
-        "<th>Databases</th>",
+        "<th>Files</th>",
+        "<th>Format version</th>",
         ">Ready<",
         "equally protected",
         '<code class="muted">state ',
@@ -184,7 +185,7 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
         assert old not in response.text, old
 
 
-def test_backups_describe_coverage_and_managed_inventory_separately(tmp_path, monkeypatch):
+def test_backups_describe_coverage_and_managed_data(tmp_path, monkeypatch):
     _, _, _, client = admin_app(tmp_path, monkeypatch)
     response = client.get("/backups/")
     assert response.status_code == 200
@@ -197,12 +198,16 @@ def test_backups_describe_coverage_and_managed_inventory_separately(tmp_path, mo
         "dashboard job history",
         "other SQLite databases CVEBeacon owns in its data directory",
         "the configuration file",
+        "managed inventories, Web assets data and archived clients",
+        "included by default",
+        "Backups now hold client data and are larger",
+        "If managed data cannot be captured, the backup still saves the databases and configuration",
         "password and key files the configuration refers to, only when you choose to include them.",
         "Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.",
-        "Dashboard-managed inventory files are not included",
-        "Copy the private inventory directory separately",
     ):
         assert expected in visible, expected
+    assert "Dashboard-managed inventory files are not included" not in visible
+    assert "Copy the private inventory directory separately" not in visible
     assert "every data file" not in visible
 
 
@@ -252,8 +257,11 @@ password_file = "missing-secret.txt"
     login(client)
     response = client.get("/backups/")
     assert response.status_code == 200
-    assert "<td>Requested</td>" in response.text
-    assert "<td>Included</td>" not in response.text
+    row = next(r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if created.id in r)
+    cells = [re.sub(r"<[^>]+>", "", cell).strip()
+             for cell in re.findall(r"<td[^>]*>.*?</td>", row, re.S)]
+    assert cells[3] == "Included"
+    assert cells[5] == "Requested"
 
 
 def test_updates_explain_signature_and_backup_without_feed_jargon(tmp_path, monkeypatch):
@@ -380,13 +388,16 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
     assert account.status_code == backups.status_code == updates.status_code == 200
     assert 'data-confirm="Log out everywhere, including this browser?"' in account.text
     assert (
-        'data-confirm="Delete backups older than 7 day(s)? The newest 3 readable backups are always kept."'
+        'data-confirm="Delete backups older than 7 day(s)? CVEBeacon keeps the newest 3 usable backups, '
+        'the latest usable copy of each database and the latest complete set of managed files. '
+        'If fewer than 3 backups can be verified, nothing is deleted."'
         in backups.text
     )
-    assert (
-        'data-confirm="Queue the update to version 1.2.3? The updater checks the release signature and makes a backup first."'
-        in updates.text
-    )
+    assert "Request update" in updates.text
+    confirm = submit(client, "/updates/request", version="1.2.3")
+    assert confirm.status_code == 200
+    assert "Request an update to version 1.2.3?" in confirm.text
+    assert "The updater checks the release signature and makes a backup before installation." in confirm.text
 
 
 def test_account_and_user_edit_avoid_session_jargon(tmp_path, monkeypatch):

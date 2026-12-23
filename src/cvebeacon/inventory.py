@@ -65,7 +65,9 @@ def _cell_text(value: Any) -> str:
 
 
 def _normalized(value: Any) -> str:
-    text = unicodedata.normalize("NFKC", _cell_text(value)).strip()
+    text = unicodedata.normalize(
+        "NFKC", value if isinstance(value, str) else _cell_text(value)
+    ).strip()
     if "\x00" in text:
         raise ValueError("contains a null character")
     return text
@@ -107,19 +109,21 @@ def _validate_rows(rows: Iterable[tuple[str, Mapping[str, Any]]], columns: Mappi
     issues: list[ValidationIssue] = []
     assets: list[Asset] = []
     seen_ids: dict[str, str] = {}
+    fields = CANONICAL_FIELDS + OPTIONAL_FIELDS
+    mapped = {name: columns.get(name, name) for name in fields}
+    normalized_always = {"asset_id", "category", "system_id", "client"}
     for location, row in rows:
         if not isinstance(row, Mapping):
             issues.append(ValidationIssue("record must be an object", location))
             continue
         values: dict[str, str] = {}
-        mapped = {name: columns.get(name, name) for name in CANONICAL_FIELDS + OPTIONAL_FIELDS}
         advanced = any(row.get(mapped[name]) for name in ("purl", "cpe", "ecosystem", "commit"))
         required = ("asset_id",) if advanced else ("asset_id", "vendor", "product")
         if any(mapped[name] not in row for name in required):
             issues.append(ValidationIssue("record is missing mapped fields", location))
             continue
         row_has_value = False
-        for canonical in CANONICAL_FIELDS + OPTIONAL_FIELDS:
+        for canonical in fields:
             source_name = mapped[canonical]
             raw = row.get(source_name)
             if raw not in (None, ""):
@@ -131,9 +135,9 @@ def _validate_rows(rows: Iterable[tuple[str, Mapping[str, Any]]], columns: Mappi
                 # Unicode normalization (which can change registry identity).
                 # Versions keep the 0.2.x acceptance rule so existing inventory
                 # rows load with the same text and identity.
-                value = _normalized(raw) if canonical in {"asset_id", "category", "system_id", "client"} or (not advanced and canonical in {"vendor", "product"}) else (raw or "").strip()
+                value = _normalized(raw) if canonical in normalized_always or (not advanced and canonical in {"vendor", "product"}) else (raw or "").strip()
                 values[canonical] = value
-                if "\x00" in values[canonical]:
+                if "\x00" in value:
                     raise ValueError("contains a null character")
             except (TypeError, ValueError) as exc:
                 issues.append(

@@ -26,6 +26,52 @@ class HealthStatus(StrEnum):
     DISABLED = "disabled"
 
 
+def _shallow(value: Any) -> dict[str, Any]:
+    """Return the fields of a record by name, without copying their values."""
+    return {name: getattr(value, name) for name in value.__dataclass_fields__}
+
+
+def score_or_none(value: Any, limit: int = 10) -> float | None:
+    return value if type(value) in (float, int) and 0 <= value <= limit else None
+
+
+def text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def display_vulnerability(fields: dict) -> dict:
+    """Normalize a fresh copy for display only. Scans compare the original source values."""
+    for key in ("cvss_score", "epss_score", "epss_percentile"):
+        fields[key] = score_or_none(fields.get(key), 10 if key == "cvss_score" else 1)
+    for key in ("summary", "published", "modified", "cvss_version", "cvss_vector", "vulncheck_date_added"):
+        if key in fields:
+            fields[key] = text_or_none(fields[key])
+    if not isinstance(fields.get("epss_date"), date):
+        fields["epss_date"] = text_or_none(fields.get("epss_date"))
+    for key in ("cisa_kev", "eu_kev", "vulncheck_kev", "vulncheck_ransomware",
+                "shodan_cvedb_kev", "shodan_cvedb_ransomware"):
+        if (key in fields or key in ("cisa_kev", "eu_kev")) and not isinstance(fields.get(key), bool):
+            fields[key] = None
+    for key in ("vulncheck_reported_exploits", "vulncheck_exploit_references"):
+        if key in fields and (type(fields[key]) is not int or fields[key] < 0):
+            fields[key] = None
+    for key in ("references", "fixed_versions"):
+        values = fields.get(key)
+        if not isinstance(values, (tuple, list)):
+            fields[key] = []
+        elif not all(isinstance(value, str) for value in values):
+            fields[key] = [value for value in values if isinstance(value, str)]
+    return fields
+
+
+def display_finding(finding: dict) -> dict:
+    display_vulnerability(finding["vulnerability"])
+    for item in finding["evidence"]:
+        item["source_timestamp"] = text_or_none(item.get("source_timestamp"))
+        item["source_url"] = text_or_none(item.get("source_url"))
+    return finding
+
+
 @dataclass(frozen=True, slots=True)
 class Asset:
     asset_id: str
@@ -57,6 +103,9 @@ class Asset:
             self.product.casefold().strip(),
             self.version.strip(),
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        return _shallow(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +147,9 @@ class Vulnerability:
     source_ids: tuple[str, ...] = ()
     fixed_versions: tuple[str, ...] = ()
 
+    def for_display(self) -> Vulnerability:
+        return Vulnerability(**display_vulnerability(_shallow(self)))
+
     @property
     def primary_id(self) -> str:
         return self.advisory_id or self.cve_id or ""
@@ -118,7 +170,7 @@ class Finding:
     conflicts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        value = asdict(self)
+        vulnerability = _shallow(self.vulnerability)
         # Optional source fields are omitted when the source produced no value,
         # so an off or absent source leaves the same keys as before it existed.
         for key in (
@@ -126,15 +178,21 @@ class Finding:
             "vulncheck_reported_exploits", "vulncheck_exploit_references",
             "shodan_cvedb_kev", "shodan_cvedb_ransomware",
         ):
-            if value["vulnerability"].get(key) is None:
-                value["vulnerability"].pop(key, None)
-        value["vulnerability"]["advisory_id"] = self.vulnerability.primary_id
-        value["applicability"] = self.applicability.value
-        if self.vulnerability.epss_date:
-            value["vulnerability"]["epss_date"] = self.vulnerability.epss_date.isoformat()
-        for item in value["evidence"]:
-            item["retrieved_at"] = item["retrieved_at"].isoformat()
-        return value
+            if vulnerability.get(key) is None:
+                vulnerability.pop(key, None)
+        vulnerability["advisory_id"] = self.vulnerability.primary_id
+        if isinstance(self.vulnerability.epss_date, date):
+            vulnerability["epss_date"] = self.vulnerability.epss_date.isoformat()
+        return {
+            **_shallow(self),
+            "asset": self.asset.to_dict(),
+            "vulnerability": vulnerability,
+            "applicability": self.applicability.value,
+            "evidence": tuple(
+                {**asdict(item), "retrieved_at": item.retrieved_at.isoformat()}
+                for item in self.evidence
+            ),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,8 +212,8 @@ class QueryCVE:
     states: set[Applicability] = field(default_factory=set)
 
     def consider(self, claim: Vulnerability) -> None:
-        score = claim.cvss_score
-        if score is not None and 0 <= score <= 10 and (self.best is None or score > self.best.cvss_score):
+        score = score_or_none(claim.cvss_score)
+        if score is not None and (self.best is None or score > self.best.cvss_score):
             self.best = claim
 
     @property
@@ -174,11 +232,11 @@ class QueryResult:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "asset": asdict(self.asset),
-            "findings": [finding.to_dict() for finding in self.findings],
+            "asset": self.asset.to_dict(),
+            "findings": [display_finding(finding.to_dict()) for finding in self.findings],
             "source_health": [
                 {
-                    **asdict(health),
+                    **_shallow(health),
                     "status": health.status.value,
                     "checked_at": health.checked_at.isoformat(),
                     "freshness_at": (

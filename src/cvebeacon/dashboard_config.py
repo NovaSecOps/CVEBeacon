@@ -590,6 +590,7 @@ def redacted(document):
 def safe_error(error, document, path):
     message = str(error).replace(str(path), "configuration").replace(str(path.parent), "configuration directory")
     strings = []
+    labels = []
     known = {"any", "all", "not", *LEAF_KEYS, *COMMON_KEYS, *RULE_FIELDS, *MAPPING_FIELDS}
     for leaf in CONDITION_SCHEMA.values():
         known.update(leaf.get("qualified_example", {}))
@@ -601,21 +602,33 @@ def safe_error(error, document, path):
             known.update(path.split("."))
             known.update(schema)
     known.update(key for keys in TYPE_KEYS.values() for key in keys)
-    def collect(item):
+    def collect(item, field=None):
         if isinstance(item, dict):
             for key, child in item.items():
-                if key not in known:
-                    strings.append(key)
-                collect(child)
+                if field in {"channels", "roles"}:
+                    labels.append(key)
+                    collect(child)
+                else:
+                    if key not in known:
+                        strings.append(key)
+                    collect(child, key)
         elif isinstance(item, list):
             for child in item:
-                collect(child)
+                collect(child, field)
         elif isinstance(item, str) and item:
-            strings.append(item)
+            if field in {"name", "role", "channels"}:
+                labels.append(item)
+            else:
+                strings.append(item)
     collect(document)
     # Loader guidance can interpolate values with repr() or JSON quoting, so
     # redact the escaped representations as well as the literal strings.
     variants = set()
+    for text in labels:
+        if _CREDENTIAL_TEXT.search(text) or "@" in text:
+            strings.append(text)
+        for value in {text, text.strip(), text.casefold(), text.strip().casefold()} - {""}:
+            variants.update((repr(value), json.dumps(value, ensure_ascii=False)))
     for text in strings:
         normalized = {text, text.strip(), text.casefold(), text.strip().casefold()}
         for value in normalized:
@@ -630,13 +643,12 @@ def safe_error(error, document, path):
         if len(text) > 2:
             message = message.replace(text, "[value]")
         else:
-            import re
             message = re.sub(r"(?<![\w])" + re.escape(text) + r"(?![\w])", "[value]", message)
     return message
 
 
-def _channel_loader_field_key(error, document):
-    """Return a fixed field key for loader errors used by the channel wizard."""
+def _channel_loader_field(error, document):
+    """Identify the channel and field referenced by a loader error."""
     channels = get_table(document, "watch.channels")
     message = str(error)
     for name, row in channels.items():
@@ -645,17 +657,9 @@ def _channel_loader_field_key(error, document):
         marker = f"watch channel {name!r} "
         if not message.startswith(marker):
             continue
-        detail = message[len(marker):]
-        kind = str(row.get("type", "")).casefold()
-        keys = {
-            "smtp": {"port"},
-            "telegram": {"chat_id"},
-            "matrix": {"homeserver"},
-            "webhook": {"url"},
-        }.get(kind, set())
-        for key in keys:
-            if detail.startswith(key + " "):
-                return key
+        field = re.match(r"([a-z_]+)(?:\[\d+\])? ", message[len(marker):])
+        if field:
+            return name, field[1]
     return None
 
 
@@ -684,9 +688,6 @@ def _config_loader_field_key(error, document):
                          "the euvd CVSS provider")
             if message.startswith(sole_euvd):
                 return f"watch.rules[{index}].cvss_providers.euvd"
-    channel_key = _channel_loader_field_key(error, document)
-    if channel_key is not None:
-        return channel_key
     mappings = document.get("product_mappings")
     if isinstance(mappings, list):
         entry = re.match(r"product_mappings entry (\d+) must use a CPE 2\.3 name", message)
@@ -1310,6 +1311,9 @@ class Editor:
             return config, content
         except ConfigurationError as error:
             sanitized = ConfigurationError(safe_error(error, document, temporary))
+            channel_field = _channel_loader_field(error, document)
+            if channel_field is not None:
+                sanitized.channel_name, sanitized.field_key = channel_field
             field_key = _remap_loader_field_key(_config_loader_field_key(error, document))
             if field_key is not None:
                 sanitized.field_key = field_key
@@ -3495,12 +3499,16 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if set(form) - expected or any(len(form.getlist(key)) != 1 for key in form):
             abort(400)
         for group, row in zip(groups, rows):
-            active = row is not None and (section not in {"rules", "channels", "product-mappings"}
-                                         or row.get("vendor" if section == "product-mappings" else "name"))
-            if active:
-                for control in group["controls"]:
-                    if control["required"] and not row.get(control["key"]):
-                        raise FieldValidationError(control, "required")
+            if row is None or section in {"rules", "channels"} and not row.get("name"):
+                continue
+            if section == "product-mappings" and not row:
+                continue
+            for control in group["controls"]:
+                submitted = row.get(control["key"])
+                if section == "product-mappings" and submitted:
+                    submitted = submitted.strip()
+                if control["required"] and not submitted:
+                    raise FieldValidationError(control, "required")
         if section == "notifications":
             for group, row in zip(groups, rows):
                 if group["prefix"] == ("notifications", "email") and row is not None and row.get("enabled"):
@@ -3644,14 +3652,44 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
 
 
 _CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
+_MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
+
+
+def _mapping_resets(groups, form):
+    """Reject whole rows, including both sides of a duplicate vendor/product."""
+    seen = {}
+    resets = set()
+    for index, group in enumerate(groups):
+        if form.get(f"remove{index}") == "yes":
+            continue
+        controls = group["controls"]
+        row = {c["key"]: form.get(c["id"], "") for c in controls}
+        if not any(row.values()):
+            continue
+        if not all(retainable_form_value(c, row[c["key"]], "product-mappings") for c in controls):
+            resets.add(index)
+            continue
+        key = (row["vendor"].strip().casefold(), row["product"].strip().casefold())
+        if key in seen:
+            resets.update((seen[key], index))
+        seen[key] = index
+    return resets
 
 
 def retainable_form_value(control, submitted, section):
     """Retain safe ordinary input, without treating rejected text as validated."""
     key, spec = control["key"], control["spec"]
-    if (control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file"))
-            or section == "product-mappings"):
+    if control["readonly"] or key in {"url", "name"} or key.endswith(("_env", "_file")):
         return False
+    if section == "product-mappings":
+        if not submitted.strip() or _MAPPING_CREDENTIAL.search(submitted):
+            return False
+        if key == "cpe":
+            from .applicability import wildcard_cpe_version
+            try:
+                wildcard_cpe_version(submitted.strip())
+            except ValueError:
+                return False
     if spec.kind == "boolean":
         return submitted in {"", "true", "false"}
     if spec.kind == "enum":
@@ -4031,8 +4069,17 @@ def register_config(app, config, *, host):
             if retained_form is not None:
                 from .watch.rules import NAME_PATTERN
             form = retained_form if retained_form is not None else preset_form or posted or request.form
+            if section == "product-mappings":
+                resets = _mapping_resets(groups, form)
+                if len(resets) > 1:
+                    error = f"{len(resets)} mapping rows were reset. {error}"
             for index, group in enumerate(groups):
                 group["removed"] = form.get(f"remove{index}") == "yes"
+                if section == "product-mappings":
+                    if index not in resets and not group["removed"]:
+                        for control in group["controls"]:
+                            control["value"] = form.get(control["id"], "")
+                    continue
                 for control in group["controls"]:
                     if structured_draft and control["id"] in structured_draft:
                         draft = structured_draft[control["id"]]

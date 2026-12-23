@@ -508,6 +508,13 @@ def _publish_locked(
             ) from exc
 
     changes = {"current": (path, data)}
+    if not is_unassigned and sync is None and not system:
+        from .web_inventory_sync import personal_write
+
+        sync_client = normalized_client(client)
+        sync = personal_write(config, sync_client, previous_assets or ())
+        if sync is None:
+            sync_client = None
     if sync is not None:
         changes["sync"] = sync
     if not is_unassigned and profile is not None:
@@ -531,6 +538,8 @@ def _publish_locked(
     label = (rows[0].client if rows else "") if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
               **(extra_detail or {})}
+    if data is not None:
+        detail["revision"] = hashlib.sha256(data).hexdigest()
     sync_directory(directory.parent)
     try:
         with users.transaction() as db:

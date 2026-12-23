@@ -474,12 +474,14 @@ def _field_error(item: WizardType, index: int, exc: FieldValidationError) -> tup
     return None, GENERIC_CHECK
 
 
-def _loader_field_error(item: WizardType, index: int, exc: ConfigurationError):
+def _loader_field_error(item: WizardType, index: int, name: str, exc: ConfigurationError):
+    if getattr(exc, "channel_name", None) != name:
+        return None
     key = getattr(exc, "field_key", None)
-    if item.kind == "webhook" and key == "url":
-        key = "url_file"
+    if key in {"url", "webhook_url"}:
+        key += "_file"
     field = next((value for value in item.fields if value.key == key), None)
-    if field is None:
+    if field is None or field.control == "secret" and not _manage_secrets():
         return None
     return _field_name(index, field), f"{field.label} is not valid. Check the value and try again."
 
@@ -635,7 +637,7 @@ def register_channel_wizard(blueprint, editor) -> None:
                                     error=None if errors else message,
                                     read_only=read_only, status=400)
             except ConfigurationError as exc:
-                field_error = _loader_field_error(item, index, exc)
+                field_error = _loader_field_error(item, index, name, exc)
                 if field_error is not None:
                     field_name, message = field_error
                     return _render_form(item, version, index=index,

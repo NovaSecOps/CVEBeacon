@@ -3,12 +3,14 @@
 {% call card('Inventory sync', 'Choose whether detection proposals wait for review or apply automatically.', id='sync-settings') %}
 {% if sync_notice %}{% call callout('success') %}<p>{{ sync_notice }}</p>{% endcall %}{% endif %}
 {% if sync_settings %}
-<p><span class="badge badge-info">Mode: {{ sync_settings.mode | title }}{% if sync_settings.mode_override == 'default' %} (global default){% else %} (client override){% endif %}</span> <span class="badge badge-{{ 'warning' if sync_settings.auto_remove else 'neutral' }}">Automatic removal: {{ 'on' if sync_settings.auto_remove else 'off' }}</span></p>
+<p><span class="badge badge-info">Mode: {{ sync_settings.mode | title }}{% if sync_settings.mode_override == 'default' %} (global default){% else %} (client override){% endif %}</span>
+<span class="badge badge-{{ 'warning' if sync_settings.auto_remove else 'neutral' }}">Automatic removal: {% if sync_settings.mode == 'review' and sync_settings.remove_in_auto %}Off in Review, on in Auto{% else %}{{ 'on' if sync_settings.auto_remove else 'off' }}{% endif %}</span></p>
 {% if sync_settings.mode == 'off' %}<p>Rescans flag missing products. Additions and version updates are manual.</p>
 {% elif sync_settings.mode == 'review' %}<p>Detection proposes additions, version changes and removals. Each change waits for a person.</p>
-{% else %}<p>Detection can apply additions and version changes after a complete scan. Removals follow the automatic removal setting.</p>{% endif %}
+{% else %}<p>After a complete detection, Auto can add products and update versions on rows it manages.</p>{% endif %}
 {% if managed_enabled %}
-{% if sync_settings.auto_remove %}<p>Automatic removal is on. Missing products can be removed after the grace period.</p>
+{% if sync_settings.auto_remove %}<p>Automatic removal is on. Auto can remove rows it manages after the grace period.</p>
+{% elif sync_settings.remove_in_auto %}<p>Missing products stay in inventory in this mode. If you switch to Auto, removal applies only to rows Auto manages.</p>
 {% else %}<p>Automatic removal is off. Missing products stay in the inventory until someone clicks <strong>Remove</strong>.</p>{% endif %}
 {% else %}
 {% call callout('info', 'Inventory sync is unavailable') %}<p>Inventory sync is unavailable while managed inventories are turned off. Turn managed inventories on in <a href="{{ url_for('config_editor.inventory') }}">Inventory settings</a> to sync detection results with this client's inventory.</p>{% endcall %}
@@ -37,9 +39,9 @@
 <tbody>
 <tr><th scope="row">Off</th><td>Rescans flag missing products. Additions and version updates are manual.</td></tr>
 <tr><th scope="row">Review</th><td>Detection proposes additions, version updates and removals. Each change waits for a person.</td></tr>
-<tr><th scope="row">Auto</th><td>Additions and version updates apply after a complete detection. Removals follow the automatic removal setting and the grace period.</td></tr>
+<tr><th scope="row">Auto</th><td>After a complete detection, Auto can add products. It can update or remove only rows it added or that you handed over to it.</td></tr>
 <tr><th scope="row">Automatic removal off</th><td>Missing products stay in the inventory until someone clicks <strong>Remove</strong>.</td></tr>
-<tr><th scope="row">Automatic removal on</th><td>Missing products are removed after the grace period when coverage is confirmed.</td></tr>
+<tr><th scope="row">Automatic removal on</th><td>In Auto mode, the grace period starts when a second consecutive complete detection misses the product at its site.</td></tr>
 </tbody></table>
 {% endcall %}
 {% endcall %}

@@ -76,7 +76,8 @@ def product(asset_id, hostname, name, category="framework", confidence="high", v
 
 def render_page(tmp_path, client, query, harness, fragment="", *, path="/web-assets/products",
                 name="browser-page.html", harness_name="browser-harness.js", return_path=False):
-    response = client.get(path, query_string={"client": "Acme", **query})
+    defaults = {} if path == "/findings" else {"client": "Acme"}
+    response = client.get(path, query_string={**defaults, **query})
     assert response.status_code == 200, response.text
     static = Path(dashboard_web.__file__).parent / "static"
     text = response.text
@@ -570,7 +571,7 @@ def finding_result(asset_id, client, product, cve_id, applicability=Applicabilit
     )
 
 
-def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_path, setup):
+def test_findings_filters_stay_in_flow_and_the_page_fits_mobile(tmp_path, setup):
     config, store, client = setup
     config.inventory.path.write_text(
         "asset_id,vendor,product,version,client\n"
@@ -591,8 +592,8 @@ def test_findings_filters_are_sticky_on_desktop_and_the_page_fits_mobile(tmp_pat
                     name="findings-desktop.html", harness_name="findings-desktop.js"),
         width=1400, height=900))
     assert desktop["open"] is False
-    assert desktop["position"] == "sticky"
-    assert desktop["zIndex"] == "20"
+    assert desktop["position"] == "static"
+    assert desktop["zIndex"] == "auto"
     assert desktop["scrollY"] > 0
 
     mobile = report(dump_dom(
@@ -721,10 +722,9 @@ def test_findings_filter_disclosure_toggles_on_desktop_and_starts_closed_mobile(
     assert desktop["formHeight"] == 0
     assert desktop["open"] is True
     assert desktop["openFormHeight"] > 0
-    assert desktop["position"] == "sticky"
+    assert desktop["position"] == "static"
     assert desktop["scrollY"] > 0
-    assert desktop["stickyTop"] == float(desktop["cssTop"].removesuffix("px"))
-    assert desktop["stickyTop"] == 56
+    assert desktop["stickyTop"] < 0
 
     mobile = report(dump_dom(
         render_page(tmp_path, client, {"applicability": "affected"},
@@ -983,3 +983,127 @@ def test_legacy_inventory_sync_bookmark_opens_changes(tmp_path, web):
     dom = dump_dom(other, width=1400, height=900)
     assert "Next steps" in dom
     assert "Changes since the last scan" not in dom
+
+
+def test_expanded_findings_filters_scroll_away_from_focused_rows(tmp_path, setup):
+    config, store, client = setup
+    seed_findings(config, store)
+    harness = finish_script("""
+      const panel = document.querySelector('.findings-filter-panel');
+      const control = panel.querySelector('summary');
+      function visible(node) {
+        const rect = node.getBoundingClientRect();
+        return document.activeElement === node && rect.bottom <= innerHeight &&
+               rect.top >= document.querySelector('.topbar').getBoundingClientRect().bottom;
+      }
+      control.focus();
+      scrollTo(0, document.body.scrollHeight);
+      if (control.getBoundingClientRect().top < 0) control.scrollIntoView({block:'center'});
+      control.click();
+      const opened = panel.open && visible(control);
+      const second = document.querySelectorAll('.finding-asset-collapse')[1]
+                             .querySelector('.row-details > summary');
+      second.focus();
+      second.scrollIntoView({block:'center'});
+      finish({opened, focused:visible(second),
+              clear:panel.getBoundingClientRect().bottom <= second.getBoundingClientRect().top});
+    """)
+    url = render_page(tmp_path, client, {}, harness, path="/findings")
+    for width in (1280, 391, 360):
+        assert report(dump_dom(url, width=width, height=800)) == {
+            "opened": True, "focused": True, "clear": True}
+
+
+EXPANDED_BOUNDS = finish_script("""
+  document.querySelectorAll('main details').forEach(item => item.open = true);
+  const root = document.documentElement;
+  const overflow = [...document.querySelectorAll('main .home-charts, main .table-wrap, main tbody td, main tbody th')]
+    .filter(cell => cell.scrollWidth > cell.clientWidth + 1)
+    .map(cell => cell.getAttribute('aria-label') || cell.textContent.trim().slice(0, 30));
+  for (const id of document.querySelectorAll("#saved-inventory tbody th")) {
+    if (id.innerText.trim() !== id.textContent.trim()) overflow.push("asset ID changed case");
+  }
+  if (innerWidth >= 1280) {
+    for (const badge of document.querySelectorAll(".alert-table .cvss-score-list .badge")) {
+      if (badge.clientHeight > 2 * parseFloat(getComputedStyle(badge).lineHeight)) overflow.push(badge.textContent);
+    }
+    for (const badge of document.querySelectorAll(".alert-table td > .badge")) {
+      const word = document.createRange();
+      word.setStart(badge.firstChild, 0);
+      word.setEnd(badge.firstChild, "Reported".length);
+      if (word.getClientRects().length > 1) overflow.push(badge.textContent);
+    }
+  }
+  finish({page:root.scrollWidth - root.clientWidth, overflow});
+""")
+
+
+def check_bounds(url, widths):
+    for width in widths:
+        assert report(dump_dom(url, width=width, height=800)) == {"page": 0, "overflow": []}, width
+
+
+def test_expanded_home_tables_fit_and_long_asset_ids_wrap(tmp_path, setup, monkeypatch):
+    from cvebeacon import dashboard_setup
+    from test_dashboard import result
+
+    monkeypatch.setattr(dashboard_setup, "schedule_scan_state", lambda config: "none")
+    _, store, client = setup
+    store.record_scan([result(), finding_result("x" * 116, "Acme", "Gadget", "CVE-2026-0011")])
+    page, url = render_page(tmp_path, client, {}, EXPANDED_BOUNDS, path="/", return_path=True)
+    text = page.read_text(encoding="utf-8")
+    assert text.count("View data table") == 2 and "x" * 116 in text
+    check_bounds(url, (360, 390, 1280))
+
+
+def test_findings_badges_fit_their_cells(tmp_path, setup):
+    config, store, client = setup
+    seed_findings(config, store)
+    check_bounds(render_page(tmp_path, client, {}, EXPANDED_BOUNDS, path="/findings"), (1280, 1920))
+
+
+@pytest.mark.parametrize("path", ["/", "/watch/events", "/watch/cve/CVE-2026-0001", "/watch/clients"])
+def test_long_names_and_expanded_scores_fit(tmp_path, monkeypatch, path):
+    from cvebeacon import dashboard_ops
+    from cvebeacon.state import StateStore
+    from test_dashboard_inventory import _write_profile_less_inventory
+    from test_dashboard_watch import login, seeded
+
+    monkeypatch.setattr(dashboard_ops, "_schedule_overview", lambda config: ("None", "none"))
+    config, _, store, _, client = seeded(tmp_path)
+    login(client)
+    name = "M" * 120
+    key, _ = _write_profile_less_inventory(config, name, "x" * 116)
+    StateStore(config.database_path).record_scan([finding_result("a", name, "Widget", "CVE-2026-0001")])
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed', channel=?", ("m" * 64,))
+    if path == "/watch/clients":
+        path += "/" + key
+    page, url = render_page(tmp_path, client, {"client": "", "name": name}, EXPANDED_BOUNDS,
+                            path=path, return_path=True)
+    text = page.read_text(encoding="utf-8")
+    if path == "/watch/events":
+        assert "cvss-score-list" in text and "CVSS:3.1/" in text
+    elif path.startswith("/watch/clients/"):
+        assert "x" * 116 in text
+    else:
+        assert "m" * 64 in text
+    check_bounds(url, (360, 960, 1280))
+
+
+def test_blank_choice_selects_product_and_clear_resets_both(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a", "a.example", "Alpha", versions=())])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var option = document.querySelector('[name="without_version"]');
+        var pick = document.querySelector('[name="pick"]');
+        option.closest('details.product-group').open = true;
+        option.click();
+        var selected = pick.checked;
+        document.querySelector('[data-bulk-clear]').click();
+        finish([selected, pick.checked, option.checked]);
+      });
+    """)
+    assert report(dump_dom(render_page(tmp_path, client, {}, harness), width=1400, height=900)) == [True, False, False]

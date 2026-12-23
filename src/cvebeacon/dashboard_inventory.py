@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -22,7 +22,7 @@ from .client_archive import (
     ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
 )
 from .clients import client_name, client_page
-from .dashboard import _query_form, _text, requires
+from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -58,6 +58,8 @@ class PendingUpload:
     client: str = ""
     profile: dict | None = None
     mapping: tuple[tuple[str, str], ...] = ()
+    pasted: bool = False
+    new_client: str = ""
 
 
 class PendingUploads:
@@ -105,6 +107,29 @@ def _current(path):
 
 def _revision(data):
     return hashlib.sha256(data).hexdigest() if data is not None else "empty"
+
+
+def _saved_at(path):
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _replacement_counts(previous, client, assets):
+    if previous is None:
+        return len(assets), 0, 0
+    rows = (read_inventory(previous, client=client) if client
+            else read_unassigned_inventory(previous, blank_only=True))
+    remaining = {row.asset_id.casefold(): row for row in rows}
+    added = changed = 0
+    for asset in assets:
+        old = remaining.pop(asset.asset_id.casefold(), None)
+        if old is None:
+            added += 1
+        elif old != asset:
+            changed += 1
+    return added, changed, len(remaining)
 
 
 def _users():
@@ -193,8 +218,36 @@ def _require_writer(db):
         abort(403)
 
 
+def client_results(config, **selection):
+    """Keep live asset counts separate from the last successful scan."""
+    status = {}
+    scan, summaries, total = client_page(
+        config.database_path, include_cvedb_only=config.cvedb_active(), scan_status=status, **selection,
+    )
+    status["stale"] = bool(scan and _old(scan.completed_at, datetime.now(timezone.utc)))
+    try:
+        inventory = config.effective_inventory
+        if inventory is None:
+            counts = Counter()
+        else:
+            snapshots = config.database_path.parent / "web-inventory"
+            stamp = _report_inventory_stamp(inventory, snapshots)
+
+            def read_counts():
+                warnings = []
+                assets = load_inventory(inventory, snapshot_directory=snapshots, managed_warnings=warnings)
+                return None if warnings else Counter(asset.client.casefold() for asset in assets)
+
+            counts = current_app.extensions["client_asset_counts"].get(stamp, read_counts)
+    except (OSError, CVEBeaconError, UnicodeError):
+        counts = None
+    status["inventory_error"] = counts is None
+    return scan, summaries, total, status, counts
+
+
 def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
+
     pending_uploads = PendingUploads()
     directory = config.inventory_directory
 
@@ -290,11 +343,17 @@ def create_blueprint(config):
         except (OSError, ValueError, InventoryValidationError, StateError):
             warning = "The current inventory could not be read. Upload a replacement or ask an administrator to check storage."
         if unassigned:
-            scan, summaries = None, ()
+            scan, summaries, status_info, counts = None, (), {}, None
         else:
-            scan, summaries, _ = client_page(config.database_path, limit=1, name=profile["name"])
-        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"])
-                  if data is not None and g.accounts else None)
+            scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
+        last_saved = _saved_at(path) if count is not None else None
+        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"], _revision(data))
+                  if last_saved and g.accounts else None)
+        # A backup restore rewrites managed files but can preserve the live account audit.
+        generation = _saved_at(shodan_internetdb.restore_generation_path(config)) if last_saved else None
+        restored = bool(generation and last_saved >= generation and (not upload or upload[1] < generation))
+        if restored:
+            upload = None
         if unassigned:
             detail_href = url_for(".unassigned_detail")
             download_href = url_for(".unassigned_download")
@@ -304,7 +363,9 @@ def create_blueprint(config):
             detail_href = detail_url(key, profile)
             download_href = url_for(".download", key=key, name=profile["name"])
             change_href = url_for(".change", key=key, name=profile["name"])
-            upload_href = detail_href + "#upload-inventory"
+            # The server opens the section, so the link also works in browsers
+            # that do not open a closed section for a link target inside it.
+            upload_href = url_for(".detail", key=key, name=profile["name"], update=1) + "#upload-inventory"
         row_page_text = _text(request.args, "rows_page", limit=6)
         if row_page_text and (not row_page_text.isascii() or not row_page_text.isdecimal()):
             abort(400)
@@ -336,8 +397,10 @@ def create_blueprint(config):
                         continue
                 history.append(item.name.split(".")[1])
         return render_template(
-            "client_inventory.html", key=key, profile=profile, scan=scan,
+            "client_inventory.html", key=key, profile=profile, scan=scan, scan_status=status_info,
+            current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
+            last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),
             web_asset_count=web_asset_count,
             web_key=web_assets.client_key(profile["name"]),
             exposure_link=bool(
@@ -346,7 +409,11 @@ def create_blueprint(config):
             ),
             enabled=config.managed_inventory and path is not None, error=error, notice=notice, warning=warning,
             pasted_text=pasted_text, paste_format=paste_format,
-            scan_schedule=schedule_scan_state(config) if count is not None else None,
+            scan_schedule=schedule_scan_state(config),
+            rows_open=unassigned or bool(row_page_text),
+            upload_open=count is None or "update" in request.args or request.endpoint in {
+                "client_inventory.upload", "client_inventory.review", "client_inventory.inventory_review",
+            },
             revision=_revision(data), present=data is not None and not read_only, read_only=read_only,
             is_unassigned=unassigned, detail_href=detail_href, download_href=download_href,
             change_href=change_href, upload_href=upload_href, all_inventory_url=url_for(".index"),
@@ -374,9 +441,10 @@ def create_blueprint(config):
         except (AttributeError, TypeError, ValueError):
             return value
 
-    def web_result_count():
+    def web_results():
         directory = config.database_path.parent / "web-inventory"
         total = 0
+        last_saved = None
         try:
             for path in sorted(directory.glob("*.json")):
                 if path.name.endswith(".manifest.json"):
@@ -386,9 +454,12 @@ def create_blueprint(config):
                 except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                     continue
                 total += len(assets)
+                saved = _saved_at(path)
+                if saved and (not last_saved or saved > last_saved):
+                    last_saved = saved
         except OSError:
             pass
-        return total
+        return total, last_saved
 
     @bp.get("/inventory")
     @requires("view")
@@ -421,13 +492,12 @@ def create_blueprint(config):
                             if label:
                                 clients.append({
                                     "name": normalized_client(label), "key": "", "count": len(rows), "url": None,
+                                    "last_saved": _saved_at(path),
                                 })
                             else:
-                                upload = _users().latest_inventory_upload(UNASSIGNED_KEY, "") if g.accounts else None
                                 no_client = {
                                     "count": len(rows),
-                                    "last_saved": upload[1] if upload else datetime.fromtimestamp(
-                                        path.stat().st_mtime, timezone.utc).isoformat(),
+                                    "last_saved": _saved_at(path),
                                 }
                             continue
                         profile = by_key.get(path.stem)
@@ -443,11 +513,12 @@ def create_blueprint(config):
                         clients.append({
                             "name": profile["name"], "key": path.stem, "count": len(rows),
                             "url": detail_url(path.stem, profile),
+                            "last_saved": _saved_at(path),
                         })
                     except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                         storage_warning = True
                         continue
-        if config.inventory and config.inventory.path is not None and config.inventory.path.is_file():
+        if config.inventory and config.inventory.path is not None:
             try:
                 from dataclasses import replace as replace_dataclass
                 configured_inventory = replace_dataclass(
@@ -456,7 +527,8 @@ def create_blueprint(config):
                 configured = {"count": len(load_inventory(configured_inventory)), "readable": True}
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 configured = {"count": None, "readable": False}
-        web_count = web_result_count()
+            configured["last_saved"] = _saved_at(config.inventory.path)
+        web_count, web_saved = web_results()
         has_inventory = bool(no_client or clients or configured or web_count or storage_warning)
         can_manage = bool(
             config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
@@ -464,7 +536,7 @@ def create_blueprint(config):
         return render_template(
             "inventory.html", no_client=no_client,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
-            configured=configured, web_count=web_count, has_inventory=has_inventory,
+            configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
             can_manage=can_manage, storage_warning=storage_warning,
         )
 
@@ -687,8 +759,20 @@ def create_blueprint(config):
 
     def preview_page(
         key, profile, client, preview, token, mode, *, error=None, status=200,
-        general=False, unassigned=False,
+        general=False, unassigned=False, previous_data=None,
     ):
+        counts = None
+        pending = pending_uploads.get(token, key)
+        if preview.assets and not preview.errors:
+            try:
+                if previous_data is None and (directory.exists() or directory.is_symlink()):
+                    private_directory(directory, owner_only=True)
+                    previous_data = _current(active_path(key))
+                if pending and _revision(previous_data) == pending.previous:
+                    counts = _replacement_counts(previous_data, client, preview.assets)
+            except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                # An unreadable inventory may still be replaced after review.
+                pass
         target_name = "No client" if unassigned else client
         if general:
             back_url = url_for(".index")
@@ -702,7 +786,8 @@ def create_blueprint(config):
             "client_inventory_preview.html", key=key, profile=profile, preview=preview,
             client=client, target_name=target_name, back_url=back_url, back_label=back_label,
             review_url=review_url, general=general, is_unassigned=unassigned,
-            token=token, fields=FIELD_LABELS, mode=mode, error=error,
+            token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
+            pasted=pending and pending.pasted, conflict=status == 409,
         ), status
 
     def handle_upload(key, client, profile, *, general=False, selected_client="", new_client=""):
@@ -747,9 +832,11 @@ def create_blueprint(config):
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
                 client=client, profile=profile, mapping=tuple(preview.mapping.items()),
+                pasted=bool(keep_pasted_text), new_client=new_client,
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
+                previous_data=previous_data,
             )
         except ConfigurationError as exc:
             if general:
@@ -804,6 +891,13 @@ def create_blueprint(config):
                 return render_inventory_add(error=message, status=409)
             return render_detail(key, profile, error=message, status=409)
         action = _text(request.form, "action", required=True)
+        if action == "edit" and pending.pasted:
+            pending_uploads.remove(token)
+            paste = dict(pasted_text=pending.data.decode("utf-8"), paste_format=pending.suffix[1:])
+            if general:
+                return render_inventory_add(client="" if pending.new_client else pending.client,
+                                            new_client=pending.new_client, **paste)
+            return render_detail(key, profile, **paste)
         mode = _text(request.form, "mode", required=True)
         if mode not in {"replace", "add"} or action not in {"preview", "previous", "next", "jump", "save"}:
             abort(400)
@@ -817,10 +911,7 @@ def create_blueprint(config):
             preview = _preview(pending.data, pending.suffix, pending.client, choices, page=page)
             mapping = tuple(preview.mapping.items())
             if mapping != pending.mapping:
-                token = pending_uploads.add(PendingUpload(
-                    pending.session, pending.key, pending.data, pending.suffix, pending.previous,
-                    monotonic() + PREVIEW_TTL, client=pending.client, profile=pending.profile, mapping=mapping,
-                ))
+                token = pending_uploads.add(replace(pending, expires=monotonic() + PREVIEW_TTL, mapping=mapping))
                 if action == "save":
                     return preview_page(
                         key, profile, pending.client, preview, token, mode,
@@ -855,6 +946,10 @@ def create_blueprint(config):
             )
             return redirect(detail_url(key, profile, result="saved"), code=303)
         except InventoryRevisionConflict:
+            if pending.pasted:
+                return preview_page(key, profile, pending.client, preview, token, mode, general=general,
+                                    unassigned=unassigned, status=409,
+                                    error="This inventory changed. Edit the pasted rows and preview them again.")
             return render_detail(key, profile, error="This inventory changed. Upload the file again.",
                                  status=409, unassigned=unassigned)
         except InventoryPermissionDenied:
@@ -897,7 +992,9 @@ def create_blueprint(config):
             except (OSError, StateError):
                 abort(409)
         try:
-            private_directory(directory, owner_only=True)
+            if not directory.exists():
+                abort(404)
+            private_directory(directory, owner_only=True, create=False)
             data = _current(path)
             if data is None:
                 abort(404)

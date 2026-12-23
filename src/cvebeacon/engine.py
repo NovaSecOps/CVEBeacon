@@ -13,7 +13,7 @@ from .config import AppConfig
 from .errors import SourceError
 from .http import HttpClient
 from .identity import identity_conflict, normalize_asset
-from .models import Applicability, Asset, Evidence, HealthStatus, QueryCVE, QueryResult, SourceHealth, Vulnerability
+from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability, score_or_none
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import now_health, as_float
@@ -124,13 +124,14 @@ class QueryEngine:
                 data = self.osv.query_many([asset])[asset.target_key]
             records = {record["id"]: record for record in data.records}
             error = data.error
-            for identifier in getattr(self, "_known_package_ids", {}).get(asset.target_key, ()):
+            history = getattr(self, "_package_history", {}).get(asset, ())
+            for identifier in {name for prior in history for name in prior.source_ids}:
                 if identifier not in records:
                     try:
                         records[identifier] = self.osv.record(identifier)
                     except SourceError as exc:
                         error = str(exc)
-            return query_package(self, asset, OSVResult(tuple(records.values()), error, data.matched_ids))
+            return query_package(self, asset, OSVResult(tuple(records.values()), error, data.matched_ids), history)
         health: list[SourceHealth] = []
         claims: dict[str, list[Vulnerability]] = defaultdict(list)
         evidence: dict[str, list[Evidence]] = defaultdict(list)
@@ -241,10 +242,7 @@ class QueryEngine:
             health.append(now_health("epss", HealthStatus.OK, "not requested; no discovered CVEs"))
 
         findings = []
-        cves = defaultdict(QueryCVE)
         for identifier in identifiers:
-            for claim in claims[identifier]:
-                cves[identifier.upper()].consider(claim)
             vuln = merge_vulnerabilities(claims[identifier])
             vuln = replace(vuln,
                 cisa_kev=(identifier in cisa) if any(h.source == "cisa_kev" and h.status == HealthStatus.OK for h in health) else None,
@@ -269,11 +267,19 @@ class QueryEngine:
             if not version_known:
                 finding = replace(finding, applicability=Applicability.NEEDS_REVIEW,
                                   confidence="limited", reason=VERSION_UNKNOWN_REASON)
-            severities = {(value.cvss_score, value.cvss_vector, value.cvss_version) for value in claims[identifier] if value.cvss_score is not None}
-            if len(severities) > 1:
+            severities = ((value.cvss_score, value.cvss_vector, value.cvss_version)
+                          for value in claims[identifier] if value.cvss_score is not None)
+            first = next(severities, None)
+            if any(claim != first for claim in severities):
                 finding = replace(finding, conflicts=finding.conflicts + ("CVSS claims differ; the highest reported base score is displayed; see source evidence",))
             findings.append(finding)
-        findings.sort(key=lambda item: (not item.vulnerability.cisa_kev, not item.vulnerability.eu_kev, -(item.vulnerability.cvss_score or -1), item.vulnerability.cve_id))
+
+        def priority(item):
+            vuln = item.vulnerability
+            score = score_or_none(vuln.cvss_score)
+            return (vuln.cisa_kev is not True, vuln.eu_kev is not True, 1 if score is None else -score, vuln.cve_id)
+
+        findings.sort(key=priority)
         any_failed = any(item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} or (item.source in {"nvd", "cve_list", "euvd"} and item.status == HealthStatus.DISABLED) for item in health)
         if not cpe:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "product identity could not be resolved unambiguously"
@@ -285,26 +291,28 @@ class QueryEngine:
             coverage, reason = Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON
         else:
             coverage, reason = None, None
-        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason, cves)
+        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]
         self._known_targets: dict[tuple[str, str, str], set[str]] = defaultdict(set)
-        self._known_package_ids = defaultdict(set)
-        self._known_package_aliases = defaultdict(list)
+        self._package_history = defaultdict(list)
+        packages = {asset.asset_id: asset for asset in assets
+                    if asset.identity_path in {"purl", "ecosystem", "commit"} and not identity_conflict(asset)}
+        if packages:
+            from .package_query import PackageHistory
         for item in known_findings:
             if optional_sources.is_cvedb_only(item):
                 continue
             previous_asset = Asset(**item["asset"])
-            if previous_asset.identity_path in {"purl", "ecosystem", "commit"}:
-                self._known_package_ids[previous_asset.target_key].update(item["vulnerability"].get("source_ids", ()))
-                vulnerability = item["vulnerability"]
-                self._known_package_aliases[previous_asset.target_key].append({identifier for identifier in (
-                    vulnerability.get("advisory_id"), vulnerability.get("cve_id"),
-                    *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())) if identifier})
-            else:
+            target = packages.get(previous_asset.asset_id)
+            if target:
+                same_target = previous_asset.target_key == target.target_key
+                if same_target or item.get("stored_aliases"):
+                    self._package_history[target].append(PackageHistory.from_finding(item, same_target))
+            if previous_asset.identity_path not in {"purl", "ecosystem", "commit"}:
                 self._known_targets[previous_asset.target_key].add(item["vulnerability"]["cve_id"])
-        package_assets = {asset.target_key: asset for asset in assets if asset.identity_path in {"purl", "ecosystem", "commit"} and not identity_conflict(asset)}
+        package_assets = {asset.target_key: asset for asset in packages.values()}
         self._osv_results = self.osv.query_many(list(package_assets.values())) if package_assets and self.config.sources.osv_enabled else {}
         config = getattr(self, "config", None)
         optional_context = None
@@ -313,14 +321,18 @@ class QueryEngine:
             or optional_sources.cvedb_active(config)
         ):
             optional_context = optional_sources.new_context(self)
-        cached: dict[tuple[str, str, str], QueryResult] = {}
+        cached: dict[tuple, QueryResult] = {}
         output: list[QueryResult] = []
         for asset in assets:
-            if asset.target_key not in cached:
-                cached[asset.target_key] = optional_sources.apply(
+            # Share discovery by target, but only share assessments with the same history.
+            key = asset.target_key, tuple(self._package_history.get(asset, ()))
+            if key not in cached:
+                cached[key] = optional_sources.apply(
                     self, asset, self.query_asset(asset), optional_context
                 )
-            shared = cached[asset.target_key]
+                output.append(cached[key])
+                continue
+            shared = cached[key]
             output.append(replace(shared, asset=asset, findings=tuple(
                 replace(finding, asset=asset) for finding in shared.findings)))
         return output
