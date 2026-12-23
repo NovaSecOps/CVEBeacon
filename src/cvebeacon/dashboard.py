@@ -398,6 +398,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
+                request.endpoint == "watch.client_progress" or
                 request.path.startswith("/watch/clients/removed") or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.

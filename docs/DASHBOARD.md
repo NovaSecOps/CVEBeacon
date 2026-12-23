@@ -864,6 +864,27 @@ still runs through `cvebeacon watch notify` or `watch run`. The shared-password
 compatibility mode can browse watch pages and generate statements, but cannot
 record a client report because there is no CVEBeacon account identity.
 
+### Client progress
+
+Open **Client progress** from Home or Clients with the `view` permission.
+The page reads saved scans only. **Earlier** is the last successful scan on
+or before the selected UTC day, excluding the latest successful scan itself.
+The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
+If the date is too early, choose the oldest available scan.
+
+As on Clients, each primary advisory counts once per client. An affected
+asset takes priority over assets needing review. The lists match advisories
+by their saved identifiers, including unambiguous aliases. Known exploited
+counts affected advisories on the CISA, EU or enabled VulnCheck lists.
+Older scans may lack scores, dates or list membership. **Not recorded**
+means those details are unavailable. First seen is the earliest stored
+observation on the listed finding's assets and can predate a client move.
+
+The overview shows 50 clients per page. **Printable view** includes all
+clients, with a page break between them. Lists show up to 20 entries per
+section or 100 when you open or print one client. Each finding shows up to
+three assets. Counts include entries beyond these limits.
+
 ### Inventory and clients
 
 Open **Clients → Inventory** to see dashboard-managed inventories, the

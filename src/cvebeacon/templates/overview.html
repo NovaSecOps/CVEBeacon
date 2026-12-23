@@ -17,7 +17,7 @@
 {% endmacro %}
 {% block content %}
 {% set change_labels = {'new': 'New finding', 'changed': 'Finding changed'} %}
-{{ page_header('Home') }}
+{{ page_header('Home', primary_url=url_for('watch.client_progress'), primary_label='Client progress') }}
 {% if not inventory_configured %}
 {{ inventory_notice() }}
 {% elif home.scan_error %}

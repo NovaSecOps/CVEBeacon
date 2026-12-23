@@ -1,0 +1,158 @@
+{% extends 'base.html' %}
+{% set nav_active = 'watch.clients' %}
+{% from 'ui.html' import page_header, callout, empty_state, field, button, link_button, table_wrap, kev_badge, pagination %}
+{% block title %}Client progress · CVEBeacon{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='client_progress.css') }}">{% endblock %}
+
+{% macro times() %}
+<div class="progress-times">
+  <span>Earlier scan <strong>{{ watch_stamp(report.earlier.completed_at) if report.earlier else 'Unavailable' }}</strong></span>
+  <span>Latest scan <strong>{{ watch_stamp(report.latest.completed_at) }}</strong></span>
+</div>
+{% endmacro %}
+
+{% macro terms() %}
+<p class="progress-terms">Each advisory counts once per client, even on several assets.
+Affected takes priority over needs review. Known exploited counts affected findings on the CISA or EU{% if vulncheck %} or VulnCheck{% endif %} lists.
+New and still open include findings awaiting review. No longer found does not confirm a repair.
+A dash means there was no comparison. CVSS measures the severity of a vulnerability.</p>
+{% endmacro %}
+
+{% macro numbers(row) %}
+{% for index in range(3) %}
+{{ caller(loop.index0, (row.then[index] if row.then else '—') ~ ' → ' ~ (row.now[index] if row.now else '—')) }}
+{% endfor %}
+{{ caller(3, row.added if row.then and row.now else '—') }}
+{{ caller(4, row.gone if row.then and row.now else '—') }}
+{{ caller(5, row.gaps) }}
+{% endmacro %}
+
+{% macro finding(entry) %}
+{% set item = entry.finding %}
+<li>
+  <div><strong>{{ item.cve or item.advisory }}</strong>
+    {% if item.cve and item.cve != item.advisory %}<span class="muted"> · {{ item.advisory }}</span>{% endif %}
+    {% if item.exploited %}{{ kev_badge('Known exploited') }}{% endif %}
+  </div>
+  <div>
+    {% if entry.earlier %}Earlier only · {% elif entry.previous is not none and entry.previous != item.affected %}{{ 'Affected' if entry.previous else 'Needs review' }} → {% endif %}
+    {{ 'Affected' if item.affected else 'Needs review' }}{% if item.affected and 'needs_review' in item.assets.values() %} · Also needs review on other assets{% endif %}
+    {% if entry.reasons %}{% for line in entry.reasons %}<br>{{ line }}{% endfor %}
+    {% else %} · {{ entry.assets|join(', ') }}{% endif %}
+    {% if item.assets|length > entry.assets|length %} ({{ entry.assets|length }} of {{ item.assets|length }} assets shown){% endif %}
+    {% if entry.missing %}<br>Incomplete checks{% endif %}
+    {% if entry.excluded %}<br>An optional source is hidden. The two scans cannot be compared.{% endif %}
+    {% if entry.ambiguous %}<br>Advisory identifiers overlap. The match is uncertain.{% endif %}
+  </div>
+  <div class="muted">CVSS {{ item.score if item.score is not none else 'not recorded' }}
+    {% if item.exploited is none %} · Exploitation not recorded{% endif %}
+    <br>First seen {{ watch_stamp(item.first_seen) if item.first_seen else 'not recorded' }}
+  </div>
+</li>
+{% endmacro %}
+
+{% block content %}
+{% set labels = ['Affected', 'Known exploited', 'Needs review', 'New', 'No longer found', 'Unchecked assets'] %}
+{% set endpoint = 'watch.client_progress' %}
+<div class="progress-screen">
+{% if printable %}
+{{ page_header('Client progress', 'Use your browser’s Print command. Choose Save as PDF to keep a copy.') }}
+<p><a href="{{ url_for(endpoint, client=client or none, **selection) }}">Back to the report</a></p>
+{% else %}
+{% call page_header('Client progress', 'Compare open findings from two successful inventory scans.') %}
+{% if client %}{{ link_button('All clients', url_for(endpoint, **selection), 'secondary') }}{% endif %}
+{% if report and report.clients %}{{ link_button('Printable view' if client else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
+{% endcall %}
+{% if report and report.latest %}
+<form class="filters progress-filter" method="get" action="{{ url_for(endpoint) }}">
+  {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
+  {{ field('Compare on or before (UTC)', 'date', type='date', value=report.target, required=true) }}
+  {{ button('Compare') }}
+  <div class="form-actions">
+    {% for days in (7, 30, 90) %}{{ link_button(days ~ ' days', url_for(endpoint, days=days, client=client or none), 'secondary') }}{% endfor %}
+  </div>
+</form>
+{{ times() }}
+{% endif %}
+{% endif %}
+</div>
+
+{% if report is none %}
+{% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
+{% elif not report.latest %}
+{{ empty_state('No successful scan yet', 'A completed inventory scan is needed to show client findings.') }}
+{% else %}
+{% if printable and not report.clients %}{{ times() }}{% endif %}
+{% if report.failed or report.running %}
+{% call callout('warning') %}The latest attempt {{ 'is still running' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
+{% endif %}
+{% if not report.earlier %}
+{% call callout('info', 'No earlier successful scan on or before ' ~ report.target) %}
+{% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ watch_stamp(report.oldest) }}</a>
+{% else %}A second successful scan is needed to compare findings.{% endif %}
+{% endcall %}
+{% endif %}
+{% if not report.clients %}
+{{ empty_state('No clients on this page' if report.total else 'No clients in these scans', 'Choose another page.' if report.total else 'Clients appear when a scanned asset has a client label.') }}
+{% elif not printable %}
+<div class="progress-screen">
+<h2>{{ 'Client summary' if client else report.total ~ (' client' if report.total == 1 else ' clients') }} · Earlier → Latest</h2>
+{% if report.clients|selectattr('gaps')|first %}
+{% call callout('warning') %}Unchecked assets can make a count look lower. Their findings are listed under <strong>Not compared</strong>.{% endcall %}
+{% endif %}
+{% call table_wrap('Findings by client, earlier to latest') %}
+<table class="table-dense review-table progress-table" role="table">
+  <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Client</th>{% for label in labels %}<th scope="col" role="columnheader" class="num">{{ label }}</th>{% endfor %}</tr></thead>
+  <tbody role="rowgroup">
+  {% for row in report.clients %}
+    <tr role="row">
+      <td role="cell" data-label="Client"><a href="#client-{{ loop.index }}">{{ row.name }}</a>{% if row.gaps %}<br><span class="muted">Partial checks</span>{% endif %}</td>
+      {% call(index, value) numbers(row) %}<td class="num" role="cell" data-label="{{ labels[index] }}">{{ value }}</td>{% endcall %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endcall %}
+{{ terms() }}
+</div>
+{% endif %}
+
+{% if not printable and not client and (page > 1 or report.more) %}
+<div class="progress-screen">{{ pagination(page, url_for(endpoint, page=page-1, **selection) if page > 1 else none, url_for(endpoint, page=page+1, **selection) if report.more else none, 'clients') }}</div>
+{% endif %}
+{% for row in report.clients %}
+<article class="card progress-client break" id="client-{{ loop.index }}">
+  <div class="progress-heading">
+    <h2><span class="progress-paper">Client progress · </span>{{ row.name }}</h2>
+    {% if not printable %}
+    <div class="form-actions progress-screen">
+      {% if not client %}{{ link_button('View client', url_for(endpoint, client=row.name, **selection), 'secondary') }}{% endif %}
+      {{ link_button('Print this client', url_for(endpoint, print='yes', client=row.name, **selection), 'secondary') }}
+    </div>
+    {% endif %}
+  </div>
+  <div{% if not printable %} class="progress-paper"{% endif %}>{{ times() }}</div>
+  {% if not row.then %}<p>No earlier results for this client. Changes cannot be measured.</p>
+  {% elif not row.now %}<p>No latest results for this client. Changes cannot be measured.</p>{% endif %}
+  <dl class="progress-numbers">
+    {% call(index, value) numbers(row) %}<div><dt>{{ labels[index] }}</dt><dd>{{ value }}</dd></div>{% endcall %}
+  </dl>
+  {% if row.gaps %}
+    {% call callout('warning', 'Unchecked assets · ' ~ row.gaps) %}
+    <p>These checks were incomplete. Counts may understate open findings.</p>
+    {% for asset, issue in row.unchecked %}<div>{{ asset }} · {{ issue }}</div>{% endfor %}
+    {% if row.gaps > row.unchecked|length %}Showing {{ row.unchecked|length }} of {{ row.gaps }} assets.{% endif %}
+    {% endcall %}
+  {% endif %}
+  {% for section in row.sections %}
+    <h3>{{ section.title }} · {{ section.total }}</h3>
+    {% if section.total > section.rows|length %}<p class="muted">Showing {{ section.rows|length }} of {{ section.total }} findings.</p>{% endif %}
+    <ul class="progress-list">{% for entry in section.rows %}{{ finding(entry) }}{% endfor %}</ul>
+  {% else %}
+    <p>No open findings recorded for this client in the scans shown.</p>
+  {% endfor %}
+  <div{% if not printable %} class="progress-paper"{% endif %}>{{ terms() }}</div>
+</article>
+{% endfor %}
+{% endif %}
+{% endblock %}

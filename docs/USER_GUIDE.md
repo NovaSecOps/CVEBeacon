@@ -138,6 +138,23 @@ have a 1,000,000-cell limit on the declared range of each sheet. Use a smaller
 used range or split larger inventories. For YAML inventories, write each
 value directly. Aliases and merge keys are refused.
 
+### Compare client scans
+
+From **Home** or **Clients**, open **Client progress**. Check both scan times.
+The default looks back 30 days from the latest successful scan. Choose **7
+days**, **90 days** or a date to use the last earlier successful scan on or
+before that day in UTC. Select a client name to jump to its findings.
+
+One advisory counts once per client. **New** and **Still open** include
+findings that need review. **No longer found** can mean a version changed,
+an asset left the client or the scan stopped reporting the finding. It
+does not confirm a repair. Check **Unchecked assets** and **Not compared**
+before interpreting a lower count. A missing client or an incomplete check
+can hide open work. **Not recorded** means the scan lacks that detail.
+
+Choose **Print this client** or **Printable view · all clients**. Use the
+browser's Print command to print or save as PDF.
+
 ### Inventory and clients
 
 Open **Clients** to see each client once. **Currently affected** counts
