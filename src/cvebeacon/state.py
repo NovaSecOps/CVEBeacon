@@ -332,7 +332,11 @@ def _retain_package_names(saved: dict, other: dict) -> None:
 def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
     """Keep the previous judgement and only advance confirmed risk indicators."""
     old, new = previous["vulnerability"], current["vulnerability"]
-    same_target = Asset(**previous["asset"]).target_key == Asset(**current["asset"]).target_key
+    asset = Asset(**current["asset"])
+    same_target = Asset(**previous["asset"]).target_key == asset.target_key
+    # Only an incomplete OSV answer looks up the risk of an excluded advisory. It is no news.
+    excluded = (same_target and previous["applicability"] == Applicability.NOT_AFFECTED
+                and asset.identity_path in {"purl", "ecosystem", "commit"})
     if same_target and new["source_ids"]:
         _retain_package_names(previous, current)
 
@@ -344,7 +348,7 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
         source = item["source"]
         if source in OPTIONAL_SOURCES:
             fresh.append(item)
-        elif (source in _LISTS and health.get(source) == HealthStatus.OK
+        elif (not excluded and source in _LISTS and health.get(source) == HealthStatus.OK
               and new[source] is True and old.get(source) is not True and item["role"] == "known_exploitation"):
             details = item["details"]
             identifier = details.get("cveID", details.get("cveId"))
@@ -355,7 +359,7 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
             item["source"] in {"nvd", "cve_list", "euvd", "osv"} for item in current["evidence"])):
         previous["reason"] = "Authoritative evidence is now available but applicability still needs review"
         old.update(dict.fromkeys(_CVSS_FIELDS))
-    scores = _higher_score(previous, current, health)
+    scores = [] if excluded else _higher_score(previous, current, health)
     if scores:
         for key in _CVSS_FIELDS:
             old[key] = new[key]
@@ -1200,7 +1204,7 @@ class StateStore:
                         identifiers.update(names)
                     finding = Finding(Asset(row["asset_id"]), Vulnerability(advisory_id=row["cve_id"]),
                                       Applicability.NEEDS_REVIEW, "limited", STORED_FINDING_ERROR).to_dict()
-                elif len(names) > 1:
+                if len(names) > 1:
                     # Index links can outlive observations. Never treat them as fresh evidence.
                     finding["stored_aliases"] = names
                 findings.append(finding)
