@@ -770,6 +770,8 @@ def test_products_without_a_client_or_with_a_bad_client(web):
 
 
 def test_sites_page_does_not_read_job_history_or_findings(web, monkeypatch):
+    from cvebeacon import tech_report
+
     config, _, app, client = web
     assert save(client).status_code == 303
     seed_products(config, [{
@@ -781,7 +783,6 @@ def test_sites_page_does_not_read_job_history_or_findings(web, monkeypatch):
         raise AssertionError("a Sites GET must not read job history or findings")
 
     monkeypatch.setattr(app.extensions["dashboard_jobs"].store, "recent", unexpected)
-    monkeypatch.setattr(StateStore, "finding_summary", unexpected)
     monkeypatch.setattr(tech_report, "_read_findings", unexpected)
     page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200, page.text

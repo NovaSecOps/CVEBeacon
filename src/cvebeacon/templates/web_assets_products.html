@@ -13,14 +13,15 @@
 {% else %}<span class="badge badge-{{ status_badges[row.status] }}">{{ row.get("status_label", status_labels[row.status]) }}</span>{% endif %}
 {% endmacro %}
 {% macro cve_cell(cve) %}
-{% if cve.state == 'found' %}
+{% if cve.count %}
 {{ severity_badge(cve.level) }}
-{% set count %}{{ cve.count }} {% if cve.label %}possible match{{ '' if cve.count == 1 else 'es' }}{% else %}CVE{{ '' if cve.count == 1 else 's' }}{% endif %}{% endset %}
+{% set count = cve.count ~ (' CVE' if cve.count == 1 else ' CVEs') %}
 {% if cve.assets | length == 1 %}<a href="{{ url_for('findings', exact_asset=cve.assets[0], current='web') }}">{{ count }}</a>
 {% else %}<details><summary>{{ count }}</summary>{% for asset in cve.assets %}<div><a href="{{ url_for('findings', exact_asset=asset, current='web') }}">{{ asset }}</a></div>{% endfor %}</details>{% endif %}
-{% if cve.label %}<div class="muted">{{ cve.label }}</div>{% endif %}
-{% elif cve.state == 'clear' %}<span class="muted">No CVEs found yet</span>
-{% else %}<span class="muted">{{ cve.get('label') or 'Not monitored' }}</span>{% endif %}
+{% if cve.review %}<span class="muted">Needs review</span>{% endif %}
+{% elif cve.state == 'monitored' %}<span class="muted">No CVEs found yet</span>
+{% elif cve.state == 'unmonitored' %}<span class="muted">Not monitored</span>{% endif %}
+{% if cve.label %}<span class="muted">{{ cve.label }}</span>{% endif %}
 {% endmacro %}
 {% macro filter_fields(flt) %}{% for level in flt['conf'] | sort %}<input type="hidden" name="conf" value="{{ level }}">{% endfor %}<input type="hidden" name="version" value="{{ flt['version'] }}"><input type="hidden" name="inv" value="{{ flt['inv'] }}"><input type="hidden" name="rep" value="{{ flt['rep'] }}"><input type="hidden" name="category" value="{{ flt['category'] }}"><input type="hidden" name="site" value="{{ flt['site'] }}"><input type="hidden" name="tech" value="{{ flt['tech'] }}">{% endmacro %}
 {% macro reported_cell(item) %}{% if item['mark'] %}<div>{{ watch_stamp(item['mark']['reported_at']) }}</div><div class="muted">by {{ item['mark']['by'] }}</div>{% if item['mark']['note'] %}<div class="muted">{{ item['mark']['note'] }}</div>{% endif %}{% if item['rep'] == 'changed' %}<div><span class="badge badge-warning">Changed since reported</span></div><div class="muted">Reported with {{ item['mark']['version'] or 'no version' }}</div>{% endif %}{% else %}<span class="muted">Not reported</span>{% endif %}{% endmacro %}

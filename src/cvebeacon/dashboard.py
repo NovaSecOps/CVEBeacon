@@ -866,11 +866,18 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             rows = sorted(filter(matches, data["findings"]), key=_finding_sort_key)
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
-            page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
-            for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
+            selected = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
+            page_rows = []
+            for row, payload in zip(selected, store.finding_payloads(db, [row["key"] for row in selected])):
+                if payload is None:
+                    data["findings_incomplete"] = True
+                    continue
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
                 if web_asset:
                     row["finding"]["applicability"] = included[row["key"][1]]
+                page_rows.append(row)
+            if len(page_rows) != len(selected):
+                rows[start:start + len(selected)] = page_rows
         mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in rows)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in rows)
@@ -959,7 +966,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 previous_url=findings_url(view="coverage", page=str(page - 1)) if page > 1 else None,
                 next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
                 filter_chips=filter_chips, active_filter_count=len(filter_chips),
-                clear_filters_url=findings_url(view="coverage"),
+                clear_filters_url=url_for("findings", view="coverage"),
                 back_url=findings_url(),
             )
         page = min(page, total_pages)

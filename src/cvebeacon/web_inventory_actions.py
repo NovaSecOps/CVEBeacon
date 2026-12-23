@@ -17,6 +17,7 @@ from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_vers
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
+STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
 STATUS_LABELS = {"monitored": "Monitored", "ready": "Ready to add", "review": "Needs review",
                  "service": "Third-party service"}
 STATUS_BADGES = {"monitored": "success", "ready": "info", "review": "warning", "service": "neutral"}
@@ -44,6 +45,10 @@ def snapshot_index(client, rows, manifest):
     if (owner != client or source.startswith("web-")) and source != "web-" + client_key(client):
         return {}
     return {row.asset_id: row for row in rows if row.client.casefold() == owner.casefold()}
+
+
+def best_status(statuses):
+    return min(statuses, key=STATUS_ORDER.__getitem__, default="review")
 
 
 def typed_version(text):
@@ -95,8 +100,7 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False):
     for item in products:
         if item.get("asset_id"):
             by_id.setdefault(item["asset_id"], item)
-    wanted = ([asset_id for asset_id, item in by_id.items()
-               if coverage.classify(item)[0] == "ready"]
+    wanted = ([asset_id for asset_id, item in by_id.items() if item["status"] == "ready"]
               if everything else list(dict.fromkeys(picks)))
     rows, skipped, unknown = [], [], 0
     for asset_id in wanted:
@@ -106,12 +110,15 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False):
             continue
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         label = f"{name} on {item.get('hostname') or 'a site not recorded'}"
-        status = "ready" if everything else coverage.classify(item)[0]
+        status = item["status"]
         if status == "monitored":
             skipped.append((label, "Already monitored."))
             continue
-        if coverage.occupied(item):
+        if item["id_in_use"]:
             skipped.append((label, "This inventory ID is already in use. Review the existing row."))
+            continue
+        if item["inventory_versions"]:
+            skipped.append((label, "Check the existing inventory entry before adding this product."))
             continue
         if status == "service":
             skipped.append((label, "A third-party service has no installed version to scan."))

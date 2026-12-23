@@ -56,11 +56,11 @@ Awaiting scan
 Unavailable
 {% elif row['window_count'] or row.cves %}
 <details class="tech-report-cves"{% if printable %} open{% endif %}>
-  <summary>{% if row.window_count is none %}Known CVEs{% else %}CVEs ({{ row['window_count'] }}){% endif %}</summary>
+  <summary>CVEs ({{ row['window_count'] }})</summary>
   <ul>
     {% for cve in row['cves'] %}
     <li>
-      <a href="{{ url_for('watch.cve', cve_id=cve.cve_id) }}">{{ cve.cve_id }}</a>
+      <a href="{{ url_for('watch.cve', cve_id=cve.cve_id) if cve.cve_id.startswith('CVE-') else url_for('findings', exact_advisory=cve.advisory_id, client=client) }}">{{ cve.cve_id }}</a>
       {{ severity_badge(cve.severity) }}
       <dl>
         <dt>Applicability</dt><dd>{{ cve.applicability | replace('_', ' ') | capitalize if cve.applicability else 'Unknown' }}</dd>

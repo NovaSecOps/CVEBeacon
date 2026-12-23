@@ -291,7 +291,7 @@ def test_web_snapshots_on_marks_rows_monitored(snapshots_on):
     assert "not covered by CVE scans yet" not in text
 
 
-def test_managed_rows_require_more_than_manual_id_or_one_conflicting_version(blank):
+def test_managed_rows_match_by_identity_and_not_manual_id_alone(blank):
     config = blank[0]
     client = seed(blank)
     write_managed(config, [
@@ -302,10 +302,11 @@ def test_managed_rows_require_more_than_manual_id_or_one_conflicting_version(bla
     ])
     card = products_card(page(client))
     assert "Needs review" in row(card, "nginx")
+    assert "Not monitored" in row(card, "nginx") and ">Monitored<" not in row(card, "nginx")
     assert "badge-success\">Monitored" in row(card, "Lodash")
-    assert "Needs review" in row(card, "jQuery")
+    assert 'badge-success">Monitored' in row(card, "jQuery")
     assert "Needs review" in row(card, "WordPress")
-    assert "nginx" not in products_card(page(client, inv="monitored"))
+    assert "<strong>nginx</strong>" not in products_card(page(client, inv="monitored"))
     # The notice only appears while nothing is monitored.
     assert "not covered by CVE scans yet" not in page(client)
 
@@ -395,6 +396,18 @@ def test_add_all_ready_ignores_filters_and_skips_the_rest(blank):
     assert sorted(confirmation(response)["pick"]) == ["w-lodash", "w-nginx"]
     assert save_inventory(client, response).status_code == 303
     assert sorted(asset.asset_id for asset in managed_rows(config)) == ["w-lodash-m", "w-nginx-m"]
+
+
+def test_other_site_does_not_block_adding_a_ready_endpoint(blank):
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="second", hostname="b.example")])
+    write_managed(config, [Asset("first", "nginx", "nginx", "1.25.3", system_id="a.example", client="Acme")])
+    assert "Ready to add" in products_card(page(client, site="b.example"))
+    for action in ("all", "filtered", "selected"):
+        proposal = preview(client, ["second"], action=action, site="b.example")
+        assert confirmation(proposal)["pick"] == ["second"]
+    assert save_inventory(client, proposal).status_code == 303
+    assert {a.system_id for a in managed_rows(config)} == {"a.example", "b.example"}
 
 
 def test_add_appends_to_an_existing_inventory_and_keeps_old_rows(blank):
@@ -663,14 +676,20 @@ def test_known_cves_column_for_monitored_unmonitored_and_clear(blank):
     assert "Not monitored" in row(tech, "WordPress")
 
 
-def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(snapshots_on):
+@pytest.mark.parametrize("start", [1000, 1001])
+def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(snapshots_on, start):
     config = snapshots_on[0]
-    save_snapshot(config, "s1", "s2")
     products = [dict(PRODUCTS[0], asset_id="s1"), dict(PRODUCTS[0], asset_id="s2", hostname="c.example")]
+    _, output = paths(config, "Acme")
+    snapshot(output.parent, name=output.stem, rows=[
+        dict(asset_id=p["asset_id"], system_id=p["hostname"], vendor="nginx", product="nginx",
+             version="1.25.3", client="Acme") for p in products])
     client = seed(snapshots_on, products)
-    StateStore(config.database_path).record_scan([result("s1", 5.0), result("s2", 7.5, site="c.example", start=1001)])
+    StateStore(config.database_path).record_scan([result("s1", 5.0), result("s2", 7.5, site="c.example", start=start)])
     tech = row(products_card(page(client, view="tech")), "nginx")
-    assert 'badge-high">High' in tech and "2 CVEs" in tech
+    assert 'badge-high">High' in tech and ("1 CVE" in tech if start == 1000 else "2 CVEs" in tech)
+    assert ("2 CVEs" in tech) == (start == 1001)
+    assert "exact_asset=s1" in tech and "exact_asset=s2" in tech
     sites = products_card(page(client))
     assert ">1 CVE</a>" in row(sites, "nginx")
 
@@ -703,16 +722,21 @@ def test_review_prediction_does_not_provide_snapshot_status_or_known_cves(snapsh
         assert "badge-success\">Monitored" in row(card, "Lodash")
 
 
-def test_finding_summary_is_chunked_and_read_only(tmp_path):
+def test_product_findings_are_chunked_and_read_only(tmp_path):
+    from cvebeacon.tech_report import _read_findings
+
     store = StateStore(tmp_path / "state.db")
-    assert store.finding_summary(["a"]) == {}
-    assert not (tmp_path / "state.db").exists()
     asset = Asset("asset-1", vendor="v", product="p", version="1", client="Acme")
+    targets = {f"a-{index}": replace(asset, asset_id=f"a-{index}") for index in range(1200)}
+    targets[asset.asset_id] = asset
+    assert _read_findings(store.path, targets) == ({}, False)
+    assert not (tmp_path / "state.db").exists()
     store.record_scan([QueryResult(asset, (Finding(
-        asset, Vulnerability("CVE-2026-1", cvss_score=7.0), A.AFFECTED, "high", "r",
+        asset, Vulnerability("CVE-2026-1001", cvss_score=7.0), A.AFFECTED, "high", "r",
         (Evidence("cve_list", "cna", "s"),)),), (SourceHealth("cve_list", H.OK, utc_now(), "ok"),), None, None)])
-    ids = [f"other-{index}" for index in range(1200)] + ["asset-1"]
-    assert store.finding_summary(ids) == {"asset-1": (1, 7.0)}
+    found, capped = _read_findings(store.path, targets)
+    assert not capped and list(found) == ["asset-1"]
+    assert [row["cvss_score"] for row in found["asset-1"]] == [7.0]
 
 
 # Markup ----------------------------------------------------------------------------
@@ -897,6 +921,8 @@ def test_plain_and_package_spelling_in_one_selection(reverse):
     plain = dict(PRODUCTS[0], vendor="vuejs", product="vue", versions=["3.3.4"])
     npm = dict(plain, asset_id="npm", product="vue.js", ecosystem="npm", package="vue")
     items = [npm, plain] if reverse else [plain, npm]
+    from cvebeacon.tech_report import match_products
+    match_products("Acme", items, {}, [])
     rows, skipped, _ = actions.plan_rows(items, [], {}, "Acme", coverage=WebCoverage("Acme"), everything=True)
     assert len(rows) == len(skipped) == 1
     assert rows[0][0] == items[0]

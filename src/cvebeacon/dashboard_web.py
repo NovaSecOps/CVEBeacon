@@ -34,7 +34,7 @@ from . import web_reported
 from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
-from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot, result_key, technology_key,
+from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot,
                             valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
@@ -139,6 +139,8 @@ def section_show_changes(config, allowlist, document):
 
 def _ready_product_count(config, client, output, products):
     """Ready products among raw saved rows, using the Products page's snapshot and inventory match."""
+    from .tech_report import match_products
+
     snapshots = {}
     if config.inventory is not None and config.inventory.web_snapshots:
         try:
@@ -151,8 +153,8 @@ def _ready_product_count(config, client, output, products):
             managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
             pass
-    coverage = WebCoverage(client, managed_assets, snapshots)
-    return sum(coverage.classify(item)[0] == "ready" for item in products)
+    match_products(client, products, snapshots, managed_assets)
+    return sum(item["status"] == "ready" for item in products)
 
 
 def _passthrough_query(values):
@@ -432,11 +434,11 @@ def _report_state(item, marks):
     return "reported" if mark["version"] == web_reported.shown_version(item) else "changed"
 
 
-def _technology_rows(rows, findings, capped):
+def _technology_rows(rows, findings):
     """One row per technology, in one pass over the already filtered product rows."""
     groups = {}
     for item in rows:
-        group = groups.setdefault(result_key(item), {
+        group = groups.setdefault(item["display_name"].casefold(), {
             "name": item["display_name"], "sites": {}, "versions": {}, "categories": [],
             "rank": 0, "label": "Unknown", "class": "neutral", "items": [],
         })
@@ -454,8 +456,8 @@ def _technology_rows(rows, findings, capped):
             group["rank"], group["label"], group["class"] = rank, item["confidence_label"], item["confidence_class"]
     result = []
     for group in groups.values():
-        group["status"] = group["items"][0]["status"]
-        group["cve"] = _cve_cell(group["items"], findings, capped)
+        group["status"] = actions.best_status(entry["status"] for entry in group["items"])
+        group["cve"] = _cve_cell(group["items"], findings)
         group["site_count"] = len(group["sites"])
         marked = [entry for entry in group["items"] if entry["mark"] is not None]
         group["reported_sites"] = len({_site_label(entry) for entry in marked})
@@ -480,27 +482,22 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(items, findings, capped):
-    """Count each CVE once and link every contributing inventory row."""
+def _cve_cell(items, findings):
+    """Count distinct findings and keep a link to each contributing inventory row."""
     from .tech_report import coverage_label
 
-    item = items[0]
-    state = item["coverage"]
-    label = coverage_label(item, pending="Unavailable")
-    if state == "unmonitored" and item["status"] == "monitored":
-        label = "No results for this site"
-    if state != "monitored" and not (state == "coverage_unknown" and item["possible"]):
-        return {"state": state, "label": label}
-    if capped:
-        return {"state": "unavailable", "label": "Unavailable"}
-    assets = sorted({key for entry in items for key in entry["covered_ids"] if findings[key]})
-    if not assets:
-        return {"state": state, "label": label} if label else {"state": "clear"}
-    identifiers = {cve["cve_id"] for key in assets for cve in findings[key]}
-    top = max((cve["cvss_score"] for key in assets for cve in findings[key]
-               if cve["cvss_score"] is not None), default=None)
-    return {"state": "found", "count": len(identifiers), "label": label,
-            "level": _severity_level(top), "assets": assets}
+    ids = {key for item in items for key in item["covered_ids"]}
+    if not ids:
+        item = next((item for item in items if item["inventory_versions"]), items[0])
+        return {"state": item["coverage"], "label": coverage_label(item, pending="Unavailable")}
+    states = {item["coverage"] for item in items if item["covered_ids"] or item["has_version"]}
+    state = states.pop() if len(states) == 1 else "coverage_unknown"
+    assets = sorted(key for key in ids if findings and findings.get(key))
+    rows = [row for key in assets for row in findings[key]]
+    top = max((row["cvss_score"] for row in rows if row["cvss_score"] is not None), default=None)
+    return {"state": state, "label": coverage_label({"coverage": state}), "assets": assets,
+            "count": len({row["cve_id"] for row in rows}), "level": _severity_level(top),
+            "review": any(row["applicability"] == "needs_review" for row in rows)}
 
 
 def _managed_client(config, client):
@@ -964,25 +961,21 @@ def create_web_blueprint(config):
                 managed_warning = ("The inventory saved for this client could not be read. "
                                    "Managed inventory coverage is unavailable.")
         snapshots = actions.snapshot_index(client, snapshot_rows, snapshot) if snapshots_on and snapshot else {}
-        coverage = WebCoverage(client, managed_assets, snapshots)
-        findings, capped = {}, False
-        if page == "products" and products:
+        findings = {}
+        if products:
             from .tech_report import match_products, read_results
 
-            targets = match_products(products, coverage)
-            findings, capped = read_results(config, products, targets)
-        for item in products:
-            decision = item["decision"]
+            targets = match_products(client, products, snapshots, managed_assets)
             if page == "products":
-                item["status"] = item["inventory_status"]
-                item["cve"] = _cve_cell([item], findings, capped)
-            else:
-                item["status"], _ = coverage.classify(item, decision)
+                findings, _ = read_results(config, products, targets)
+                for item in products:
+                    item["cve"] = _cve_cell([item], findings)
+        for item in products:
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
-            if item["status"] == "review" and (existing := coverage.plain_match(item, decision.version)):
-                item["status_label"] += f" · Existing inventory row {existing}"
-            item["pickable"] = (bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
-                                and not coverage.occupied(item))
+            if item.get("plain_match"):
+                item["status_label"] += f" · Existing inventory row {item['plain_match']}"
+            item["pickable"] = (bool(item.get("asset_id")) and item["status"] in {"ready", "review"}
+                                and not item["inventory_versions"] and not item["id_in_use"])
             distinct = list(dict.fromkeys(item["shown_versions"]))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
             item["rep"] = _report_state(item, marks)
@@ -998,7 +991,7 @@ def create_web_blueprint(config):
         matched, technologies, chip_sites = [], set(), set()
         for item in products:
             chip_sites.add(_site_label(item))
-            technologies.add(technology_key(item, item["decision"]))
+            technologies.add(item["display_name"].casefold())
             if item["confidence_class"] in chips:
                 chips[item["confidence_class"]] += 1
             chips["with_version" if item["has_version"] else "without_version"] += 1
@@ -1026,7 +1019,7 @@ def create_web_blueprint(config):
         group_count = 0
         groups_collapsed = False
         if page == "products" and flt["view"] == "tech":
-            tech_rows = _technology_rows(matched, findings, capped)
+            tech_rows = _technology_rows(matched, findings)
             list_total = len(tech_rows)
             tech_rows = tech_rows[:_ROW_LIMIT]
         else:
@@ -1661,11 +1654,10 @@ def create_web_blueprint(config):
             raise ConfigurationError("The saved detection results could not be read.") from None
         return products, snapshots
 
-    def filtered_picks(client, products, coverage):
+    def filtered_picks(client, products):
         """Asset IDs of the ready products that pass the posted filters, from saved data only."""
         for item in products:
             _decorate_product(item)
-            item["status"] = coverage.classify(item, item["decision"])[0]
         try:
             marks = read_marks(paths(config, client)[1], client)
         except FileNotFoundError:
@@ -1684,6 +1676,8 @@ def create_web_blueprint(config):
 
     def plan(client):
         """Rebuild everything to add from saved data plus the asset IDs and versions typed."""
+        from .tech_report import match_products
+
         mode = _text(request.form, "action", required=True)
         if mode not in {"selected", "all", "filtered"}:
             abort(400)
@@ -1696,10 +1690,11 @@ def create_web_blueprint(config):
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
-        coverage = WebCoverage(client, assets, snapshots)
+        match_products(client, products, snapshots, assets)
+        coverage = WebCoverage(client, assets, require_same_site=True)
         description = ""
         if mode == "filtered":
-            picks, description = filtered_picks(client, products, coverage)
+            picks, description = filtered_picks(client, products)
             if not picks:
                 raise ConfigurationError("No ready products match those filters.")
         rows, skipped, unknown = actions.plan_rows(

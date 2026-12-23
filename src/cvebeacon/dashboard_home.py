@@ -84,7 +84,9 @@ class HomeContextCache:
             self._expires = 0.0
             self._value = None
             value = build()
-            self._key = key() if callable(key) else key
+            if callable(key) and key() != key_value:
+                return value
+            self._key = key_value
             self._expires = self._clock() + self._ttl
             self._value = value
             return value

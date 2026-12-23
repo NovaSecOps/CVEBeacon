@@ -16,16 +16,16 @@ from .dashboard_web import (
     _severity_level, _site_label, section_show_changes, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
-from .identity import normalize_asset
+from .identity import identity_conflict, normalize_asset
 from .inventory_journal import pending_exists
-from .models import Applicability, Asset
+from .models import Applicability, Asset, display_vulnerability
 from .optional_sources import CVEDB_ONLY_REASON
-from .watch.reported import normalize_cve_id
+from .sources.common import cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
 from .watch.store import WatchStore
 from .web_assets import read_allowlist, read_paths
-from .web_inventory import (WebCoverage, decode_json, observation_key, read_bytes, read_web_snapshot,
-                            result_key, row_key, web_decision)
+from .web_inventory import (decode_json, read_bytes, read_web_snapshot, row_key,
+                            web_cpe_fields, web_decision, web_product_key, web_system_id)
 
 PRESETS = ("7", "30", "60", "90")
 FIELDS = {
@@ -145,59 +145,118 @@ def read_filters(args, sites, categories, *, vulncheck=False):
     }
 
 
-def match_products(products, inventory):
-    """Match findings locally, keeping client-wide inventory status for add actions."""
-    site_versions = defaultdict(set)
-    for site, (identity, version) in inventory.keys:
-        if site:
-            site_versions[site, identity].add(version)
+def _technology_key(item):
+    # The detector can record a technology once per endpoint. Group repeated
+    # observations on the same hostname while preserving distinct package/CPE identities.
+    return (
+        _site_label(item).casefold(), item.get("vendor", "").casefold(),
+        (item.get("product") or item.get("name", "")).casefold(),
+        item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""),
+    )
+
+
+def _identities(vendor, product, cpe, ecosystem):
+    if ecosystem:
+        yield ecosystem, product
+        return
+    if cpe and web_cpe_fields(cpe):
+        yield "cpe", *web_product_key(vendor, product, cpe=cpe)
+    if vendor and product:
+        yield web_product_key(vendor, product)
+
+
+def match_products(client, products, snapshots, managed_assets):
+    """Match the client's inventory by site and product before resolving version changes."""
+    index = defaultdict(list)
+    managed_ids = {asset.asset_id.casefold() for asset in managed_assets}
+    enabled = (a for a in snapshots.values() if a.asset_id.casefold() not in managed_ids)
+    sites = {web_system_id(client, host): host.casefold()
+             for host in {item.get("hostname", "") for item in products} if host and snapshots}
+    for asset in (*managed_assets, *enabled):
+        if asset.commit or identity_conflict(asset):
+            continue
+        site = asset.system_id.casefold()
+        if asset.asset_id in snapshots and asset.asset_id.casefold() not in managed_ids:
+            site = sites.get(site, site)
+        for identity in _identities(asset.vendor, asset.product, asset.cpe, asset.ecosystem):
+            index[site, identity].append(asset)
+
+    def candidates(item, site):
+        vendor, product = actions.inventory_vendor(item), item.get("product", "")
+        for identity in _identities(vendor, item.get("package") or product, item.get("cpe"), item.get("ecosystem")):
+            for location in {site, ""}:
+                for asset in index.get((location, identity), ()):
+                    if asset.purl and ("?" in asset.purl or "#" in asset.purl):
+                        continue
+                    if identity[0] == "cpe" or not (asset.cpe and item.get("cpe")):
+                        yield asset
+
+    targets, unmatched, explained = {}, [], set()
     for item in products:
-        decision = item["decision"]
-        status, ids = inventory.classify(item, decision, local=True)
-        item["status"], item["covered_ids"] = status, ids
-        item["inventory_status"] = status if ids else inventory.classify(item, decision)[0]
-        item["inventory_versions"] = []
-        item["possible"] = bool(ids) and decision.version == ""
-        if ids or not decision.version or decision.conflict:
-            continue
+        decision = web_decision(item)
+        item["shown_versions"] = actions.shown_versions(item, decision)
         site = item.get("hostname", "").casefold()
-        key = observation_key(item, decision.version)
-        if not site or not key:
-            continue
-        versions = set(site_versions.get((site, key[0]), ()))
-        # A blank application CPE has its own identity until a version is known.
-        blank = observation_key(item, "")
-        if blank and (site, blank) in inventory.keys:
-            versions.add("")
-        snapshot = inventory.snapshot_row(item)
-        if snapshot and (saved := row_key(snapshot)) and saved == observation_key(item, saved[1]):
-            versions.add(saved[1])
-        item["inventory_versions"] = sorted(versions)
-    return inventory.rows
+        versions = set(item["shown_versions"])
+        covered, other = [], []
+        for asset in candidates(item, site):
+            if not versions or asset.version in versions:
+                covered.append(asset.asset_id)
+                targets[asset.asset_id] = asset
+                explained.add((site, asset.asset_id))
+            elif asset.version:
+                other.append(asset)
+        item["covered_ids"], item["inventory_versions"] = covered, []
+        item["id_in_use"] = (item.get("asset_id", "") + actions.MANUAL_SUFFIX).casefold() in managed_ids
+        if covered:
+            item["status"] = "monitored"
+        else:
+            item["status"] = "service" if decision.service else "review"
+            if actions.ready_version(item, decision) and not item["id_in_use"]:
+                item["status"] = "ready"
+                if item.get("package"):
+                    for name in (item["product"], item["package"]):
+                        key = web_product_key(item.get("vendor", ""), name)
+                        for location in {site, ""}:
+                            for asset in index.get((location, key), ()):
+                                if not asset.cpe and asset.version == decision.version:
+                                    item["status"], item["plain_match"] = "review", asset.asset_id
+            unmatched.append((item, site, other))
+    # A different version can belong to another endpoint at this site.
+    for item, site, other in unmatched:
+        item["inventory_versions"] = sorted({a.version for a in other if (site, a.asset_id) not in explained})
+        if item["inventory_versions"]:
+            item["status"] = "review"
+    return targets
 
 
 def _group_products(products):
     groups = {}
     for item in products:
-        site = item["site"]
-        key = site.casefold(), result_key(item)
+        key = _technology_key(item)
+        site = _site_label(item)
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         row = groups.setdefault(key, {
             "site": site, "technology": name, "versions": set(), "categories": set(),
-            "asset_ids": set(), "covered_ids": set(), "inventory_versions": item["inventory_versions"],
-            "status": item["status"], "confidence": "unknown", "coverage": item["coverage"],
-            "possible": item["possible"],
+            "asset_ids": set(), "covered_ids": set(), "inventory_versions": set(),
+            "status": "service", "confidence": "unknown",
         })
+        row["status"] = actions.best_status((row["status"], item["status"]))
+        versions = item["shown_versions"]
+        if not item["covered_ids"] and versions:
+            row["uncovered"] = True
         row["covered_ids"].update(item["covered_ids"])
+        row["inventory_versions"].update(item["inventory_versions"])
         if item.get("asset_id"):
             row["asset_ids"].add(item["asset_id"])
-        row["versions"].update(item["shown_versions"])
-        row["categories"].update(item["categories"])
-        confidence = item["confidence"]
+        row["versions"].update(versions)
+        row["categories"].update(item.get("categories") or [item.get("category") or "Category not recorded"])
+        confidence = item.get("confidence", "").casefold()
         if _CONFIDENCE_RANK.get(confidence, 0) > _CONFIDENCE_RANK.get(row["confidence"], 0):
             row["confidence"] = confidence
     for row in groups.values():
-        for key in ("versions", "categories", "asset_ids", "covered_ids"):
+        if row["covered_ids"]:
+            row["inventory_versions"].clear()
+        for key in ("versions", "categories", "asset_ids", "covered_ids", "inventory_versions"):
             row[key] = sorted(row[key], key=lambda value: (value.casefold(), value))
     return sorted(groups.values(), key=lambda row: (row["site"].casefold(), row["technology"].casefold()))
 
@@ -233,17 +292,9 @@ def _read_technologies(config, client, notices, output):
             _, managed_assets = _read_managed(config, client)
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
-    inventory = WebCoverage(client, managed_assets, snapshots if snapshots_on else {})
-    for item in products:
-        item["decision"] = web_decision(item)
-        item["shown_versions"] = actions.shown_versions(item, item["decision"])
-        item["site"] = _site_label(item)
-        item["categories"] = item.get("categories") or [item.get("category") or "Category not recorded"]
-        item["confidence"] = item.get("confidence", "").casefold()
-        item["coverage"] = None
-    targets = match_products(products, inventory)
-    ready = sum(item["inventory_status"] == "ready" for item in products[:1000])
-    return products, targets, ready, reviews
+    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
+    ready = sum(item["status"] == "ready" for item in products[:1000])
+    return _group_products(products), targets, ready, reviews
 
 
 def _timestamp(value):
@@ -256,10 +307,6 @@ def _timestamp(value):
         return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
     except (ValueError, OverflowError):
         return None
-
-
-def _number(value, limit):
-    return value if type(value) in (float, int) and 0 <= value <= limit else None
 
 
 def _finding_text(value):
@@ -276,19 +323,16 @@ def _finding(record, *, vulncheck=False):
     vuln = json.loads(record["vulnerability"])
     if not isinstance(vuln, dict):
         raise ValueError("invalid saved vulnerability")
-    try:
-        identifier = normalize_cve_id(vuln.get("cve_id") or record["cve_id"])
-    except ConfigurationError:
-        return None
-    cvss = _number(vuln.get("cvss_score"), 10)
+    display_vulnerability(vuln)
+    advisory = _finding_text(vuln.get("advisory_id")) or record["cve_id"]
+    cvss = vuln["cvss_score"]
     value = {
-        "cve_id": identifier, "advisory_id": _finding_text(vuln.get("advisory_id")) or record["cve_id"],
+        "cve_id": cve_id(vuln.get("cve_id")) or advisory, "advisory_id": advisory,
         "summary": _finding_text(vuln.get("summary")), "applicability": record["applicability"],
         "published": _timestamp(vuln.get("published")), "modified": _timestamp(vuln.get("modified")),
         "first_seen": _timestamp(record["first_seen"]), "last_seen": _timestamp(record["last_seen"]),
         "severity": _severity_level(cvss), "cvss_score": cvss, "cvss_version": _finding_text(vuln.get("cvss_version")),
-        "epss_score": _number(vuln.get("epss_score"), 1),
-        "epss_percentile": _number(vuln.get("epss_percentile"), 1),
+        "epss_score": vuln["epss_score"], "epss_percentile": vuln["epss_percentile"],
         "cisa_kev": vuln.get("cisa_kev"), "eu_kev": vuln.get("eu_kev"),
         "fixed_versions": _finding_list(vuln.get("fixed_versions")), "references": _finding_list(vuln.get("references")),
     }
@@ -301,9 +345,10 @@ def _finding(record, *, vulncheck=False):
 class _ObservedFindings(list):
     """Keep actual findings even if the scan could not establish complete coverage."""
 
-    def __init__(self, checked):
+    def __init__(self, checked, version):
         super().__init__()
-        self.checked = checked
+        self.review = not version
+        self.checked = checked and not self.review
 
 
 def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
@@ -352,12 +397,13 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
             placeholders = ",".join("?" for _ in chunk)
             # Only an explicit null coverage marker establishes a checked zero.
             for record in db.execute(
-                "SELECT asset_id, json_type(payload_json, '$.coverage') = 'null' AS checked "
+                "SELECT asset_id, json_extract(payload_json, '$.asset.version') AS version, "
+                "json_type(payload_json, '$.coverage') = 'null' AS checked "
                 "FROM scan_assets WHERE run_id=(SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) "
                 f"AND asset_id IN ({placeholders}) AND report_matches(asset_id, json_extract(payload_json, '$.asset'))",
                 chunk,
             ):
-                by_asset[record["asset_id"]] = _ObservedFindings(record["checked"])
+                by_asset[record["asset_id"]] = _ObservedFindings(record["checked"], record["version"])
             # Current findings outlive an inventory change. Require the latest
             # observation and the finding itself to agree with the live target.
             observed = [key for key in chunk if key in by_asset]
@@ -381,10 +427,10 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
                 finding = (
                     _finding(record, vulncheck=True) if vulncheck else _finding(record)
                 )
-                if finding is not None:
-                    if not targets[record["asset_id"]].version:
-                        finding["applicability"] = Applicability.NEEDS_REVIEW.value
-                    by_asset[record["asset_id"]].append(finding)
+                observed_findings = by_asset[record["asset_id"]]
+                if observed_findings.review:
+                    finding["applicability"] = "needs_review"
+                observed_findings.append(finding)
                 remaining -= 1
                 if not remaining:
                     return by_asset, True
@@ -401,15 +447,14 @@ def read_results(config, rows, targets, *, vulncheck=False):
         by_asset, capped = None, False
     for row in rows:
         ids = row["covered_ids"]
-        if row["inventory_versions"]:
-            coverage = "version_change_pending"
-        elif row["status"] != "monitored":
-            coverage = "unmonitored"
-        elif not ids or by_asset is None or (capped and not any(by_asset.get(key) for key in ids)):
+        uncovered = row.pop("uncovered", False)
+        if not ids:
+            coverage = "version_change_pending" if row["inventory_versions"] else "unmonitored"
+        elif by_asset is None or (capped and not any(by_asset.get(key) for key in ids)):
             coverage = "unavailable"
-        elif any(key not in by_asset for key in ids):
+        elif not uncovered and not any(key in by_asset for key in ids):
             coverage = "awaiting_scan"
-        elif row["possible"] or any(not by_asset[key].checked for key in ids):
+        elif uncovered or capped or any(key not in by_asset or not by_asset[key].checked for key in ids):
             coverage = "coverage_unknown"
         else:
             coverage = "monitored"
@@ -419,11 +464,8 @@ def read_results(config, rows, targets, *, vulncheck=False):
 
 def coverage_label(row, *, pending="Version change pending"):
     if row["coverage"] == "version_change_pending":
-        detected = row.get("shown_versions") or row["versions"]
-        saved = ", ".join(version or "Version not disclosed" for version in row["inventory_versions"])
-        return f"{pending} (detected {', '.join(detected)}, inventory {saved})"
-    if row["possible"] and row["coverage"] == "coverage_unknown":
-        return "Coverage unknown · Possible matches need review"
+        return (f"{pending} (detected {', '.join(row.get('shown_versions') or row['versions'])}, "
+                f"inventory {', '.join(row['inventory_versions'])})")
     return {"awaiting_scan": "Awaiting scan", "coverage_unknown": "Coverage unknown",
             "unavailable": "Unavailable"}.get(row["coverage"])
 
@@ -521,15 +563,14 @@ def _matching_cves(current, window, filters, exploitation):
 
 def _row_summary(cves, current_count, coverage):
     max_cvss = _ignore_missing(cve["cvss_score"] for cve in cves)
-    known = coverage == "monitored"
+    empty = 0 if coverage == "monitored" else None
+    absent = False if coverage == "monitored" else None
     return {
-        "window_count": len(cves) if known else None,
-        "current_count": current_count if known else None,
+        "window_count": len(cves) or empty,
+        "current_count": current_count or empty,
         "coverage": coverage,
         "severity": _severity_level(max_cvss), "max_cvss": max_cvss,
-        "cisa_kev": any(cve["cisa_kev"] for cve in cves) if known else None,
-        "eu_kev": any(cve["eu_kev"] for cve in cves) if known else None,
-        "vulncheck_kev": any(cve.get("vulncheck_kev") for cve in cves) if known else None,
+        **{key: any(cve.get(key) for cve in cves) or absent for key in ("cisa_kev", "eu_kev", "vulncheck_kev")},
         "exploitation": next((level for level in EXPLOITATION
                               if any(cve["exploitation"] == level for cve in cves)), "unknown"),
         "max_epss": _ignore_missing(cve["epss_score"] for cve in cves),
@@ -553,25 +594,24 @@ def build_report(config, client, args, *, export=False, now=None):
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
         show_changes = section_show_changes(config, allowlist, document)
-        products, targets, ready, reviews = _read_technologies(config, client, notices, output)
+        technologies, targets, ready, reviews = _read_technologies(config, client, notices, output=output)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
-        products, targets, ready, reviews = [], {}, 0, []
-    sites = sorted({row["site"] for row in products}, key=str.casefold)
-    categories = sorted({category for row in products for category in row["categories"]}, key=str.casefold)
+        technologies, targets, ready, reviews = [], {}, 0, []
+    sites = sorted({row["site"] for row in technologies}, key=str.casefold)
+    categories = sorted({category for row in technologies for category in row["categories"]}, key=str.casefold)
     vulncheck_on = bool(getattr(config, "vulncheck_active", lambda: False)())
     filters = read_filters(args, sites, categories, vulncheck=vulncheck_on)
-    matched = [item for item in products if _technology_matches(item, filters)]
-    by_asset, findings_capped = read_results(config, matched, targets, vulncheck=vulncheck_on)
-    technologies = _group_products(products)
-    selected = [row for row in technologies if row["coverage"] is not None]
+    selected = [row for row in technologies if _technology_matches(row, filters)]
     unmonitored = sum(row["status"] != "monitored" for row in selected)
+    by_asset, findings_capped = read_results(config, selected, targets, vulncheck=vulncheck_on)
     if by_asset is None:
         notices.append("Current CVE findings could not be read. Counts for monitored technologies are unavailable.")
     if findings_capped:
         notices.append(f"Results were truncated at {FINDINGS_CAP:,} findings; narrow the window or filters.")
 
     rows, chip_sets, severities = [], defaultdict(set), {}
+    incomplete_sites = set()
     site_cves, site_totals = defaultdict(dict), {}
     matched_rows = monitored = retained_cves = 0
     cves_capped = False
@@ -594,15 +634,14 @@ def build_report(config, client, args, *, export=False, now=None):
             site = row["site"] or "Site not recorded"
             group = site_totals.setdefault(site, {
                 "site": site, "technologies": set(), "technology_count": 0, "monitored": 0,
-                "current_ids": set(),
+                "current_count": 0, "severity": "unknown",
             })
             group["technologies"].add(row["technology"])
             group["technology_count"] += 1
             group["monitored"] += row["status"] == "monitored"
-            if coverage not in {"monitored", "unmonitored"}:
-                group["current_ids"] = None
-            elif group["current_ids"] is not None:
-                group["current_ids"].update(cve["cve_id"] for cve in current)
+            if coverage != "monitored":
+                incomplete_sites.add(site)
+            group["current_count"] += len(current)
             for cve in cves:
                 identifier = cve["cve_id"]
                 rank = SEVERITIES.index(cve["severity"])
@@ -646,16 +685,13 @@ def build_report(config, client, args, *, export=False, now=None):
         group["technologies"] = sorted(group["technologies"], key=str.casefold)
         entries = site_cves[site].values()
         group["severity"] = SEVERITIES[max((entry["severity"] for entry in entries), default=0)]
-        current_ids = group.pop("current_ids")
-        if not group["monitored"] or current_ids is None:
-            group["window_count"] = group["current_count"] = None
-            continue
-        group["current_count"] = len(current_ids)
-        group["window_count"] = len(entries)
+        empty = None if site in incomplete_sites else 0
+        group["window_count"] = len(entries) or empty
+        group["current_count"] = group["current_count"] or empty
         for key in ("critical", "high"):
-            group[key] = sum(entry["severity"] == SEVERITIES.index(key) for entry in entries)
+            group[key] = sum(entry["severity"] == SEVERITIES.index(key) for entry in entries) or empty
         for key in ("cisa_kev", "eu_kev", "vulncheck_kev", "active"):
-            group[key] = sum(entry[key] for entry in entries)
+            group[key] = sum(entry[key] for entry in entries) or empty
     summary = {
         **{key: len(chip_sets[key]) for key in summary_keys},
         "cves": len(severities),
@@ -663,10 +699,9 @@ def build_report(config, client, args, *, export=False, now=None):
         "high": sum(rank == SEVERITIES.index("high") for rank in severities.values()),
         "technologies": matched_rows, "monitored": monitored, "unmonitored": matched_rows - monitored,
     }
-    if (matched_rows and not monitored) or any(
-            group["monitored"] and group["current_count"] is None for group in site_totals.values()):
+    if incomplete_sites:
         for key in ("cves", "critical", "high", *summary_keys[1:]):
-            summary[key] = "—"
+            summary[key] = summary[key] or "—"
     return {
         "client": client, "window": window.as_dict(), "generated_at": now.isoformat(),
         "filters": filters, "technologies": rows, "summary": summary, "notices": notices,
