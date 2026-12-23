@@ -8,7 +8,7 @@ import pytest
 from cvebeacon import cli
 from cvebeacon.clients import affected_clients
 from cvebeacon.errors import StateError
-from cvebeacon.models import Applicability as A, Asset, Evidence, Vulnerability
+from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, QueryResult, Vulnerability
 from cvebeacon.sources.osv import OSVResult
 from cvebeacon.state import StateStore
 from test_osv import record
@@ -260,6 +260,45 @@ def test_package_changed_to_a_product_keeps_its_cves_apart(tmp_path):
         results, events = scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})
         assert len(results[0].findings) == 1 and len(events) <= 1
         assert scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})[1] == []
+
+
+@pytest.mark.parametrize("name", ["OSV-A", X])
+def test_second_cve_of_a_former_package_is_found_later(tmp_path, name):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+
+    def saved(*names):
+        with store.reading() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT identifier,advisory_id FROM scan_findings WHERE run_id=(SELECT run_id FROM runs"
+                " ORDER BY rowid DESC LIMIT 1) AND identifier IN (?,?) ORDER BY 1", names)]
+
+    with engine(tmp_path) as query:
+        scan(query, store, [OLD], {"example": [advisory(name, *({X, Y} - {name}))]})
+        query.config = replace(query.config, sources=replace(query.config.sources, euvd_enabled=True))
+        found = [X]
+        query.euvd.search = lambda *a, **kw: [(Vulnerability(cve), Evidence("euvd", "enrichment", cve))
+                                             for cve in found]
+        scan(query, store, [product], {})
+        assert saved(X, Y) == [(X, X)]
+        found.append(Y)
+        assert len(scan(query, store, [product], {})[1]) == 1
+        assert scan(query, store, [product], {})[1] == []
+        assert saved(X, Y) == [(X, X), (Y, Y)]
+
+
+def test_product_keeps_its_finding_when_a_source_adds_and_drops_the_cve(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset("p", "Example", "Suite", "1")
+    named = Vulnerability(advisory_id="EUVD-2026-1")
+    both = replace(named, cve_id=X)
+    events = []
+    for item in (named, both, Vulnerability(X), both):
+        finding = Finding(product, item, A.AFFECTED, "high", "test")
+        events.append(len(store.record_scan([QueryResult(product, (finding,), ())])[1]))
+    assert events[0] == 1 and len(store.latest_findings()) == 1
+    with store.reading() as db:
+        assert {row[0] for row in db.execute("SELECT DISTINCT cve_id FROM events")} == {"EUVD-2026-1"}
 
 
 def test_scan_isolates_an_unexpected_collision_and_reports_incomplete_coverage(tmp_path, monkeypatch):
