@@ -23,6 +23,14 @@
 <p>{{ watch_stamp(summary.at) }} · {{ summary.added }} added · {{ summary.updated }} updated · {{ summary.removed }} removed.</p>
 {% endcall %}
 {% endif %}
+{% if sync_view and sync_settings.mode == 'auto' %}
+{% set manual = sync_view.manual_count %}
+{% if manual %}
+{% call callout('info', 'Manual decisions in Auto mode') %}
+<p>{{ manual }} web inventory row{{ ' requires' if manual == 1 else 's require' }} manual decisions. This includes older rows without a record of who saved them. Use Update, Keep or Remove for each future change.</p>
+{% endcall %}
+{% endif %}
+{% endif %}
 {% if sync_view and sync_view.conflicts %}
 {% call callout('warning', 'Inventory conflict') %}<p>Check the product, scope, site and version of {{ sync_view.conflicts[0] }}{% if sync_view.conflicts|length > 1 %} and {{ sync_view.conflicts|length - 1 }} other rows{% endif %}. Detection could not confirm a unique match. These rows stay in inventory.</p>{% endcall %}
 {% endif %}

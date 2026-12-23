@@ -74,9 +74,11 @@ Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
 
-**Affected findings** and **Needs review** count findings whose asset
-identity and version still match the current inventory. **Assets with unknown
-coverage** counts inventory assets whose latest scan does not establish
+**Affected findings** and **Needs review** count a finding only when both the
+latest scan observation and the finding match the current asset ID, client,
+site, product identity and version. Older results remain in unfiltered
+**Findings**. A possible match for a product with no known release needs review.
+**Assets with unknown coverage** counts inventory assets whose latest scan does not establish
 coverage, including assets with no matching scan observation. The cards link to Findings, Assets and Alerts.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
@@ -283,15 +285,17 @@ severity: High is green and Low is amber.
 Users with `manage_inventory` can tick products in the **By site** view and
 choose **Add selected to inventory**. For a product that needs review, enter a
 version if you know it. When direct evidence identifies the product but gives
-no version, you can tick **Add without a version** on that row. Leaving the
-field empty alone skips the row. **Add all ready products** skips these rows too.
+no version, tick **Add without a version** on that row. This selects the
+product too, even without JavaScript. **Clear** resets both choices. Leaving
+the field empty alone skips the row. **Add all ready products** skips these rows too.
 The confirmation page lists the proposed rows and flags possible matches for
 review. Saving rebuilds the rows from the saved detection results and adds them
 to the client's managed inventory through the same validated, journaled and
 audited path as the Inventory page, and creates the client and its inventory
 when none exists yet. Added rows use their own asset IDs, so turning on web
 snapshots later cannot cause an asset ID collision. Added rows do not follow
-later detections; update or remove them on the client's Inventory page.
+later detections automatically. Review future changes on **Changes** or
+edit the client's inventory.
 
 ### Add by filters and confidence
 
@@ -334,7 +338,12 @@ endpoint. If detection found no version, any inventory version can match.
 An inventory row with a blank version matches only an endpoint with no
 detected version. Its findings count as possible matches marked **Needs review**.
 
-Each CVE counts once per group. Package advisories without a CVE count under
+Each CVE counts once per group and once per site in each site total, even if
+it affects several products. Detail exports list the inventory versions that
+contributed each finding. **Version not disclosed** marks a blank version,
+including in a group with exact versions. A display label such as GA4 can
+appear in the evidence alongside an exact version from the CPE.
+Package advisories without a CVE count under
 their own IDs. Groups keep known results beside **Coverage unknown** when a
 detected version remains uncovered. An unknown count appears as a dash or a
 status label. **Version change pending** means no row matches and another
@@ -408,10 +417,17 @@ applies as the table below describes.
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
 | Auto | Adds ready products after a complete detection and shows the last automatic changes. |
 
-Auto updates or removes a row only when it has a record of writing that row
-and the row is unchanged. For older rows without that record, edited rows,
-imports and manual additions from **Products**, use
-**Update**, **Keep** or **Remove** on **Changes**.
+Auto updates or removes a row only when it last wrote that row and the row
+is unchanged. Replacing or restoring an inventory puts all its rows under
+manual control, even if the contents are identical. Adding rows leaves the
+older rows under their existing control. A row with a site covers that site
+only. An import without a site can cover every site for the same client.
+
+In Auto mode, **Changes** counts web inventory rows that require manual
+decisions. These include rows from older releases without a record of who
+wrote them, even if Auto originally added them. Use **Update**, **Keep** or
+**Remove** as appropriate. After **Update**, the next change still needs
+your decision.
 
 In every mode, a web-added product missing from two consecutive complete
 detections of its site gets a **Not detected since YYYY-MM-DD** badge: in

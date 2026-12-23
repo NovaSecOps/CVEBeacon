@@ -1460,7 +1460,7 @@ def test_distinct_site_totals_before_page_limits(seeded, monkeypatch, limit):
         assert '<span class="group-meta">3 CVEs in window</span>' in response.text
     book = load_workbook(BytesIO(export(seeded, "xlsx").data))
     try:
-        assert [cell.value for cell in book["By site"][8]][4:7] == [3, 4, 3]
+        assert [cell.value for cell in book["By site"][8]][4:7] == [3, 3, 3]
     finally:
         book.close()
 
@@ -1860,7 +1860,7 @@ def test_web_coverage_report_splits_blanks_and_rejects_stale_findings(seeded):
                                                    Applicability.AFFECTED, "high", "saved"),), ())
                        for asset, number, score in [(exact, 41, 5.0), (blank, 42, 9.8)]])
     rows = {tuple(r["versions"]): r for r in export(seeded, window="all").json["technologies"]}
-    assert rows[("1.25.3",)]["severity"] == "medium" and rows[()]["severity"] == "critical"
+    assert rows[("1.25.3",)]["severity"] == "medium" and rows[("Version not disclosed",)]["severity"] == "critical"
     with state.transaction() as db:
         db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.asset.version','9')")
     for view in ("site", "tech"):
@@ -1889,7 +1889,7 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(seeded):
     exact = Asset("w-nginx-m", "nginx", "nginx", "+1.25.3", client=CLIENT, system_id="a.example")
     write_managed(config, [blank, exact], CLIENT)
     nginx, wordpress = export(seeded).json["technologies"]
-    assert nginx["versions"] == ["+1.25.3", "1", "1.25.5", "2"]
+    assert nginx["versions"] == ["+1.25.3", "1", "1.25.5", "2", "Version not disclosed"]
     assert nginx["coverage"] == "coverage_unknown" and nginx["severity"] == "critical"
     assert nginx["covered_ids"] == ["blank-m", "w-nginx-m"]
     assert wordpress["versions"] == ["6.7.2"] and wordpress["technology"] == "WordPress"
@@ -1899,7 +1899,7 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(seeded):
     assert "Ready to add" in new and "Critical" not in new
     assert "Needs review" in conflict and "Critical" not in conflict
     csv_rows = list(csv.DictReader(StringIO(export(seeded, "csv").text)))
-    assert {r["CVE ID"] for r in csv_rows if "1.25.5" in r["Versions"]} == {id_for(i) for i in (1, 2, 3)}
+    assert {r["CVE ID"] for r in csv_rows if r["Versions"] == "'+1.25.3"} == {id_for(i) for i in (1, 2, 3)}
     write_managed(config, [exact, Asset("new-m", "nginx", "nginx", "1.25.5",
                                         client=CLIENT, system_id="a.example")], CLIENT)
     new = products_page(seeded).split('id="product-new"')[1].split("</tr>")[0]
@@ -2073,3 +2073,58 @@ def test_disabled_source_cannot_charge_the_limit_or_raise_severity(seeded, monke
     monkeypatch.setattr(tech_report, "FINDINGS_CAP", 1)
     row, = export(seeded).json["technologies"]
     assert [finding["cve_id"] for finding in row["cves"]] == [id_for(51)]
+
+
+def test_display_label_does_not_mask_exact_cpe_version(seeded):
+    config, _ = seeded
+    cpe = "cpe:2.3:a:acme:widget:4.2:*:*:*:*:*:*:*"
+    item = dict(PRODUCTS[0], vendor="acme", product="widget", name="Widget", versions=["GA4"], cpe=cpe)
+    save_review(config, [item])
+    asset = Asset("widget", "acme", "widget", "4.2", cpe=cpe, system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50)])
+    result, = export(seeded).json["technologies"]
+    assert result["versions"] == ["4.2"] and result["current_count"] == 1
+    text = products_page(seeded)
+    assert "Version change pending" not in text and "1 CVE" in text and "GA4" in text
+
+
+def test_mixed_group_exports_only_contributing_versions_per_finding(seeded):
+    config, _ = seeded
+    item = dict(PRODUCTS[0], versions=[])
+    save_review(config, [item, dict(item, versions=["2.0"], asset_id="second")])
+    blank = Asset("blank", "nginx", "nginx", system_id="a.example", client=CLIENT)
+    exact = replace(blank, asset_id="exact", version="2.0")
+    write_managed(config, [blank, exact], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(blank, 50, 52), scan_result(exact, 51, 52)])
+    result, = export(seeded).json["technologies"]
+    unknown = "Version not disclosed"
+    assert result["possible"] and set(result["versions"]) == {unknown, "2.0"}
+    expected = {id_for(50): [unknown], id_for(51): ["2.0"], id_for(52): ["2.0", unknown]}
+    assert {f["cve_id"]: f["versions"] for f in result["cves"]} == expected
+    assert [f["applicability"] for f in result["cves"]] == ["needs_review", "affected", "affected"]
+    lines = csv.DictReader(StringIO(export(seeded, "csv").text))
+    assert {line["CVE ID"]: line["Versions"].split(", ") for line in lines} == expected
+    book = load_workbook(BytesIO(export(seeded, "xlsx").data))
+    try:
+        assert {r[5]: r[2].split(", ") for r in book["CVEs"].iter_rows(min_row=8, values_only=True)} == expected
+    finally:
+        book.close()
+
+
+def test_site_totals_deduplicate_current_ids_before_window_filter(seeded):
+    config, _ = seeded
+    first = PRODUCTS[0]
+    second = dict(first, asset_id="two", product="second", name="Second")
+    save_review(config, [first, second])
+    a = Asset("one", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    b = replace(a, asset_id="two", product="second")
+    write_managed(config, [a, b], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(a, 50), scan_result(b, 50)])
+    for args, count in [({"window": "all"}, 1), ({"window": "range", "from": day(8), "to": day(2)}, 0)]:
+        book = load_workbook(BytesIO(export(seeded, "xlsx", **args).data))
+        try:
+            assert book["By site"]["E8"].value == count
+            assert book["By site"]["F8"].value == 1
+        finally:
+            book.close()

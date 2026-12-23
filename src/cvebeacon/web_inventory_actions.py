@@ -13,7 +13,7 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_version, web_decision
+from .web_inventory import MANUAL_SUFFIX, assignable_versions, inventory_vendor, npm_purl, ready_version, web_decision
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
@@ -28,8 +28,8 @@ class RowRefused(ValueError):
 
 
 def shown_versions(item, decision=None):
-    """Keep the original observations, falling back to an exact embedded version."""
-    versions = [version.strip() for version in item.get("versions", []) if version.strip()]
+    """Compare assignable observations, falling back to an exact embedded version."""
+    versions = assignable_versions(v.strip() for v in item.get("versions", ()))
     if not versions and (version := (decision or web_decision(item)).version):
         return [version]
     return versions
@@ -65,7 +65,7 @@ def typed_version(text):
 
 def can_add_without_version(item):
     """Only direct product evidence with no disclosed or embedded version qualifies."""
-    return bool(item.get("hostname") and not any(v.strip() for v in item.get("versions", ()))
+    return bool(item.get("hostname", "").strip() and not any(v.strip() for v in item.get("versions", ()))
                 and web_decision(item).version == "")
 
 
@@ -90,7 +90,9 @@ def build_row(item, client, version):
             cpe=cpe or "",
             client=client,
         ))
-        read_inventory(encode_records([asset]), client=client)
+        validated, = read_inventory(encode_records([asset]), client=client)
+        if not validated.system_id or validated.system_id != asset.system_id:
+            raise ValueError
     except (ValueError, InventoryValidationError, KeyError):
         raise RowRefused("These details cannot be saved as an inventory row.") from None
     return asset

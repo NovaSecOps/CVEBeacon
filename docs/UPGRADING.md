@@ -8,6 +8,30 @@ preserve existing records. Back up before upgrading with
 `cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
 older executable against newer schemas.
 
+## Web inventory and 0.4.0
+
+Before upgrading, keep a verified backup that includes managed data and
+separate copies of the configuration and any inputs outside the backup.
+Rows from 0.4.0 have no record of who last wrote them. They stay under manual
+control, including those added by Auto. In Auto mode, **Changes** shows how
+many web inventory rows need manual decisions. Review future changes there.
+Accepting an update leaves the row under manual control.
+
+### Going back to 0.4.0
+
+1. Stop scheduled jobs and standalone detectors, turn off Auto and finish
+   any pending restore with the current release. Stop all writers.
+2. Save the newer data separately. Later edits will be lost on rollback
+   unless you reconcile them separately.
+3. Restore the matching 0.4.0 Core and Extensions together with the
+   pre-upgrade configuration, accounts, databases, managed inventory and
+   Web assets, including the original `.web-sync` files. Use the paired
+   pre-upgrade copies for all of them. The 0.4.0 reader rejects newer sync
+   entries. Do not strip the row digests.
+4. Check the restored Auto settings before running detection or restarting
+   jobs. The older release can change imported rows automatically. Review the
+   inventory and reconcile later edits before enabling Auto again.
+
 ## Backup format version 2
 
 New backups include managed inventories, Web assets data and archived clients by
@@ -20,8 +44,9 @@ during prune, including the last copy. Use a separate store for each installatio
 A version 2 backup can be verified, listed, downloaded and pruned by
 this version. Restore now replaces included managed folders by default. Use
 `backup restore ID --no-managed` to skip them. Check the private copies in
-`restore-kept/<safety ID>/` before removing them manually. Automatic changes
-wait for a new complete detection. Check that a backup shows managed data `included`;
+`restore-kept/<safety ID>/` before removing them manually. Restored inventory
+rows stay under manual control after a new complete detection.
+Check that a backup shows managed data `included`;
 format 2 alone does not prove it.
 
 Before going back to 0.3.0, finish any pending restore with the current

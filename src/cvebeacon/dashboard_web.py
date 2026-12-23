@@ -977,7 +977,7 @@ def create_web_blueprint(config):
             item["pickable"] = (bool(item.get("asset_id")) and item["status"] in {"ready", "review"}
                                 and not item["inventory_versions"] and not item["id_in_use"])
             item["allow_blank"] = item["pickable"] and actions.can_add_without_version(item)
-            distinct = list(dict.fromkeys(item["shown_versions"]))
+            distinct = list(dict.fromkeys(item["shown_versions"] or item.get("versions", ())))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
             item["rep"] = _report_state(item, marks)
         products.sort(key=lambda item: (
@@ -1683,17 +1683,19 @@ def create_web_blueprint(config):
         if mode not in {"selected", "all", "filtered"}:
             abort(400)
         picks = request.form.getlist("pick")
-        if len(picks) > actions.MAX_PICKS:
+        blank_picks = request.form.getlist("without_version") if mode == "selected" else []
+        selected = list(dict.fromkeys([*picks, *blank_picks]))
+        if max(len(picks), len(blank_picks), len(selected)) > actions.MAX_PICKS:
             raise ConfigurationError(
                 "Too many products were selected at once. Select at most 2,000, or use Add all ready products.")
+        picks = selected
         if mode == "selected" and not picks:
             raise ConfigurationError("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
-        without_version = set(request.form.getlist("without_version")) if mode == "selected" else set()
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
         match_products(client, products, snapshots, assets)
-        coverage = WebCoverage(client, assets, require_same_site=True)
+        coverage = WebCoverage(client, assets)
         description = ""
         if mode == "filtered":
             picks, description = filtered_picks(client, products)
@@ -1701,7 +1703,7 @@ def create_web_blueprint(config):
                 raise ConfigurationError("No ready products match those filters.")
         rows, skipped, unknown = actions.plan_rows(
             products, picks, versions, profile["name"], coverage=coverage, everything=mode == "all",
-            without_version=without_version)
+            without_version=set(blank_picks))
         return profile, data, assets, rows, skipped, unknown, description
 
     def form_client():

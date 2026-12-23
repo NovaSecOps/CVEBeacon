@@ -1236,7 +1236,7 @@ def _stage_restore(source, manifest, config, skip_roles, cleanup, *, undo=False)
     return items
 
 
-def _rollback(config, record, *, core=True):
+def _rollback(config, record, *, core=True, manual=False):
     """Check all recovery inputs before writing. Leave the marker until the last move."""
     try:
         safety, manifest = _verify(config, record["safety"])
@@ -1257,6 +1257,8 @@ def _rollback(config, record, *, core=True):
                 Path(name).unlink(missing_ok=True)
                 _sync_directory(Path(name).parent)
             plan.undo(moves)
+            if manual and record["roots"].get("inventories"):
+                plan.revoke_inventory()
     except BaseException as exc:
         raise BackupError(restore_marker.manual(config, record, f"Cannot undo restore ({_detail(exc)})")) from None
     try:
@@ -1283,7 +1285,7 @@ def restore(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
             if record:
                 if record.get("unreadable"):
                     raise BackupError(folders.warning(config))
-                safety, kept = _rollback(config, record)
+                safety, kept = _rollback(config, record, manual=True)
                 progress.undone = f"The original state is back. Check {safety.path} and {kept}. "
                 config = load_config(config.config_path, allow_state_only=True)
                 if backup_id == safety.id:

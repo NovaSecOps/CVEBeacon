@@ -257,6 +257,14 @@ class Folders:
             if kept:
                 backup._at(old, _move, old, live)
 
+    def revoke_inventory(self):
+        # A retry may find all original folders already back in place.
+        directory = self.data / managed.INVENTORIES
+        for path in directory.iterdir():
+            if path.name == inventory_journal.PARTS["sync"] or inventory_journal.SYNC_STATE_NAME.fullmatch(path.name):
+                clear_restored_binding(path)
+        sync_directory(directory)
+
     def finish(self, rollback=False):
         self.marker.unlink()
         sync_directory(self.data)

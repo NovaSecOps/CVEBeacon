@@ -18,7 +18,7 @@ from .dashboard_inventory import _commit_change, _current, _publish, _revision
 from .errors import CVEBeaconError, ConfigurationError
 from .identity import normalize_asset, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
-from .inventory_journal import pending_exists, recover, remove_file
+from .inventory_journal import PARTS, pending_exists, recover, remove_file
 from .managed_inventory import client_key, encode_records
 from .models import Asset
 from .private_storage import private_directory
@@ -185,6 +185,11 @@ def _read_state(path, client=None, *, legacy=False, raw=None):
     initial = _initial_state(web_key)
     try:
         state = decode_json(read_bytes(path) if raw is None else raw, max_items=MAX_CONTRACT_ROWS * 11 + 32)
+        # Undo also revokes the staged copy. Its filename carries no client key.
+        if client is None and path.name == PARTS["sync"] and isinstance(state, dict):
+            if not _matches(_DIGEST, state.get("client")):
+                raise ValueError
+            initial["client"] = state["client"]
         if legacy and isinstance(state, dict) and _matches(_DIGEST, state.get("client")):
             if state["client"] != initial["client"]:
                 return None
@@ -252,19 +257,40 @@ def _revoke_binding(path, state):
     web_assets.replace_bytes(path, _encoded(state))
 
 
+def _revoke_writes(state, untouched=()):
+    # Only an append has rows that the person did not write.
+    changed = bool(state["binding"])
+    state["binding"] = ""
+    retained = _web_rows(untouched)
+    for identity, entry in state["entries"].items():
+        if identity not in retained and entry.get("digest"):
+            entry["digest"] = ""
+            changed = True
+    return changed
+
+
+def personal_write(config, client, untouched):
+    """Return the sync bytes for the same journal as a human inventory write."""
+    path = state_path(config, client)
+    state, _ = _load_state(path, client)
+    if _revoke_writes(state, untouched):
+        return path, _encoded(state)
+
+
 def clear_restored_binding(path, *, staged=False):
-    """Revoke a restored run without needing the original allowlist label."""
+    """Revoke both run and row authority inside the client or backup restore."""
     raw = read_bytes(path) if staged else None
     try:
         state = _read_state(path, raw=raw)
-        if not state or not state["binding"]:
+        if not state:
             return
         # A sync session must be able to encode the original state before applying it.
         _encoded(state)
     except ConfigurationError:
         # Rejected state cannot authorize a retry. Preserve it for recovery.
         return
-    _revoke_binding(path, state)
+    if _revoke_writes(state):
+        _revoke_binding(path, state)
 
 
 def _load_state(path, client):
@@ -297,10 +323,10 @@ def manual_additions(config, client, rows):
             manual[identity] = _empty_entry(identity)
         else:
             manual[identity] = _empty_entry(site, _association_inputs(item))
-    if not manual:
-        return None
     path = state_path(config, client)
     state, _ = _load_state(path, client)
+    if not manual and not state["binding"] and not state["entries"]:
+        return None
     state["binding"] = ""
     state["entries"].update(manual)
     return path, _encoded(state)
@@ -601,8 +627,7 @@ def _version_update(item, old):
         return None
 
 
-def _addition(observation, identity, item, client, coverage):
-    decision = web_decision(item)
+def _addition(observation, identity, item, client, coverage, decision):
     if coverage.classify(item, decision)[0] != "ready":
         return None
     try:
@@ -643,9 +668,10 @@ def _product_changes(observation, entries, profile, coverage, web_rows, automati
                                  name, item["hostname"], row, updated, manual=not entry["digest"])
             decision = "keep-version"
         else:
-            proposal = _addition(observation, identity, item, profile["name"], coverage)
+            observed = web_decision(item)
+            proposal = _addition(observation, identity, item, profile["name"], coverage, observed)
             if proposal is None:
-                if existing := coverage.plain_match(item, web_decision(item).version):
+                if existing := coverage.plain_match(item, observed.version):
                     conflicts.add(existing)
                 continue
             decision = "ignore"
@@ -714,6 +740,12 @@ class Session:
     conflicts: tuple = ()
     bound: bool = False
     config_revision: str = ""
+
+    @property
+    def manual_count(self):
+        entries = self.state["entries"]
+        return sum(not (digest := entries.get(key, {}).get("digest")) or digest != actions.digest([row])
+                   for key, row in _web_rows(self.assets).items())
 
     def _refresh_binding(self):
         self.state["binding"] = (
@@ -832,9 +864,10 @@ class Session:
         coverage = WebCoverage(self.client, projected.values())
         previous = WebCoverage(self.client, self.assets) if self.state["applied"] else None
         for identity, item in self.evidence.products.items():
-            if previous is not None and not previous.covering(item, web_decision(item)):
+            decision = web_decision(item)
+            if previous is not None and not previous.covering(item, decision):
                 continue  # This run already applied additions unrelated to the due removals.
-            proposal = _addition(self.evidence, identity, item, self.profile["name"], coverage)
+            proposal = _addition(self.evidence, identity, item, self.profile["name"], coverage, decision)
             entry = self.state["entries"].get(identity)
             if proposal and (entry is None or (entry["decision"], entry["signature"])
                              != ("ignore", proposal.signature)) and not coverage.reserve(item, proposal.new):

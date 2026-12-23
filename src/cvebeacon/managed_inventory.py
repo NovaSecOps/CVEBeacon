@@ -508,6 +508,13 @@ def _publish_locked(
             ) from exc
 
     changes = {"current": (path, data)}
+    if not is_unassigned and sync is None and not system:
+        from .web_inventory_sync import personal_write
+
+        sync_client = normalized_client(client)
+        sync = personal_write(config, sync_client, previous_assets or ())
+        if sync is None:
+            sync_client = None
     if sync is not None:
         changes["sync"] = sync
     if not is_unassigned and profile is not None:

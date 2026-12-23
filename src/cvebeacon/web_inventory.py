@@ -18,6 +18,7 @@ from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS
 from .errors import InventoryValidationError, ValidationIssue
 from .identity import identity_conflict, normalize_asset, parse_purl, purl_string, validate_client_name
 from .inventory import MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, normalize_version, validate_records
+from .models import Asset
 from .private_storage import private_directory, private_file
 from .sources.nvd import split_cpe23
 
@@ -59,7 +60,10 @@ class WebDecision:
     version: str | None
     conflict: bool = False
     service: bool = False
-    manual_version: str | None = None
+
+
+def assignable_versions(versions):
+    return [v for v in versions if known_version(v) and not _DISPLAY_LABEL.fullmatch(v)]
 
 
 def web_decision(item):
@@ -73,9 +77,9 @@ def web_decision(item):
         return WebDecision(None)
     if any(v and not known_version(v) for v in versions):
         return WebDecision(None)
-    version = preferred_version([v for v in versions if v and not _DISPLAY_LABEL.fullmatch(v)])
+    version = preferred_version(assignable_versions(versions))
     if item.get("vendor") in GENERIC_VENDORS:
-        return WebDecision(None, conflict=version is None, manual_version=version or None)
+        return WebDecision(None, conflict=version is None)
     if cpe := item.get("cpe"):
         fields = web_cpe_fields(cpe)
         if not fields or item.get("package"):
@@ -268,6 +272,31 @@ def row_key(asset):
     return (identity, asset.version) if identity else None
 
 
+def matches_target(expected, stored, *, check_owner=True):
+    """Compare a saved observation or finding with its validated inventory row."""
+    try:
+        if (expected is None or stored["asset_id"] != expected.asset_id
+                or stored.get("system_id", "") != expected.system_id
+                or (check_owner and stored.get("client", "").strip().casefold() != expected.client.strip().casefold())):
+            return False
+        asset = Asset(**stored)
+        if asset.target_key == expected.target_key:
+            return True
+        if asset.purl or asset.cpe:
+            asset = normalize_asset(asset)
+        if asset.purl or expected.purl or asset.ecosystem or expected.ecosystem:
+            key = row_key(expected)
+            return key is not None and asset.repository == expected.repository and row_key(asset) == key
+        return asset.target_key == expected.target_key
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def unknown_release(asset):
+    """Validated inventory already includes any embedded CPE or package version."""
+    return not asset.commit and not known_version(asset.version)
+
+
 def web_associated(item, asset):
     """An update may change the version, never the site or product."""
     key = row_key(asset)
@@ -301,11 +330,14 @@ class WebCoverage:
                 continue
             key = row_key(asset)
             if key:
-                if asset.system_id:
-                    self.keys.setdefault((asset.system_id.casefold(), key), []).append(asset.asset_id)
-                if key[1] and not require_same_site:
-                    self.keys.setdefault(("", key), []).append(asset.asset_id)
+                self.keys.setdefault((asset.system_id.casefold(), key), []).append(asset.asset_id)
                 self.rows[asset.asset_id] = asset
+
+    def _at_site(self, site, key):
+        if site:
+            yield from self.keys.get((site, key), ())
+        if not self.require_same_site:
+            yield from self.keys.get(("", key), ())
 
     def snapshot_row(self, item):
         row = self.snapshots.get(item.get("asset_id"))
@@ -316,23 +348,12 @@ class WebCoverage:
         return None
 
     def covering(self, item, decision):
-        if decision.manual_version:
-            row = self.rows.get(item.get("asset_id", "") + MANUAL_SUFFIX)
-            if (row and row.asset_id.casefold() in self.ids and row.system_id
-                    and row.version == decision.manual_version and web_associated(item, row)):
-                return [row.asset_id]
-            return []
         key = observation_key(item, decision.version)
         if key is None:
             return []
-        host = item.get("hostname", "")
-        local = self.require_same_site or not key[1]
-        if local and not host:
-            return []
-        found = self.keys.get((host.casefold() if local else "", key), [])
+        found = list(self._at_site(item.get("hostname", "").casefold(), key))
         row = self.snapshot_row(item)
         if row and row_key(row) == key:
-            self.rows[row.asset_id] = row
             return [row.asset_id, *found]
         return found
 
@@ -342,7 +363,7 @@ class WebCoverage:
     def plain_match(self, item, version):
         site = item.get("hostname", "").casefold()
         for key in plain_keys(item, version):
-            for asset_id in self.keys.get((site if self.require_same_site else "", key), ()):
+            for asset_id in self._at_site(site, key):
                 if not self.rows[asset_id].cpe:
                     return asset_id
             selected = self.reserved.get((site, key))
@@ -355,7 +376,7 @@ class WebCoverage:
         site, key = asset.system_id.casefold(), row_key(asset)
         if existing := self.plain_match(item, asset.version):
             return existing
-        for asset_id in self.keys.get((site, key), ()):
+        for asset_id in self._at_site(site, key):
             if asset_id not in moving:
                 return asset_id
         if (site, key) in self.reserved:

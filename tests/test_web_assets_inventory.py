@@ -1049,3 +1049,135 @@ def test_without_version_cannot_override_a_new_detection_or_ineligible_evidence(
     save_products(config, [dict(item, versions=["6.7.2"])])
     assert save_inventory(client, proposal).status_code == 409
     assert not config.inventory_directory.exists()
+
+
+@pytest.mark.parametrize("host,kinds", [("", ["meta"]), ("  ", ["meta"]), ("b.example", ["url"])])
+def test_blank_requires_a_real_site_and_direct_evidence_alone(saved_web, host, kinds):
+    config, client = saved_web
+    item = dict(PRODUCTS[2], hostname=host, evidence_types=kinds)
+    save_products(config, [item])
+    assert 'name="without_version"' not in page(client)
+    assert "/inventory/save" not in preview(client, [item["asset_id"]], without_version=item["asset_id"]).text
+    with pytest.raises(actions.RowRefused):
+        actions.build_row(item, "Acme", "")
+
+
+def test_blank_option_alone_selects_the_named_site_without_script(saved_web):
+    config, client = saved_web
+    save_products(config, [PRODUCTS[2]])
+    text = row(page(client), "WordPress")
+    assert "Add without a version for WordPress on b.example" in text
+    proposal = preview(client, without_version="w-wp")
+    assert confirmation(proposal)["pick"] == ["w-wp"]
+    assert save_inventory(client, proposal).status_code == 303
+    assert managed_rows(config)[0].version == ""
+
+
+def test_snapshot_requires_verified_owner_even_for_legacy_source():
+    asset = Asset("x", "widget", "widget", client="Acme")
+    assert actions.snapshot_index("Ａcme", [asset], {"source_id": "legacy"}) == {}
+
+
+def test_plain_package_reservations_consult_only_this_site_and_client_wide_rows():
+    from cvebeacon.web_inventory import WebCoverage
+
+    item = PRODUCTS[1]
+    package = actions.build_row(item, "Acme", "4.17.21")
+    plain = Asset("plain", "lodash", "lodash", package.version, client="Acme")
+    for site, expected in (("b.example", None), ("a.example", "plain"), ("", "plain")):
+        coverage = WebCoverage("Acme", [replace(plain, system_id=site)])
+        assert coverage.plain_match(item, package.version) == expected
+        assert coverage.reserve(item, package) == expected
+    assert WebCoverage("Acme", [plain], require_same_site=True).plain_match(item, package.version) is None
+
+
+@pytest.mark.parametrize("purl,package", [
+    ("pkg:generic/widget", ""), ("pkg:generic/widget", "widget"),
+    ("pkg:npm/%40team%2Fwidget", "@team/widget"),
+    ("pkg:npm/widget?build=test", "widget"), ("pkg:npm/widget#lib", "widget"),
+])
+def test_different_package_cannot_hide_blank_choice(saved_web, purl, package):
+    config, client = saved_web
+    item = dict(PRODUCTS[2], vendor="widget", product=package or "widget", name="Widget")
+    if package:
+        item.update(package=package, ecosystem="npm")
+    save_products(config, [item])
+    asset = Asset("other", "widget", item["product"], purl=purl, ecosystem=item.get("ecosystem", ""),
+                  client="Acme", system_id=item["hostname"])
+    write_managed(config, [asset])
+    finding = Finding(asset, Vulnerability("CVE-2026-1201"), A.NEEDS_REVIEW, "low", "saved")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    text = row(page(client), "Widget")
+    assert 'name="without_version"' in text and "1 CVE" not in text
+    report = client.get("/web-assets/report/export?client=Acme&format=json&window=all").json
+    current, = report["technologies"]
+    assert current["covered_ids"] == current["cves"] == []
+    assert confirmation(preview(client, [item["asset_id"]], without_version=item["asset_id"]))["pick"]
+
+
+@pytest.mark.parametrize("case", ["owner", "site", "omitted", "tied", "finding-owner", "finding-site", "finding-id",
+                                  "scan-id", "npm", "old-version", "unknown", "embedded", "commit"])
+def test_current_views_require_latest_and_retained_target(saved_web, case):
+    config, client = saved_web
+    asset = Asset("widget", "widget", "widget", system_id="b.example", client="Acme")
+    item = dict(PRODUCTS[2], vendor="widget", product="widget", name="Widget")
+    scanned = asset
+    if case in {"npm", "old-version", "embedded"}:
+        item.update(package="widget", ecosystem="npm")
+        asset = replace(asset, ecosystem="npm", version={"old-version": "2.0", "embedded": "1.0"}.get(case, ""))
+        scanned = replace(asset, purl="pkg:npm/widget" + ("@1.0" if asset.version else ""),
+                          version="1.0" if case == "old-version" else "")
+    elif case == "commit":
+        asset = scanned = replace(asset, repository="https://example.com/widget", commit="a" * 40)
+    elif case == "owner":
+        scanned = replace(asset, client="Other")
+    elif case == "site":
+        scanned = replace(asset, system_id="a.example")
+    save_products(config, [item])
+    write_managed(config, [asset])
+    state = StateStore(config.database_path)
+    finding = Finding(scanned, Vulnerability("CVE-2026-1202"), A.AFFECTED, "high", "saved")
+    _, events = state.record_scan([QueryResult(scanned, (finding,), ())])
+    if case in {"omitted", "tied"}:
+        state.record_scan([QueryResult(replace(asset, asset_id="different"), (), ())])
+        if case == "tied":
+            with state.transaction() as db:
+                db.execute("UPDATE runs SET completed_at=(SELECT max(completed_at) FROM runs)")
+    elif case.startswith("finding-") or case == "scan-id":
+        table = "scan_assets" if case == "scan-id" else "current_findings"
+        field = {"finding-owner": "client", "finding-site": "system_id"}.get(case, "asset_id")
+        with state.transaction() as db:
+            db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.{field}','other')")
+    review = case in {"npm", "unknown"}
+    affected = case in {"embedded", "commit"}
+    if review:
+        assert "CVE-2026-1202" in client.get(f"/findings?review_event={events[0]}").text
+    home = client.get("/").text
+    for label, count in (("Needs review", int(review)), ("Affected findings", int(affected))):
+        assert f'<span class="stat-value">{count}</span><span class="stat-label">{label}</span>' in home
+    assert "CVE-2026-1202" in client.get("/findings").text
+    for current in ("yes", "web"):
+        if current == "web" and case == "commit":
+            continue
+        text = client.get(f"/findings?current={current}&exact_asset=widget").text
+        assert ("CVE-2026-1202" in text) == (review or affected)
+        if review or affected:
+            entry = next(part for part in text.split("<tr") if "CVE-2026-1202" in part)
+            assert (">Affected<" in entry) == affected
+            assert (">Needs review<" in entry) == review
+    if case != "commit":
+        result, = client.get("/web-assets/report/export?client=Acme&format=json&window=all").json["technologies"]
+        assert bool(result["cves"]) == (review or affected)
+        assert ("1 CVE" in row(page(client), "Widget")) == (review or affected)
+
+
+def test_web_link_uses_primary_advisory_when_a_cve_alias_exists(saved_web):
+    config, client = saved_web
+    save_products(config, [PRODUCTS[2]])
+    asset = actions.build_row(PRODUCTS[2], "Acme", "")
+    write_managed(config, [asset])
+    vuln = Vulnerability("CVE-2026-1234", advisory_id="GHSA-2345-6789-cfgh")
+    finding = Finding(asset, vuln, A.NEEDS_REVIEW, "low", "saved")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    link = html.unescape(re.search(r'href="([^"]+)">1 CVE</a>', row(page(client), "WordPress"))[1])
+    assert "GHSA-2345-6789-cfgh" in client.get(link).text

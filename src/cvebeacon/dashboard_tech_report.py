@@ -91,11 +91,10 @@ def _columns(columns, vulncheck):
 
 def _cve_rows(report, columns, *, include_empty=False):
     for row in report["technologies"]:
-        technology = tuple(_cells(row, TECHNOLOGY_COLUMNS))
         if include_empty and not row["window_count"] and not row["cves"]:
-            yield (*technology, *(None for _ in columns))
+            yield (*_cells(row, TECHNOLOGY_COLUMNS), *(None for _ in columns))
         for cve in row["cves"]:
-            yield (*technology, *_cells(cve, columns))
+            yield (*_cells({**row, "versions": cve["versions"]}, TECHNOLOGY_COLUMNS), *_cells(cve, columns))
 
 
 def _saved_clients(config):

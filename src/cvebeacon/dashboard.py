@@ -23,6 +23,7 @@ from werkzeug.exceptions import HTTPException, SecurityError
 from . import restore_marker
 from .inventory_journal import InventoryUnavailable
 from .alert_groups import VersionSummary, version_group, version_product
+from .applicability import VERSION_UNKNOWN_REASON
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
@@ -38,6 +39,7 @@ from .optional_sources import (
 )
 from .reporting import write_json, write_xlsx
 from .state import SNAPSHOT_PARTS, StateStore
+from .web_inventory import matches_target, unknown_release
 from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
 
@@ -104,31 +106,6 @@ def _unreadable_snapshot_directory(path: Path) -> bool:
     except OSError:
         return True
     return False
-
-
-def _inventory_target_key(item: dict) -> tuple[str, ...]:
-    """Match stored asset data without rebuilding an Asset for every finding."""
-    identity_path = (
-        "purl" if item.get("purl") else "cpe" if item.get("cpe")
-        else "ecosystem" if item.get("ecosystem") else "commit" if item.get("commit")
-        else "product"
-    )
-    if identity_path != "product":
-        return (
-            identity_path,
-            item.get("purl", ""),
-            item.get("cpe", ""),
-            item.get("ecosystem", ""),
-            item.get("product", ""),
-            item.get("version", ""),
-            item.get("repository", ""),
-            item.get("commit", ""),
-        )
-    return (
-        item.get("vendor", "").casefold().strip(),
-        item.get("product", "").casefold().strip(),
-        item.get("version", "").strip(),
-    )
 
 
 def _page_number(values) -> int:
@@ -497,10 +474,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         message = exc.MESSAGE if isinstance(exc, PasswordCheckUnavailable) else None
         return render_template("error.html", code=code, message=message), code
 
-    def inventory_matcher(assets):
-        keys = {identifier: asset.target_key for identifier, asset in assets.items()}
-        return lambda item: keys.get(item["asset_id"]) == _inventory_target_key(item)
-
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
                  asset_id: str | None = None, now: datetime | None = None, db=None):
@@ -557,12 +530,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["stale"] = bool(latest and _old(latest["completed_at"], now))
         data["failed"] = bool(latest and latest["status"] != "completed") or bool(attempt and attempt["status"] != "completed")
         data["unfinished"] = bool(attempt and attempt["status"] == "running")
-        matches_inventory = inventory_matcher(assets)
 
         observed_assets = {}
         for item in data["assets"]:
             asset = item["asset"]
-            if matches_inventory(asset):
+            if matches_target(assets.get(asset["asset_id"]), asset):
                 observed_assets[asset["asset_id"]] = item
 
         coverage = []
@@ -600,15 +572,25 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not cvedb_on and is_cvedb_only(finding):
                 continue
             asset = finding["asset"]
-            current = matches_inventory(asset)
+            identifier = row["key"][0]
+            observed = observed_assets.get(identifier)
+            live = assets.get(identifier)
+            current = observed is not None and (
+                asset == observed["asset"] or matches_target(live, asset))
+            if current and finding["applicability"] == "affected" and unknown_release(live):
+                finding["applicability"] = "needs_review"
+                finding["reason"] = VERSION_UNKNOWN_REASON
             if not home:
                 if not summarize_findings:
                     row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
                 elif not vulncheck_on:
                     finding["vulnerability"].pop("vulncheck_kev", None)
                 row["current_inventory"] = current
-                row["display_client"] = (assets[asset["asset_id"]].client if current
-                                         else asset.get("client") or "").strip()
+                # Group reassigned history with the same product, retaining the scanned owner.
+                owner = (asset.get("client") or "").strip()
+                if current or (live and live.client != owner and matches_target(live, asset, check_owner=False)):
+                    owner = live.client
+                row["display_client"] = owner
                 findings.append(row)
             elif current:
                 if finding["applicability"] == "affected":
@@ -872,9 +854,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if payload is None:
                     data["findings_incomplete"] = True
                     continue
+                payload["applicability"] = row["finding"]["applicability"]
+                payload["reason"] = row["finding"]["reason"]
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
-                if web_asset:
-                    row["finding"]["applicability"] = included[row["key"][1]]
                 page_rows.append(row)
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows

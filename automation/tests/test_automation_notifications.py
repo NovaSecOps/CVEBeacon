@@ -643,9 +643,10 @@ def test_version_summaries_across_reads_keep_per_event_delivery(tmp_path, secret
     reviews = tuple(Finding(asset, Vulnerability(
         f"CVE-2026-{i:04d}", eu_kev=i == 1, cvss_score=i / 10, vulncheck_kev=i == 2,
     ), Applicability.NEEDS_REVIEW, "limited", VERSION_UNKNOWN_REASON) for i in range(1, 81))
-    confirmed = replace(reviews[0], applicability=Applicability.AFFECTED, reason="exact",
+    exact = replace(asset, asset_id="b", version="1.0")
+    confirmed = replace(reviews[0], asset=exact, applicability=Applicability.AFFECTED, reason="exact",
                         vulnerability=Vulnerability("CVE-2026-9999"))
-    StateStore(filename).record_scan([QueryResult(asset, (*reviews, confirmed), ())])
+    StateStore(filename).record_scan([QueryResult(asset, reviews, ()), QueryResult(exact, (confirmed,), ())])
     result = dispatch(cfg, filename, wire, clock)
     assert result["attempted"] == 8
     for name, channel_result in result["channels"].items():
@@ -848,10 +849,11 @@ def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(
     cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
     path = tmp_path / "core.db"
     asset = Asset("a", "Acme", "Widget")
-    confirmed = Finding(asset, Vulnerability("CVE-2026-1000"), Applicability.AFFECTED, "high", "exact")
+    exact = replace(asset, asset_id="exact", version="1.0")
+    confirmed = Finding(exact, Vulnerability("CVE-2026-1000"), Applicability.AFFECTED, "high", "exact")
     reviews = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i}"), Applicability.NEEDS_REVIEW,
                             "limited", VERSION_UNKNOWN_REASON) for i in range(1001, 1004))
-    StateStore(path).record_scan([QueryResult(asset, (confirmed, *reviews), ())])
+    StateStore(path).record_scan([QueryResult(exact, (confirmed,), ()), QueryResult(asset, reviews, ())])
     capacity = ledger_module.MAX_ROWS
     with sqlite3.connect(path) as db:
         original = db.execute("SELECT payload_json FROM events WHERE event_id=3").fetchone()[0]
@@ -999,7 +1001,7 @@ def test_confirmed_then_exploited_groups_then_plain_groups_then_other_reviews(tm
     path = tmp_path / "core.db"
     results = []
     for product in ("Other", "Plain", "Exploited", "Confirmed"):
-        asset = Asset(product, "Acme", product)
+        asset = Asset(product, "Acme", product, "1.0" if product == "Confirmed" else "")
         finding = Finding(asset, Vulnerability("CVE-2026-1000", cisa_kev=product == "Exploited"),
                           Applicability.AFFECTED if product == "Confirmed" else Applicability.NEEDS_REVIEW,
                           "limited", VERSION_UNKNOWN_REASON if product in ("Plain", "Exploited") else "other")

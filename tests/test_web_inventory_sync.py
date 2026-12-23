@@ -1831,15 +1831,18 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
     client_archive.restore_client(config, archive, users=users, actor="admin")
     reconcile(config)
     assert managed_rows(config) == [old] and not auto_events(users)
+    saved["entries"][old.asset_id[:-2]]["digest"] = ""
     assert json.loads(read_bytes(path)) == {**saved, "binding": ""}
-    assert not json.loads(read_bytes(other))["binding"]
+    restored_other = json.loads(read_bytes(other))
+    assert not restored_other["binding"] and not restored_other["entries"][old.asset_id[:-2]]["digest"]
     complete(config, 3, sites={BASE_SITE: False}, status="partial")
     reconcile(config)
     assert managed_rows(config) == [old] and not auto_events(users)
     complete(config, 4)
     assert managed_rows(config) == [old]
     complete(config, 5)
-    assert len(auto_events(users)) == 1
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert sync.inspect(config, "Acme").proposals[old.asset_id[:-2]].manual
 
 
 def test_web_reads_and_clock_leave_retained_review_after_archive_alone(blank):
@@ -3359,7 +3362,7 @@ def test_package_replaced_by_plain_row_cannot_be_readopted_on_absence(blank):
     assert "Inventory conflict" in page(client)
 
 
-def test_restore_disarms_due_removals_until_new_complete_detection(blank, monkeypatch):
+def test_backup_restore_requires_manual_removal_even_after_fresh_detection(blank, monkeypatch):
     from cvebeacon import backup
 
     config, users, client = setup(blank, "auto", auto_remove="on")
@@ -3384,7 +3387,9 @@ def test_restore_disarms_due_removals_until_new_complete_detection(blank, monkey
     complete(config, 5)
     now += timedelta(days=31)
     reconcile(config)
-    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    assert managed_rows(config) == [missing] and not auto_events(users)
+    proposal = sync.inspect(config, "Acme").proposals[missing.asset_id[:-2]]
+    assert proposal.manual and proposal.can_remove
 
 
 def test_owner_mismatch_blocks_changes_and_retry(blank):
@@ -3697,3 +3702,164 @@ def test_auto_requires_a_recorded_write_even_for_an_exact_import(blank, change):
         reconcile(config)
     assert managed_rows(config) == [original] and not auto_events(users)
     assert f'value="{change}"' in card(page(client))
+
+
+def import_widget(client, path, source, category="web-server", mode="replace"):
+    from test_dashboard_inventory import paste_upload, submit, upload
+
+    url = f"/watch/clients/{path.stem}?name=Acme"
+    data = ("asset_id,vendor,product,version,system_id,category\n"
+            f"{row('widget', '1.0').asset_id},widget,widget,1.0,{HOST},{category}\n")
+    form = upload(client, url, data.encode()) if source == "csv" else paste_upload(client, url, data)
+    result = submit(client, url, form, mode=mode, system_id="4", category="5")
+    assert result.status_code == 303, result.text
+    return url
+
+
+@pytest.mark.parametrize("source", ["paste", "csv", "restore", "remove-add", "client", "backup"])
+@pytest.mark.parametrize("next_change", ["update", "remove"])
+def test_human_publication_revokes_auto_even_for_equal_content(blank, source, next_change):
+    from cvebeacon import backup
+
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    original = dict(product("widget", "1.0"), category="web-server")
+    complete(config, 1, [original])
+    before = managed_rows(config)
+    if source == "client":
+        archive = client_archive.delete_client(config, path.stem, "Acme", users=users, actor="admin")
+        client_archive.restore_client(config, archive, users=users, actor="admin")
+    elif source == "backup":
+        saved = backup.create(config)
+        backup.restore(config, saved.id)
+    elif source == "restore":
+        url = import_widget(client, path, "paste", "private")
+        assert managed_rows(config)[0].category == "private"
+        assert change(client, url, "restore", version=versions(path)[0].name.split(".")[1]).status_code == 303
+    elif source == "remove-add":
+        url = f"/watch/clients/{path.stem}?name=Acme"
+        assert change(client, url, "remove", confirm="remove").status_code == 303
+        import_widget(client, path, "paste", mode="add")
+    else:
+        import_widget(client, path, source)
+    assert managed_rows(config) == before
+    state = sync._read_state(sync.state_path(config, "Acme"), "Acme")
+    assert not state["binding"] and not state["entries"][original["asset_id"]]["digest"]
+    for number in (2, 3):
+        complete(config, number, [product("widget", "2.0")] if next_change == "update" else [])
+        reconcile(config)
+        assert managed_rows(config) == before
+
+
+def test_append_retains_only_untouched_auto_rows_and_fails_closed(blank, monkeypatch):
+    config, _, client = setup(blank, "auto")
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    complete(config, 1, [product("other", "1")])
+    before = managed_rows(config)
+    state_path = sync.state_path(config, "Acme")
+    saved = read_bytes(state_path)
+    replace_bytes = inventory_journal.replace_bytes
+
+    def interrupt(target, data):
+        if target.name == inventory_journal.PARTS["sync"]:
+            raise OSError
+        replace_bytes(target, data)
+
+    from test_dashboard_inventory import paste_upload, submit
+
+    url = f"/watch/clients/{path.stem}?name=Acme"
+    data = "asset_id,vendor,product,version\nextra,extra,extra,1\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(inventory_journal, "replace_bytes", interrupt)
+        result = submit(client, url, paste_upload(client, url, data), mode="add")
+        assert result.status_code == 503
+    assert managed_rows(config) == before and read_bytes(state_path) == saved
+    import_widget(client, path, "paste", mode="add")
+    assert not sync._read_state(state_path)["binding"]
+    complete(config, 2, [product("other", "2"), product("widget", "2")])
+    assert [a.version for a in managed_rows(config)] == ["2", "1.0"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_auto_covers_a_later_site_in_either_order(blank, reverse):
+    config, _, client = setup(blank, "auto")
+    second = ("https", "b.test", 443, "/")
+    assert save(client, hostname=second[1]).status_code == 303
+    sites = {BASE_SITE: True, second: True}
+    items = [product("widget", "1.0", site=site) for site in sites]
+    if reverse:
+        items.reverse()
+    complete(config, 1, items[:1], sites=sites)
+    complete(config, 2, items, sites=sites)
+    complete(config, 3, items[::-1], sites=sites)
+    reconcile(config)
+    assert {a.system_id for a in managed_rows(config)} == {HOST, "b.test"}
+    assert len(managed_rows(config)) == 2
+
+
+def test_auto_respects_site_less_coverage_on_update(blank):
+    config, _, _ = setup(blank, "auto")
+    old = row("widget", "1.0")
+    shared = replace(old, asset_id="shared", system_id="", version="2.0")
+    write_auto_rows(config, [old], personal=[shared])
+    complete(config, 1, [product("widget", "2.0")])
+    assert managed_rows(config) == [old, shared]
+
+
+def test_manual_update_cannot_depend_on_a_simultaneous_auto_move(blank):
+    config, _, client = setup(blank, "auto")
+    assert save(client, path="/about").status_code == 303
+    sites = {BASE_SITE: True, PATH_SITE: True}
+    moving, manual = row("widget", "2"), row("widget", "1", site=PATH_SITE)
+    write_auto_rows(config, [moving], personal=[manual])
+    run(config, 1, [product("widget", "3"), product("widget", "2", site=PATH_SITE)], sites=sites)
+    current = sync.inspect(config, "Acme")
+    assert not current.proposals and moving.asset_id in current.conflicts
+
+
+def test_changes_explains_manual_count_and_blank_update(blank):
+    config, _, client = setup(blank, "auto")
+    write_auto_rows(config, [row("auto", "1")], personal=[row("widget", ""), row("older", "1")])
+    complete(config, 1, [product("auto", "1"), product("widget", "2.0"), product("older", "1")])
+    text = card(page(client))
+    assert "2 web inventory rows require manual decisions" in text
+    assert "Version not disclosed → 2.0" in text
+    assert post(client, "mode", mode="review").status_code == 303
+    assert "require manual decisions" not in card(page(client))
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_undo_of_interrupted_restore_returns_rows_to_manual_control(blank, monkeypatch, pending):
+    from cvebeacon import backup, backup_restore
+
+    config, _, _ = setup(blank, "auto")
+    complete(config, 1, [product("widget", "1.0")])
+    saved = backup.create(config)
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+
+    def interrupt_current(target, data):
+        if target == path:
+            raise OSError("publication interrupted")
+        web_assets.replace_bytes(target, data)
+
+    with monkeypatch.context() as patch:
+        if pending:
+            patch.setattr(inventory_journal, "replace_bytes", interrupt_current)
+        complete(config, 2, [product("widget", "2.0")])
+    assert inventory_journal.pending_exists(path.parent) == pending
+
+    def interrupt(*args, **kwargs):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_state, "migrate", interrupt)
+        patch.setattr(backup_restore.Folders, "undo", interrupt)
+        with pytest.raises(backup.BackupError, match="rollback"):
+            backup.restore(config, saved.id)
+    safety = backup_restore.pending_restore(config)["safety"]
+    assert backup.restore(config, safety)["undo"]
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "2.0")]
+    complete(config, 3, [product("widget", "3.0")])
+    assert managed_rows(config) == [row("widget", "2.0")]
