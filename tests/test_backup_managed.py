@@ -61,18 +61,10 @@ def assert_private(path):
         assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive managed names")
-@pytest.mark.parametrize("role, name", [
-    ("inventories", CURRENT.upper()), ("inventories", ".ARCHIVE"),
-    ("web-assets", SNAPSHOT.upper()), ("web-inventory", SNAPSHOT + ".MANIFEST.JSON"),
-])
-def test_managed_alias_cannot_be_silently_excluded(config, role, name):
-    path = config.database_path.parent / role / name
-    if name == ".ARCHIVE":
-        private_directory(path, owner_only=True)
-    else:
-        write(path)
-    with pytest.raises(managed.ManagedSourceError, match="case"):
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive archive directory")
+def test_archive_directory_alias_cannot_be_silently_excluded(config):
+    private_directory(config.inventory_directory / ".ARCHIVE", owner_only=True)
+    with pytest.raises(managed.ManagedSourceError, match="archive"):
         managed.enumerate_sources(config)
 
 

@@ -183,16 +183,6 @@ def _limit(role: str, name: str) -> int | None:
             return 128 if suffix == ".sync-mode" else MAX_BYTES
         if role == WEB and suffix in WEB_SUFFIXES:
             return 65536 if suffix.endswith(MANIFEST) else MAX_BYTES
-    # A noncanonical spelling on Windows can refer to a live managed file.
-    # Neither omit it silently nor carry it into a replacement as a local file.
-    if os.name == "nt":
-        if role == INVENTORIES:
-            alias = (name.lower() == client_archive.ARCHIVE_DIRECTORY
-                     or managed_inventory.is_managed_storage_name(name, ignore_case=True))
-        else:
-            alias = name != name.lower() and _limit(role, name.lower()) is not None
-        if alias:
-            raise ManagedSourceError("a managed name has unexpected letter case; correct it before backup or restore")
     return None
 
 

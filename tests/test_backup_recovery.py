@@ -147,6 +147,24 @@ def test_case_variant_folder_does_not_supply_live_databases(tmp_path, role):
     assert backup.create(cfg).databases == 2
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive managed names")
+@pytest.mark.parametrize("role, name", [
+    ("inventories", "UNASSIGNED.JSON"), ("inventories", ".ARCHIVE"),
+    ("web-assets", "A" * 64 + ".JSON"), ("web-inventory", "a" * 64 + ".json.MANIFEST.JSON"),
+])
+def test_restore_never_carries_a_managed_alias_as_a_local_file(tmp_path, role, name):
+    cfg, saved = example(tmp_path)
+    path = tmp_path / role / name
+    live = write(path / "extra" if name == ".ARCHIVE" else path, b"live only")
+    if name != ".ARCHIVE":
+        captured = backup.create(cfg)
+        assert captured.managed == "included" and captured.excluded == 1
+    with pytest.raises(backup.BackupError, match="case"):
+        backup.restore(cfg, saved.id)
+    assert live.read_bytes() == b"live only" and not folders.pending_restore(cfg)
+    check(cfg, False)
+
+
 def test_long_managed_paths_round_trip(tmp_path):
     cfg, _ = example(tmp_path)
     local = write(cfg.inventory_directory / ("x" * 120) / ("y" * 120) / "notes", b"local")
