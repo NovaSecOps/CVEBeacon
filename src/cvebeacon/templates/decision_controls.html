@@ -1,0 +1,44 @@
+{% from 'ui.html' import button %}
+{% macro controls(row) %}
+{% if row.history %}
+<h2>Decision history · {{ row.history|length }} of {{ row.history[0].total }}</h2>
+<ul>{% for item in row.history %}
+<li class="break">{{ 'Dismissal recorded' if item.action == 'dismissed' else 'Reopened' }} by {{ item.username }} · {{ watch_stamp(item.at) }}
+{% if item.reason %} · {{ item.reason }} · End date {{ item.end_date }} UTC{% endif %}
+{% if item.note %}<br>{{ item.note }}{% endif %}</li>
+{% endfor %}</ul>
+{% endif %}
+{% if row.blocked and not row.dismissed and not row.waiting %}<p>Cannot dismiss. {{ row.blocked }}</p>{% endif %}
+{% if not can('dismiss_findings') %}
+<p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>
+{% elif row.token %}
+{% if row.can_reopen %}
+{{ decision_form(row, 'reopen') }}
+{% endif %}
+{% if not row.blocked and not row.dismissed %}
+{{ decision_form(row, 'preview') }}
+{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro decision_form(row, action) %}
+<form method="post" action="{{ url_for('decide') }}" class="stack">
+<input type="hidden" name="csrf" value="{{ g.entry.csrf }}">
+<input type="hidden" name="back" value="{{ row.back }}">
+<input type="hidden" name="asset" value="{{ row.key[0] }}">
+<input type="hidden" name="advisory" value="{{ row.key[1] }}">
+<input type="hidden" name="action" value="{{ action }}">
+<input type="hidden" name="token" value="{{ row.token }}">
+{% if action == 'preview' %}
+<label class="field">Reason<select name="reason" required>
+{% for reason in decision_reasons %}<option{% if request.form.reason == reason %} selected{% endif %}>{{ reason }}</option>{% endfor %}
+</select></label>
+<label class="field">Reopen on (00:00 UTC)<input type="date" name="end" value="{{ request.form.end or row.default }}" min="{{ row.tomorrow }}" max="{{ row.maximum }}" required></label>
+<p class="help">Choose tomorrow through {{ row.maximum }} UTC.{% if row.default == row.maximum %} Without a version the limit is 7 days.{% endif %}</p>
+{% endif %}
+<label class="field">Explanation for {{ 'reopening' if action == 'reopen' else 'dismissal' }} (one line, up to 500 characters)
+<input name="note" value="{{ request.form.note }}" maxlength="500" required autocomplete="off"></label>
+<p class="help">Accounts with Dismiss findings or View audit can read this. Leave out secrets.</p>
+<div>{{ button('Reopen finding' if action == 'reopen' else 'Review dismissal', kind='secondary') }}</div>
+</form>
+{% endmacro %}
