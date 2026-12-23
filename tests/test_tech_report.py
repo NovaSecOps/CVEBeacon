@@ -1968,6 +1968,16 @@ def test_products_read_findings_only_for_displayed_rows_and_all_their_sites(seed
     assert selected == [{"x"}, {"x", "y"}]
 
 
+@pytest.mark.parametrize("count", [1000, 1001])
+def test_products_say_when_only_the_first_thousand_are_counted(seeded, count):
+    config, browser = seeded
+    save_review(config, [dict(PRODUCTS[0], asset_id=f"p{i}", name=f"product {i}", product=f"product {i}")
+                         for i in range(count)])
+    for view in ("site", "tech"):
+        text = browser.get("/web-assets/products", query_string={"client": CLIENT, "view": view}).text
+        assert ("only the first 1,000 of 1,001 detected products" in text) == (count > 1000)
+
+
 def test_products_ignore_an_impossible_stored_score(seeded):
     config, _ = seeded
     save_review(config, [PRODUCTS[0]])

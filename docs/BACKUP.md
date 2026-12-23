@@ -304,8 +304,9 @@ says what to stop or wait for.
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery
 record of an interrupted restore. To restore a backup that keeps its data in
-another folder, set `[state] database` to the path named in the message and
-`[backup] directory` to the folder that holds the backup, then restore again.
+another folder, use a configuration file with the original file name. Set
+`[state] database` to the path named in the message and `[backup] directory` to
+the folder that holds the backup, then restore again.
 If it then refuses the managed files, restore with `--no-managed` first, set
 `[backup] directory` again and repeat the restore for the managed files.
 Under the shared run lock, it verifies the selected backup contents and

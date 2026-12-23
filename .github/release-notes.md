@@ -26,6 +26,7 @@ Released {{DATE}}.
 
 - **Opening a page never changes inventory.** This covers the Web assets pages, the Technology report and its exports. Automatic changes apply after a detection or during a background check while the dashboard runs.
 - **Automatic removal.** Only complete site results from detections run through CVEBeacon count as misses. Automatic removals wait for a complete run.
+- **Known limit: edited rows in Auto mode.** As in 0.3.0, Auto can replace or remove a web inventory row that somebody edited by hand. Use Review mode for those clients.
 - **Technology report.** Counts belong to the client, site, product and version in the inventory. A product without a result in the latest scan says "Awaiting scan". Known findings still count when a scan is incomplete. The printable report shows one card per technology.
 - **Optional host exposure.** Shodan InternetDB lookups are off by default. They need `sources.shodan_internetdb_enabled` and an acknowledgement per client. Only public IP addresses resolved locally from that client's allowlist are sent to `internetdb.shodan.io`. Host names, client names and inventory are not. Results are informational and never create findings or alerts.
 

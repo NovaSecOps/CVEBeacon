@@ -847,6 +847,7 @@ def create_web_blueprint(config):
         products, reviews, run, snapshot, snapshot_rows = [], [], None, None, []
         reason_counts = []
         last_job, truncated, removed = None, False, False
+        saved_products = 0
         history_unavailable = False
         site_rows, site_summary = [], {}
         output = None
@@ -905,7 +906,8 @@ def create_web_blueprint(config):
                 if review_path.exists() or review_path.is_symlink():
                     detail = decode_json(read_bytes(review_path))
                     products, reviews, run = _review_metadata(detail, client)
-                    truncated = len(products) > 1000 or len(reviews) > 1000
+                    saved_products = len(products)
+                    truncated = saved_products > 1000 or len(reviews) > 1000
                     versions_hidden = any(item.get("reason") == "version-unknown" for item in reviews)
                     for item in reviews:
                         display, target_url = _redirect_target_urls(item.get("redirect_target"))
@@ -1255,7 +1257,8 @@ def create_web_blueprint(config):
             if not next_steps:
                 next_steps.append({
                     "state": "done", "title": "Open the technology report",
-                    "detail": "No outstanding work for this client.",
+                    "detail": ("No outstanding work in the first 1,000 detected products."
+                               if saved_products > 1000 else "No outstanding work for this client."),
                     "url": url_for("tech_report.index", client=client),
                     "action_label": "Open report"})
         next_steps = next_steps[:3]
@@ -1280,7 +1283,7 @@ def create_web_blueprint(config):
                                run=run, reason_counts=reason_counts, snapshot=snapshot,
                                available=available, notice=COMPANION_NOTICE,
                                last_job=last_job, history_unavailable=history_unavailable,
-                               truncated=truncated, removed=removed, error=error,
+                               truncated=truncated, saved_products=saved_products, removed=removed, error=error,
                                versions_hidden=versions_hidden, reason_labels=_REASON_LABELS,
                                prefill_entry=prefill_entry, prefill_url=prefill_url, flt=flt, chips=chips,
                                categories=categories, site_names=site_names, matched_count=len(matched),

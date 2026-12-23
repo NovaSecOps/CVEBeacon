@@ -395,7 +395,8 @@ unlisted host and port, the page offers to pre-fill the add-site form; saving
 still requires a fresh authorisation attestation. Reaching the redirect limit
 points to the Maximum redirects field. Request counts include connection
 attempts and redirects. The page never renders response bodies, cookie values
-or arbitrary response fields. Tables show at most 1,000 entries each; complete
+or arbitrary response fields. Tables show at most 1,000 entries each, and
+**Products** counts and adds only the first 1,000 products of a client; complete
 records stay in the private files.
 
 The client's inventory page links to **Web assets** and shows the number of
@@ -450,7 +451,9 @@ means that detection's results are recorded but not applied automatically; run
 detection again. When a detected product relies on a saved web snapshot for monitoring,
 automatic removal waits until the snapshot can be read and confirms coverage
 of the detected version. Inventory sync touches only rows added from Web assets
-for this client.
+for this client. That includes rows somebody edited later: **Auto** can replace
+their version or remove them. Use **Review** for a client whose web rows you
+edit by hand.
 
 Opening a Web assets page never applies changes or triggers a retry. The running
 dashboard service checks for confirmed changes that failed to publish and for
