@@ -24,6 +24,15 @@ def present(data):
     return True
 
 
+def _valid_staging(entry):
+    from .backup import STAGING_FILE
+
+    if isinstance(entry, str):
+        return STAGING_FILE.fullmatch(entry)
+    return (isinstance(entry, list) and len(entry) == 3 and STAGING_FILE.fullmatch(entry[0])
+            and all(type(n) is int for n in entry[1:]) and entry[2] != 0)
+
+
 def pending_restore(config):
     from . import backup
 
@@ -32,18 +41,23 @@ def pending_restore(config):
         with os.fdopen(private_file(path, readonly=True, share_delete=True), "rb") as stream:
             record = json.loads(stream.read(backup.MAX_MANIFEST + 1), object_pairs_hook=backup._unique_pairs)
         roots = record["roots"]
+        staged = record.get("staged", {})
         if (all(backup.BACKUP_ID.fullmatch(record[key]) for key in ("backup", "safety"))
                 and type(record["managed"]) is bool and isinstance(roots, dict)
                 and set(roots) == (set(ROOTS) if record["managed"] else set())
                 and all(v is None or isinstance(v, list) and len(v) == 2 and v[1]
                         and all(type(n) is int for n in v) for v in roots.values())
                 and record["skip"] in ([], ["jobs", "users"])
+                and isinstance(staged, dict)
+                and all(Path(p).is_absolute() and "\0" not in p and _valid_staging(entry)
+                        for p, entry in staged.items())
                 and isinstance(record["absent"], list)
                 and all(Path(p).is_absolute() and "\0" not in p for p in [record["store"], *record["absent"]])
                 and backup._valid_hash(record["manifest"])):
             return record
     except FileNotFoundError:
-        return None
+        if not present(path.parent):
+            return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError, CVEBeaconError):
         pass
     return {"unreadable": True}
