@@ -1327,7 +1327,7 @@ def _space(policy, old, *, download=0, artifacts=None, wheels=()):
     installed = {}
     for root, _, files in os.walk(old / ".venv"):
         for name in files:
-            info = (Path(root) / name).lstat()
+            info = (Path(root) / name).stat(follow_symlinks=False)
             installed[info.st_dev, info.st_ino] = info.st_blocks * 512
     unpacked = {}
     tags = set(sys_tags()) if wheels else set()
