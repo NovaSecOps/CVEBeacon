@@ -532,7 +532,7 @@ def test_disable_is_not_blocked_by_the_consent_lock(tmp_path):
         lock.release()
 
 
-def test_restore_rotates_the_generation_of_another_data_folder(tmp_path, monkeypatch):
+def test_restore_refuses_another_data_folder_without_rotating_consent(tmp_path, monkeypatch):
     data_a = tmp_path / "data_a"
     data_b = tmp_path / "data_b"
     data_a.mkdir(mode=0o700)
@@ -573,11 +573,13 @@ shodan_internetdb_enabled = {str(enabled).lower()}
     created = backup.create(config_a)
     config_b = write_config_for("data_b", False)
     assert shodan_internetdb.restore_generation(config_b) is None
-    with pytest.raises(backup.BackupError, match="folder layout.*--no-managed"):
-        backup.restore(config_b, created.id)
-    assert load_config(path).database_path == config_b.database_path
-    assert shodan_internetdb.restore_generation(config_a) == before
-    backup.restore(config_b, created.id, include_managed=False)
+    for managed in (True, False):
+        with pytest.raises(backup.BackupError, match="data folder"):
+            backup.restore(config_b, created.id, include_managed=managed)
+        assert load_config(path).database_path == config_b.database_path
+        assert shodan_internetdb.restore_generation(config_a) == before
+        assert shodan_internetdb.restore_generation(config_b) is None
+    backup.restore(write_config_for("data_a", False), created.id, include_managed=False)
     live = load_config(path)
     after = shodan_internetdb.restore_generation(live)
     assert after and after != before
@@ -1492,6 +1494,9 @@ def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
     assert "only if you choose" in lowered and "enable a client again" in lowered
     assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
     assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    assert "`web-exposure/`" in lowered
+    assert "does not need to be copied for a complete backup" in lowered
+    assert "do not copy or restore `restore-generation`" in lowered
     upgrading = " ".join(
         (root / "docs" / "UPGRADING.md").read_text(encoding="utf-8").split()).casefold()
     assert "earlier cvebeacon versions cannot read version 2 backups and may remove them as expired" in upgrading

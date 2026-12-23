@@ -1,6 +1,6 @@
 """Recovery boundaries, retention and restore scope."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import errno
 from itertools import count
 import json
@@ -21,7 +21,8 @@ from cvebeacon import managed_inventory, shodan_internetdb, update_state, web_as
 from cvebeacon.config import InventoryConfig
 from cvebeacon.dashboard_jobs import JobManager, JobStore
 from cvebeacon.errors import ConfigurationError
-from test_backup import _accounts, _login, delay, manifest, seed, values, write_manifest
+from cvebeacon.state import StateStore
+from test_backup import _accounts, _login, delay, manifest, replace_file, seed, values, write_manifest
 from test_backup_create_managed import CURRENT, write
 from test_backup_managed import assert_private, make_public
 from test_backup_restore_managed import check, example
@@ -88,12 +89,12 @@ def test_staging_retries_name_collisions(tmp_path, monkeypatch, folder):
     keep = write(occupied / "note", b"mine") if folder else write_state(occupied, b"mine")
     names = iter(["aaaaaaaa", "bbbbbbbb", "cccccccc"] if folder else ["00000000", "aaaaaaaa", "bbbbbbbb"])
     monkeypatch.setattr(backup, "secrets", SimpleNamespace(token_hex=lambda _: next(names)))
-    restored, directory, copies = backup._validate_restored_config(cfg, saved.path, manifest(saved))
-    try:
-        assert keep.read_bytes() == b"mine" and next(iter(copies.values())).is_file()
-        assert (directory if folder else restored.config_path).name == prefix + "bbbbbbbb"
-    finally:
-        shutil.rmtree(directory)
+    with ExitStack() as cleanup:
+        restored, copies = backup._validate_restored_config(cfg, saved.path, manifest(saved), cleanup)
+        staged = next(iter(copies.values()))
+        assert keep.read_bytes() == b"mine" and staged.is_file()
+        assert (staged.parent if folder else restored.config_path).name == prefix + "bbbbbbbb"
+    assert not restored.config_path.exists() and not staged.parent.exists()
 
 
 def test_failed_validation_unlink_removes_key_copies(tmp_path, monkeypatch):
@@ -116,6 +117,50 @@ def test_failed_validation_unlink_removes_key_copies(tmp_path, monkeypatch):
         backup.restore(cfg, saved.id)
     assert str(blocked[0]) in str(error.value)
     assert not list(tmp_path.glob(".backup-validate-*")) and not folders.pending_restore(cfg)
+
+
+@pytest.mark.parametrize("kind", ["config", "key"])
+def test_validation_cleanup_leaves_a_replacement_for_inspection(tmp_path, monkeypatch, kind):
+    cfg = secret_config(tmp_path)
+    saved = backup.create(cfg, include_secrets=True)
+    load = backup.load_config
+    replaced = []
+
+    def exchange(path, **kwargs):
+        result = load(path, **kwargs)
+        if path.name.startswith(".backup-config-"):
+            if kind == "key":
+                path = next(tmp_path.glob(".backup-validate-*")) / "0"
+            path.rename(tmp_path / "aside")
+            replaced.append(write_state(path, b"mine"))
+        return result
+
+    monkeypatch.setattr(backup, "load_config", exchange)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert str(replaced[0]) in str(error.value) and replaced[0].read_bytes() == b"mine"
+    assert len(backup.list_backups(cfg)) == 1
+
+
+def test_restore_closes_source_before_checking_destination(tmp_path, monkeypatch):
+    source = write_state(tmp_path / "source", b"saved")
+    target = tmp_path / "destination"
+    opened = []
+    open_source, digest = backup._open_copy_source, folders.digest
+
+    def track(*args, **kwargs):
+        opened.append(open_source(*args, **kwargs))
+        return opened[-1]
+
+    def check_closed(path):
+        with pytest.raises(OSError):
+            os.fstat(opened[0])
+        return digest(path)
+
+    monkeypatch.setattr(backup, "_open_copy_source", track)
+    monkeypatch.setattr(folders, "digest", check_closed)
+    folders._copy(source, target, digest(source))
+    assert target.read_bytes() == b"saved"
 
 
 def test_marker_still_present_after_failed_open_blocks_changes(tmp_path, monkeypatch):
@@ -670,7 +715,8 @@ def test_prune_counts_disappeared_directory_as_removed(tmp_path, monkeypatch):
 @pytest.mark.parametrize("operation", ["create", "restore", "update"])
 def test_staging_files_never_become_databases(tmp_path, operation):
     cfg, saved = example(tmp_path)
-    files = [write_state(tmp_path / f".backup-{kind}-a1b2c3_d", cfg.database_path.read_bytes())
+    contents = cfg.database_path.read_bytes()
+    files = [write_state(tmp_path / f".backup-{kind}-a1b2c3_d", contents)
              for kind in ("db", "config", "secret")]
     unrelated = write_state(tmp_path / ".backup-db-personal.txt", b"local")
     if operation == "update":
@@ -681,8 +727,85 @@ def test_staging_files_never_become_databases(tmp_path, operation):
         created = next(x for x in backup.list_backups(cfg) if x.id == result["safety"])
     else:
         created = backup.create(cfg)
-    assert created.databases == 2 and not any(p.exists() for p in files)
+    assert created.databases == 2 and all(p.read_bytes() == contents for p in files)
     assert unrelated.read_bytes() == b"local"
+
+
+def test_create_preserves_personal_and_retired_external_keys(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    cfg = secret_config(data)
+    original = write(tmp_path / "keys" / ".backup-secret-original", b"retired")
+    current = write(original.with_name("current"), b"active")
+    cfg.config_path.write_bytes(cfg.config_path.read_bytes().replace(b"secret.txt", b"../keys/.backup-secret-original"))
+    backup.create(backup.load_config(cfg.config_path), include_secrets=True)
+    personal = write(current.with_name(".backup-secret-personal"), b"mine")
+    cfg.config_path.write_bytes(cfg.config_path.read_bytes().replace(b".backup-secret-original", b"current"))
+    saved = backup.create(backup.load_config(cfg.config_path), include_secrets=True)
+    assert (saved.path / manifest(saved)["secrets"][0]["file"]).read_bytes() == b"active"
+    assert personal.read_bytes() == b"mine" and original.read_bytes() == b"retired"
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("skip", [False, True])
+def test_restore_refuses_to_move_the_recovery_marker(tmp_path, capsys, managed, skip):
+    cfg = secret_config(tmp_path)
+    key = tmp_path / "secret.txt"
+    path = cfg.config_path
+    path.write_bytes(path.read_bytes().replace(b'"state.db"', b'"A/state.db"') + b'\n[backup]\ndirectory = "store"\n')
+    saved = backup.create(backup.load_config(path), include_secrets=True, include_managed=managed)
+    key.unlink()
+    live = b'[state]\ndatabase = "B/state.db"\n[watch]\nenabled = true\n[backup]\ndirectory = "store"\n'
+    path.write_bytes(live)
+    argv = ["--config", str(path), "backup", "restore", saved.id, "--yes"]
+    assert cli.main(argv + (["--no-managed"] if skip else [])) == 2
+    assert "data folder" in capsys.readouterr().err
+    assert path.read_bytes() == live and not key.exists()
+    assert not (tmp_path / "B").exists() and list(saved.path.parent.iterdir()) == [saved.path]
+
+
+def test_advice_for_another_data_folder_works(tmp_path):
+    cfg = write_config(tmp_path, inventory=False)
+    path = cfg.config_path
+    original = path.read_bytes()
+    old = original.replace(b'"state.db"', b'"old/state.db"')
+    path.write_bytes(old)
+    source = backup.load_config(path)
+    StateStore(source.database_path).initialize()
+    saved = backup.create(source, include_managed=False)
+    # Only the backup folder reaches the new installation.
+    new = original.replace(b'"state.db"', b'"new/state.db"')
+    path.write_bytes(new)
+    live = backup.load_config(path)
+    StateStore(live.database_path).initialize()
+    store = live.database_path.parent / "backups"
+    saved.path.parent.rename(store)  # Unlike a copy, this keeps the owner-only access on Windows.
+    source.database_path.parent.rename(tmp_path / "gone")
+    with pytest.raises(backup.BackupError) as caught:
+        backup.restore(live, saved.id)
+    message = str(caught.value)
+    assert f"database to {source.database_path} and" in message and f"directory to {store}," in message
+    directory = json.dumps(str(store)).encode()
+    path.write_bytes(old + b"\n[backup]\ndirectory = " + directory + b"\n")
+    assert backup.restore(backup.load_config(path), saved.id)["restored"] == saved.id
+    assert source.database_path.is_file() and path.read_bytes() == old
+
+
+def test_restore_rechecks_data_folder_under_lock(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    verify = backup._verify
+
+    def changed(*args, **kwargs):
+        contents = cfg.config_path.read_bytes().replace(b'"state.db"', b'"elsewhere/state.db"')
+        replace_file(saved, "config.toml", contents)
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "_verify", changed)
+    with pytest.raises(backup.BackupError, match="data folder"):
+        backup.restore(cfg, saved.id, include_managed=False)
+    assert not shodan_internetdb.restore_generation_path(cfg).exists()
+    assert len(backup.list_backups(cfg)) == 1
+    check(cfg, False)
 
 
 def test_cleanup_respects_configured_database(tmp_path):
@@ -917,6 +1040,43 @@ def test_configuration_is_last(tmp_path, monkeypatch):
     assert order == ["secret", "config"]
 
 
+def test_publication_must_not_move_a_replacement_key(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    saved = backup.create(cfg, include_secrets=True)
+    publish = backup._replace_staged
+    replaced = []
+
+    def exchange(item):
+        if item.kind == "secret" and not replaced:
+            item.temporary.rename(tmp_path / "aside")
+            replaced.append(write_state(item.temporary, b"mine"))
+        publish(item)
+
+    monkeypatch.setattr(backup, "_replace_staged", exchange)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert str(replaced[0]) in str(error.value) and replaced[0].read_bytes() == b"mine"
+    assert (tmp_path / "secret.txt").read_bytes() == b"synthetic secret"
+
+
+def test_cleanup_after_publication_leaves_a_replacement_for_inspection(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    finish = folders.Folders.finish
+    replaced = []
+
+    def exchange(plan):
+        finish(plan)
+        path = next(tmp_path.glob(".backup-db-*"))
+        path.rename(tmp_path / "aside")
+        replaced.append(write_state(path, b"mine"))
+
+    monkeypatch.setattr(folders.Folders, "finish", exchange)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert str(replaced[0]) in str(error.value) and replaced[0].read_bytes() == b"mine"
+    check(cfg, True)
+
+
 def test_cleanup_failure_identifies_the_remaining_file(tmp_path, monkeypatch):
     cfg, saved = example(tmp_path)
     unlink = Path.unlink
@@ -1057,6 +1217,17 @@ def test_undo_first_even_if_next_choice_missing(tmp_path, monkeypatch, managed, 
         assert store.get(job.id).message == "test"
 
 
+def test_undo_comes_before_refusing_another_data_folder(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    other = backup.create(cfg)
+    replace_file(other, "config.toml", cfg.config_path.read_bytes().replace(b'"state.db"', b'"elsewhere/state.db"'))
+    before = cfg.config_path.read_bytes()
+    stop_after_publication(cfg, saved, monkeypatch)
+    with pytest.raises(backup.BackupError, match="original state is back"):
+        backup.restore(cfg, other.id)
+    assert not folders.warning(cfg) and cfg.config_path.read_bytes() == before
+
+
 def stop_before_first_replacement(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
@@ -1094,7 +1265,7 @@ def test_undo_removes_only_interrupted_staging(tmp_path, another):
     assert unrelated.read_bytes() == b"mine"
 
 
-@pytest.mark.parametrize("problem", ["busy", "link", "directory"])
+@pytest.mark.parametrize("problem", ["busy", "link", "directory", "replacement", "legacy"])
 def test_undo_names_unremovable_staging(tmp_path, monkeypatch, problem):
     cfg, _, key, loose = stop_before_first_replacement(tmp_path)
     path = loose[-1]
@@ -1109,12 +1280,33 @@ def test_undo_names_unremovable_staging(tmp_path, monkeypatch, problem):
         monkeypatch.setattr(Path, "unlink", remove)
     elif problem == "link":
         os.link(path, key.parent / "other")
+    elif problem == "replacement":
+        path.rename(key.parent / "aside")
+        write(path, b"mine")
+    elif problem == "legacy":
+        record = folders.pending_restore(cfg)
+        record["staged"] = {str(key): path.name}
+        write_state(cfg.database_path.parent / folders.MARKER, backup._encode_manifest(record))
     else:
         path.unlink()
         path.mkdir()
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, folders.pending_restore(cfg)["safety"])
     assert str(path) in str(error.value) and path.exists() and folders.pending_restore(cfg)
+    if problem == "replacement":
+        assert path.read_bytes() == b"mine"
+        path.rename(key.parent / "mine")
+        (key.parent / "aside").rename(path)
+        assert backup.restore(cfg, folders.pending_restore(cfg)["safety"])["undo"]
+        assert not path.exists()
+
+
+def test_undo_tolerates_missing_retired_key_folder(tmp_path):
+    cfg, _, key, loose = stop_before_first_replacement(tmp_path)
+    loose[-1].unlink()
+    key.parent.rmdir()
+    assert backup.restore(cfg, folders.pending_restore(cfg)["safety"])["undo"]
+    assert not key.parent.exists() and not folders.pending_restore(cfg)
 
 
 @pytest.mark.parametrize("damage", ["parent", "name", "input"])
@@ -1127,7 +1319,8 @@ def test_undo_rejects_unsafe_staging_record(tmp_path, monkeypatch, damage):
     path = write_state(target.with_name("notes" if damage == "name" else ".backup-config-01234567"), b"keep")
     if damage == "input":
         cfg = replace(cfg, inventory=InventoryConfig(path))
-    record["staged"] = {str(target): path.name}
+    info = path.stat()
+    record["staged"] = {str(target): [path.name, info.st_dev, info.st_ino]}
     write_state(tmp_path / folders.MARKER, backup._encode_manifest(record))
     with pytest.raises(backup.BackupError):
         backup.restore(cfg, safety)
@@ -1156,8 +1349,9 @@ def test_staging_record_precedes_data_and_legacy_marker_still_works(tmp_path, mo
         if record:
             loose = [p for p in tmp_path.glob(".backup-*-*") if os.path.samestat(p.stat(), os.fstat(output.fileno()))]
             if loose:
-                checked.append(loose[0].name in record.get("staged", {}).values()
-                               and loose[0].stat().st_size == 0)
+                info = os.fstat(output.fileno())
+                checked.append([loose[0].name, info.st_dev, info.st_ino] in record.get("staged", {}).values()
+                               and info.st_size == 0)
         return original(source, output, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "copyfileobj", copy)
@@ -1404,7 +1598,7 @@ def test_prune_protects_distinct_copies(tmp_path, issue):
             backup.verify(cfg, saved.id)
 
 
-def test_reserve_above_gaps_and_remove_private_staging(tmp_path, monkeypatch):
+def test_reserve_above_gaps_and_preserve_unrecorded_staging(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
     class Fixed(datetime):
@@ -1421,9 +1615,12 @@ def test_reserve_above_gaps_and_remove_private_staging(tmp_path, monkeypatch):
     write(validation / "0", b"private")
     write(obsolete / "inventories" / CURRENT, b"private")
     unrelated = write(tmp_path / ".backup-validate-personal" / "note", b"local")
+    numbered = write(tmp_path / ".backup-validate-original" / "0", b"mine")
     third = backup.create(cfg)
     assert third.id == first.id + "-2"
-    assert not obsolete.exists() and not validation.exists() and unrelated.exists()
+    assert (obsolete / "inventories" / CURRENT).read_bytes() == b"private"
+    assert (validation / "0").read_bytes() == b"private" and unrelated.read_bytes() == b"local"
+    assert numbered.read_bytes() == b"mine"
 
 
 def test_restore_storage_errors_and_validation_lifetime(tmp_path, monkeypatch):

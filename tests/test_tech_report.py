@@ -1,5 +1,6 @@
 """Client technology exposure reports use saved inventory and local state."""
 
+from contextlib import closing
 import csv
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import re
+import sqlite3
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -2208,6 +2210,48 @@ def test_products_read_findings_only_for_displayed_rows_and_all_their_sites(seed
     assert "1 CVE</a>" in products_page(seeded)
     assert "2 CVEs" in products_page(seeded, view="tech")
     assert selected == [{"x"}, {"x", "y"}]
+
+
+@pytest.mark.parametrize("count", [1000, 1001])
+def test_products_count_every_detection_across_pages(seeded, count):
+    config, browser = seeded
+    save_review(config, [dict(PRODUCTS[0], asset_id=f"p{i}", name=f"product {i}", product=f"product {i}")
+                         for i in range(count)])
+    for view in ("site", "category", "tech"):
+        text = browser.get("/web-assets/products", query_string={"client": CLIENT, "view": view}).text
+        assert f"Showing {count} of {count} products." in text
+        assert "only the first 1,000" not in text
+
+
+@pytest.mark.parametrize("found", [(), (50,)])
+def test_technology_view_names_the_sites_that_are_not_monitored(seeded, found):
+    config, _ = seeded
+    save_review(config, [dict(PRODUCTS[0], asset_id="a", hostname="a.example"),
+                         dict(PRODUCTS[0], asset_id="b", hostname="b.example", versions=[])])
+    asset = Asset("current", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    text = products_page(seeded, view="tech")
+    assert "Awaiting scan · Not monitored on 1 of 2 sites" in text
+    StateStore(config.database_path).record_scan([scan_result(asset, *found)])
+    text = products_page(seeded, view="tech")
+    assert "Coverage unknown · Not monitored on 1 of 2 sites" in text and "No CVEs found yet" not in text
+    assert ("1 CVE</a>" in text) == bool(found)
+    text = products_page(seeded)
+    assert "Not monitored on" not in text and ("No CVEs found yet" in text) != bool(found)
+
+
+def test_products_ignore_an_impossible_stored_score(seeded):
+    config, _ = seeded
+    save_review(config, [PRODUCTS[0]])
+    asset = Asset("current", "nginx", "nginx", "1.25.3", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50, 51)])
+    with closing(sqlite3.connect(config.database_path)) as db, db:
+        for number, score in ((50, 12), (51, 5.0)):
+            db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.vulnerability.cvss_score',?) "
+                       "WHERE cve_id=?", (score, id_for(number)))
+    found = tech_report._read_findings(config.database_path, {"current": asset}, summary=True)[0]
+    assert found["current"].top == 5.0 and len(found["current"]) == 2
 
 
 def test_matched_group_keeps_only_scanned_versions_with_its_results(seeded):

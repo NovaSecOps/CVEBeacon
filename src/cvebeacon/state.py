@@ -194,6 +194,46 @@ def _payload_fingerprint(finding: dict) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _other_cve(names, identifiers: set[str]) -> bool:
+    return any(name.upper().startswith("CVE-") and name not in identifiers for name in names)
+
+
+def _link_owner(db, asset_id: str, primary: str) -> str | None:
+    """Say which CVE of a product may use this saved advisory. None means any, empty means none.
+
+    One advisory can join several CVEs of a package, but each is its own finding
+    once the asset is a product. A product finding that was saved under another
+    CVE because of such a link moves to its own.
+    """
+    cves = {row[0] for row in db.execute("SELECT alias FROM advisory_aliases WHERE asset_id=? AND primary_id=?"
+                                         " AND alias LIKE 'CVE-%' AND alias<>primary_id", (asset_id, primary))}
+    row = db.execute("SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?",
+                     (asset_id, primary)).fetchone()
+    try:
+        saved = _stored_finding(row[0]) if row else None
+    except StateError:
+        saved = None
+    if saved is None:
+        return None
+    vulnerability = saved["vulnerability"]
+    cve = vulnerability.get("cve_id") or ""
+    if any(saved["asset"].get(key) for key in ("purl", "ecosystem", "commit")):
+        names = {cve, *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())}
+        return "" if len(cves | {name for name in names if name.upper().startswith("CVE-")}) > 1 else None
+    if not primary.upper().startswith("CVE-"):
+        return cve if len(cves) > 1 else None
+    if cve in cves:
+        vulnerability["advisory_id"] = cve
+        # An older row of this CVE was hidden by the link. Keep only its earlier date.
+        db.execute("UPDATE OR REPLACE current_findings SET cve_id=?,fingerprint=?,payload_json=?,"
+                   "first_seen=(SELECT MIN(first_seen) FROM current_findings WHERE asset_id=? AND cve_id IN (?,?))"
+                   " WHERE asset_id=? AND cve_id=?",
+                   (cve, _payload_fingerprint(saved), json.dumps(saved, sort_keys=True, ensure_ascii=False),
+                    asset_id, primary, cve, asset_id, primary))
+        db.execute("UPDATE advisory_aliases SET primary_id=? WHERE asset_id=? AND alias=?", (cve, asset_id, cve))
+    return None
+
+
 def _canonical(value):
     if isinstance(value, dict):
         return {key: _canonical(item) for key, item in value.items()}
@@ -534,6 +574,8 @@ class StateStore:
                         (run_id, result.asset.asset_id, health.source, health.status.value, health.checked_at.isoformat(), health.message, health.freshness_at.isoformat() if health.freshness_at else None)
                         for health in result.source_health
                     )
+                    product = result.asset.identity_path not in {"purl", "ecosystem", "commit"}
+                    owners = {}  # Decided once, before this scan changes the links.
                     for finding in result.findings:
                         identifiers = finding.vulnerability.identifiers
                         if not identifiers:
@@ -547,6 +589,12 @@ class StateStore:
                             f"SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND alias IN ({marks})"
                             f" UNION SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND primary_id IN ({marks})",
                             (finding.asset.asset_id, *identifiers) * 2).fetchall()
+                        cve = finding.vulnerability.cve_id if product else None
+                        if cve:
+                            for name in {row[1] for row in alias_rows if not identifier_set.issuperset(row)} - owners.keys():
+                                owners[name] = _link_owner(db, finding.asset.asset_id, name)
+                            alias_rows = [row for row in alias_rows if not _other_cve(row, identifier_set)
+                                          and (row[1] in identifier_set or owners[row[1]] in (None, cve))]
                         linked = {row[1] for row in alias_rows if row[0] in identifier_set}
                         candidates = sorted(set(identifiers) | linked)
                         marks = ",".join("?" for _ in candidates)
@@ -578,7 +626,8 @@ class StateStore:
                                 ") SELECT identifier FROM names",
                                 (*candidates, finding.asset.asset_id, finding.asset.asset_id),
                             )
-                            snapshot_identifiers.update(row[0] for row in known)
+                            snapshot_identifiers.update(
+                                row[0] for row in known if not (cve and _other_cve(row, identifier_set)))
                         for identifier in sorted(snapshot_identifiers):
                             value = identifier.strip().upper()
                             if not value:
@@ -922,8 +971,10 @@ class StateStore:
             clauses.append("""(cve_id=? OR EXISTS (
                 SELECT 1 FROM advisory_aliases requested JOIN advisory_aliases historical
                 ON requested.asset_id=historical.asset_id AND requested.primary_id=historical.primary_id
-                WHERE requested.asset_id=events.asset_id AND requested.alias=? AND historical.alias=events.cve_id))""")
-            values.extend((cve_id, cve_id))
+                WHERE requested.asset_id=events.asset_id AND requested.alias=? AND historical.alias=events.cve_id)
+                OR EXISTS (SELECT 1 FROM scan_findings saved WHERE saved.run_id=events.run_id
+                AND saved.asset_id=events.asset_id AND saved.identifier=? AND saved.advisory_id=UPPER(events.cve_id)))""")
+            values.extend((cve_id, cve_id, cve_id))
         if before_event_id is not None:
             if type(before_event_id) is not int or not 1 <= before_event_id <= 2**63 - 1:
                 raise StateError("history cursor must be a positive event ID")

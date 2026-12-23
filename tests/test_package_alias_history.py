@@ -1,6 +1,7 @@
 """Package advisories may stop naming each other between scans."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 
 import pytest
@@ -8,9 +9,9 @@ import pytest
 from cvebeacon import cli
 from cvebeacon.clients import affected_clients
 from cvebeacon.errors import StateError
-from cvebeacon.models import Applicability as A, Asset, Evidence, Vulnerability
+from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.sources.osv import OSVResult
-from cvebeacon.state import StateStore
+from cvebeacon.state import StateStore, _payload_fingerprint
 from test_osv import record
 from test_package_engine import engine, package
 
@@ -238,25 +239,159 @@ def test_index_still_applies_after_a_product_observation(tmp_path):
         assert len(results[0].findings) == len(events) == 1
 
 
-def test_scan_isolates_an_unexpected_collision_and_reports_incomplete_coverage(tmp_path, monkeypatch):
-    # A reassigned asset ID can carry two historically linked CVEs into
-    # product discovery. The product records must still be shown separately.
+def test_package_changed_to_a_product_keeps_its_cves_apart(tmp_path):
+    # One package advisory named both CVEs. The product has two findings.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    Z = "CVE-2026-1003"
     with engine(tmp_path) as query:
-        config = replace(query.config, sources=replace(query.config.sources, euvd_enabled=True))
-        store = StateStore(config.database_path)
         scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})
-        before = store.latest_findings()[0]
-        other = replace(NEW, asset_id="other")
-        product = Asset(OLD.asset_id, "Example", "Suite", "1")
-        query.config = config
-        query.osv.query_many = lambda targets: {a.target_key: OSVResult((advisory("OSV-D"),)) for a in targets}
+        query.config = replace(query.config, sources=replace(query.config.sources, euvd_enabled=True))
+        found = [X, Y]
         query.euvd.search = lambda *a, **kw: [(Vulnerability(cve), Evidence("euvd", "enrichment", cve))
-                                             for cve in (X, Y)]
-        monkeypatch.setattr(cli, "_load_inventory", lambda *a, **kw: [other, product])
+                                             for cve in found]
+        assert len(scan(query, store, [product], {})[1]) == 2
+        assert scan(query, store, [product], {})[1] == []
+        found.append(Z)
+        assert len(scan(query, store, [product], {})[1]) == 1
+        current = {row["vulnerability"]["cve_id"] for row in store.latest_findings()
+                   if row["asset"]["product"] == "Suite"}
+        assert current == {X, Y, Z}
+        # The same asset ID can become the package again.
+        results, events = scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})
+        assert len(results[0].findings) == 1 and len(events) <= 1
+        assert scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})[1] == []
+
+
+@pytest.mark.parametrize("name", ["OSV-A", X])
+def test_second_cve_of_a_former_package_is_found_later(tmp_path, name):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+
+    def saved(*names):
+        with store.reading() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT identifier,advisory_id FROM scan_findings WHERE run_id=(SELECT run_id FROM runs"
+                " ORDER BY rowid DESC LIMIT 1) AND identifier IN (?,?) ORDER BY 1", names)]
+
+    with engine(tmp_path) as query:
+        scan(query, store, [OLD], {"example": [advisory(name, *({X, Y} - {name}))]})
+        query.config = replace(query.config, sources=replace(query.config.sources, euvd_enabled=True))
+        found = [X]
+        query.euvd.search = lambda *a, **kw: [(Vulnerability(cve), Evidence("euvd", "enrichment", cve))
+                                             for cve in found]
+        scan(query, store, [product], {})
+        assert saved(X, Y) == [(X, X)]
+        found.append(Y)
+        assert len(scan(query, store, [product], {})[1]) == 1
+        assert scan(query, store, [product], {})[1] == []
+        assert saved(X, Y) == [(X, X), (Y, Y)]
+
+
+def save(store, asset, *items, health=()):
+    findings = tuple(Finding(asset, item, A.AFFECTED, "high", "test") for item in items)
+    return len(store.record_scan([QueryResult(asset, findings, health)], channels=("email",))[1])
+
+
+def test_incomplete_product_scan_keeps_every_cve_of_a_former_package(tmp_path):
+    # The advisory was saved before it named the CVEs, so only the links join them.
+    store = StateStore(tmp_path / "state.db")
+    commit = Asset(OLD.asset_id, "", "example", "", commit="a" * 40)
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    alone = Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc")
+    save(store, OLD, alone)
+    save(store, OLD, replace(alone, aliases=(X, Y)))
+    save(store, commit, alone)
+    partial = (SourceHealth("euvd", HealthStatus.DEGRADED, datetime.now(timezone.utc), "partial"),)
+    items = [Vulnerability(cve) for cve in (X, Y, "CVE-2026-1003")]
+    assert save(store, product, *items, health=partial) == 3
+    assert save(store, product, *items, health=partial) == 0
+
+
+@pytest.mark.parametrize("name", ["GHSA-aaaa-bbbb-cccc", X])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_product_finding_saved_under_another_name_keeps_its_history(tmp_path, name, reverse):
+    # Earlier versions saved the second CVE under the first name of the package advisory.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, product, Vulnerability(Y, cvss_score=9.8))
+    with store.transaction() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM current_findings").fetchone()[0])
+        payload["vulnerability"]["advisory_id"] = name
+        db.execute("UPDATE current_findings SET cve_id=?,payload_json=?,fingerprint=?",
+                   (name, json.dumps(payload), _payload_fingerprint(payload)))
+        db.execute("DELETE FROM advisory_aliases")
+        db.executemany("INSERT INTO advisory_aliases VALUES (?,?,?)",
+                       [(product.asset_id, alias, name) for alias in {name, X, Y}])
+        db.execute("UPDATE current_findings SET first_seen='2026-01-01T00:00:00+00:00'")
+    assert save(store, product, Vulnerability(Y, cvss_score=9.8)) == 0
+    items = [Vulnerability(X), Vulnerability(Y, cvss_score=9.8)]
+    assert save(store, product, *(reversed(items) if reverse else items)) == 1
+    assert {row["vulnerability"]["cve_id"] for row in store.latest_findings()} == {X, Y}
+    with store.reading() as db:
+        seen = dict(db.execute("SELECT json_extract(payload_json,'$.vulnerability.cve_id'),first_seen FROM current_findings"))
+    assert len(seen) == 2 and seen[Y].startswith("2026-01-01")
+
+
+def test_product_finding_replaces_its_hidden_older_row(tmp_path):
+    # Product, package and product again: an earlier version updated the first name only.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, product, Vulnerability(X), Vulnerability(Y, cvss_score=3.1))
+    with store.transaction() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM current_findings WHERE cve_id=?", (Y,)).fetchone()[0])
+        payload["vulnerability"].update(advisory_id=X, cvss_score=9.8)
+        db.execute("UPDATE current_findings SET payload_json=?,fingerprint=?,first_seen='2026-02-01T00:00:00+00:00' WHERE cve_id=?",
+                   (json.dumps(payload), _payload_fingerprint(payload), X))
+        db.execute("UPDATE current_findings SET first_seen='2026-01-01T00:00:00+00:00' WHERE cve_id=?", (Y,))
+        db.execute("UPDATE advisory_aliases SET primary_id=? WHERE alias=?", (X, Y))
+    assert save(store, product, Vulnerability(Y, cvss_score=9.8)) == 0
+    with store.reading() as db:
+        rows = db.execute("SELECT cve_id,first_seen,json_extract(payload_json,'$.vulnerability.cvss_score') FROM current_findings").fetchall()
+    assert [tuple(row) for row in rows] == [(Y, "2026-01-01T00:00:00+00:00", 9.8)]
+    assert save(store, product, Vulnerability(Y, cvss_score=3.1)) == 1
+
+
+def test_history_finds_a_cve_by_the_names_saved_with_the_scan(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, OLD, Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc", aliases=(X, Y)))
+    save(store, product, Vulnerability(X), Vulnerability(Y))
+    assert [row["cve_id"] for row in store.history(cve_id=Y)] == [Y, "GHSA-aaaa-bbbb-cccc"]
+    assert [row["cve_id"] for row in store.history(cve_id=X)] == [X, "GHSA-aaaa-bbbb-cccc"]
+
+
+def test_product_keeps_its_finding_when_a_source_adds_and_drops_the_cve(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset("p", "Example", "Suite", "1")
+    named = Vulnerability(advisory_id="EUVD-2026-1")
+    both = replace(named, cve_id=X)
+    events = []
+    for item in (named, both, Vulnerability(X), both):
+        finding = Finding(product, item, A.AFFECTED, "high", "test")
+        events.append(len(store.record_scan([QueryResult(product, (finding,), ())])[1]))
+    assert events[0] == 1 and len(store.latest_findings()) == 1
+    with store.reading() as db:
+        assert {row[0] for row in db.execute("SELECT DISTINCT cve_id FROM events")} == {"EUVD-2026-1"}
+
+
+def test_scan_isolates_an_unexpected_collision_and_reports_incomplete_coverage(tmp_path, monkeypatch):
+    # Without the stored links the package query cannot join the two advisories.
+    with engine(tmp_path) as query:
+        config = query.config
+        store = StateStore(config.database_path)
+        scan(query, store, [OLD], {"example": LINKED})
+        before = store.latest_findings()[0]
+        other = replace(NEW, asset_id="other", purl="pkg:pypi/other@1.1.0", product="other")
+        records = {"example": PAIR, "other": [advisory("OSV-D", name="other")]}
+        query.osv.query_many = lambda targets: {a.target_key: OSVResult(tuple(records[a.product])) for a in targets}
+        monkeypatch.setattr(cli.StateStore, "latest_findings", lambda self: [])
+        monkeypatch.setattr(cli, "_load_inventory", lambda *a, **kw: [other, NEW])
         monkeypatch.setattr(cli, "QueryEngine", lambda config: query)
         report = tmp_path / "report.json"
         monkeypatch.setattr(cli, "_report_path", lambda *a: report)
         assert cli._run_scan(config, report="json") == 4
+    monkeypatch.undo()
     assert store.latest_findings()[0] == before
     assert len(store.history(asset_id="other")) == 1
     assert len(store.history(asset_id=OLD.asset_id)) == 1

@@ -86,11 +86,11 @@ Unknown-name diagnostics list every unique unknown name up to 128 names and
 | `epss` | EPSS probability with five decimals, for example `0.62214`. |
 | `epss_percentile` | EPSS percentile with five decimals, for example `0.95421`. |
 | `epss_date` | EPSS score date, for example `2026-11-03`. |
-| `kev` | `yes` when CISA KEV or EU KEV stores an entry with a date added, otherwise `no`. |
+| `kev` | `yes` when CISA KEV or EU KEV stores an entry with a date added. `no` when both catalogs were checked without a match. `Unknown` when there is no match and either catalog is unchecked. |
 | `kev_date_added` | CISA KEV date added, or the EU KEV date added when only EU lists it, for example `2026-11-01`. |
 | `kev_due_date` | CISA KEV remediation due date, for example `2026-11-20`. |
 | `kev_required_action` | CISA KEV required action, for example `Apply the vendor update.` |
-| `eu_kev` | `yes` when the EU KEV catalog lists the CVE, otherwise `no`. |
+| `eu_kev` | `yes` when the EU KEV catalog lists the CVE with a date added. `no` when the catalog was checked without a match. `Unknown` when the catalog is unchecked and has no match. |
 | `ssvc_exploitation` | Stored CISA-ADP SSVC exploitation value: `none`, `poc`, or `active`. |
 | `cwes` | Comma-separated CWE identifiers, for example `CWE-79, CWE-89`. |
 | `affected_products` | One line per product. When the stored view has exactly one vendor, each line is prefixed with that vendor, for example `acme widget`. With several vendors only product names are listed; with no products the vendor names are listed. |

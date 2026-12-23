@@ -79,7 +79,9 @@ latest scan observation and the finding match the current asset ID, client,
 site, product identity and version. Older results remain in unfiltered
 **Findings**. A possible match for a product with no known release needs review.
 **Assets with unknown coverage** counts inventory assets whose latest scan does not establish
-coverage, including assets with no matching scan observation. The cards link to Findings, Assets and Alerts.
+coverage, including assets with no matching scan observation. Select that card
+to open **Coverage** filtered to **Coverage unknown**. The first two cards
+open **Findings** with the corresponding filter.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
@@ -92,13 +94,16 @@ above zero then still show the last stored result. A zero says **Not known**
 instead. The inventory size and delivery
 history are independent of scan freshness. A zero for affected findings means
 no match was recorded for the current inventory. It cannot prove full coverage.
+Reload Home if the inventory changes while the page loads. Home flags
+incomplete totals if it cannot read a finding's summary.
 
 **Recent changes** and **Notification delivery** follow the counts. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
-A scan failure links to recent deliveries when that channel's failure is in the
-list. Scan totals count individual findings even when a recent row groups
-several together. Watch totals open **Alerts** and count only deliveries
-linked to alerts. Report and withdrawal notices are excluded.
+A scan failure total links to **Recent scan deliveries** only when the table
+shows every failed delivery for that channel as an individual row. Scan totals
+count individual findings even when a recent row groups several together.
+Watch totals open **Alerts** with **Channel** and **Delivery state** selected.
+Report and withdrawal notices are excluded.
 **Watch deliveries needing attention** counts each waiting, sending, failed,
 abandoned or uncertain delivery once. **Gave up** means retries have stopped.
 Service acceptance does not confirm that a person received the message.
@@ -140,8 +145,9 @@ asset page.
 
 ## Views and investigation
 
-- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. The **Queued delivery** filter checks only for waiting channels. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open a CVE for channel details on its 50 most recent alerts. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
-- **Findings** counts matching observations across all pages. The KEV tile counts CISA matches. When a filter would replace another, **Switch to** changes the view without promising the current count. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. Above the results, a coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
+- **Findings** counts matching observations across all pages. The KEV tile counts CISA matches. When a filter would replace another, **Switch to** opens the other view. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
+- **Coverage** lists assets with unresolved coverage. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
@@ -153,6 +159,14 @@ asset page.
 ## Operations and background jobs
 
 Operations run as short-lived children of the same `cvebeacon` executable with the same configuration and exit codes. The dashboard request returns immediately; the job page shows `queued`, `running`, `succeeded`, `failed` or `cancelled`, together with the queue and start times, end time, exit code and its documented meaning. A running or queued job page refreshes with a meta refresh, and only a bounded tail of the log is shown.
+
+If a stored finding cannot be read, the scan stops with exit code 2 and keeps
+the earlier findings. Check the monitoring database before scanning again.
+
+A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
+If the score was already unknown, this alone does not trigger a new alert.
+Zero is a valid score. Scan reports use `null` for unknown scores in JSON and
+leave the XLSX cell blank.
 
 **Single flight.** Data-changing operations take a persistent `cvebeacon-run.lock` beside each canonical storage location they write. Inventory scans lock `[state] database`; watch operations lock `[watch] database`. Combined runs take both required locks in sorted canonical path order, release any partial acquisition on failure, and take a shared-directory lock only once. Inventory-only or watch-only runs take only the applicable lock.
 
@@ -273,41 +287,41 @@ file evidence may also show its SHA-256 and byte count. Inferred products name
 the technology they follow. Inference alone never offers **Add**. A matching
 inventory row still counts as monitored and shows its findings.
 
-**Monitored** means this client's managed inventory or an enabled web snapshot
-has a matching row. A scan may still be due. For a managed row, enter the
-hostname in **System ID** or leave it blank to cover all sites for this client.
-A snapshot gets its site from the saved detection with the same asset ID.
+**Monitored** means that the client's managed inventory or an enabled web
+snapshot has a matching entry. A scan may still be due. Products and the
+Technology report use enabled sources and share these matching rules.
 
-When both entries have a CPE, the CPE identifies the product. Otherwise a
-detected package matches the package and ecosystem first. It can also match
-vendor and product on a row without an ecosystem. A row with an ecosystem
-matches only that package.
-
-The inventory version may equal the detected version or extend it with a dot
-or dash. For example, a detection of 2.4 matches 2.4.62 and 2.4-rc1, but
-excludes 2.40. A label such as v3 gives no version. When a page gives no
-version, CVEBeacon uses releases found on other pages for the same product and
-site. If none gives a release, any confirmed inventory version can match.
-Only then can a blank inventory version match. Its possible findings show
-**Needs review**.
+- **Site.** For a managed entry, enter the site's hostname in **System ID**, or
+  leave it blank to cover all sites of this client. A web snapshot entry belongs
+  to the site of the saved detection with the same asset ID.
+- **Product.** When both sides have a CPE, the CPE identifies the product.
+  Otherwise a detected package matches its package name and ecosystem first, then
+  the vendor and product of an entry without an ecosystem. An entry with an
+  ecosystem matches only that package.
+- **Version.** The inventory version must equal a detected version or continue it
+  after a dot or dash. A detected `2.4` matches `2.4.62` but not `2.40`. A label
+  such as `v3` is not a version. When a page shows no version, the versions found
+  on other pages for the same product and site count. If there are none, the
+  inventory version counts. A blank inventory version matches only in that last
+  case, and its possible findings show **Needs review**.
 
 **Version change pending** names both versions when no row matches and no
-other endpoint at the site explains the inventory version. If that version
-belongs to another endpoint, you can add the new release separately.
-**Ready to add** means the detected release can go into inventory.
-**Needs review** asks you to check the evidence. The version may be missing,
-conflicted or only a label such as `GA4`, or the result may come from a
-low-confidence banner or file name. **Third-party service** marks hosted
-services, analytics tags and CDNs with no package or CPE identity. They run
-elsewhere, so there is no installed version to add or scan. High confidence
-is green and Low is amber.
+page of the site explains the inventory version. If that version belongs
+to another page, you can add the new one separately.
 
-Users with `manage_inventory` can tick products in the **By site** view and
+**Ready to add** means you can add the detected release to inventory.
+**Needs review** asks you to check the evidence. The version may be missing,
+conflicted or only a label such as `GA4`. **Third-party service** marks
+hosted services, analytics tags and CDNs without a package or CPE identity
+or a usable release.
+
+Users with `manage_inventory` can tick products in **By site** or **By category** and
 choose **Add selected to inventory**. For a product that needs review, enter a
 version if you know it. When direct evidence identifies the product but gives
-no version, tick **Add without a version** on that row. This selects the
+no version, tick **Add without a version** if offered. This selects the
 product too, even without JavaScript. **Clear** resets both choices. Leaving
-the field empty alone skips the row. **Add all ready products** skips these rows too.
+the field empty alone skips a row that needs review. **Add all ready
+products** skips these rows too.
 When several starting pages show the same product and release at one site,
 **Add all** adds one row. The confirmation page lists the proposed rows and
 flags possible matches for review. Saving rebuilds the rows from the saved
@@ -320,13 +334,12 @@ manage selected rows on **Changes**.
 
 ### Add by filters and confidence
 
-The filters above apply to both views. With any filter active, **Add all N
-ready products shown** adds the ready products that match, in either view. The
-server reads the filter values again, ignores any that do not exist in the
-saved results, and rebuilds the list from the saved detection results, so the
-page and the action always agree. Two quick actions add every ready product with
-High confidence (**Add all High confidence ready products**) or every ready
-product except Low confidence (**Add all except Low confidence**). Each shows
+The filters apply to all three views. With a filter active, **Add all N
+ready products shown** includes matches across all pages. The server checks
+the filters against the latest saved detection results and rebuilds the list.
+Two quick actions select ready products with High confidence (**Add all High
+confidence ready products**) or with High or Medium confidence (**Add all
+except Low confidence**). Each shows
 its count and is hidden when there is nothing to add. All of them open the same
 confirmation page, which names the filter that produced the list, for example
 "Ready products with High or Medium confidence". **Add all N ready products**
@@ -338,7 +351,7 @@ remaining count. Repeat the same action to add the next batch.
 ### Reported marks
 
 Users with the `report` permission can record which technologies were already
-included in a report to the client. In the **By site** view, tick products
+included in a report to the client. In **By site** or **By category**, tick products
 (monitored products too), optionally type a short note, and choose **Mark
 selected as reported** or **Withdraw report mark**. Each mark stores the date
 (UTC), the signed-in user, the note and the version shown at that time. The
@@ -355,21 +368,15 @@ Marks are kept per client in a private file next to the saved detection results
 other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
-The **Known CVEs** column links to the inventory rows behind each count.
-When the scanned release differs from the detection, **Scanned** identifies
-the release that supplied the findings. Both the latest scan observation and
-the saved finding must match the current inventory target, including its
-client, site and version.
+The **Known CVEs** column also counts package advisories that have only an
+advisory ID. **By technology** counts each ID once across sites. When only
+some sites have matching rows, it says how many sites lack monitoring. Expand a count
+with several contributing assets to open the findings for each asset.
 
-Each CVE counts once per group and once per site in each site total, even if
-it affects several products. Detail exports list the inventory versions that
-contributed each finding. **Version not disclosed** marks a blank version,
-including in a group with exact versions. A display label such as GA4 can
-appear in the evidence alongside an exact version from the CPE.
-Package advisories without a CVE count under
-their own IDs. Groups keep known results beside **Coverage unknown** when a
-detected version remains uncovered. An unknown count appears as a dash or a
-status label. Run a scan after adding a product or changing its version.
+**Scanned** names the release that supplied the findings when it differs
+from the detection. Both the latest scan observation and the finding must
+match the current inventory entry, including its client, site and version.
+Run a scan after adding a product or changing its version.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and
@@ -439,7 +446,7 @@ applies as the table below describes.
 | --- | --- |
 | Off | Flags missing products. Additions and version updates are manual. |
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
-| Auto | Adds ready products after a complete detection and shows the last automatic changes. |
+| Auto | Adds eligible products after a complete detection and shows the last automatic changes. With web snapshots enabled, Auto relies on the snapshot for new products. |
 
 Auto can update or remove an unchanged row that it wrote or that you
 explicitly handed over. Replacing or restoring an inventory puts all its
@@ -475,14 +482,13 @@ removal. **Undo keep** clears that decision. The row stays under manual
 control.
 The flag clears when the product is detected again. Failed, incomplete or
 stopped observations cannot count as misses for the affected site. Only
-complete detections started and finished through CVEBeacon count as misses; a
-standalone detector run is shown for review but does not add one. Removals
-wait for a complete scan. If an older row cannot be tied to an exact endpoint,
-sync waits until it observes that product again. Run detection again after
-upgrading from a detector that did not record verifiable sync evidence.
+complete site results from detections started and finished through CVEBeacon
+count as misses. Automatic removals wait for a complete detection run.
+If an older row cannot be tied to an exact endpoint, sync waits until it
+observes that product again.
 
-Automatic removal is **off by default**. Enable **Automatic removal in Auto
-mode** for a client or set the global `inventory_auto_remove` option, and use
+Automatic removal is **off by default**. Enable **Automatic removal** for a
+client or set the global `inventory_auto_remove` option, and use
 **Auto** mode. Eligible products then show **Pending removal from** with the
 grace date. The grace period starts when the product is first flagged and
 defaults to 30 days. A delay of zero allows removal as soon as the flag is set.
@@ -491,8 +497,8 @@ including due removals. A settings change saved while a detection is running
 means that detection's results are recorded but not applied automatically; run
 detection again. When a detected product relies on a saved web snapshot for monitoring,
 automatic removal waits until the snapshot can be read and confirms coverage
-of the detected version. Inventory sync touches only rows added from Web assets
-for this client.
+of the detected version. Editing a web row puts it under manual control.
+Auto can update or remove it again only after you hand it back.
 
 Opening a Web assets page never applies changes or triggers a retry. The running
 dashboard service checks for confirmed changes that failed to publish and for
@@ -517,9 +523,9 @@ configuration file revision. Run detection again after editing or replacing
 the configuration file, even if you restore the previous settings. Switching
 a client out of Auto and back also requires fresh detection. Existing flags
 and Keep decisions remain visible. Saved results alone cannot recreate an
-archived inventory. After restoring an archived client, run a new complete
-detection before automatic changes can resume, even if a removal fell due
-while the client was archived.
+archived inventory. Restoring an archived client puts its web rows under
+manual control, even if a removal fell due while the client was archived.
+Run a new complete detection before handing any of those rows back to Auto.
 
 The service can retry with a read-only configuration directory on POSIX.
 It still checks the configuration file and honors an existing writer lock.
@@ -594,10 +600,10 @@ allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
 Successful and no-data results are cached for 24 hours per address (failed
-addresses are retried on the next run) through the existing bounded HTTP client,
-using `GET https://internetdb.shodan.io/<ip>` with a fixed generic `CVEBeacon`
-User-Agent, no cookies and no extra headers. Request starts are paced to at most
-one per second across addresses and retries. Each request uses the shared HTTP
+addresses are retried on the next run). Each lookup is a
+`GET https://internetdb.shodan.io/<ip>` with a generic `CVEBeacon` User-Agent
+and no cookies. Request starts are paced to at most one per second across
+addresses and retries. Each request uses the shared HTTP
 client's normal connect and read timeouts and is retried at most once; a run has
 no separate deadline. With up to 64 addresses at one request per second, a full
 run usually takes about a minute or more.
@@ -670,35 +676,27 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
-The report uses saved detections and current local scan findings. It opens
-**By site**: one collapsible group per site shows its technology count, CVEs in
-the window and highest severity. Inside a group, each row shows the technology,
-versions, confidence, status, CVEs in the window, highest severity, KEV,
-exploitation and maximum EPSS. **Row details** keeps the total current CVE
-count, maximum CVSS, newest publication date and first-found date. **By
-technology** switches to the flat comparison table with the same filters. A
-technology can appear at multiple sites. Its status shows whether CVE scans
-cover it, and its expanded CVE list shows applicability, severity, dates and
-fixed versions when available. The total current count includes CVEs outside
-the selected window. Each site counts each ID once, even across technologies.
-The headline counts each ID once across all selected sites. Package advisories
-without a CVE count under their own IDs.
+**Awaiting scan** means the latest scan has no result for the matching inventory
+entry. After updating the inventory, run a scan that includes the new entry.
+A partial scan can leave other entries awaiting results. **Coverage unknown**
+means the scan could not check everything. If another page of the site runs a
+version that is not in the inventory, the group shows **Coverage unknown** and
+keeps the matched findings. A row with findings names the scanned versions they
+belong to.
+Known findings still count toward technology, site and report totals. When
+coverage is incomplete and no findings are known for a count, it appears as a
+dash or a status on screen, blank in XLSX and `null` in JSON. Only a checked
+result can establish zero.
 
-The report follows the same matching rules as Products. **Awaiting scan**
-means the latest scan has no result for the matching inventory entry.
-**Coverage unknown** means a check was incomplete or a release remains
-uncovered. Known findings still count. Rows with findings list the scanned
-versions that supplied them. An unknown count appears as a dash or a status
-on screen, a blank cell in XLSX and `null` in JSON. Only a completed check
-can establish zero.
-
-The summary strip shows technologies, sites, CVEs in the window, critical CVEs
-and CISA KEV counts; the supporting line shows high, EU KEV (and VulnCheck KEV
-when enabled), actively exploited, monitored and not-monitored counts. The
-filter bar is sticky on desktop and collapses behind **Filters** on narrow
-screens. Active filters appear as removable chips, and the result line says how
-many technologies are shown. Invalid windows still reset to the last 30 days by
-publication date; the filter parameter names and export arguments are unchanged.
+Report counts labeled CVEs also include package advisories by advisory ID.
+Each site counts each ID once in the selected window, including findings
+beyond the display limit. The headline counts each ID once across sites.
+**Total current CVEs** includes findings outside the window. This site
+total also counts each ID once, even across several technologies.
+Detail exports list the inventory versions that contributed each finding.
+**Version not disclosed** marks a blank version, including alongside exact
+versions. A label such as GA4 can appear in the evidence alongside an exact
+version from the CPE.
 
 Choose the last 7, 30, 60 or 90 days, any number of days from 1 to 3,650, a date
 range, or all time. Relative windows include today in UTC. A custom range includes
@@ -708,11 +706,10 @@ CVEBeacon first detected the finding or the CVE's modification date. Findings
 without the selected date appear only in **All time**. Invalid windows reset to
 the last 30 days by publication date.
 
-Filter technologies by site, category, confidence or monitoring status. Filter
-their CVEs by minimum severity, membership in either or both known-exploited
-vulnerability (KEV) catalogs, or exploitation evidence. Technologies with no
-matching CVEs stay visible by default. Clear **Show technologies with no CVEs in
-the window** to hide them.
+Clear **Show technologies with no CVEs in the window** to hide checked rows
+with no matches and ordinary unmonitored rows. The report keeps rows marked
+**Version change pending**, **Awaiting scan**, **Coverage unknown** or
+**Unavailable**.
 
 The exploitation column uses watch catalog evidence. SSVC active exploitation
 or an EUVD exploited-since date means **Active**. SSVC proof of concept means
@@ -733,15 +730,14 @@ and filter header and three sheets:
 - **CVEs** keeps the per-CVE rows with the technology identity and the CVE
   fields.
 
-CSV includes the CVE rows and an empty CVE entry for each visible technology with
-zero matching CVEs. JSON nests CVEs under each technology and includes the window
-and filters. The page shows up to 1,000 technologies and 200 CVEs per technology.
-Exports include up to 50,000 CVE entries across all technologies.
+CSV includes a status row with empty CVE fields for each exported technology
+without matching findings. JSON nests CVEs under each technology and includes
+the window and filters. The page shows up to 1,000 technologies and 200 CVEs per
+technology. Exports include up to 50,000 CVE entries across all technologies.
 
-**Printable view** shows the same report with every CVE list expanded, the
-section shell and controls hidden, and a reduced title and client heading. Use
-the browser's Print command and choose **Save as PDF** to keep a copy for the
-client.
+**Printable view** shows a card for each displayed technology and the same
+site totals as the report. Use the browser's Print command and choose **Save
+as PDF** to keep a copy for the client.
 
 ## Native schedule
 
@@ -766,7 +762,10 @@ The **Updates** page shows the installed version, any available version and
 the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
-later.` A check result reports the advertised release; it does not install it.
+later.` To queue the advertised version, choose **Request update**, review the
+version and select **Confirm update request**. **Update request for VERSION is
+waiting** stays on the page until the updater picks it up. See the
+[upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
@@ -789,21 +788,23 @@ change scan or delivery state.
   reported-to-clients count, and initial-mode state.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.
-- **Events:** filter by rule, kind, initial flag, date range, exact CVE, client
-  and queued delivery. The client filter matches CVEs currently affecting that
-  client in the latest successful inventory scan. Results are ordered newest
-  first and limited to 50 per page. Client choices are capped at 1,000 with an
-  explicit notice; select other clients through the paginated Clients page.
+- **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
+  **Channel**, **Delivery state** and **Queued delivery**. The client filter
+  matches CVEs for that client in the latest successful scan. Results are
+  ordered newest first and limited to 50 per page. Client choices are capped at
+  1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
   Each row shows all available CVSS scores with versions and providers, the
   published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
 - **Clients** lists 50 scanned clients per page. The first page also shows
-  profiles absent from the latest successful scan. **Currently affected**
-  counts confirmed advisories and **Needs review** counts those awaiting
-  confirmation. Expand **Show findings** to see identifiers. Advisory
-  identifiers without a CVE have no CVE link. Client names stay local.
+  profiles absent from the latest successful scan. Under **At last successful
+  scan**, **Affected** counts confirmed advisories and **Needs review** counts
+  those awaiting confirmation. Choose **Show findings** for one list or **Show
+  all findings** to expand every list on the current page. Printing includes
+  the identifiers on that page. Advisory identifiers without a CVE have no CVE
+  link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication and first-seen dates, the clients affected in the latest
@@ -812,6 +813,8 @@ change scan or delivery state.
   paginated at 50 entries per page; each event or notice shows at most 20
   channel deliveries and says explicitly when more exist. Links open NVD,
   CVE.org and EUVD. Reference links are rendered only for HTTP and HTTPS URLs.
+  If you open a CVE from a client and Watch has no record for it, use **View
+  stored findings for all clients** to find it after an asset moves.
 - **Reported to clients:** current report marks, 100 per page. The full
   append-only report/unreport trail downloads as CSV or JSON and requires
   `view_audit`; the current list requires `view`. CSV cells beginning with
@@ -823,8 +826,10 @@ change scan or delivery state.
   temporary directory. The generated file is downloaded and not stored by the
   dashboard.
 
-Reporting from the dashboard requires `report` and always uses the logged-in
-account, never a name supplied by the form. The configured identity mode still
+Choose **Mark as reported for all clients**, then **Confirm mark for all
+clients** to save the CVE's report mark. The mark applies to all clients even
+when **Alerts** is filtered by client. Reporting from the dashboard requires
+`report` and uses the signed-in account. The configured identity mode still
 applies: in `open` mode the account username is recorded as the open identity,
 in `registered` mode the enabled account is resolved to its display identity,
 and in `authenticated` mode the existing dashboard session proof is accepted
