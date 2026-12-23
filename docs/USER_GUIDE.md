@@ -140,11 +140,13 @@ value directly. Aliases and merge keys are refused.
 
 ### Inventory and clients
 
-Open **Clients** to see each client once. **Currently affected** counts
-confirmed advisories from the latest successful scan. **Needs review** counts
-advisories awaiting confirmation. If the same advisory has both statuses on
-different assets, it counts once under **Currently affected**. Profiles absent
-from that scan appear separately.
+Open **Clients** to see results from the last successful scan. Each advisory
+counts once per client under **Affected advisories** or **Advisories needing
+review**. If an advisory affects one asset and needs review on another, it
+counts as affected. Select **Assets needing review** to see every version
+check still recorded for that client, including the second asset. Each asset
+counts once, even if several findings need review. Counts include dismissed
+findings. Profiles absent from that scan appear separately.
 
 Select a client to see findings, saved assets and version history. The summary
 links each count to its list and shows the last inventory change, last
@@ -458,9 +460,17 @@ On **Home**, check the last successful scan and the latest attempt first.
 After an old, unfinished, incomplete or failed scan, Home shows a warning and
 the last known counts. A scan count that would be zero says **Not known**,
 including in the severity breakdown.
-In **Findings**, the totals include every page matching your filters. Use
-**Switch to** to change a filter. The coverage links above the list count
-assets with unresolved coverage separately from findings.
+**Home** and **Findings** count one finding per asset and advisory. The same
+advisory on two assets counts twice. Open **Affected findings** or **Findings
+needing review** on Home to see matching findings for the current inventory,
+including retained results. In **Findings**, totals cover every page matching
+your filters. Use **Switch to** to change a filter. Coverage links count assets
+with unresolved coverage separately.
+
+Check **Last observed** for the date and any reason the result was retained.
+Use **Filters → Observation** to choose **Latest scan**, **Retained**
+or **Incomplete**. A missing or failed check
+leaves the current status uncertain. See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed).
 
 **Notification delivery** separates scan alerts from CVE watch alerts by
 channel. Scan totals count findings, including those grouped into one row.

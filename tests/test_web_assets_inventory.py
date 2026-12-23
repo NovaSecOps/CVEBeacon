@@ -1311,7 +1311,7 @@ def test_current_views_require_latest_and_retained_target(saved_web, case):
     if review:
         assert "CVE-2026-1202" in client.get(f"/findings?review_event={events[0]}").text
     home = client.get("/").text
-    for label, count in (("Needs review", int(review)), ("Affected findings", int(affected))):
+    for label, count in (("Findings needing review", int(review)), ("Affected findings", int(affected))):
         assert f'<span class="stat-value">{count}</span><span class="stat-label">{label}</span>' in home
     assert "CVE-2026-1202" in client.get("/findings").text
     for current in ("yes", "web"):

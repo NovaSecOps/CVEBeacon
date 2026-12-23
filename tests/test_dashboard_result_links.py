@@ -726,7 +726,7 @@ def test_coverage_clear_all_removes_every_filter(results):
 def test_directory_names_repeated_links(results):
     _, _, client = results
     page = client.get("/watch/clients").text
-    for label in ("ClientA · Affected · 2", "ClientA · Needs review · 1",
+    for label in ("ClientA · Affected advisories · 2", "ClientA · Advisories needing review · 1",
                   "View alerts for ClientA", "Web assets for ClientA"):
         assert f'aria-label="{label}"' in page
 

@@ -29,6 +29,10 @@ path = "inventory.csv"</pre>
 {% elif count == 0 %}<span class="muted">No longer in the inventory</span>{% else %}Could not check{% endif %}
 {% endmacro %}
 
+{% macro review_assets(client) -%}
+<a aria-label="{{ client.name }} · Assets needing review · {{ client.review_assets }}" href="{{ url_for('findings', scan_client=client.name, applicability='needs_review') }}">{{ client.review_assets }}</a>
+{%- endmacro %}
+
 {% macro status(data) %}
 {% for warning in data.inventory_warnings %}
 {% call callout('warning') %}<p>{{ warning }}</p>{% endcall %}
@@ -42,9 +46,13 @@ path = "inventory.csv"</pre>
 
 {% macro kev(value) %}{{ 'Unknown' if value is none else 'Yes' if value else 'No' }}{% endmacro %}
 
-{% macro finding_detail(f, vulncheck_on=false, cvedb_on=false) %}
+{% macro finding_status(f, uncertain) -%}
+{{ badge('Previously marked not affected · check again', 'warning') if uncertain and f.applicability == 'not_affected' else applicability_badge(f.applicability) }}
+{%- endmacro %}
+
+{% macro finding_detail(f, vulncheck_on=false, cvedb_on=false, uncertain=false) %}
 <dl>
-<dt>Applies to this asset?</dt><dd>{{ applicability_badge(f.applicability) }} <span class="muted">Confidence: {{ f.confidence }}</span></dd>
+<dt>Applies to this asset?</dt><dd>{{ finding_status(f, uncertain) }} <span class="muted">Confidence: {{ f.confidence }}</span></dd>
 <dt>Why this result</dt><dd>{{ f.reason }}</dd>
 {% if f.vulnerability.summary %}<dt>Summary</dt><dd>{{ f.vulnerability.summary }}</dd>{% endif %}
 <dt>{{ term('CVSS', 'a 0-10 severity score') }}</dt><dd>{{ f.vulnerability.cvss_score if f.vulnerability.cvss_score is not none else 'Unknown' }} · {{ f.vulnerability.cvss_version or 'Version unknown' }} · {{ f.vulnerability.cvss_vector or 'No vector' }}</dd>
@@ -77,17 +85,21 @@ path = "inventory.csv"</pre>
 <tbody role="rowgroup">
 {% for row in rows %}{% set f = row.finding %}{% set score = f.vulnerability.cvss_score %}<tr class="finding-row" role="row">
 <td role="cell" headers="{{ table_id }}-advisory" data-label="Advisory">{% if show_row_identity %}<p class="finding-row-identity"><span class="muted">Observed as</span> {% if row.current_inventory %}<a href="{{ url_for('asset', asset_id=f.asset.asset_id) }}">{{ f.asset.asset_id }}</a>{% else %}<span class="break">{{ f.asset.asset_id }}</span>{% endif %} · {{ asset_identity(f.asset) }}{% if not row.current_inventory %}<br>{{ badge('Historical observation', 'warning') }} Inventory changed or asset removed.{% endif %}</p>{% endif %}{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}{% if row.scanned_for %}<br>Scanned for {{ row.scanned_for }}{% endif %}</td>
-<td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ applicability_badge(f.applicability) }}
+{% set uncertain = row.observation != 'latest' or row.stale or not row.current_inventory %}
+<td role="cell" headers="{{ table_id }}-applies" data-label="Does it apply?">{{ finding_status(f, uncertain) }}
+{% if row.superseded %}<p><a href="{{ url_for('findings', exact_asset=row.key[0], exact_advisory=row.key[1]) }}">Check latest finding</a></p>{% else %}
 {% if row.dismissed %}<p class="break">Dismissed by {{ row.prior.username }} until {{ row.prior.end_date }} UTC</p>
 {% elif f.applicability == 'not_affected' %}{{ row.why or '' }}
 {% elif row.why %}<p class="break">Open · {{ row.why }}</p>{% else %}<p>Open</p>{% endif %}
 {% set action = 'Decision details' if not can('dismiss_findings') or row.blocked else 'Dismissal' if row.prior else 'Dismiss' %}
-<a aria-label="{{ action }} {{ row.key[1] }} on {{ row.key[0] }}" href="{{ url_for('dismissal', asset=row.key[0], advisory=row.key[1], back=row.back or none) }}">{{ action }}</a></td>
+<a aria-label="{{ action }} {{ row.key[1] }} on {{ row.key[0] }}" href="{{ url_for('dismissal', asset=row.key[0], advisory=row.key[1], back=row.back or none) }}">{{ action }}</a>{% endif %}</td>
 <td role="cell" headers="{{ table_id }}-severity" data-label="Severity (CVSS)">{% if score is none %}<span class="muted">Unknown</span>{% else %}{% set level = 'critical' if score >= 9 else 'high' if score >= 7 else 'medium' if score >= 4 else 'low' if score > 0 else 'none' %}{{ badge(level | capitalize, level if level in ['critical', 'high', 'medium', 'low'] else 'neutral') }} <span class="num">{{ score }}</span> {{ badge("CVSS " ~ f.vulnerability.cvss_version if f.vulnerability.cvss_version else "Version unknown") }}{% endif %}</td>
 <td role="cell" headers="{{ table_id }}-exploited" data-label="Known exploited">CISA: {{ 'Yes' if f.vulnerability.cisa_kev else 'No' if f.vulnerability.cisa_kev is not none else 'Unknown' }}<br>EU: {{ 'Yes' if f.vulnerability.eu_kev else 'No' if f.vulnerability.eu_kev is not none else 'Unknown' }}{% if vulncheck_on %}<br>VulnCheck: {{ 'Yes' if f.vulnerability.get('vulncheck_kev') else 'No' if f.vulnerability.get('vulncheck_kev') is not none else 'Unknown' }}{% endif %}</td>
-<td role="cell" headers="{{ table_id }}-observed" data-label="Last observed">{% if row.last_seen %}{% if row.dismissed %}Last confirmed {% endif %}{{ watch_stamp(row.last_seen) }}{% else %}Not recorded{% endif %}{% if row.stale %}<p>{{ badge('Retained observation', 'warning') }} Not refreshed in the latest scan or over 24 hours old.</p>{% endif %}</td>
+<td role="cell" headers="{{ table_id }}-observed" data-label="Last observed">{% if row.last_seen %}{% if row.dismissed %}Last confirmed {% endif %}{{ watch_stamp(row.last_seen) }}{% else %}Not recorded{% endif %}
+<p>{{ badge(row.observation_label, 'warning' if uncertain else 'neutral') }} {{ row.observation_reason }}{% if row.stale %} Over 24 hours old or time unknown.{% endif %}</p>
+{% if row.coverage_reason %}<p class="break">{{ row.coverage_reason }}</p>{% endif %}</td>
 </tr>
-<tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed"><details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on) }}</details></td></tr>
+<tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed"><details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, uncertain=uncertain) }}</details></td></tr>
 {% else %}<tr role="row"><td role="cell" colspan="5">No matching observations. This is not proof of complete vulnerability coverage.</td></tr>{% endfor %}
 </tbody></table>
 {% endcall %}

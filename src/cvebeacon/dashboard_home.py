@@ -23,13 +23,13 @@ _INVENTORY_CARDS = (
     (
         "Affected findings",
         "Affected findings",
-        "Findings that apply to the current inventory.",
+        "One finding per asset and advisory, including retained findings.",
         "findings",
     ),
     (
+        "Findings needing review",
         "Needs review",
-        "Needs review",
-        "Findings that need a decision.",
+        "Includes retained findings for the current inventory.",
         "review",
     ),
     (

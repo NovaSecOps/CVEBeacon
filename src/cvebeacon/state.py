@@ -16,7 +16,7 @@ from typing import Collection, Iterator, Sequence
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .finding_decisions import KEV, decision_identity, review_observation
+from .finding_decisions import KEV, binding, decision_identity, review_observation
 from .identity import validate_client_name
 from .models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability, display_finding, score_or_none
 from .optional_sources import (
@@ -24,6 +24,7 @@ from .optional_sources import (
     CVEDB_ONLY_REASON,
     OPTIONAL_SOURCES,
     VULNCHECK_FIELDS,
+    is_cvedb_only,
 )
 from .reconcile import CVSS_CONFLICT
 from .sources.common import cve_id, cvss_metrics
@@ -1027,7 +1028,7 @@ class StateStore:
                 return asset if _valid_asset(asset) else None
 
             retained = None
-            if "reviews" in parts and db.execute("PRAGMA table_info(review_changes)").fetchone():
+            if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
             findings = []
             incomplete = False
@@ -1055,14 +1056,14 @@ class StateStore:
                 raise StateError("No readable findings")
             snapshot = {
                 "latest": latest,
-                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC LIMIT 1"),
+                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1"),
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
                 "findings": findings,
                 "findings_incomplete": incomplete,
                 "runs": {r[0]: r[1:] for r in read("reviews", "SELECT run_id,rowid,completed_at FROM runs ORDER BY rowid")},
                 "changes": {(r[0], r[1]): r[2:] for r in db.execute(
                     "SELECT asset_id,advisory,run_id,detail FROM review_changes WHERE asset_id<>''" + only_asset,
-                    asset_values)} if retained is not None else {},
+                    asset_values)} if retained is not None and "reviews" in parts else {},
                 "assets": [item for row in read(
                     "assets", f"SELECT asset_id,payload_json FROM scan_assets WHERE run_id=?{only_asset}",
                     (run_id, *asset_values),
@@ -1120,11 +1121,68 @@ class StateStore:
                 ]
             return snapshot
 
+    def client_scan_findings(self, db, data, client):
+        """Select the successful scan's observations, even after a later partial write."""
+        def identity(item):
+            return binding(Asset(**item["asset"]), item["vulnerability"])
+
+        scan = data["successful"]
+        if not scan:
+            return []
+        args = scan["run_id"], client.casefold()
+        keys = {(r[0], r[1]): r[2] for r in db.execute("""
+            SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
+            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args)}
+        results, later = [], {}
+        for row in data["findings"]:
+            asset, advisory = row["key"]
+            key = asset, advisory.strip().upper()
+            finding = row["finding"]
+            if keys.get(key) != finding["applicability"] or finding["asset"].get("client", "").casefold() != args[1]:
+                continue
+            if data["latest"]["run_id"] == scan["run_id"] and row["last_seen"] == scan["completed_at"]:
+                row["display_client"] = client
+                results.append(row)
+                del keys[key]
+            else:
+                later[key] = row
+        if keys:
+            # A partial scan may have changed the evidence, even on a tied clock.
+            for asset, advisory, stamp, encoded, payload in db.execute(f"""
+                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
+                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args):
+                key = asset, advisory.strip().upper()
+                if key not in keys:
+                    continue
+                saved_asset = _decode(encoded)
+                finding = _list_finding(payload, saved_asset) if _valid_asset(saved_asset) else None
+                if not finding or finding["applicability"] != keys[key]:
+                    continue
+                del keys[key]
+                if not data["cvedb_on"] and is_cvedb_only(finding):
+                    continue
+                current = later.get(key)
+                if current and identity(current["finding"]) == identity(finding):
+                    # Preserve the work list decision only for the same asset and advisory.
+                    item = current.copy()
+                else:
+                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True)
+                item.update(last_seen=stamp, finding=finding, display_client=client, scan_run=scan["run_id"])
+                results.append(item)
+            if keys:
+                data["findings_incomplete"] = True
+        return results
+
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:
         """Reuse full findings already read for decisions, preserving row order."""
         query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
         for row in rows:
-            yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
+            if "scan_run" in row:
+                saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
+                                   "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
+                yield _display_finding(saved[0]) if saved else None
+            else:
+                yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

@@ -74,14 +74,15 @@ Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
 
-**Affected findings** and **Needs review** count a finding only when both the
-latest scan observation and the finding match the current asset ID, client,
-site, product identity and version. Older results remain in unfiltered
+**Affected findings** and **Findings needing review** count one finding per
+asset and advisory. The same advisory on two assets counts twice. Both the
+latest scan's asset record and the finding must match the current asset ID,
+client, site, product identity and version. These counts include retained
+findings for matching assets. Open either card to see the same selection in
 **Findings**. A possible match for a product with no known release needs review.
 **Assets with unknown coverage** counts inventory assets whose latest scan does not establish
 coverage, including assets with no matching scan observation. Select that card
-to open **Coverage** filtered to **Coverage unknown**. The first two cards
-open **Findings** with the corresponding filter.
+to open **Coverage** filtered to **Coverage unknown**.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
@@ -146,7 +147,7 @@ asset page.
 ## Views and investigation
 
 - **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
-- **Findings** counts matching observations across all pages. The KEV tile counts CISA matches. When a filter would replace another, **Switch to** opens the other view. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
+- **Findings** counts matching findings across all pages. **CISA KEV findings** counts matches per asset and advisory. The **CISA KEV CVEs** total on Home counts each CVE once. When a filter would replace another, **Switch to** opens the other view. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
 - **Coverage** lists assets with unresolved coverage. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
@@ -156,11 +157,28 @@ asset page.
 - **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry.
 - **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
+### Check when a finding was observed
+
+**Current inventory only** selects matching assets and versions. Their findings
+can come from different scans. Check **Last observed** beside each finding.
+Open **Filters → Observation** to narrow the list.
+
+- **Latest scan** shows assessments marked **Confirmed in latest scan**.
+  Even the latest scan can be old. Check its date and any warning above the list.
+- **Retained** shows the earlier result, its date and why it remains
+  on the list. A scan that skips an advisory does not establish that it was fixed.
+- **Incomplete** identifies a recorded result where coverage or the
+  latest attempt is uncertain. Check the asset and source status before acting.
+
+An earlier **Not affected** result cannot rule out a current problem.
+
 ### Dismiss or reopen a finding
 
 **Findings** starts on **All**. **Open work** hides dismissed findings.
-**Dismissed** lists them. Exposure totals, alerts, reports, exports, STIX
-and command line results always include them.
+**Dismissed** lists them. Home, Clients and the exposure totals on Findings
+include dismissed findings. Open an exposure count to see all matching findings,
+then select **Open work** to hide dismissals. Alerts, reports, exports, STIX
+and command line results also include dismissed findings.
 Home counts dismissals for the current inventory covered by the latest scan.
 Its link opens that same selection. On Findings, clear the current inventory
 filter to include historical dismissals.
@@ -972,9 +990,19 @@ inventory. Restoring needs a usable saved version and readable storage; if the
 storage cannot be read, ask an administrator. The no-client inventory lives
 alongside client-assigned files in the private `inventories/` directory.
 
-Clients remains the place to manage client profiles and view their combined
-findings. Follow the counts on the client page to the relevant findings or
-assets. The summary also shows when the inventory changed, who changed it
+**Clients** and each client page count each advisory once per client at the
+last successful scan. An advisory belongs to **Affected advisories** if it
+affects any asset. Otherwise a possible match counts under **Advisories
+needing review**.
+
+**Assets needing review** counts each asset once, even if several advisories
+need review on it. For example, a CVE affects one server and needs a version
+check on another. It counts as one affected advisory, zero advisories needing
+review and one asset needing review. Select the asset count to open those
+findings from the last successful scan. A later partial scan or reassignment
+can make the latest stored results different. Check the dates before deciding.
+
+The client summary also shows when the inventory changed, who changed it
 when known, the last successful scan and the scan schedule. **Update inventory**
 opens automatically for a first upload or after an upload error. Contact and
 notes follow it, with removal and deletion at the bottom. **No client** has
