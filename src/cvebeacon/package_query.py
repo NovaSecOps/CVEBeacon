@@ -9,7 +9,7 @@ from .models import Applicability as A, Evidence, Finding, HealthStatus as H, Qu
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import best_cvss, cve_id, cve_ids, now_health
-from .sources.osv import BASE_URL
+from .sources.osv import ADVISORY_LIMIT_ERROR, BASE_URL
 from .identity import name_key
 
 
@@ -178,6 +178,7 @@ def query_package(engine, asset, data, history=()):
     metadata, extra = {}, {}
     by_cve = {key: QueryCVE() for key in active_ids}
     unpublished = set()
+    missing_records = 0
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -204,10 +205,15 @@ def query_package(engine, asset, data, history=()):
             except (SourceError, ValueError, TypeError) as exc:
                 # A reserved CVE has no official record yet. NVD must confirm that,
                 # so moved or missing files still count as a failure.
-                if not (source == "cve_list" and getattr(exc, "status_code", None) == 404 and identifier in unpublished):
+                if source == "cve_list" and getattr(exc, "status_code", None) == 404 and identifier in unpublished:
+                    missing_records += 1
+                else:
                     failures += 1
+        message = f"{len(active_ids) - failures - missing_records}/{len(active_ids)} CVE metadata lookups completed"
+        if missing_records:
+            message += f"; {missing_records} possibly unpublished CVEs without official records"
         health.append(now_health(source, H.DEGRADED if failures else H.OK,
-            f"{len(active_ids) - failures}/{len(active_ids)} CVE metadata lookups completed; package applicability uses OSV"))
+                                 message + "; package applicability uses OSV"))
     catalogs = {}
     for source, enabled in (("cisa_kev", engine.config.sources.cisa_kev_enabled), ("eu_kev", engine.config.sources.eu_kev_enabled)):
         try:
@@ -270,5 +276,8 @@ def query_package(engine, asset, data, history=()):
               VERSION_UNKNOWN_REASON if version_unknown and enriched else
               "no results is not proof of complete vulnerability coverage" if not enriched else
               "one or more package assessments require review" if uncertain else None)
+    if missing_records and coverage is None:
+        coverage, reason = A.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
     return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
-                       tuple(health), coverage, reason, by_cve)
+                       tuple(health), coverage, reason, by_cve,
+                       capped_source="osv" if data.error == ADVISORY_LIMIT_ERROR else None)

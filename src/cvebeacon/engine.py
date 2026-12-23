@@ -110,6 +110,15 @@ class QueryEngine:
             raise cached
         return cached
 
+    def _absent_from_nvd(self, identifier: str) -> bool:
+        # A product search alone cannot establish that NVD lacks a CVE.
+        if not self.config.sources.nvd_enabled:
+            return False
+        try:
+            return not self.nvd.by_id(identifier)
+        except SourceError:
+            return False
+
     def query_asset(self, asset: Asset) -> QueryResult:
         asset = normalize_asset(asset)
         if identity_conflict(asset):
@@ -176,10 +185,12 @@ class QueryEngine:
         else:
             health.append(now_health("nvd", HealthStatus.DISABLED, "disabled by configuration"))
 
+        euvd_ids = set()
         if self.config.sources.euvd_enabled:
             try:
                 values = self.euvd.search(asset.vendor, asset.product)
                 for vuln, item in values:
+                    euvd_ids.add(vuln.cve_id)
                     claims[vuln.cve_id].append(vuln)
                     evidence[vuln.cve_id].append(item)
                 message = f"{len(values)} product search results"
@@ -193,6 +204,7 @@ class QueryEngine:
             health.append(now_health("euvd", HealthStatus.DISABLED, "disabled by configuration"))
 
         identifiers = sorted(claims)
+        missing_records = 0
         if self.config.sources.cve_enabled:
             failures = 0
             for identifier in identifiers:
@@ -207,11 +219,18 @@ class QueryEngine:
                         decisions[identifier].append(evaluate_cve_evidence(asset, item))
                         if item.details.get("state") == "REJECTED":
                             claims[identifier] = [replace(vuln, rejected=True) for vuln in claims[identifier]]
-                except (SourceError, ValueError):
-                    failures += 1
+                except (SourceError, ValueError) as exc:
+                    if (getattr(exc, "status_code", None) == 404 and identifier in euvd_ids
+                            and identifier not in nvd_ids and self._absent_from_nvd(identifier)):
+                        missing_records += 1
+                    else:
+                        failures += 1
                     decisions[identifier].append(Decision(Applicability.NEEDS_REVIEW, "official CVE applicability record could not be retrieved or parsed"))
             status = HealthStatus.OK if failures == 0 else HealthStatus.DEGRADED
-            health.append(now_health("cve_list", status, f"{len(identifiers) - failures}/{len(identifiers)} records retrieved"))
+            message = f"{len(identifiers) - failures - missing_records}/{len(identifiers)} records retrieved"
+            if missing_records:
+                message += f"; {missing_records} possibly unpublished CVEs"
+            health.append(now_health("cve_list", status, message))
         else:
             health.append(now_health("cve_list", HealthStatus.DISABLED, "disabled by configuration"))
 
@@ -291,6 +310,8 @@ class QueryEngine:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, UNIDENTIFIED_REASON
         elif any_failed:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "one or more authoritative sources were unavailable or incomplete"
+        elif missing_records:
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
         elif not findings:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "no results is not proof of complete vulnerability coverage"
         elif inconclusive:
@@ -300,7 +321,7 @@ class QueryEngine:
         else:
             coverage, reason = None, None
         return QueryResult(asset, tuple(findings), tuple(health), coverage, reason,
-                           discovery_inconclusive=inconclusive, capped=capped)
+                           discovery_inconclusive=inconclusive, capped_source="nvd" if capped else None)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]

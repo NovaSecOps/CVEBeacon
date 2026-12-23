@@ -17,7 +17,9 @@ from .applicability import UNIDENTIFIED_REASON, known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
+from .sources.osv import UNSUPPORTED_IDENTITY
 from .state import _LISTS
+from .web_inventory import WEB_ASSET_ID
 
 PAGE_SIZE = 50
 LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
@@ -111,7 +113,9 @@ def _inventory(db, run):
             gap = "Check not recorded"
         elif coverage_type != "null":
             incomplete += 1
-            if not answered:
+            if reason == UNSUPPORTED_IDENTITY:
+                gap = "OSV lookup not supported for this package"
+            elif not answered:
                 gap = "Coverage unknown" if coverage == "coverage_unknown" else "Incomplete check"
         elif not commit and not version_known(version):
             gap = "Version not recorded"
@@ -417,8 +421,12 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
     added = gone = held = 0
     for prior, current, ambiguous in _matches(before, after):
         missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
-        if not current and not missing and any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
-            missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
+        if not current and not missing:
+            # A detection can miss a product or a whole site, so absence alone proves nothing.
+            if any(asset not in new.assets and WEB_ASSET_ID.fullmatch(asset) for asset in prior.assets):
+                missing = "The latest web detection did not report this product. The earlier finding is unconfirmed."
+            elif any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
+                missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
         finding = current or prior
         if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
                 and any(asset in side.assets and asset not in side.shodan
