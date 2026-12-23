@@ -18,7 +18,7 @@ from flask import (
 )
 
 from . import scheduling
-from .clients import latest_recorded_scan
+from .clients import latest_successful_scan
 from .config import AppConfig
 from .dashboard_jobs import (
     FULL_HISTORY_OPERATIONS,
@@ -249,12 +249,13 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
 
 
 def _scan_since(config: AppConfig, job):
-    """A combined job can fail after its scan has stored findings."""
-    if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
+    """The latest completed scan, if this finished job or a later one stored it."""
+    # Results are stored even when coverage is uncertain or a delivery fails.
+    if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"} or job.exit_code not in {0, 3, 4}:
         return None
-    scan = latest_recorded_scan(config.database_path)
+    scan = latest_successful_scan(config.database_path)
     try:
-        return scan if scan and datetime.fromisoformat(scan["completed_at"]) >= datetime.fromisoformat(job.started_at) else None
+        return scan if datetime.fromisoformat(scan.completed_at) >= datetime.fromisoformat(job.started_at) else None
     except (AttributeError, TypeError, ValueError):
         return None
 

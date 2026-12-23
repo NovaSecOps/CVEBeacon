@@ -85,9 +85,9 @@ open **Findings** with the corresponding filter.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
-source is on. The KEV counts cover findings for the current inventory. Each
-primary CVE ID counts once. A match can come from an alias. Select a count
-above zero to open those findings. Assets to check is the separate count of
+source is on. The KEV counts cover findings for the current inventory. Each CVE
+counts once, even when it matches several assets. Select a count above zero to
+open those findings. Assets to check is the separate count of
 inventory assets marked for coverage review; it is not part of Assets with
 unknown coverage. Scan-dependent counts say **Not known** before the first
 scan. When the result is over 24 hours old, its time is unreliable, or the
@@ -155,7 +155,7 @@ asset page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
-- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link flags incomplete coverage.
+- **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry. **Current and recent jobs** also shows the last run of each kind if it failed, until a later run of that kind succeeds. A cancelled run does not clear it. A finished scan job links to the latest findings.
 - **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
 ## Operations and background jobs
@@ -326,8 +326,9 @@ the client and uses the hostname as **System ID**. Preview the row before saving
 
 Check is available for directly identified products even when the version
 is missing. Inference alone, third-party services, labels and conflicting
-versions do not qualify. If the detection has changed, reopen Products to
-choose the current entry.
+versions do not qualify. Check links are specific to your account and client.
+If the detection changes, choose **Check** again in **Products** to use the
+current entry. You can also retry the submitted query without a client or site.
 
 Users with `manage_inventory` can tick products in **By site** or **By category** and
 choose **Add selected to inventory**. For a product that needs review, enter a
@@ -786,8 +787,9 @@ the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
 later.` To queue the advertised version, choose **Request update**, review the
-version and select **Confirm update request**. **Update request for VERSION is
-waiting** stays on the page until the updater picks it up. See the
+version and select **Confirm update request** in the same session. If the
+request stays on the page, check `cvebeacon-update.path` on the server.
+Leave an unreadable `update-request.json` in place for the updater. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
@@ -890,16 +892,16 @@ column mapping** to review row warnings and errors before saving. **Version**
 is optional: a row without one is accepted and scanned for every version of
 the product, and the preview warns that the version is unknown.
 
-The **Client (optional)** list offers clients with a live profile or a saved
-inventory. Choose one or enter a new name to assign the whole list. If you
-leave **No client** selected, the preview can select a client from the file.
-Every row must name the same client from the list. The **Client** heading
-can use any letter case. The column never creates a client.
-
-The preview warns you if it ignores names in the file. Check the destination
-beside **Save inventory**. Choose **Use No client instead** to turn off the
-automatic choice. **Add these assets to the current inventory** is selected
-by default, so uploads accumulate. Choose
+The **Client (optional)** field defaults to **No client**. Select an existing
+client or enter a new name when you want the whole inventory grouped with that
+client; adding assets never requires a client profile. If you leave it at
+**No client** and every row has the same existing client in a **Client**
+column, the preview selects that client and says so. Choose **Use No client
+instead** beside **Save inventory** to change it. If the column names several
+clients, an unknown one or a client other than your choice, it is not used. The
+preview warns you and shows where all rows will be saved. No client is created
+from the column. **Add these assets to
+the current inventory** is selected by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
 inventory** for an assigned list only when the file is complete. Check the
 replacement totals at the top and beside **Save inventory**. Both show how
@@ -938,8 +940,10 @@ An interrupted move blocks changes to that client. If a restore stopped while
 the current inventory was being moved, saves for other clients are refused too,
 so that none can take one of its asset IDs. Check
 `cvebeacon inventory archives` and finish with
-`cvebeacon inventory restore-client ARCHIVE`. This also removes an empty archive
-folder left by an interrupted restore. Inspect invalid archives first.
+`cvebeacon inventory restore-client ARCHIVE`. Retry any refused saves afterwards.
+If deletion stopped before the manifest was saved, you can retry it. An empty
+folder or a lone verified manifest draft does not block updates. The restore
+command also clears these folders. Inspect invalid archives first.
 Backups include complete archives by default.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or

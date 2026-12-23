@@ -618,8 +618,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inventory-summary dl { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2); }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
 .inventory-preview-title { overflow-wrap: anywhere; }
-.inventory-preview-title, #inventory-client option { white-space: pre-wrap; }
-.inventory-client-name, #destination > * { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .client-detail { overflow-wrap: anywhere; }
 .removed-clients :is(.card-title, .client-row h3, label[for="f-confirm_name"]) { white-space: pre-wrap; }
 .client-detail .page-actions form { margin: 0; }

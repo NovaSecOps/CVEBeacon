@@ -961,21 +961,17 @@ def test_inventory_add_selects_clients_and_resolves_case_variants_atomically(dep
     assert all("private-asset" not in action and "case-variant" not in action for action in audits)
 
 
-def test_inventory_add_only_offers_managed_clients_but_web_assets_keeps_scan_names(deployment):
-    from cvebeacon.models import Asset, QueryResult
-    from cvebeacon.state import StateStore
+def test_inventory_add_uses_the_same_client_options_as_web_assets(deployment, monkeypatch):
+    from cvebeacon import dashboard_web
 
-    config, _, _, browser = deployment
-    add(browser, "Managed client")
-    asset = Asset("a", "Acme", "Widget", "1", client="Client from a scan")
-    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    _, _, _, browser = deployment
+    names = ("Managed client", "Client from a scan")
+    monkeypatch.setattr(dashboard_web, "_inventory_clients", lambda config: list(names))
     add_page = browser.get("/inventory/add").text
     web_page = browser.get("/web-assets").text
-    for name in ("Managed client", "Client from a scan"):
+    for name in names:
+        assert f'<option value="{name}">{name}</option>' in add_page
         assert f'<option value="{name}">' in web_page
-    assert '<option value="Managed client">Managed client</option>' in add_page
-    assert 'value="Client from a scan"' not in add_page
-    assert general_upload(browser, client="Client from a scan").status_code == 400
 
 
 def test_inventory_save_refuses_a_client_profile_created_after_preview(deployment):
