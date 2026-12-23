@@ -1,18 +1,33 @@
 """Dashboard totals, filters and stored observations stay in the same scope."""
 
+from dataclasses import replace
 from datetime import timedelta
 from html import unescape
+from io import BytesIO
+import json
 import re
 
+from openpyxl import load_workbook
 import pytest
 
-from cvebeacon import dashboard_inventory, dashboard_setup
+from cvebeacon import cli, dashboard, dashboard_inventory, dashboard_setup, tech_report
+from cvebeacon.engine import QueryEngine
+from cvebeacon.errors import StateError
 from cvebeacon.managed_inventory import client_key
-from cvebeacon.models import Applicability as A, Asset, Finding, QueryResult, Vulnerability, utc_now
+from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, QueryResult, Vulnerability, utc_now
+from cvebeacon.notifications import alert_items
+from cvebeacon.reconcile import merge_vulnerabilities
+from cvebeacon.reporting import write_json, write_xlsx
+from cvebeacon.sources.euvd import EUVDSource
+from cvebeacon.sources.nvd import NVDResult, NVDSource
 from cvebeacon.state import StateStore
+from cvebeacon.stix import build_bundle, read_latest_successful_scan
+from cvebeacon.watch.users import BOOTSTRAP
+from test_dashboard import post, result
 from test_dashboard_inventory import add, csrf, deployment, path_for, submit, upload  # noqa: F401
 from test_dashboard_home_metrics import home_kpis, make_home
-from test_dashboard_page_performance import _asset_ids, _finding_cves, _link_for, _mixed_findings
+from test_dashboard_page_performance import _asset_ids, _finding_cves, _link_for, _mixed_findings, _summary_values
+from test_dashboard_watch import PASSWORD, login, record
 
 
 @pytest.fixture(autouse=True)
@@ -226,6 +241,467 @@ def test_one_unreadable_finding_keeps_other_assets_visible(results):
         assert response.status_code == 200 and len(_finding_cves(response.text)) == count
         assert "Totals are incomplete" in response.text
     assert "Could not check" in client.get("/").text
+
+
+def test_list_checks_only_summary_then_skips_damaged_page_details(results):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.evidence',42) "
+                   "WHERE cve_id='CVE-2026-0001'")
+    data = store.dashboard_snapshot(summarize_findings=True)
+    assert not data["findings_incomplete"] and len(data["findings"]) == 6
+    assert "evidence" not in data["findings"][0]["finding"]
+    assert "Totals are incomplete" not in client.get("/").text
+    assert "Totals are incomplete" not in client.get("/findings?asset=b1").text
+    for url in ("/findings?asset=a1", "/asset?asset_id=a1"):
+        page = client.get(url)
+        assert page.status_code == 200 and "Totals are incomplete" in page.text
+        assert _finding_cves(page.text) == ["CVE-2026-0002"]
+    with pytest.raises(StateError, match="stored finding"):
+        store.latest_findings()
+
+
+@pytest.mark.parametrize("damage", ["null", "42", "[1]", "missing"])
+def test_damaged_fields_do_not_block_readable_results(results, monkeypatch, damage):
+    _, store, client = results
+    fields = [
+        "asset", "vulnerability", "applicability", "reason", "confidence", "conflicts",
+        "evidence", "evidence[0].source", "evidence[0].details", "evidence[0].statement",
+        "evidence[0].role", "evidence[0].retrieved_at",
+        *(f"asset.{key}" for key in Asset.__dataclass_fields__),
+        "vulnerability.aliases", "vulnerability.source_ids", "vulnerability.rejected",
+    ]
+    if damage != "missing":
+        fields.append("evidence[0]")
+    if damage in ("42", "[1]"):
+        fields.extend(("vulnerability.cve_id", "vulnerability.advisory_id"))
+    # Keep the six original findings. Each additional row has just one damaged field.
+    with store.transaction() as db:
+        original = db.execute("SELECT payload_json FROM current_findings WHERE cve_id='CVE-2026-0001'").fetchone()[0]
+        for i, field in enumerate(fields):
+            identifier = f"CVE-2026-{1000 + i}"
+            payload = original.replace("CVE-2026-0001", identifier)
+            path = "$." + field
+            if damage == "missing":
+                value = db.execute("SELECT json_remove(?, ?)", (payload, path)).fetchone()[0]
+            else:
+                value = db.execute("SELECT json_set(?, ?, json(?))", (payload, path, damage)).fetchone()[0]
+            db.execute("INSERT INTO current_findings SELECT asset_id,?,first_seen,last_seen,fingerprint,? "
+                       "FROM current_findings WHERE cve_id='CVE-2026-0001'", (identifier, value))
+    client.application.extensions["dashboard_watch"]["store"].upsert_nvd([record()], catalogs=("nvd",))
+    for url, expected in (("/findings", range(1, 7)), ("/findings?asset=b1", [5]),
+                          ("/findings?q=Acme&cvss=7", [1, 4]), ("/asset?asset_id=a1", [1, 2])):
+        page = client.get(url)
+        assert page.status_code == 200 and "Totals are incomplete" in page.text, url
+        assert _finding_cves(page.text) == [f"CVE-2026-{i:04d}" for i in expected], url
+    home = client.get("/").text
+    assert "Totals are incomplete" in home and "Could not check" in home_kpis(home)
+    for url in ("/watch/clients", DETAIL, "/watch/cve/CVE-2026-0001"):
+        page = client.get(url)
+        assert page.status_code == 200 and "CVE-2026-0001" in page.text and "ClientA" in page.text
+    assert _asset_ids(client.get("/assets").text) == ["a1", "a2", "b1", "nc"]
+    # Reports run a fresh query and must remain independent of damaged stored rows.
+    monkeypatch.setattr(cli, "_run_query", lambda config, assets: [result()])
+    assert post(client, "/reports", format="json").json[0]["findings"][0]["vulnerability"]["cve_id"] == "CVE-2026-1234"
+    book = load_workbook(BytesIO(post(client, "/reports", format="xlsx").data))
+    assert book["Findings"]["E2"].value == "CVE-2026-1234"
+    book.close()
+
+
+@pytest.mark.parametrize("damage", ["null", "42", "[1]", "missing"])
+def test_descriptive_fields_keep_the_finding_and_become_unknown(results, damage):
+    _, store, client = results
+    fields = ("cvss_score", "cvss_version", "cvss_vector", "summary", "published", "modified",
+              "epss_date", "epss_score", "epss_percentile", "references", "fixed_versions",
+              "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
+    with store.transaction() as db:
+        for field in fields:
+            path = "$.vulnerability." + field
+            if damage == "missing":
+                db.execute("UPDATE current_findings SET payload_json=json_remove(payload_json,?) "
+                           "WHERE cve_id='CVE-2026-0001'", (path,))
+            else:
+                db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,?,json(?)) "
+                           "WHERE cve_id='CVE-2026-0001'", (path, damage))
+    data = store.dashboard_snapshot()
+    assert not data["findings_incomplete"] and len(data["findings"]) == 6
+    vuln = data["findings"][0]["finding"]["vulnerability"]
+    for field in fields:
+        if field in ("references", "fixed_versions"):
+            assert not vuln.get(field)
+        else:
+            assert vuln.get(field) is None
+    for url in ("/findings", "/findings?severity=unknown&cisa=unknown&eu=unknown", "/asset?asset_id=a1"):
+        page = client.get(url)
+        assert page.status_code == 200 and "Totals are incomplete" not in page.text
+        assert "CVE-2026-0001" in _finding_cves(page.text)
+        assert "CISA: Unknown<br>EU: Unknown" in page.text
+    for query in ("cvss=0", "severity=critical", "cisa=no", "cisa=yes", "eu=no"):
+        assert "CVE-2026-0001" not in _finding_cves(client.get("/findings?" + query).text)
+    home = client.get("/").text
+    assert _summary_values(home_kpis(home))["Affected findings"] == "2"
+    assert "Totals are incomplete" not in home
+
+
+def _odd_result():
+    asset = Asset("a1", "Acme", "Widget", "1", client="ClientA")
+    values = [
+        {"cvss_score": -1}, {"cvss_score": 10.1}, {"cvss_score": True}, {"cvss_score": "9"},
+        {"cvss_version": 31}, {"cvss_vector": 123}, {"summary": 123}, {"published": 123},
+        {"modified": 123}, {"references": ("https://example.test/one", 123)}, {"fixed_versions": (123,)},
+        {"epss_score": -1}, {"epss_percentile": 2}, {"epss_date": 123},
+        {"cisa_kev": 1}, {"eu_kev": "false"}, {"vulncheck_kev": [1]}, {"shodan_cvedb_kev": 1},
+        {"vulncheck_date_added": 123}, {"vulncheck_reported_exploits": -1},
+        {"vulncheck_exploit_references": True}, {"vulncheck_ransomware": 1}, {"shodan_cvedb_ransomware": 1},
+    ]
+    evidence = (Evidence("nvd", "cve_enrichment", "Details"),)
+    rows = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i}", **value), A.AFFECTED, "high", "Match", evidence)
+                 for i, value in enumerate(values, 2000))
+    return QueryResult(asset, rows, ())
+
+
+def test_odd_metadata_preserves_raw_scan_comparisons_and_pages(results, monkeypatch):
+    _, store, client = results
+    observation = _odd_result()
+    _, ids = store.record_scan([observation], channels=("mail",))
+    assert len(ids) == len(observation.findings)
+
+    def saved():
+        with store.reading() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT payload_json,fingerprint FROM current_findings ORDER BY asset_id,cve_id")]
+
+    before = saved()
+    stored = {row["vulnerability"]["cve_id"]: row for row in store.latest_findings()}
+    for finding in observation.findings:
+        assert stored[finding.vulnerability.cve_id] == json.loads(json.dumps(finding.to_dict()))
+    for _ in range(2):
+        assert len(store.latest_findings()) == 6 + len(ids)
+        assert store.record_scan([observation], channels=("mail",))[1] == []
+        assert saved() == before
+    assert len(store.pending_events("mail")) == len(ids)
+    page = client.get("/findings?severity=unknown&asset=a1").text
+    assert len(_finding_cves(page)) == len(ids) and "Totals are incomplete" not in page
+    assert _summary_values(home_kpis(client.get("/").text))["Affected findings"] == str(2 + len(ids))
+    assert _finding_cves(client.get("/findings?cvss=0&asset=a1").text) == ["CVE-2026-0001", "CVE-2026-0002"]
+    summaries = store.dashboard_snapshot(asset_id="a1", summarize_findings=True)["findings"]
+    assert len(summaries) == 2 + len(ids)
+    assert max(r["finding"]["vulnerability"]["cvss_score"] or 0 for r in summaries) == 9.5
+    for index in (0, 1, 4, 5):
+        event = client.get(f"/event/{ids[index]}")
+        assert event.status_code == 200 and "Unknown · Version unknown · No vector" in event.text
+    monkeypatch.setattr(cli, "_run_query", lambda config, assets: [observation])
+    query = post(client, "/query", vendor="Acme", product="Widget", version="1")
+    assert query.text.count("Unknown · Version unknown · No vector") == len(ids)
+    assert saved() == before
+    # A real change to the same raw field must still produce a material event.
+    first = observation.findings[0]
+    changed = replace(first, vulnerability=replace(first.vulnerability, cvss_score=0))
+    assert len(store.record_scan([replace(observation, findings=(changed,))])[1]) == 1
+
+
+@pytest.mark.parametrize("kind", ["json", "xlsx"])
+def test_odd_metadata_is_unknown_in_reports(tmp_path, kind):
+    observation = _odd_result()
+    path = tmp_path / ("report." + kind)
+    if kind == "json":
+        write_json([observation], path, vulncheck=True, cvedb=True)
+        rows = json.loads(path.read_text(encoding="utf-8"))[0]["findings"]
+        assert len(rows) == len(observation.findings)
+        for row in rows:
+            vuln = row["vulnerability"]
+            assert all(value is None for key, value in vuln.items() if key not in {
+                "cve_id", "advisory_id", "references", "aliases", "source_ids", "fixed_versions", "rejected"})
+            assert not vuln["fixed_versions"]
+        assert rows[9]["vulnerability"]["references"] == ["https://example.test/one"]
+    else:
+        write_xlsx([observation], path, vulncheck=True, cvedb=True)
+        book = load_workbook(path)
+        rows = list(book["Findings"].values)[1:]
+        assert len(rows) == len(observation.findings)
+        assert all(all(value is None for value in row[8:22] + row[23:26]) for row in rows)
+        assert [row[7] for row in book["Evidence"].values if row[2] == "record"] == ["https://example.test/one"]
+        book.close()
+
+
+@pytest.mark.parametrize("view", ["alerts", "assets"])
+def test_odd_score_and_flags_do_not_raise_alert_priority_or_asset_maximum(results, view):
+    _, store, _ = results
+    asset = Asset("extra", "Acme", "Widget", "1")
+    rows = tuple(Finding(asset, Vulnerability(f"CVE-2026-{i}", cvss_score=score, cisa_kev=kev),
+                         A.AFFECTED, "high", "Match")
+                 for i, (score, kev) in enumerate(((12, 1), (0, False)), 3000))
+    store.record_scan([QueryResult(asset, rows, ())], channels=("mail",))
+    if view == "assets":
+        rows = store.dashboard_snapshot(asset_id="extra", summarize_findings=True)["findings"]
+        assert [row["finding"]["vulnerability"]["cvss_score"] for row in rows] == [None, 0]
+    else:
+        alerts = alert_items(store.pending_events("mail"))
+        assert [item.cvss_score for item in alerts] == [0, None]
+        assert not alerts[1].cisa_kev
+
+
+def test_source_metadata_can_be_merged_with_a_known_identifier():
+    known = Vulnerability("CVE-2026-4001")
+    claim = replace(known, cvss_score=-1, cvss_version=31, cvss_vector=42, summary=42, modified=42)
+    for score in (-1, None):
+        merged = merge_vulnerabilities([known, replace(claim, cvss_score=score)])
+        assert merged == replace(known, summary=42, modified=42)
+
+
+@pytest.mark.parametrize("fields", [
+    {"cvss_score": -1}, {"cvss_version": "3.1"}, {"cvss_version": ""},
+    {"cvss_score": -1, "cvss_version": "", "cvss_vector": "CVSS:3.1"},
+])
+def test_unscored_claim_does_not_change_an_existing_alert(tmp_path, fields):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget", "1")
+    previous = Vulnerability("CVE-2026-4001", summary="Synthetic record")
+    finding = Finding(asset, previous, A.NEEDS_REVIEW, "limited", "Review")
+    store.record_scan([QueryResult(asset, (finding,), ())])
+    claim = replace(previous, **fields)
+    for claims in ([claim, Vulnerability(previous.cve_id)], [claim]):
+        current = replace(finding, vulnerability=merge_vulnerabilities(claims))
+        assert store.record_scan([QueryResult(asset, (current,), ())], channels=("mail",))[1] == []
+        assert not store.pending_events("mail")
+
+
+@pytest.mark.parametrize("old", [{"cvss_score": -1}, {"cvss_version": "3.1"}, {"cvss_version": ""}])
+@pytest.mark.parametrize("change", ["score", "applicability"])
+def test_stored_unscored_claim_matches_an_empty_score_only(tmp_path, old, change):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget", "1")
+    vuln = Vulnerability("CVE-2026-4001")
+    finding = Finding(asset, vuln, A.NEEDS_REVIEW, "limited", "Review")
+    prior = replace(finding, vulnerability=replace(vuln, **old))
+    store.record_scan([QueryResult(asset, (prior,), ())])
+    for _ in range(2):
+        assert store.record_scan([QueryResult(asset, (finding,), ())], channels=("mail",))[1] == []
+    assert not store.pending_events("mail")
+    changed = (replace(finding, vulnerability=replace(vuln, cvss_score=0)) if change == "score"
+               else replace(finding, applicability=A.AFFECTED))
+    assert len(store.record_scan([QueryResult(asset, (changed,), ())], channels=("mail",))[1]) == 1
+    assert len(store.pending_events("mail")) == 1
+
+
+@pytest.mark.parametrize("source", ["euvd", "nvd"])
+def test_source_references_keep_only_text_links(source):
+    identifier = "CVE-2026-4001"
+    url = "https://example.test/one"
+    if source == "euvd":
+        vuln, _ = EUVDSource.parse_item({"aliases": identifier, "references": [url, 42]})
+    else:
+        vuln, _ = NVDSource.parse_cve({"id": identifier, "references": [{"url": url}, {"url": 42}, 42]})
+    assert vuln.references == (url,)
+
+
+def test_technology_finding_does_not_count_non_boolean_catalog_values():
+    vuln = Vulnerability("CVE-2026-4001", cisa_kev=1, eu_kev="false", vulncheck_kev=[1])
+    finding = Finding(Asset("a"), vuln, A.AFFECTED, "high", "Match")
+    row = tech_report._finding({"vulnerability": json.dumps(finding.to_dict()["vulnerability"]),
+                               "applicability": "affected", "first_seen": None, "last_seen": None,
+                               "cve_id": vuln.cve_id}, vulncheck=True)
+    assert row["cisa_kev"] is row["eu_kev"] is row["vulncheck_kev"] is None
+
+
+def test_source_scores_are_sorted_and_displayed_without_changing_repeat_scans(tmp_path, monkeypatch):
+    config, app, client = make_home(tmp_path)
+    config = replace(config, sources=replace(config.sources, euvd_enabled=True, nvd_enabled=True))
+    store = StateStore(config.database_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    euvd = EUVDSource.parse_item({"aliases": "CVE-2026-4001", "baseScore": -1, "dateUpdated": 123, "references": [42],
+                                  "baseScoreVersion": "3.1", "baseScoreVector": [123], "description": 123})
+    nvd = NVDSource.parse_cve({"id": "CVE-2026-4002", "lastModified": 123, "published": 123, "references": [{"url": 42}],
+                               "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 12, "vectorString": 123}}]}})
+    zero = EUVDSource.parse_item({"aliases": "CVE-2026-4003", "baseScore": 0})
+    try:
+        with QueryEngine(config) as engine:
+            monkeypatch.setattr(engine, "_resolve_cpe", lambda target: ("cpe:2.3:a:acme:widget:1:*:*:*:*:*:*:*", "Exact"))
+            monkeypatch.setattr(engine.euvd, "search", lambda *args: [euvd, zero])
+            monkeypatch.setattr(engine.nvd, "vulnerabilities", lambda **kwargs: NVDResult((nvd,)))
+            for expected in (3, 0, 0):
+                scan = engine.scan([asset], known_findings=store.latest_findings())
+                assert len(store.record_scan(scan)[1]) == expected
+                assert [f.vulnerability.cvss_score for f in scan[0].findings] == [0, None, None]
+        assert _finding_cves(client.get("/findings?severity=unknown").text) == ["CVE-2026-4001", "CVE-2026-4002"]
+        assert _finding_cves(client.get("/findings?cvss=0").text) == ["CVE-2026-4003"]
+        rows = store.dashboard_snapshot(asset_id="a", summarize_findings=True)["findings"]
+        assert [row["finding"]["vulnerability"]["cvss_score"] for row in rows] == [None, None, 0]
+        exported = json.loads(write_json(scan, tmp_path / "out.json").read_text(encoding="utf-8"))[0]["findings"]
+        assert [f["vulnerability"]["cvss_score"] for f in exported] == [0, None, None]
+        assert all(f["vulnerability"]["cvss_vector"] is None for f in exported)
+        assert all(not f["vulnerability"]["references"] for f in exported)
+        assert all(f["evidence"][0]["source_timestamp"] is None for f in exported)
+        book = load_workbook(write_xlsx(scan, tmp_path / "out.xlsx"))
+        assert [cell.value for cell in book["Findings"]["I"][1:]] == [0, None, None]
+        assert all(cell.value is None for cell in book["Evidence"]["F"][1:])
+        book.close()
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_non_text_source_summary_is_omitted_from_stix(results):
+    _, store, _ = results
+    asset = Asset("a1", "Acme", "Widget", "1")
+    finding = Finding(asset, Vulnerability("CVE-2026-5000", summary=42), A.AFFECTED, "high", "Match")
+    store.record_scan([QueryResult(asset, (finding,), ())])
+    bundle = build_bundle(read_latest_successful_scan(store.path).findings)
+    entry, = [item for item in bundle["objects"] if item["type"] == "vulnerability"]
+    assert entry["name"] == "CVE-2026-5000" and "description" not in entry
+
+
+def test_null_version_does_not_break_unrelated_search(results):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.asset.version',NULL) "
+                   "WHERE cve_id='CVE-2026-0001'")
+    page = client.get("/findings?asset=b1")
+    assert page.status_code == 200 and _finding_cves(page.text) == ["CVE-2026-0005"]
+    assert "Totals are incomplete" in page.text
+    assert "CVE-2026-0001" not in _finding_cves(client.get("/findings").text)
+
+
+def test_unreadable_match_does_not_establish_a_zero(results):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json='{' WHERE cve_id='CVE-2026-0001'")
+    page = client.get("/findings?exact_cve=CVE-2026-0001").text
+    assert "Totals are incomplete" in page and "0 matching findings" not in page
+    assert "No findings match" not in page and "0" not in _summary_values(page).values()
+
+
+def test_damaged_prior_finding_prevents_scan_overwrite(results):
+    _, store, _ = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json='{' WHERE cve_id='CVE-2026-0001'")
+    asset = Asset("a1", "Acme", "Widget", "1", client="ClientA")
+    rows = tuple(Finding(asset, Vulnerability(cve), A.AFFECTED, "high", "Match")
+                 for cve in ("CVE-2026-9999", "CVE-2026-0001"))
+    with pytest.raises(StateError, match="stored finding"):
+        store.record_scan([QueryResult(asset, rows, ())])
+    with store.reading() as db:
+        assert db.execute("SELECT payload_json FROM current_findings WHERE cve_id='CVE-2026-0001'").fetchone()[0] == "{"
+        assert db.execute("SELECT COUNT(*) FROM current_findings").fetchone()[0] == 6
+
+
+def test_missing_optional_scores_and_catalog_checks_stay_unknown(results):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("""UPDATE current_findings SET payload_json=json_remove(payload_json,
+                   '$.vulnerability.cvss_score','$.vulnerability.epss_score','$.vulnerability.epss_percentile',
+                   '$.vulnerability.cisa_kev','$.vulnerability.eu_kev') WHERE cve_id='CVE-2026-0001'""")
+    for url in ("/findings", "/findings?severity=unknown&cisa=unknown", "/asset?asset_id=a1"):
+        page = client.get(url)
+        assert page.status_code == 200 and "Totals are incomplete" not in page.text
+        assert "CVE-2026-0001" in _finding_cves(page.text)
+        assert "CISA: Unknown<br>EU: Unknown" in page.text
+        assert "Unknown · Percentile unknown" in page.text
+    assert "CVE-2026-0001" not in _finding_cves(client.get("/findings?cvss=0").text)
+
+
+@pytest.mark.parametrize("asset,expected", [("a1", ["CVE-2026-0002"]), ("b1", [])])
+def test_asset_page_isolates_truncated_rows(results, asset, expected):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json='{' WHERE cve_id IN ('CVE-2026-0001','CVE-2026-0005')")
+    page = client.get("/asset?asset_id=" + asset)
+    assert page.status_code == 200 and "Totals are incomplete" in page.text
+    assert _finding_cves(page.text) == expected
+    assert "No findings recorded" not in page.text
+    assert "Totals are incomplete" not in client.get("/asset?asset_id=a2").text
+
+
+@pytest.mark.parametrize("payload", ["'{'", "json_set(payload_json,'$.asset.version',NULL)"])
+def test_dashboard_scan_stops_before_changing_damaged_findings(results, payload):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute(f"UPDATE current_findings SET payload_json={payload} WHERE cve_id='CVE-2026-0001'")
+
+    def saved():
+        with store.reading() as db:
+            return [tuple(row) for row in db.execute("SELECT * FROM current_findings ORDER BY asset_id,cve_id")]
+
+    before = saved()
+    app = client.application
+    app.extensions["dashboard_users"].add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    login(client)
+    response = client.post("/operations/run", data={"csrf": csrf(client, "/account"), "operation": "scan"})
+    assert response.status_code == 303
+    job = app.extensions["dashboard_jobs"].wait(int(response.location.rsplit("/", 1)[1]))
+    assert saved() == before
+    assert job.status == "failed" and job.exit_code == 2
+    assert "stored finding" in job.message.lower()
+    page = client.get(response.location).text.lower()
+    assert "stored finding" in page and "traceback" not in page
+    assert "cancelled" not in page and "refused" not in page
+    with store.reading() as db:
+        assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+        assert db.execute("SELECT status FROM scan_attempts").fetchone()[0] == "failed"
+
+
+def test_home_does_not_cache_a_result_across_inventory_change(results, monkeypatch):
+    path, _, client = results
+    original = dashboard.load_inventory
+    calls = 0
+
+    def replace_after_read(*args, **kwargs):
+        nonlocal calls
+        assets = original(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            change(path, "a1,Acme,Widget,1", "a1,Acme,Widget,22")
+        return assets
+
+    monkeypatch.setattr(dashboard, "load_inventory", replace_after_read)
+    assert _summary_values(home_kpis(client.get("/").text))["Affected findings"] == "2"
+    for _ in range(2):
+        cards = _summary_values(home_kpis(client.get("/").text))
+        assert cards["Affected findings"] == "1" and cards["Assets with unknown coverage"] == "1"
+    assert calls == 2
+
+
+def test_missing_watch_record_offers_exact_cve_across_clients_after_move(results):
+    path, _, client = results
+    change(path, "ClientA", "New owner")
+    missing = client.get(_link_for(client.get(DETAIL).text, "CVE-2026-0001"))
+    assert missing.status_code == 404
+    assert not _finding_cves(client.get(_link_for(missing.text, "View stored findings")).text)
+    url = _link_for(missing.text, "View stored findings for all clients")
+    assert url == "/findings?exact_cve=CVE-2026-0001"
+    page = client.get(url).text
+    assert _finding_cves(page) == ["CVE-2026-0001"]
+    assert "New owner" in page and "Scanned for ClientA" in page
+
+
+def test_queued_filter_uses_selected_channel_and_otherwise_whole_event(tmp_path):
+    _, app, client = make_home(tmp_path, watch_enabled=True)
+    store = app.extensions["dashboard_watch"]["store"]
+    try:
+        store.initialize()
+        with store.transaction() as db:
+            now = utc_now().isoformat()
+            db.execute("INSERT INTO watch_event(id,rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+                       "VALUES(1,'all','CVE-2026-0001','match','[]','1',0,?)", (now,))
+            db.execute("INSERT INTO watch_delivery(event_id,channel,status,attempts,updated_at) "
+                       "VALUES(1,'post','sent',1,?),(1,'extra','pending',0,?)", (now, now))
+        for scope, queued in (("channel=post", False), ("channel=post&state=sent", False),
+                              ("channel=extra", True), ("state=sent", True), ("", True)):
+            for pending, show in (("yes", queued), ("no", not queued)):
+                page = client.get(f"/watch/events?pending={pending}&{scope}")
+                assert page.status_code == 200
+                assert ('data-label="CVE"' in page.text) is show, (scope, pending)
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_coverage_clear_all_removes_every_filter(results):
+    _, store, client = results
+    store.record_scan([QueryResult(Asset("a1", "Acme", "Widget", "1"), (), (), A.NEEDS_REVIEW)])
+    page = client.get("/findings?view=coverage&applicability=coverage_unknown&client=ClientA").text
+    assert _asset_ids(page) == ["a2"]
+    clear = _link_for(page, "Clear all")
+    assert clear == "/findings?view=coverage"
+    assert _asset_ids(client.get(clear).text) == ["a1", "a2", "b1", "nc"]
 
 
 def test_directory_names_repeated_links(results):
