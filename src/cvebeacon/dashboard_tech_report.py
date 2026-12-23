@@ -11,12 +11,13 @@ from flask import Blueprint, abort, g, render_template, request, send_file, url_
 
 from . import clients, managed_inventory, web_assets
 from .dashboard import requires
+from .dashboard_web import _managed_client
 from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
 from .tech_report import (
     CONFIDENCE_CHOICES, EXPLOITATION, FIELDS, PAGE_CVES_PER_ROW, PAGE_ROWS, PRESETS, SEVERITIES,
-    InvalidReportFilters, _arg, build_report, managed_inventory_pending,
+    InvalidReportFilters, _arg, build_report, coverage_label, managed_inventory_pending,
 )
 from .web_assets import (
     client_key, client_label, companion_available, read_directories, read_paths,
@@ -70,8 +71,8 @@ def _cells(record, columns):
         elif value is not None:
             if key in {"max_epss", "epss_score", "epss_percentile"}:
                 value = round(value * 100, 5)
-            elif key == "status":
-                value = STATUS_LABELS[value]
+            elif key in {"status", "coverage"}:
+                value = coverage_label(record) or (STATUS_LABELS[value] if key == "status" else value)
             elif key == "exploitation":
                 value = EXPLOITATION[value]
         yield value
@@ -90,45 +91,10 @@ def _columns(columns, vulncheck):
 
 def _cve_rows(report, columns, *, include_empty=False):
     for row in report["technologies"]:
-        technology = tuple(_cells(row, TECHNOLOGY_COLUMNS))
-        if include_empty and row["window_count"] == 0 and report["filters"]["show_empty"]:
-            yield (*technology, *(None for _ in columns))
+        if include_empty and not row["window_count"] and not row["cves"]:
+            yield (*_cells(row, TECHNOLOGY_COLUMNS), *(None for _ in columns))
         for cve in row["cves"]:
-            yield (*technology, *_cells(cve, columns))
-
-
-def _site_rows(report):
-    """One export row per site, aggregating its technology rows and full CVE matches."""
-    totals = report.get("site_totals", {})
-    groups = {}
-    for row in report["technologies"]:
-        site = row.get("site") or "Site not recorded"
-        group = groups.setdefault(site, {
-            "site": site, "technologies": set(), "technology_count": 0, "monitored": 0,
-            "current_count": 0, "severity": "unknown", "unavailable": False,
-        })
-        group["technologies"].add(row["technology"])
-        group["technology_count"] += 1
-        group["monitored"] += row["status"] == "monitored"
-        if row["window_count"] is None or group["unavailable"]:
-            group["unavailable"] = True
-        else:
-            group["current_count"] += row["current_count"] or 0
-        if SEVERITIES.index(row["severity"]) > SEVERITIES.index(group["severity"]):
-            group["severity"] = row["severity"]
-    result = []
-    for site in sorted(groups, key=str.casefold):
-        group = groups[site]
-        counts = totals.get(site, {})
-        group["technologies"] = sorted(group["technologies"], key=str.casefold)
-        group["window_count"] = counts.get("window_count", 0)
-        for key in ("critical", "high", "cisa_kev", "eu_kev", "vulncheck_kev", "active"):
-            group[key] = counts.get(key, 0)
-        if group["unavailable"]:
-            group["window_count"] = group["current_count"] = None
-        group.pop("unavailable")
-        result.append(group)
-    return result
+            yield (*_cells({**row, "versions": cve["versions"]}, TECHNOLOGY_COLUMNS), *_cells(cve, columns))
 
 
 def _saved_clients(config):
@@ -146,17 +112,6 @@ def _saved_clients(config):
     except (CVEBeaconError, OSError, ValueError):
         pass
     return sorted(set(clients), key=str.casefold)
-
-
-def _managed_client(config, client):
-    """The managed-inventory key and profile presence, resolved only when enabled."""
-    if not config.managed_inventory:
-        return "", False
-    try:
-        key = inventory_client_key(client)
-        return key, (config.inventory_directory / f"{key}.client").is_file()
-    except (CVEBeaconError, OSError, ValueError):
-        return "", False
 
 
 def _matching_profile(config, key):
@@ -191,31 +146,15 @@ def _report_client(config, value):
     return managed_inventory.normalized_client(scanned) if scanned is not None else name
 
 
-def _site_groups(rows, *, open_site="", printable=False):
+def _site_groups(report, *, open_site="", printable=False):
     groups = {}
-    for row in rows:
+    for row in report["technologies"]:
         site = row.get("site") or "Site not recorded"
-        group = groups.setdefault(site, {
-            "site": site, "rows": [], "window_count": 0, "current_count": 0,
-            "severity": "unknown", "unavailable": False,
-        })
-        group["rows"].append(row)
-        if row["window_count"] is None or group["unavailable"]:
-            group["unavailable"] = True
-        else:
-            group["window_count"] += row["window_count"]
-            group["current_count"] += row["current_count"] or 0
-        if SEVERITIES.index(row["severity"]) > SEVERITIES.index(group["severity"]):
-            group["severity"] = row["severity"]
-    result = []
-    for index, site in enumerate(sorted(groups, key=str.casefold)):
-        group = groups[site]
-        group["count"] = len(group["rows"])
-        if group["unavailable"]:
-            group["window_count"] = group["current_count"] = None
-        group["open"] = printable or (site == open_site if open_site else index == 0)
-        result.append(group)
-    return result
+        groups.setdefault(site, []).append(row)
+    for index, site in enumerate(sorted(report["site_totals"], key=str.casefold)):
+        totals = report["site_totals"][site]
+        yield {**totals, "rows": groups.get(site, []), "count": totals["technology_count"],
+               "open": printable or (site == open_site if open_site else index == 0)}
 
 
 def _report_url(args, **updates):
@@ -318,7 +257,7 @@ def _xlsx(report, vulncheck):
     columns = TECHNOLOGY_COLUMNS + _columns(SUMMARY_COLUMNS, vulncheck) + (("coverage", "Findings coverage"),)
     cve_columns = _columns(CVE_COLUMNS, vulncheck)
     site_columns = _columns(BY_SITE_COLUMNS, vulncheck)
-    sites = _site_rows(report)
+    sites = sorted(report["site_totals"].values(), key=lambda row: row["site"].casefold())
     write_xlsx_tables(payload, metadata, (
         ("Technologies", _headers(columns), (_cells(row, columns) for row in report["technologies"])),
         ("By site", _headers(site_columns), (_cells(row, site_columns) for row in sites)),
@@ -444,8 +383,7 @@ def create_blueprint(config):
         printable = request.args.get("print") == "1"
         view = request.args.get("view")
         view = view if view in REPORT_VIEWS else "site"
-        site_groups = _site_groups(result["technologies"], open_site=result["filters"]["site"],
-                                   printable=printable)
+        site_groups = _site_groups(result, open_site=result["filters"]["site"], printable=printable)
         custom_end = "end" in request.args
         chips = _filter_chips(result, {**args, "view": view}, custom_end=custom_end)
         active_filters = _active_filter_count(result, custom_end=custom_end)
@@ -471,6 +409,7 @@ def create_blueprint(config):
             severities=[("any", "Any severity"), *((level, level.title()) for level in SEVERITIES[2:])],
             confidence_choices=CONFIDENCE_CHOICES,
             status_labels=STATUS_LABELS, status_badges=STATUS_BADGES, exploitation=EXPLOITATION,
+            coverage_label=coverage_label,
             page_rows=PAGE_ROWS, page_cves=PAGE_CVES_PER_ROW,
             view=view, view_urls=view_urls, site_groups=site_groups, filter_chips=chips,
             tab_counts=result.get("tab_counts", {}),

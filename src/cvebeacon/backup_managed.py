@@ -246,6 +246,8 @@ class _Selection:
                     raise ManagedSourceError("a client archive is incomplete or invalid")
                 names = set()
                 for path, entry in self.entries(folder, details):
+                    if client_archive._probe_entry(path):
+                        continue
                     if path.name == client_archive.MANIFEST_NAME:
                         limit = client_archive.MAX_MANIFEST_BYTES
                     else:

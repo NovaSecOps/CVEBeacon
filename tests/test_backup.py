@@ -1494,6 +1494,9 @@ def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
     assert "only if you choose" in lowered and "enable a client again" in lowered
     assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
     assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    assert "`web-exposure/`" in lowered
+    assert "does not need to be copied for a complete backup" in lowered
+    assert "do not copy or restore `restore-generation`" in lowered
     upgrading = " ".join(
         (root / "docs" / "UPGRADING.md").read_text(encoding="utf-8").split()).casefold()
     assert "earlier cvebeacon versions cannot read version 2 backups and may remove them as expired" in upgrading

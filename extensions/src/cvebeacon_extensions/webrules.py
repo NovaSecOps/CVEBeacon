@@ -14,12 +14,13 @@ from itertools import islice
 import re
 import time
 from typing import Iterable, Mapping
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from cvebeacon.identity import normalize_asset
 from cvebeacon.models import Asset
 from cvebeacon.sources.nvd import split_cpe23
-from cvebeacon.web_inventory import (REVIEWED_ALIASES, valid_npm_name as _npm_name,
+from cvebeacon.web_inventory import (GENERIC_VENDORS as REVIEW_ONLY_VENDORS, REVIEWED_ALIASES,
+                                    npm_purl, valid_npm_name as _npm_name,
                                     web_cpe_fields as _cpe_fields, web_cpe_scope as _cpe_scope,
                                     web_product_key)
 
@@ -132,9 +133,7 @@ def package_url(ecosystem: str, package: str, version: str) -> str:
     """Return a PURL for a supported package ecosystem, or an empty string."""
     if ecosystem != "npm" or not package or not version:
         return ""
-    namespace, _, name = package.rpartition("/")
-    path = (quote(namespace, safe="") + "/" if namespace else "") + quote(name, safe="")
-    return f"pkg:npm/{path}@{quote(version, safe='')}"
+    return npm_purl(package, version)
 
 
 _VERSION_BODY = r"\d+(?:\.\d+){0,3}"
@@ -1784,8 +1783,6 @@ def _record_pwa(grouped: dict, page: Page, inline_script: str, *, deadline, cloc
 
 # Vendors of generic observations. They are reported as products and never
 # become inventory rows.
-REVIEW_ONLY_VENDORS = frozenset({"banner", "file-name"})
-
 # Generic, low-confidence observations. They name a library from a preserved
 # banner or a versioned file name, never create an inventory row unless the
 # name is a reviewed npm package, and never repeat another detection.

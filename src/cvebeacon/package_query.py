@@ -1,15 +1,43 @@
 """Package-native applicability with CVE metadata enrichment where available."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from .applicability import Decision, VERSION_UNKNOWN_REASON, known_version
 from .errors import SourceError
-from .models import Applicability as A, Evidence, HealthStatus as H, QueryResult, Vulnerability
+from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability, score_or_none
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
-from .sources.common import as_float, cve_id, now_health
+from .sources.common import as_float, cve_id, cve_ids, now_health
 from .sources.osv import BASE_URL
 from .identity import name_key
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _JoinedFinding(Finding):
+    """Preserve each group's same-target aliases for the next refresh."""
+
+    package_groups: tuple[tuple[str, ...], ...]
+
+
+class PackageHistory(NamedTuple):
+    source_ids: tuple[str, ...]
+    target_groups: tuple[tuple[str, ...], ...]
+    stored_aliases: tuple[str, ...]
+
+    @classmethod
+    def from_finding(cls, item, same_target):
+        stored = tuple(item.get("stored_aliases", ()))
+        if not same_target:
+            return cls((), (), stored)
+        vuln = item["vulnerability"]
+        sources = tuple(vuln.get("source_ids", ()))
+        groups = tuple(tuple(names) for names in item.get("package_groups", ()))
+        if not groups:
+            # The stored advisory_id can be an old representative absent from
+            # the last answer. Actual primary names are already in these fields.
+            groups = (tuple(name for name in (vuln.get("cve_id"), *vuln.get("aliases", ()), *sources) if name),)
+        return cls(sources, groups, stored)
 
 
 def fixed_versions(asset, record):
@@ -47,12 +75,32 @@ def alias_groups(records, known_aliases=()):
     return [group for group in groups if group[1]]
 
 
-def query_package(engine, asset, data):
+def _package_groups(records, history):
+    known = (names for prior in history for names in prior.target_groups)
+    groups = [(names, members, ()) for names, members in alias_groups(records, known)]
+    # Join only groups present in these answers. No historical name becomes
+    # an OSV record, a CVE lookup or part of the current source evidence.
+    for prior in history:
+        if len(groups) < 2:
+            break
+        if not prior.stored_aliases:
+            continue
+        matches = [group for group in groups if not group[0].isdisjoint(prior.stored_aliases)]
+        if len(matches) > 1:
+            parts = []
+            for group in matches:
+                parts.extend(group[2] or (tuple(sorted(group[0])),))
+                groups.remove(group)
+            groups.append((set().union(*(group[0] for group in matches)),
+                           [row for group in matches for row in group[1]], tuple(sorted(parts))))
+    return groups
+
+
+def query_package(engine, asset, data, history=()):
     health = [now_health("osv", H.DEGRADED if data.error and data.records else H.FAILED if data.error else H.OK,
                          data.error or f"{len(data.records)} package advisory records retrieved")]
     findings = []
-    known_aliases = getattr(engine, "_known_package_aliases", {}).get(asset.target_key, ())
-    for identifiers, records in alias_groups(data.records, known_aliases):
+    for identifiers, records, parts in _package_groups(data.records, history):
         cves = sorted(identifier for identifier in identifiers if cve_id(identifier))
         primary = cves[0] if cves else min(record["id"] for record in records)
         claims, evidence, decisions = [], [], []
@@ -78,13 +126,29 @@ def query_package(engine, asset, data):
                          "database_specific": record.get("database_specific", {})}))
         if data.error:
             decisions.append(Decision(A.NEEDS_REVIEW, "required OSV discovery or record retrieval is incomplete"))
-        findings.append(reconcile(asset, merge_vulnerabilities(claims), evidence, decisions))
+        finding = reconcile(asset, merge_vulnerabilities(claims), evidence, decisions)
+        if (finding.applicability == A.NOT_AFFECTED and any(d.state == A.COVERAGE_UNKNOWN for d in decisions)
+                and (parts or len(alias_groups(records)) > 1)):
+            finding = replace(finding, applicability=A.NEEDS_REVIEW, confidence="limited",
+                              reason="One advisory does not establish package identity")
+        if parts:
+            # A separate exclusion or withdrawal cannot clear a positive match.
+            # Keep the disagreement visible and require review as well.
+            states = {d.state for d in decisions}
+            if A.AFFECTED in states and len(states) > 1:
+                finding = replace(finding, applicability=A.AFFECTED, confidence="limited",
+                                  reason="One advisory confirms a match and another requires review",
+                                  conflicts=tuple(d.reason for d in decisions))
+            finding = _JoinedFinding(asset, finding.vulnerability, finding.applicability, finding.confidence,
+                                     finding.reason, finding.evidence, finding.conflicts, package_groups=parts)
+        findings.append(finding)
 
     # Refresh only actionable aliases; excluded package advisories already have
     # their affirmative package evidence and need no broad CPE discovery.
     active_ids = sorted({identifier for finding in findings if finding.applicability != A.NOT_AFFECTED
-                         for identifier in finding.vulnerability.identifiers if cve_id(identifier)})
+                         for identifier in cve_ids(finding.vulnerability)})
     metadata, extra = {}, {}
+    by_cve = {key: QueryCVE() for key in active_ids}
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -102,11 +166,14 @@ def query_package(engine, asset, data):
                         for metric in item.details.get("metrics", []):
                             if isinstance(metric, dict):
                                 metrics.extend(value for key, value in metric.items() if key.startswith("cvss") and isinstance(value, dict))
-                        metric = max(metrics, key=lambda value: as_float(value.get("baseScore")) or -1, default={})
-                        values.append((Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
-                            cvss_score=as_float(metric.get("baseScore")), cvss_vector=metric.get("vectorString"), cvss_version=metric.get("version")),
+                        claims = [Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
+                            cvss_score=as_float(m.get("baseScore")), cvss_vector=m.get("vectorString"),
+                            cvss_version=m.get("version")) for m in metrics or [{}]]
+                        # Keep the first of equal scores. Another version or vector would look like a change.
+                        values.append((max(claims, key=lambda c: -1 if (v := score_or_none(c.cvss_score)) is None else v),
                             replace(item, role="cve_enrichment", statement="Official CVE alias metadata; package applicability is assessed separately")))
                 for vuln, item in values:
+                    by_cve[identifier].consider(vuln)
                     metadata.setdefault(identifier, []).append(vuln)
                     extra.setdefault(identifier, []).append(replace(item, role="cve_enrichment"))
             except (SourceError, ValueError, TypeError):
@@ -118,6 +185,8 @@ def query_package(engine, asset, data):
         try:
             if enabled and active_ids:
                 catalogs[source] = engine._catalog(source)
+                for key, entry in by_cve.items():
+                    entry.catalogs[source] = key in catalogs[source]
             health.append(now_health(source, H.OK if enabled else H.DISABLED, "catalog loaded" if source in catalogs else "not requested; no actionable CVE aliases" if enabled else "disabled by configuration"))
         except SourceError as exc:
             health.append(now_health(source, H.FAILED, str(exc)))
@@ -133,7 +202,7 @@ def query_package(engine, asset, data):
     version_unknown = asset.identity_path in {"purl", "ecosystem"} and not known_version(asset.version)
     for finding in findings:
         original = finding.vulnerability
-        cves = [identifier for identifier in original.identifiers if cve_id(identifier)]
+        cves = cve_ids(original)
         claims = [original] + [value for identifier in cves for value in metadata.get(identifier, [])]
         vuln = replace(merge_vulnerabilities(claims), cve_id=original.cve_id, advisory_id=original.primary_id)
         evidence = list(finding.evidence) + [item for identifier in cves for item in extra.get(identifier, [])]
@@ -147,17 +216,31 @@ def query_package(engine, asset, data):
             vuln = replace(vuln, epss_score=score, epss_percentile=percentile, epss_date=date)
             evidence.append(Evidence("epss", "predictive_enrichment", "Highest FIRST EPSS among authoritative CVE aliases",
                 details={"cve_id": identifier, "score": score, "percentile": percentile, "score_date": date.isoformat()}))
-        updated = replace(finding, vulnerability=vuln, evidence=tuple(evidence),
-            applicability=A.NEEDS_REVIEW if vuln.rejected else finding.applicability,
-            reason="An authoritative advisory or CVE alias was withdrawn/rejected" if vuln.rejected else finding.reason)
+        updated = replace(finding, vulnerability=vuln, evidence=tuple(evidence))
+        if vuln.rejected:
+            keep_match = isinstance(finding, _JoinedFinding) and finding.applicability == A.AFFECTED
+            updated = replace(updated, applicability=A.AFFECTED if keep_match else A.NEEDS_REVIEW,
+                              reason="An advisory confirms a match but a linked record was withdrawn or rejected"
+                              if keep_match else "An authoritative advisory or CVE alias was withdrawn/rejected")
         if version_unknown:
             updated = replace(updated, applicability=A.NEEDS_REVIEW, confidence="limited",
                               reason=VERSION_UNKNOWN_REASON)
+        for key in cves:
+            by_cve.setdefault(key, QueryCVE()).states.add(updated.applicability)
         enriched.append(updated)
-    uncertain = any(f.applicability in {A.COVERAGE_UNKNOWN, A.NEEDS_REVIEW} for f in enriched)
+    # Distinct OSV groups can spell a shared CVE differently. Preserve each group's
+    # evidence and unrelated exclusions, but flag the disputed CVE on both rows.
+    disputed = {key for key, entry in by_cve.items() if len(entry.states) > 1}
+    if disputed:
+        enriched = [replace(f, applicability=A.NEEDS_REVIEW, confidence="limited",
+                            reason="Sources disagree on applicability. Check the evidence for this CVE.")
+                    if disputed.intersection(cve_ids(f.vulnerability)) else f for f in enriched]
+    uncertain = any(f.applicability in {A.COVERAGE_UNKNOWN, A.NEEDS_REVIEW}
+                    or f.conflicts or f.vulnerability.rejected for f in enriched)
     coverage = A.COVERAGE_UNKNOWN if data.error or not enriched or any(f.applicability == A.COVERAGE_UNKNOWN for f in enriched) else A.NEEDS_REVIEW if uncertain else None
     reason = ("required package source is incomplete" if data.error else
               VERSION_UNKNOWN_REASON if version_unknown and enriched else
               "no results is not proof of complete vulnerability coverage" if not enriched else
               "one or more package assessments require review" if uncertain else None)
-    return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)), tuple(health), coverage, reason)
+    return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
+                       tuple(health), coverage, reason, by_cve)

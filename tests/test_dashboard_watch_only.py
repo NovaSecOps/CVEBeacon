@@ -20,10 +20,10 @@ INVENTORY_PAGES = (
     "/assets",
     "/asset?asset_id=a",
     "/history",
-    "/query",
     "/reports",
 )
 WORKING_PAGES = (
+    ("/query", "Query sources"),
     ("/watch", "Watch overview"),
     ("/watch/events", "Alerts"),
     ("/watch/clients", "To add assets, open Inventory → Add inventory. Client is optional."),
@@ -294,15 +294,11 @@ def test_inventory_operations_are_refused(watch_only_client, operation):
     assert "Unavailable: no inventory is configured." in response.text
 
 
-@pytest.mark.parametrize("path,values", [
-    ("/query", {"mode": "product", "vendor": "Acme", "product": "Widget", "version": "1"}),
-    ("/reports", {"format": "json"}),
-])
-def test_inventory_source_operations_are_refused(watch_only_client, path, values):
+def test_inventory_export_is_refused(watch_only_client):
     _, _, client = watch_only_client
     response = client.post(
-        path,
-        data={"csrf": csrf(client, "/operations/"), **values},
+        "/reports",
+        data={"csrf": csrf(client, "/operations/"), "format": "json"},
     )
     assert response.status_code == 400
     assert "No inventory is set up yet." in response.text

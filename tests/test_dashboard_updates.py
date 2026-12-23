@@ -3,8 +3,9 @@ from dataclasses import replace
 import json
 import pytest
 
-from cvebeacon import dashboard, dashboard_update, updater
+from cvebeacon import dashboard, dashboard_update, update_transaction, updater
 from cvebeacon.config import UpdateConfig
+from cvebeacon.errors import StateError
 from cvebeacon.dashboard_config import check_document, dashboard_authority_changed
 from test_dashboard_operations import login, make_config, new_accounts, submit
 
@@ -33,7 +34,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
     assert "0.1.1" in page.text and "&lt;script&gt;" in page.text
     assert "<script>alert" not in page.text and "Update now" not in page.text
     assert "publishing checklist" not in page.text
-    assert submit(client, "/updates/request", version="0.1.1").status_code == 403
+    assert submit(client, "/updates/request", version="0.1.1", confirm="0.1.1").status_code == 403
     assert submit(client, "/updates/check").status_code == 403
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
@@ -44,6 +45,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
         ("preflight-crontab-unreadable", "The crontab could not be read inside the update service."),
         ("preflight-unfinished-client-archive",
          "An unfinished client delete or restore must be finished with"),
+        ("preflight-invalid-client-archive", "Ask an administrator to inspect client archive storage"),
         ("backup-database-busy", "A database stayed busy while the update backup was being created."),
     ],
 )
@@ -57,6 +59,8 @@ def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(upda
     login(client, "viewer")
     page = client.get("/updates/")
     assert expected in page.text
+    if reason == "preflight-invalid-client-archive":
+        assert "restore-client" not in page.text
     assert "Run <code>cvebeacon update apply</code> as an administrator to see details" in page.text
 
 
@@ -66,8 +70,10 @@ def test_every_update_reason_code_has_plain_language_text():
 
 def test_admin_request_only_queues_version_and_audits(updates):
     config, users, client = updates
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"available": "0.1.1"})
     login(client)
-    result = submit(client, "/updates/request", version="0.1.1")
+    assert submit(client, "/updates/request", version="0.1.1").status_code == 200
+    result = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
     assert result.status_code == 303
     payload = json.loads((config.watch.database.parent / updater.REQUEST).read_text())
     assert set(payload) == {"version", "user", "time"}
@@ -180,6 +186,7 @@ def test_rollback_cannot_change_update_settings_without_admin(tmp_path):
 
 def test_admin_revocation_after_request_guard_cannot_publish(updates, monkeypatch):
     config, users, client = updates
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"available": "0.1.1"})
     login(client)
     original = dashboard_update.request_update
     def revoke_then_request(*args, **kwargs):
@@ -188,7 +195,10 @@ def test_admin_revocation_after_request_guard_cannot_publish(updates, monkeypatc
         users.edit_user("admin", role="viewer", disabled=False, authorization=proof)
         return original(*args, **kwargs)
     monkeypatch.setattr(dashboard_update, "request_update", revoke_then_request)
-    assert submit(client, "/updates/request", version="0.1.1").status_code == 400
+    assert submit(client, "/updates/request", version="0.1.1").status_code == 200
+    response = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
+    assert response.status_code == 400 and "Update request refused" in response.text
+    assert "release service is not available" not in response.text
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
 
@@ -277,3 +287,262 @@ def test_recovery_uses_fixed_guidance_and_contains_out_of_range_dates(updates, b
     assert "The dashboard did not pass its health check after starting." in page.text
     assert "sample unrelated message" not in page.text
     assert ("2026-01-01 00:00 UTC" in page.text) is not bad_date
+
+
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+@pytest.mark.parametrize("reason,expected", [
+    ("update-busy", "Another update"), ("config-busy", "configuration change"), ("run-busy", "scan"),
+    ("space-low", "876 MiB"), ("space-unknown", "estimate"), ("migrate-failed", "state migration"), ("release-exists", "already exists"),
+    ("old-private-code", "could not complete"), (None, "could not complete"),
+])
+def test_safe_update_guidance_and_counts(updates, role, reason, expected):
+    config, _, client = updates
+    entry = {"result": "rolled-back" if reason == "migrate-failed" else "refused",
+             "reason": reason, "storage": "snapshots", "needed_mib": 876, "free_mib": 123,
+             "disk_full": reason == "migrate-failed", "snapshots": 3, "releases": 4, "error": "/private/path private-user raw error"}
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, role)
+    page = client.get("/updates/").text
+    assert expected in page and "Snapshots kept: 3" in page and "Release directories: 4" in page
+    assert ("Administrator actions" in page) == (role == "admin")
+    assert all(secret not in page for secret in ("/private/path", "private-user", "raw error", "old-private-code"))
+    if reason == "space-low":
+        assert "snapshots" in page and "123 MiB" in page
+    if reason == "migrate-failed":
+        assert page.count("The disk or quota was full. Free space first.") == 1
+
+
+def test_update_space_fields_cannot_supply_display_text(updates):
+    config, _, client = updates
+    entry = {"result": "refused", "reason": "space-low", "storage": "/private/path",
+             "free_mib": "private-user", "needed_mib": -1, "releases": "raw error", "snapshots": True}
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_request": entry, "last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "Free space" in page
+    assert all(secret not in page for secret in ("/private/path", "private-user", "raw error", "True MiB", "-1 MiB"))
+
+
+@pytest.mark.parametrize("error,consumed", [(OSError, False), (OSError, True), (StateError, False)])
+def test_uncertain_publication_tells_admin_to_check_before_retry(updates, monkeypatch, error, consumed):
+    config, users, client = updates
+    login(client)
+    original = updater.atomic_json
+    original(config.config_path.parent / updater.STATUS, {"available": "0.1.1"})
+
+    def fail(*args, **kwargs):
+        if consumed:
+            original(*args, **kwargs)
+            assert updater.consume_request(config.config_path) == "0.1.1"
+        raise error("/private/path private-user raw error")
+
+    monkeypatch.setattr(updater, "atomic_json", fail)
+    assert submit(client, "/updates/request", version="0.1.1").status_code == 200
+    response = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
+    assert response.status_code == 400
+    assert "could not confirm" in response.text and "queued" in response.text and "before retrying" in response.text
+    assert "wait for a result" in response.text.lower() and "updater log" in response.text
+    assert "The release service is not available" not in response.text
+    assert "/private/path" not in response.text and "raw error" not in response.text
+    assert any(row.action == "update_request:0.1.1" for row in users.audit_entries())
+
+
+@pytest.mark.parametrize("result", ["rolled-back", "updated"])
+def test_full_finalization_never_recommends_another_apply(updates, result):
+    config, _, client = updates
+    entry = {"result": result, "finalization_reason": "finalize-archive-failed", "disk_full": True}
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "could not archive" in page and page.count("update recover") == 1 and "Free space first." in page
+    assert "then retry" not in page and "update apply" not in page and "could not complete" not in page
+
+
+def test_finalization_after_failed_migration_guides_recovery_only(updates):
+    config, _, client = updates
+    entry = {"result": "rolled-back", "reason": "migrate-failed", "finalization_reason": "finalize-timers-failed", "disk_full": True}
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "restart the timers" in page and "state migration" in page and "Free space first." in page
+    assert "update recover" in page and "update apply" not in page
+
+
+@pytest.mark.parametrize("entry", [
+    {"result": "refused; administrator review required", "reason": "private-code"},
+    {"result": "updated", "finalization_reason": "private-code", "warning": "private text"},
+    {"result": "updated", "recovery_reason": "private-code"},
+])
+def test_unrecognized_failure_is_visible_without_details(updates, entry):
+    config, _, client = updates
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "could not complete" in page and "private-code" not in page and "private text" not in page
+
+
+@pytest.mark.parametrize("need,free", [(0, 0), (1, 9999), (3, 3), (True, 0)])
+def test_inconsistent_shortage_uses_plain_advice(updates, need, free):
+    config, _, client = updates
+    entry = dict(result="refused", reason="space-low", storage="data", needed_mib=need, free_mib=free, disk_full=1)
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_request": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "Free space on" in page and "MiB" not in page and "Free space first." not in page
+
+
+@pytest.mark.parametrize("request_only", [True, False])
+def test_disk_hint_preserves_followup_guidance(updates, request_only):
+    config, _, client = updates
+    status = {"last_request": dict(result="refused", reason="migrate-failed", disk_full=True)}
+    if not request_only:
+        status["last_update"] = dict(result="rollback-failed", reason="migrate-failed",
+                                     recovery_reason="probe-unhealthy", disk_full=True)
+    updater.atomic_json(config.config_path.parent / updater.STATUS, status)
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert page.count("The disk or quota was full. Free space first.") == 1
+    if request_only:
+        assert "state migration" in page
+    else:
+        assert "health check" in page and "writes remain blocked" in page and page.count("update recover") == 1
+
+
+def test_unknown_finalization_still_shows_legacy_warning(updates):
+    config, _, client = updates
+    entry = dict(result="rolled-back", reason="migrate-failed", finalization_reason="unknown", disk_full=True,
+                 warning="update committed; run update recover to finish finalization")
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {"last_update": entry})
+    login(client, "viewer")
+    page = client.get("/updates/").text
+    assert "finalization still needs to finish" in page and "update recover" in page and "Free space first." in page
+    assert "update apply" not in page and "state migration" in page
+
+
+def test_update_confirms_then_waits(updates):
+    config, _, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.4.0"})
+    preview = submit(client, "/updates/request", version="0.4.0")
+    assert preview.status_code == 200 and "Confirm" in preview.text and "0.4.0" in preview.text
+    assert not path.exists()
+    assert submit(client, "/updates/request", version="0.4.0", confirm="0.4.0").status_code == 303
+    page = client.get("/updates/").text
+    assert "Update request for 0.4.0 is waiting" in page and "Update now" not in page
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_older_confirmation_cannot_replace_or_requeue_a_request(updates, waiting):
+    config, users, first = updates
+    second = first.application.test_client()
+    login(first)
+    login(second)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.4.1"})
+    assert submit(first, "/updates/request", version="0.4.1").status_code == 200
+    updater.atomic_json(status, {"available": "0.4.2"})
+    if waiting:
+        assert submit(second, "/updates/request", version="0.4.2").status_code == 200
+        assert submit(second, "/updates/request", version="0.4.2", confirm="0.4.2").status_code == 303
+        original = path.read_bytes()
+    response = submit(first, "/updates/request", version="0.4.1", confirm="0.4.1")
+    assert response.status_code == 303 and response.location == "/updates/"
+    page = first.get(response.location).text
+    assert "available version changed" in page.lower()
+    if waiting:
+        assert path.read_bytes() == original and "0.4.2 is waiting" in page
+        assert updater.consume_request(config.config_path) == "0.4.2"
+        assert submit(first, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    assert not path.exists()
+    assert not any(a.action == "update_request:0.4.1" for a in users.audit_entries())
+
+
+@pytest.mark.parametrize("consumed", [False, True])
+def test_double_confirmation_only_queues_and_audits_once(updates, consumed):
+    config, users, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.4.1"})
+    assert submit(client, "/updates/request", version="0.4.1").status_code == 200
+    assert submit(client, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    if consumed:
+        assert updater.consume_request(config.config_path) == "0.4.1"
+    assert submit(client, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    assert sum(a.action == "update_request:0.4.1" for a in users.audit_entries()) == 1
+    if consumed:
+        assert not path.exists()
+    assert submit(client, "/updates/request", version="0.4.1").status_code == 200
+    assert submit(client, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    assert sum(a.action == "update_request:0.4.1" for a in users.audit_entries()) == (2 if consumed else 1)
+    assert updater.read_request(path) == "0.4.1"
+
+
+def test_request_appearing_at_publication_wins(updates, monkeypatch):
+    config, _, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    original = updater.atomic_json
+    original(status, {"available": "0.4.1"})
+
+    def competing(*args, **kwargs):
+        original(path, dict(version="0.4.2", user="admin", time=updater.stamp()), mode=0o600)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(updater, "atomic_json", competing)
+    assert submit(client, "/updates/request", version="0.4.1").status_code == 200
+    assert submit(client, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    assert updater.read_request(path) == "0.4.2"
+    assert "0.4.2 is waiting" in client.get("/updates/").text
+
+
+@pytest.mark.parametrize("result", ["updated", "refused", None])
+def test_journal_requires_recovery_even_without_main_result(updates, monkeypatch, result):
+    config, _, client = updates
+    prefix = config.config_path.parent
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: prefix)
+    updater.atomic_json(prefix / updater.STATUS, {"available": "0.4.1"})
+    if result:
+        entry = dict(result=result, disk_full=True)
+        if result == "refused":
+            entry["reason"] = "migrate-failed"
+        updater.atomic_json(prefix / updater.REQUEST_STATUS, entry)
+    login(client)
+    journal = prefix / updater.JOURNAL
+    journal.write_bytes(b"private journal contents")
+    page = client.get("/updates/").text
+    assert page.count("cvebeacon update recover") == 1
+    assert "Request update" not in page and "update apply" not in page and "private journal" not in page
+    if result:
+        assert updater.DISK_HINT in page
+    journal.unlink()
+    assert "Request update" in client.get("/updates/").text
+
+
+@pytest.mark.parametrize("entry", [
+    dict(result="rollback-failed", reason="migrate-failed", recovery_reason="recovery-incomplete"),
+    dict(result="updated", finalization_reason="finalize-timers-failed"),
+])
+def test_saved_recovery_advice_does_not_hide_the_request(updates, monkeypatch, entry):
+    config, _, client = updates
+    prefix = config.config_path.parent
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: prefix)
+    updater.atomic_json(prefix / updater.STATUS, {"available": "0.4.1", "last_update": entry})
+    login(client)
+    (prefix / updater.JOURNAL).write_bytes(b"{}")
+    assert "Request update" not in client.get("/updates/").text
+    # Recovery removed the journal but could not save its result.
+    (prefix / updater.JOURNAL).unlink()
+    assert "Request update" in client.get("/updates/").text
+
+
+def test_newer_busy_request_keeps_timer_disk_advice(updates):
+    config, _, client = updates
+    updater.atomic_json(config.config_path.parent / updater.STATUS, {
+        "last_update": dict(result="updated", time="2026-01-01T00:00:00+00:00", disk_full=True,
+                            finalization_reason="finalize-timers-failed"),
+        "last_request": dict(result="busy", time="2026-01-01T00:00:01+00:00", reason="update-busy"),
+    })
+    login(client)
+    page = client.get("/updates/").text
+    assert updater.DISK_HINT in page and "cvebeacon update recover" in page and "Another update" in page

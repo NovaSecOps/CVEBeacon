@@ -53,8 +53,11 @@ def test_dashboard_report_actions_take_watch_lock(tmp_path, action, identifier):
     watch_login(client, 'ops')
     token = watch_csrf(client, '/watch/cve/' + identifier)
     before = store.report_trail(identifier)
+    data = {'csrf': token}
+    if action == 'report':
+        data['confirm'] = identifier
     with RunLock(run_lock_path(config)):
-        response = client.post(f'/watch/cve/{identifier}/{action}', data={'csrf': token})
+        response = client.post(f'/watch/cve/{identifier}/{action}', data=data)
     assert response.status_code == 409
     assert 'another run is in progress' in response.text
     assert store.report_trail(identifier) == before

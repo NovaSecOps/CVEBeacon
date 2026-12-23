@@ -334,6 +334,7 @@ def _publish_locked(
     Client profiles and web sync state are staged only for client targets.
     ``before_commit`` runs inside the account transaction and may raise to cancel.
     """
+    from .client_archive import require_no_unfinished_archive
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
 
     if system:
@@ -376,10 +377,11 @@ def _publish_locked(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
     if not is_unassigned:
-        from .client_archive import require_no_unfinished_archive
-
-        require_no_unfinished_archive(directory, path.stem)
-
+        require_no_unfinished_archive(config, path.stem)
+    # Readers skip a current file that is still linked in its archive, so its asset IDs look free.
+    for other in directory.glob("*.json"):
+        if other.lstat().st_nlink > 1:
+            require_no_unfinished_archive(config, other.stem)
     recover(directory, users.path)
     private_directory(directory, owner_only=True)
     try:
@@ -508,6 +510,13 @@ def _publish_locked(
             ) from exc
 
     changes = {"current": (path, data)}
+    if not is_unassigned and sync is None and not system:
+        from .web_inventory_sync import personal_write
+
+        sync_client = normalized_client(client)
+        sync = personal_write(config, sync_client, previous_assets or ())
+        if sync is None:
+            sync_client = None
     if sync is not None:
         changes["sync"] = sync
     if not is_unassigned and profile is not None:
@@ -531,6 +540,8 @@ def _publish_locked(
     label = (rows[0].client if rows else "") if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
               **(extra_detail or {})}
+    if data is not None:
+        detail["revision"] = hashlib.sha256(data).hexdigest()
     sync_directory(directory.parent)
     try:
         with users.transaction() as db:

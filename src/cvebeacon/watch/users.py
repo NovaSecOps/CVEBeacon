@@ -1702,16 +1702,35 @@ class UserStore:
             db, action, username, at, account=account, host=host, actor=actor,
         )
 
-    def latest_inventory_upload(self, client_key: str, client: str) -> tuple[str, str] | None:
-        """Read the actor and time of the last inventory change for this client."""
+    def latest_inventory_upload(self, client_key: str, client: str, revision: str) -> tuple[str, str, bool] | None:
+        """Only attribute a change when its audited content matches the live inventory."""
         prefix = 'inventory_saved:{"client":' + json.dumps(client, ensure_ascii=True) + ","
         with closing(self._connect(create=False)) as db:
             row = db.execute(
-                "SELECT actor, at FROM cb_user_audit "
+                "SELECT actor, at, action FROM cb_user_audit "
                 "WHERE substr(action,1,?)=? OR action GLOB ? ORDER BY id DESC LIMIT 1",
                 (len(prefix), prefix, "inventory_saved:" + client_key + ":*"),
             ).fetchone()
-        return (row["actor"], row["at"]) if row else None
+        if row and row["action"].startswith(prefix):
+            detail = json.loads(row["action"].partition(":")[2])
+            if detail.get("revision") == revision:
+                return row["actor"], row["at"], detail.get("mode") == "restore"
+        return None
+
+    def client_file_events(self, archive):
+        """Read evidence since this archive's latest restore start, or all legacy evidence."""
+        start = "client_restore_started:" + archive
+        try:
+            with closing(self._connect(create=False)) as db:
+                yield from db.execute(
+                    "SELECT action, at FROM cb_user_audit WHERE id >= COALESCE("
+                    "(SELECT MAX(id) FROM cb_user_audit WHERE action = ?), 0) "
+                    "AND (action = ? OR action GLOB 'client_added:*' "
+                    "OR action GLOB 'inventory_saved:*' OR action GLOB 'client_deleted:*' "
+                    "OR action GLOB 'client_restored:*') ORDER BY id", (start, start)
+                )
+        except sqlite3.Error as exc:
+            raise StateError("Cannot check client audit history.") from exc
 
     def audit_entries(self) -> tuple[UserAuditEntry, ...]:
         self.initialize()

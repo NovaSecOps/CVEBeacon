@@ -1217,6 +1217,17 @@ def test_undo_first_even_if_next_choice_missing(tmp_path, monkeypatch, managed, 
         assert store.get(job.id).message == "test"
 
 
+def test_undo_comes_before_refusing_another_data_folder(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    other = backup.create(cfg)
+    replace_file(other, "config.toml", cfg.config_path.read_bytes().replace(b'"state.db"', b'"elsewhere/state.db"'))
+    before = cfg.config_path.read_bytes()
+    stop_after_publication(cfg, saved, monkeypatch)
+    with pytest.raises(backup.BackupError, match="original state is back"):
+        backup.restore(cfg, other.id)
+    assert not folders.warning(cfg) and cfg.config_path.read_bytes() == before
+
+
 def stop_before_first_replacement(tmp_path):
     data = tmp_path / "data"
     data.mkdir()
@@ -1850,3 +1861,18 @@ def test_cross_volume_move_names_failing_directory(tmp_path, monkeypatch):
     with pytest.raises(backup.BackupError) as error:
         backup.restore(cfg, saved.id)
     assert "cross volume" in str(error.value) and str(cfg.inventory_directory) in str(error.value)
+
+
+def test_pending_restore_offers_only_recovery(tmp_path):
+    cfg, saved = example(tmp_path)
+    _accounts(cfg)
+    app = dashboard.create_app(cfg)
+    admin = app.test_client()
+    _login(admin, "admin")
+    folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+    page = admin.get("/backups/").text
+    assert f'href="/backups/?restore={saved.id}">Finish restore' in page
+    for action in ("verify", "create", "prune", "download"):
+        assert f'action="/backups/{action}"' not in page
+    denied = admin.post("/backups/verify")
+    assert denied.status_code == 503 and "account-menu" in denied.text and "Finish restore" in denied.text
