@@ -1217,6 +1217,17 @@ def test_undo_first_even_if_next_choice_missing(tmp_path, monkeypatch, managed, 
         assert store.get(job.id).message == "test"
 
 
+def test_undo_comes_before_refusing_another_data_folder(tmp_path, monkeypatch):
+    cfg, saved = example(tmp_path)
+    other = backup.create(cfg)
+    replace_file(other, "config.toml", cfg.config_path.read_bytes().replace(b'"state.db"', b'"elsewhere/state.db"'))
+    before = cfg.config_path.read_bytes()
+    stop_after_publication(cfg, saved, monkeypatch)
+    with pytest.raises(backup.BackupError, match="original state is back"):
+        backup.restore(cfg, other.id)
+    assert not folders.warning(cfg) and cfg.config_path.read_bytes() == before
+
+
 def stop_before_first_replacement(tmp_path):
     data = tmp_path / "data"
     data.mkdir()

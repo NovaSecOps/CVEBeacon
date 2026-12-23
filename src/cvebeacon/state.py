@@ -547,6 +547,9 @@ class StateStore:
                             f"SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND alias IN ({marks})"
                             f" UNION SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND primary_id IN ({marks})",
                             (finding.asset.asset_id, *identifiers) * 2).fetchall()
+                        if result.asset.identity_path not in {"purl", "ecosystem", "commit"}:
+                            # Links between package advisories do not join the CVEs of a product.
+                            alias_rows = [row for row in alias_rows if identifier_set.issuperset(row)]
                         linked = {row[1] for row in alias_rows if row[0] in identifier_set}
                         candidates = sorted(set(identifiers) | linked)
                         marks = ",".join("?" for _ in candidates)

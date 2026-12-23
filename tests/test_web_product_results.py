@@ -235,3 +235,12 @@ def test_two_start_pages_add_one_inventory_entry(site):
     assert len(managed_rows(config)) == len(scan(config)) == 1
     assert products_page(env, "Acme").count("1 CVE</a>") == 2
     assert "/web-assets/inventory/save" not in preview(browser, action="all").text
+
+
+def test_two_releases_on_one_site_count_and_add_separately(site):
+    env, detect = site
+    config, browser = env
+    detect({"/": ("nginx/1.4.0", ""), "/about": ("nginx/1.6.0", "")})
+    assert "Add all 2 ready products" in products_page(env, "Acme")
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    assert {row.version for row in managed_rows(config)} == {"1.4.0", "1.6.0"}
