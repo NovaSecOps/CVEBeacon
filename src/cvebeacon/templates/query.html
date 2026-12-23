@@ -4,6 +4,9 @@
 {% block title %}Manual query · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Manual query', 'Check one product or package without saving findings or changing alerts.') }}
+{% if web %}
+<p class="break">Detected on {{ web.site }} for {{ web.client }}{% if web.product and mode == 'package' %} · {{ web.product }}{% endif %}. Only software details go to public sources.</p>
+{% endif %}
 {% if result %}
 {% set asset = result.asset %}
 {% call card('Query results') %}
@@ -28,7 +31,7 @@
 {{ empty_state('No advisories returned', 'Coverage is uncertain. The sources checked may have missed vulnerabilities.') }}
 {% endif %}
 {% if can_add %}
-<form method="post" action="{{ url_for('client_inventory.inventory_add') }}">
+<form method="post" action="{{ url_for('client_inventory.inventory_add', client=web.client, web=web.key) if web else url_for('client_inventory.inventory_add') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">
 {% for key, value in values.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
@@ -62,7 +65,7 @@
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">
 {% for key, value in values.items() %}
-{{ field(labels[key], key, value=value, required=key != 'version', optional=key == 'version', maxlength=2048 if key in ('purl','cpe') else 256, help=helps.get(key), error=errors.get(key)) }}
+{{ field(labels[key], key, value=value, required=key != 'version', optional=key == 'version', maxlength=none if web else 2048 if key in ('purl','cpe') else 256, help=helps.get(key), error=errors.get(key)) }}
 {% endfor %}
 {% if accounts and 'view' not in permissions %}<p>You need view permission to query sources and see the results.</p>
 {% else %}<div class="form-actions">{{ button('Query sources') }}</div>{% endif %}
@@ -76,7 +79,7 @@
 <details class="disclosure" name="advisories"{% if loop.first %} open{% endif %}>
 <summary>{{ loop.index0 * 50 + 1 }}–{{ loop.index0 * 50 + group | length }} of {{ result.findings | length }}</summary>
 {% for f in group %}
-<details class="disclosure"><summary class="break">{{ f.vulnerability.advisory_id }} · {{ applicability_badge(f.applicability) }}
+<details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
 {% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
 {{ finding_detail(f, vulncheck_on) }}

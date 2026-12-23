@@ -8,7 +8,7 @@ from .errors import SourceError
 from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
-from .sources.common import as_float, cve_id, now_health
+from .sources.common import as_float, cve_id, cve_ids, now_health
 from .sources.osv import BASE_URL
 from .identity import name_key
 
@@ -146,9 +146,9 @@ def query_package(engine, asset, data, history=()):
     # Refresh only actionable aliases; excluded package advisories already have
     # their affirmative package evidence and need no broad CPE discovery.
     active_ids = sorted({identifier for finding in findings if finding.applicability != A.NOT_AFFECTED
-                         for identifier in finding.vulnerability.identifiers if cve_id(identifier)})
+                         for identifier in cve_ids(finding.vulnerability)})
     metadata, extra = {}, {}
-    by_cve = {key.upper(): QueryCVE() for key in active_ids}
+    by_cve = {key: QueryCVE() for key in active_ids}
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -169,13 +169,10 @@ def query_package(engine, asset, data, history=()):
                         claims = [Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
                             cvss_score=as_float(m.get("baseScore")), cvss_vector=m.get("vectorString"),
                             cvss_version=m.get("version")) for m in metrics or [{}]]
-                        for claim in claims:
-                            by_cve[identifier.upper()].consider(claim)
-                        # Keep the existing choice for serialized findings.
-                        values.append((max(claims, key=lambda claim: claim.cvss_score or -1),
+                        values.append((merge_vulnerabilities(claims),
                             replace(item, role="cve_enrichment", statement="Official CVE alias metadata; package applicability is assessed separately")))
                 for vuln, item in values:
-                    by_cve[identifier.upper()].consider(vuln)
+                    by_cve[identifier].consider(vuln)
                     metadata.setdefault(identifier, []).append(vuln)
                     extra.setdefault(identifier, []).append(replace(item, role="cve_enrichment"))
             except (SourceError, ValueError, TypeError):
@@ -204,7 +201,7 @@ def query_package(engine, asset, data, history=()):
     version_unknown = asset.identity_path in {"purl", "ecosystem"} and not known_version(asset.version)
     for finding in findings:
         original = finding.vulnerability
-        cves = [identifier for identifier in original.identifiers if cve_id(identifier)]
+        cves = cve_ids(original)
         claims = [original] + [value for identifier in cves for value in metadata.get(identifier, [])]
         vuln = replace(merge_vulnerabilities(claims), cve_id=original.cve_id, advisory_id=original.primary_id)
         evidence = list(finding.evidence) + [item for identifier in cves for item in extra.get(identifier, [])]
@@ -227,7 +224,16 @@ def query_package(engine, asset, data, history=()):
         if version_unknown:
             updated = replace(updated, applicability=A.NEEDS_REVIEW, confidence="limited",
                               reason=VERSION_UNKNOWN_REASON)
+        for key in cves:
+            by_cve.setdefault(key, QueryCVE()).states.add(updated.applicability)
         enriched.append(updated)
+    # Distinct OSV groups can spell a shared CVE differently. Preserve each group's
+    # evidence and unrelated exclusions, but flag the disputed CVE on both rows.
+    disputed = {key for key, entry in by_cve.items() if len(entry.states) > 1}
+    if disputed:
+        enriched = [replace(f, applicability=A.NEEDS_REVIEW, confidence="limited",
+                            reason="Sources disagree on applicability. Check the evidence for this CVE.")
+                    if disputed.intersection(cve_ids(f.vulnerability)) else f for f in enriched]
     uncertain = any(f.applicability in {A.COVERAGE_UNKNOWN, A.NEEDS_REVIEW}
                     or f.conflicts or f.vulnerability.rejected for f in enriched)
     coverage = A.COVERAGE_UNKNOWN if data.error or not enriched or any(f.applicability == A.COVERAGE_UNKNOWN for f in enriched) else A.NEEDS_REVIEW if uncertain else None

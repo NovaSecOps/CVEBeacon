@@ -21,9 +21,9 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from werkzeug.exceptions import HTTPException, SecurityError
 
 from . import restore_marker
-from .inventory_journal import InventoryUnavailable
+from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
-from .applicability import VERSION_UNKNOWN_REASON, known_version
+from .applicability import VERSION_UNKNOWN_REASON
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
@@ -37,7 +37,7 @@ from .optional_sources import (
     off_health_rows,
 )
 from .reporting import write_json, write_xlsx
-from .sources.common import cve_id
+from .sources.common import cve_id, cve_ids
 from .state import SNAPSHOT_PARTS, StateStore
 from .web_inventory import matches_target, unknown_release
 from .watch.users import BOOTSTRAP, UserStore
@@ -102,17 +102,20 @@ def _cvss_severity(score: float | None) -> str:
     return "none"
 
 
-def _query_form():
+def _query_form(web=None):
     """Validate one public identity, retaining the original text for redisplay."""
     posting = request.method == "POST"
     form = request.form if posting else request.args
-    mode = form.get("mode", "product")
+    mode = form.get("mode", web["mode"] if web else "product")
+    if web and mode != web["mode"]:
+        abort(400)
     invalid = mode not in _QUERY_FIELDS or len(form.getlist("mode")) > 1
     if invalid:
         supplied = set(form) - {"mode", "version", "csrf"}
         mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
     fields = _QUERY_FIELDS[mode]
-    values = {key: form.get(key, "") if posting else "" for key in (*fields, "version")}
+    initial = web["fields"] if web else dict.fromkeys((*fields, "version"), "")
+    values = {key: form.get(key, "") for key in initial} if posting else initial
 
     def error(key, message):
         return mode, values, None, {key: message}
@@ -122,7 +125,7 @@ def _query_form():
     if not posting:
         return mode, values, None, {}
     for key, value in values.items():
-        limit = 2048 if key in {"purl", "cpe"} else 256
+        limit = max(len(initial[key]), 2048 if key in {"purl", "cpe"} else 256)
         if len(form.getlist(key)) > 1:
             return error(key, "Enter just one value here.")
         if len(value) > limit:
@@ -147,47 +150,45 @@ def _query_form():
 def _query_result(scan: QueryResult) -> dict:
     """Count each CVE once, giving review priority over conflicting claims."""
     result = scan.to_dict()
-    versioned = known_version(scan.asset.version)
+    versioned = not unknown_release(scan.asset)
     catalogs = {"cisa_kev": "CISA KEV", "eu_kev": "EU KEV",
                 "vulncheck_kev": "VulnCheck KEV", "shodan_cvedb_kev": "Shodan CVEDB"}
     unassigned = Counter()
+    cves = {}
     for finding, row in zip(scan.findings, result["findings"]):
         vuln = finding.vulnerability
-        if not versioned:
+        if not versioned and finding.applicability != Applicability.NEEDS_REVIEW:
             row.update(applicability="needs_review", confidence="limited", reason="Compare the installed version.")
-        ids = sorted({key for value in vuln.identifiers if (key := cve_id(value))})
-        row["cves"] = {key: scan.cves.setdefault(key, QueryCVE()) for key in ids}
+        ids = cve_ids(vuln)
+        row["heading"] = cve_id(vuln.primary_id) or vuln.primary_id
+        row["cves"] = ids
         if not ids:
             unassigned[row["applicability"]] += 1
-        for entry in row["cves"].values():
+        for key in ids:
+            observed = scan.cves.get(key)
+            if observed and observed.states:
+                # Package assessments retain each alias's own state before a dispute flags the row.
+                cves[key] = observed
+                continue
+            if key not in cves:
+                cves[key] = QueryCVE(observed.best, observed.catalogs.copy()) if observed else QueryCVE()
+            entry = cves[key]
             entry.states.add(Applicability(row["applicability"]))
             if len(ids) == 1:
                 entry.consider(vuln)
                 for source in catalogs:
-                    if (flag := getattr(vuln, source)) is not None:
+                    if (flag := row["vulnerability"].get(source)) is not None:
                         entry.catalogs[source] = flag or entry.catalogs.get(source, False)
 
     for row in result["findings"]:
-        entries = row.pop("cves")
-        row["listings"] = [f"{key} · {catalogs[source]}" for key, entry in entries.items()
-                           for source, listed in entry.catalogs.items() if listed]
-        if not entries:
-            continue
-        if any(len(entry.states) > 1 for entry in entries.values()):
+        ids = row.pop("cves")
+        row["listings"] = [f"{key} · {catalogs[source]}" for key in ids
+                           for source, listed in cves[key].catalogs.items() if listed]
+        if row["applicability"] != "needs_review" and any(len(cves[key].states) > 1 for key in ids):
             row.update(applicability="needs_review", confidence="limited",
                        reason="Sources disagree on applicability. Check the evidence for this CVE.")
-        best = max((e.best for e in entries.values() if e.best), key=lambda v: v.cvss_score, default=None)
-        vuln = row["vulnerability"]
-        for field in ("advisory_id", "cve_id"):
-            vuln[field] = cve_id(vuln[field]) or vuln[field]
-        for field in ("cvss_score", "cvss_version", "cvss_vector"):
-            vuln[field] = getattr(best, field, None)
-        for source in catalogs:
-            flags = [e.catalogs[source] for e in entries.values() if source in e.catalogs]
-            if flags:
-                vuln[source] = any(flags)
 
-    active = [e for e in scan.cves.values() if e.states and e.status != Applicability.NOT_AFFECTED]
+    active = [e for e in cves.values() if e.status != Applicability.NOT_AFFECTED]
     applies = sum(e.status == Applicability.AFFECTED for e in active)
     highest = max((e.best.cvss_score for e in active if e.best), default=None)
     exploited = sum(any(e.catalogs.values()) for e in active) if any(e.catalogs for e in active) else None
@@ -1173,10 +1174,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.route("/query", methods=["GET", "POST"])
     @requires("run", post=("run", "view"))
     def query():
-        mode, values, target, errors = _query_form()
+        from .dashboard_web import query_product
+        # A pending managed change needs its accounts. Never replay it from a lookup.
+        if config.managed_inventory and not g.accounts and pending_exists(config.inventory_directory):
+            abort(503)
+        web = query_product(config)
+        mode, values, target, errors = _query_form(web)
 
         def page(status=200, result=None, busy=False):
-            return render_template("query.html", result=result, values=values, mode=mode,
+            return render_template("query.html", result=result, values=values, mode=mode, web=web,
                                    errors=errors, busy=busy, vulncheck_on=config.vulncheck_active(),
                                    can_add=config.managed_inventory and g.accounts
                                    and {"view", "manage_inventory"} <= g.permissions), status

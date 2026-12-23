@@ -547,9 +547,15 @@ def create_blueprint(config):
             return [profile["name"] for profile in read_profiles(config.inventory_directory)]
         return dashboard_web._inventory_clients(config)
 
-    def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv"):
+    def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv",
+                             web=None):
+        clients = inventory_client_names()
+        if web:
+            client = next((name for name in clients if name.casefold() == web["client"].casefold()), "")
+            if not client:
+                new_client = web["client"]
         return render_template(
-            "inventory.html", add_page=True, error=error, clients=inventory_client_names(),
+            "inventory.html", add_page=True, error=error, clients=clients,
             selected_client=client, new_client_name=new_client, pasted_text=pasted_text,
             paste_format=paste_format,
         ), status
@@ -559,11 +565,16 @@ def create_blueprint(config):
     def inventory_add():
         _changes_allowed(config)
         if request.method == "POST":
-            _, values, target, _ = _query_form()
+            from .dashboard_web import query_product
+            web = query_product(config)
+            _, values, target, _ = _query_form(web)
             if target is None:
                 abort(400)
             row = {"asset_id": "asset-" + secrets.token_hex(6), **{key: getattr(target, key) for key in values}}
-            return render_inventory_add(pasted_text=json.dumps([row], indent=2), paste_format="json")
+            if web:
+                row["system_id"] = web["site"]
+            return render_inventory_add(web=web,
+                                        pasted_text=json.dumps([row], ensure_ascii=False, indent=2), paste_format="json")
         return render_inventory_add()
 
     def resolve_inventory_target(selected, typed_name):

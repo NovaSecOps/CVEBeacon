@@ -5,25 +5,30 @@ from html import unescape
 from itertools import product
 import json
 import re
+from types import SimpleNamespace
 
 import pytest
 
 from cvebeacon import cli, dashboard, state
+from cvebeacon.engine import QueryEngine
 from cvebeacon.errors import SourceError
 from cvebeacon.inventory import validate_records
-from cvebeacon.inventory_journal import PARTS
+from cvebeacon.inventory_journal import MARKER, PARTS
 from cvebeacon.models import (
-    Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, SourceHealth, Vulnerability,
+    Applicability as A, Asset, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, SourceHealth, Vulnerability,
 )
-from cvebeacon.sources.nvd import NVDResult, NVDSource
+from cvebeacon.notifications import render_text
+from cvebeacon.sources.nvd import CPECandidate, NVDResult, NVDSource
 from cvebeacon.sources.osv import OSVResult, OSVSource, validate_record
-from cvebeacon.sources.shodan_cvedb import CVEDBRecord
+from cvebeacon.sources.shodan_cvedb import CVEDBDiscovery, CVEDBRecord
+from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import UserStore
-from test_dashboard import post, setup
-from test_dashboard_accounts import csrf
-from test_dashboard_inventory import add, general_paste
+from test_dashboard import dump, post, setup
+from test_dashboard_accounts import PASSWORD as ACCOUNT_PASSWORD, csrf, login
+from test_dashboard_inventory import add, general_paste, general_submit
 from test_dashboard_watch_only import PASSWORD, watch_only, watch_only_client
 from test_osv import record
+from test_web_assets_inventory import PRODUCTS, blank, managed_rows, page, save_products, seed, write_managed
 from watch_support import NOW, write_config
 
 CPE = r"cpe:2.3:a:example:some\:product:*:*:*:*:*:*:*:*"
@@ -50,6 +55,121 @@ def finding(asset, vuln, status=A.AFFECTED, evidence=()):
 def tree(root):
     return {path.relative_to(root): path.read_bytes() if path.is_file() else None
             for path in root.rglob("*")}
+
+
+def check_links(html):
+    return [unescape(url) for url in re.findall(r'<a [^>]*href="([^"]+)"[^>]*>Check</a>', html)]
+
+
+def query_controls(html, button):
+    form, = [form for form in re.findall(r"<form\b.*?</form>", html, re.S) if button in form]
+    action = re.search(r'action="([^"]+)"', form)
+    fields = {name: unescape(value) for name, value in re.findall(r'name="(\w+)"[^>]* value="([^"]*)"', form)}
+    return unescape(action[1]) if action else "", fields
+
+
+@pytest.mark.parametrize("view", ["site", "category", "tech"])
+def test_check_eligible_sites_only(blank, view):
+    config = blank[0]
+    item = PRODUCTS[0]
+    rows = [item, dict(item, hostname="other.example", asset_id="second"),
+            dict(item, asset_id="service", category="analytics", versions=[]),
+            dict(item, asset_id="label", versions=["GA4"]),
+            dict(item, asset_id="inferred", evidence_types=["implied"]),
+            dict(item, asset_id="legacy", evidence_types=[], implied_by=["Example"]),
+            dict(item, asset_id="generic", vendor="banner"),
+            dict(item, asset_id="missing", vendor=""),
+            dict(item, asset_id="bad-cpe", cpe="cpe:2.3:a:example"),
+            dict(item, asset_id="conflict", versions=["1", "2"])]
+    client = seed(blank, rows[:2] + [dict(row, hostname="third.example") for row in rows[2:]])
+    write_managed(config, [Asset("current", "nginx", "nginx", "1.25.3", client="Acme", system_id="a.example")])
+    links = check_links(page(client, view=view))
+    # Technology has separate table and small-screen layouts.
+    assert len(links) == (2 if view == "tech" else 1) and len(set(links)) == 1
+    assert "other.example" in client.get(links[0]).text
+
+
+@pytest.mark.parametrize("mode,item,fields", [
+    ("product", PRODUCTS[2], dict(vendor="wordpress", product="wordpress", version="")),
+    ("package", dict(PRODUCTS[1], package="@example/component"),
+     dict(vendor="lodash", ecosystem="npm", product="@example/component", version="4.17.21")),
+    ("cpe", dict(PRODUCTS[0], cpe=CPE, versions=["1", "1.0"]),
+     dict(vendor="nginx", product="nginx", cpe=CPE, version="1.0")),
+    ("product", dict(PRODUCTS[0], vendor='R&D / "C++" #1', product="界" * 4000 + "</textarea>+%?#"),
+     dict(vendor='R&D / "C++" #1', product="界" * 4000 + "</textarea>+%?#", version="1.25.3")),
+], ids=["versionless", "scoped-package", "escaped-cpe", "long-name"])
+def test_web_check_round_trip(blank, monkeypatch, mode, item, fields):
+    config = blank[0]
+    client = seed(blank, [item])
+    if mode == "cpe":
+        add(client, "Acme")
+    seen = []
+
+    def query(config, assets):
+        seen.extend(assets)
+        return [QueryResult(assets[0], (), ())]
+
+    monkeypatch.setattr(cli, "_run_query", query)
+    link, = check_links(page(client))
+    before = tree(config.config_path.parent)
+    opened = client.get(link)
+    assert opened.status_code == 200 and not seen and len(link) < 2048
+    action, data = query_controls(opened.text, "Query sources")
+    assert data["mode"] == mode and all(data[k] == v for k, v in fields.items())
+    assert item["hostname"] in opened.text and "Acme" in opened.text
+    assert client.post(action or link, data={**data, "csrf": ""}).status_code == 400
+    assert not seen
+    result = client.post(action or link, data=data)
+    assert result.status_code == 200
+    target, = validate_records([dict(fields, asset_id="manual-query")])
+    assert seen == [target] and not target.client and not target.system_id
+    action, data = query_controls(result.text, "Add to inventory")
+    form = client.post(action, data=data)
+    assert form.status_code == 200 and tree(config.config_path.parent) == before
+    assert len(seen) == 1
+    if mode == "cpe":
+        assert '<option value="Acme" selected>' in form.text
+    else:
+        assert 'name="new_client" type="text" maxlength="128" value="Acme"' in form.text
+    pasted = unescape(re.search(r'<textarea [^>]*name="pasted_rows"[^>]*>(.*?)</textarea>', form.text, re.S)[1])
+    asset, = validate_records(json.loads(pasted))
+    assert asset == replace(target, asset_id=asset.asset_id, system_id=item["hostname"])
+    owner = {"client" if mode == "cpe" else "new_client": "Acme"}
+    preview = general_paste(client, pasted, "json", **owner)
+    assert preview.status_code == 200 and "1 ready to import" in preview.text
+    mapping = {field: str(i) for i, field in enumerate(json.loads(pasted)[0])}
+    assert general_submit(client, preview, **mapping).status_code == 303
+    assert managed_rows(config) == [replace(asset, client="Acme")]
+    assert not check_links(page(client))
+
+
+def test_web_check_permissions_and_stale_detection(blank, monkeypatch):
+    config, users, app, _ = blank
+    admin = seed(blank, [PRODUCTS[0]])
+    link, = check_links(page(admin))
+    monkeypatch.setattr(cli, "_run_query", lambda *_: pytest.fail("unexpected source request"))
+    for role, grants in (("read", {"view"}), ("runonly", {"run"}), ("both", {"view", "run"})):
+        users.save_role(role, grants, authorization=users.authenticate("admin", ACCOUNT_PASSWORD))
+        users.add(role, password=ACCOUNT_PASSWORD, role=role)
+        client = app.test_client()
+        login(client, role)
+        if "view" in grants:
+            assert check_links(page(client)) == ([link] if "run" in grants else [])
+        assert client.get(link).status_code == (200 if len(grants) == 2 else 403)
+    save_products(config, [dict(PRODUCTS[0], product="replacement")])
+    assert admin.get(link).status_code in {400, 404, 409}
+
+
+def test_query_cannot_bypass_missing_accounts_during_inventory_recovery(setup, monkeypatch):
+    config, _, _ = setup
+    client = dashboard.create_app(replace(config, managed_inventory=True)).test_client()
+    token = csrf(client, "/query")
+    config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
+    (config.inventory_directory / MARKER).touch()
+    before = tree(config.config_path.parent)
+    monkeypatch.setattr(cli, "_run_query", lambda *_: pytest.fail("unexpected source request"))
+    assert client.post("/query", data={"csrf": token, **PRODUCT}).status_code == 503
+    assert tree(config.config_path.parent) == before
 
 
 @pytest.mark.parametrize("mode,fields", [
@@ -302,18 +422,20 @@ def test_query_then_scan_matches_control(tmp_path, monkeypatch):
     data = NVDResult(((Vulnerability(CVE, cvss_score=8), evidence),))
     monkeypatch.setattr(NVDSource, "vulnerabilities", lambda self, *, cpe_name: data)
     monkeypatch.setattr(state, "_timestamp", lambda: NOW.isoformat())
+    monkeypatch.setattr("cvebeacon.engine.now_health", lambda name, status, message: SourceHealth(name, status, NOW, message))
     monkeypatch.setattr(cli, "configured_channels", lambda _: ("email",))
     monkeypatch.setattr(cli, "_notify_pending", lambda *_: 0)
 
-    def scan(current):
+    def scan(current, number):
+        ids = iter([f"attempt-{number}", f"run-{number}"])
+        monkeypatch.setattr(state, "uuid", SimpleNamespace(uuid4=lambda: next(ids)))
         assert cli._run_scan(current) == 4
         store = state.StateStore(current.database_path)
         events = [dict(event) for event in store.pending_events("email")]
-        for event in events:
-            del event["run_id"]  # Each scan has its own UUID.
-        return store.latest_findings(), events
+        return store.latest_findings(), events, render_text(cli.alert_items(events)), dump(store)
 
-    control = scan(replace(config, database_path=tmp_path / "control.db"))
+    baseline = replace(config, database_path=tmp_path / "control.db")
+    control = scan(baseline, 1)
     assert control[0] and control[1]
     client = dashboard.create_app(config).test_client()
     before = tree(tmp_path)
@@ -321,7 +443,16 @@ def test_query_then_scan_matches_control(tmp_path, monkeypatch):
     assert tree(tmp_path) == before
     assert page.status_code == 200 and CVE in page.text
     assert "Add to inventory" not in page.text
-    assert scan(config) == control
+    assert scan(config, 1) == control
+    WatchStore(config.watch.database).initialize()
+    data = NVDResult(((Vulnerability(CVE, cvss_score=9.4), evidence),))
+    control = scan(baseline, 2)
+    assert len(control[1]) == 2 and "9.4" in control[2]
+    before = tree(tmp_path)
+    assert cli.main(["--config", str(config.config_path), "query", "--cpe", cpe]) == 0
+    assert "9.4" in post(client, "/query", mode="cpe", cpe=cpe).text
+    assert tree(tmp_path) == before
+    assert scan(config, 2) == control
 
 
 def test_cli_without_watch_or_inventory(tmp_path, monkeypatch, capsys):
@@ -405,6 +536,20 @@ def test_disputed_alias_and_negative_only(watch_only, monkeypatch):
     assert lines(page, "summary").count("1–2 of 2") == 1
     assert ">Affected<" not in page and ">Not affected<" not in page
     assert "Sources disagree" in page
+
+
+def test_case_variant_dispute_matches_scan(tmp_path):
+    from test_package_engine import engine, package
+
+    records = [record(aliases=[CVE.lower()]), record(id="OTHER", aliases=[CVE, OTHER],
+                                                    events=[{"introduced": "2"}])]
+    with engine(tmp_path, records) as scanner:
+        scan, = scanner.scan([package()])
+    result = dashboard._query_result(scan)
+    assert [row["applicability"] for row in result["findings"]] == [f.applicability for f in scan.findings]
+    assert all(f.applicability == A.NEEDS_REVIEW for f in scan.findings)
+    assert sorted(row["vulnerability"]["advisory_id"] for row in result["findings"]) == sorted(
+        f.vulnerability.primary_id for f in scan.findings)
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -499,3 +644,99 @@ def test_discarded_response_is_failed(setup, monkeypatch):
     page = post(setup[2], "/query", **PRODUCT).text
     assert "Failed · nvd" in lines(page) and "Cut off" not in page
     assert "Failed" in page.split("Source observations for this query")[1]
+
+
+@pytest.mark.parametrize("sources", ["all", "off", "failed", "partial", "core"])
+def test_query_matches_fresh_scan(watch_only, monkeypatch, sources):
+    """Compare the rows sent to the template with an independent, history-free inventory scan."""
+    monkeypatch.setenv(watch_only.sources.vulncheck_api_key_env, "synthetic")
+    enabled = sources != "off"
+    flags = {name + "_enabled": enabled for name in ("nvd", "cve", "euvd", "osv", "cisa_kev", "eu_kev", "epss")}
+    flags.update(shodan_cvedb_enabled=sources in {"all", "failed"}, vulncheck_enabled=sources in {"all", "failed"})
+    config = replace(watch_only, sources=replace(watch_only.sources, **flags))
+    client = dashboard.create_app(config).test_client()
+    rejected, disputed = "CVE-2026-1236", "CVE-2026-1237"
+
+    def packages(self, assets):
+        def result(a):
+            def advisory(**kwargs):
+                return record(a.ecosystem, a.product, **kwargs)
+            rows = (advisory(aliases=[CVE, OTHER.lower()]), advisory(id="NO-CVE", aliases=[]),
+                    advisory(id="REJECTED", aliases=[rejected]), advisory(id="YES", aliases=[disputed]),
+                    advisory(id="NO", aliases=[disputed], events=[{"introduced": "2.0.0"}]))
+            if sources == "failed":
+                return OSVResult(error="unavailable")
+            return OSVResult(rows, "incomplete" if sources == "partial" else None)
+        return {a.target_key: result(a) for a in assets}
+
+    def product(self, cpe_name=None, virtual_match=None, **kwargs):
+        if sources == "failed":
+            raise SourceError("nvd", "unavailable")
+        match = {"vulnerable": True, "criteria": cpe_name or virtual_match}
+        return NVDResult(tuple(NVDSource.parse_cve(dict(id=key, configurations=[{"cpeMatch": [match]}]))
+                               for key in (CVE, rejected, disputed)), truncated=sources == "partial")
+
+    def official(self, identifier):
+        return {"cveMetadata": {"cveId": identifier, "state": "REJECTED" if identifier == rejected else "PUBLISHED"},
+                "containers": {"cna": {"metrics": [{"cvssV3_1": {"baseScore": score}} for score in [8.6, 11]],
+                                       "affected": [{"vendor": "example", "product": "widget",
+                                                     "defaultStatus": "unaffected" if identifier == disputed else "affected"}]}}}
+
+    def catalog(*args):
+        if sources in {"failed", "partial"}:
+            raise SourceError("catalog", "unavailable")
+        return {OTHER: Evidence("cisa_kev", "catalog", "Listed")}
+
+    def euvd(self, vendor, product, identifier=None):
+        if sources in {"failed", "partial"}:
+            raise SourceError("euvd", "unavailable")
+        return [(Vulnerability(identifier or CVE, cvss_score=6), Evidence("euvd", "metadata", "Score"))]
+
+    monkeypatch.setattr(OSVSource, "query_many", packages)
+    monkeypatch.setattr(NVDSource, "resolve_cpes", lambda self, a: [
+        CPECandidate(f"cpe:2.3:a:{a.vendor}:{a.product}:*:*:*:*:*:*:*:*", "", "a", a.vendor, a.product)])
+    monkeypatch.setattr(NVDSource, "vulnerabilities", product)
+    monkeypatch.setattr(NVDSource, "by_id", lambda self, key: [])
+    monkeypatch.setattr("cvebeacon.engine.CVEListSource.record", official)
+    monkeypatch.setattr("cvebeacon.engine.EUVDSource.search", euvd)
+    monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", catalog)
+    monkeypatch.setattr("cvebeacon.engine.KEVSource.eu", lambda self: {})
+    monkeypatch.setattr("cvebeacon.engine.EPSSSource.scores", lambda self, ids: {})
+    monkeypatch.setattr("cvebeacon.optional_sources.VulnCheckSource.kev", catalog)
+    monkeypatch.setattr("cvebeacon.optional_sources.ShodanCVEDBSource.lookup",
+                        lambda self, key: CVEDBRecord(key.upper(), kev=key.upper() == OTHER))
+    monkeypatch.setattr("cvebeacon.optional_sources.ShodanCVEDBSource.discover", lambda self, cpe: CVEDBDiscovery({}))
+    rendered = []
+    render = dashboard.render_template
+
+    def capture(template, **context):
+        if context.get("result"):
+            rendered.append(context["result"])
+        return render(template, **context)
+
+    monkeypatch.setattr(dashboard, "render_template", capture)
+    cases = []
+    for i, version in enumerate(["1.0.0", "2.0.0", "", "-", "*", "unknown", "latest", "1.5.0"]):
+        cases.extend([("product", dict(vendor="example", product="widget", version=version)),
+                      ("cpe", dict(cpe=CPE.replace("example", f"example{i}"), version=version)),
+                      ("package", dict(ecosystem="npm", product=f"@example/widget-{i}", version=version)),
+                      ("purl", dict(purl=f"pkg:pypi/widget-{i}", version=version))])
+    assets = validate_records([dict(fields, asset_id=f"asset-{i}", client="Example", system_id="internal")
+                               for i, (_, fields) in enumerate(cases)])
+    with QueryEngine(config) as engine:
+        scanned = engine.scan(assets)
+
+    def decisions(rows):
+        keys = ("advisory_id", "cve_id", "aliases", "source_ids", "rejected", "cvss_score", "cvss_vector",
+                "cvss_version", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
+        return sorted((r["applicability"], *(r["vulnerability"].get(k) for k in keys)) for r in rows)
+
+    before = tree(config.config_path.parent)
+    for (mode, fields), scan in zip(cases, scanned, strict=True):
+        assert post(client, "/query", mode=mode, **fields).status_code == 200
+        result = rendered.pop()
+        assert result["coverage"] == scan.coverage
+        assert decisions(result["findings"]) == decisions(scan.to_dict()["findings"]), (mode, fields)
+        assert [(h["source"], h["status"]) for h in result["source_health"]] == [
+            (h.source, h.status) for h in scan.source_health]
+    assert tree(config.config_path.parent) == before

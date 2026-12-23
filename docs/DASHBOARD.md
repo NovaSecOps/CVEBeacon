@@ -315,6 +315,18 @@ conflicted or only a label such as `GA4`. **Third-party service** marks
 hosted services, analytics tags and CDNs without a package or CPE identity
 or a usable release.
 
+Accounts with `view` and `run` can choose **Check** beside an unmonitored
+product. In **By technology**, expand **Sites** to choose the right site.
+The link opens **Manual query** with the saved software details. Review them
+and choose **Query sources** to start the check. The client and hostname stay
+local. If you choose **Add to inventory** from the result, the form includes
+the client and uses the hostname as **System ID**. Preview the row before saving.
+
+Check is available for directly identified products even when the version
+is missing. Inference alone, third-party services, labels and conflicting
+versions do not qualify. If the detection has changed, reopen Products to
+choose the current entry.
+
 Users with `manage_inventory` can tick products in **By site** or **By category** and
 choose **Add selected to inventory**. For a product that needs review, enter a
 version if you know it. When direct evidence identifies the product but gives

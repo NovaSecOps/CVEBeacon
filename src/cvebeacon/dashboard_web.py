@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
 import json
 import math
@@ -18,7 +19,7 @@ from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _
 from .dashboard_jobs import JobHistoryUnavailable, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
-from .inventory import MAX_CONTRACT_ROWS
+from .inventory import MAX_CONTRACT_ROWS, has_control_characters, validate_records
 from .inventory_journal import pending_exists
 from .locking import OperationLock, RunInProgress
 from .managed_inventory import (
@@ -36,7 +37,7 @@ from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
 from .web_inventory import (WebCoverage, decode_json, inferred_only, read_bytes, read_web_snapshot,
-                            technology_key, valid_npm_name, valid_web_text)
+                            technology_key, valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -426,6 +427,53 @@ def _decorate_product(item):
     item["category_labels"] = item.get("categories", [item.get("category") or "Category not recorded"])
 
 
+def _check_fields(item):
+    """Keep the saved public identity separate from local inventory labels."""
+    decision = web_decision(item)
+    if decision.version is None or decision.conflict or (
+            not decision.version and any(v.strip() for v in item.get("versions", ()))):
+        return None
+    fields = {k: item[k] for k in ("vendor", "product", "ecosystem", "cpe") if item.get(k)}
+    if item.get("package"):
+        fields["product"] = item["package"]
+    fields["version"] = decision.version
+    if any(has_control_characters(v) or (k != "version" and not v.strip()) for k, v in fields.items()):
+        return None
+    try:
+        validate_records([dict(fields, asset_id="manual-query")])
+    except InventoryValidationError:
+        return None
+    return fields
+
+
+def _check_key(item):
+    # Keep long names out of the URL and never open a different detection after a refresh.
+    identity = [item.get(k) for k in ("hostname", "vendor", "product", "ecosystem", "package", "cpe", "versions")]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def query_product(config):
+    """Resolve a Products link read-only, including on query and inventory prefill POSTs."""
+    if "web" not in request.args:
+        return None
+    if not g.accounts or not {"view", "run"} <= g.permissions:
+        abort(403)
+    key = _text(request.args, "web", required=True, limit=64)
+    client = _text(request.args, "client", required=True, limit=120)
+    try:
+        _, output = read_paths(config, client)
+        review = decode_json(read_bytes(output.with_name(output.name + ".review.json")))
+        products, _, _ = _review_metadata(review, client)
+    except (CVEBeaconError, OSError, ValueError):
+        abort(404)
+    for item in products:
+        if _check_key(item) == key and (fields := _check_fields(item)):
+            mode = "package" if "ecosystem" in fields else "cpe" if "cpe" in fields else "product"
+            return dict(client=client, site=item.get("hostname", ""), key=key, mode=mode,
+                        product=item.get("product", ""), fields=fields)
+    abort(404)
+
+
 def _product_row(item, number):
     """Prepare the controls and evidence for a visible product."""
     words = {"header": "header", "cookie": "cookie", "meta": "meta", "html": "markup", "url": "link",
@@ -488,7 +536,7 @@ def _technology_rows(rows):
             ((v, n) for v, n in group["versions"].items() if v), key=lambda pair: (-pair[1], pair[0]))
         group["undisclosed"] = group["versions"].get("", 0)
         group["site_rows"] = [
-            (site, version, entry["confidence_label"], entry["confidence_class"])
+            (site, version, entry)
             for site, entries in sorted(group["sites"].items(), key=lambda pair: pair[0].casefold())
             for version, entry in entries
         ]
@@ -1057,6 +1105,11 @@ def create_web_blueprint(config):
                     first["open"] = True
                 for number, item in enumerate(visible, start + 1):
                     _product_row(item, number)
+            can_check = g.accounts and {"view", "run"} <= g.permissions and not g.restore_warning
+            for item in visible:
+                item["check_url"] = None
+                if can_check and item["status"] in {"ready", "review"} and _check_fields(item):
+                    item["check_url"] = url_for("query", client=client, web=_check_key(item))
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
