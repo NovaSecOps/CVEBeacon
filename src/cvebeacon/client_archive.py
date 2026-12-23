@@ -408,7 +408,7 @@ def list_archives(config):
 def _unfinished(directory, *, config=None, key=None, skip=None):
     budget = _ReadBudget(MAX_LIST_BYTES) if skip is not None else None
     owner_only = config is not None or key is not None
-    paths = _archive_paths(directory, bounded=skip is not None, owner_only=owner_only)
+    paths = _archive_paths(directory, bounded=skip is not None, owner_only=key is not None)
     if key is None:
         paths = sorted(paths, reverse=True)
     for folder in paths:
@@ -820,7 +820,7 @@ def _check_settings(config):
         raise RestoreWarning("The inventory settings could not be read. Check the configuration.") from exc
     if (live.inventory_for_management() != config.inventory_for_management()
             or live.managed_inventory != config.managed_inventory or live.database_path != config.database_path):
-        raise RestoreWarning("Inventory settings changed. Open the archive again.")
+        raise RestoreWarning("Inventory settings changed. Open the archive again. If this repeats, restart the dashboard.")
 
 
 def restore_client(config, archive, *, users=None, actor=None, fault=None, preview=None, authorize=None):
@@ -854,8 +854,8 @@ def _check_interruption(config, manifest, layout):
     stamp = _stamp(manifest.name).replace(tzinfo=timezone.utc)
     for action, at in UserStore(config.watch.users_database).client_file_events():
         event, _, payload = action.partition(":")
-        # Older inventory saves recorded the key and revision directly.
-        if event == "inventory_saved" and KEY.fullmatch(payload.partition(":")[0]):
+        # Older entries recorded the key directly.
+        if KEY.fullmatch(payload.partition(":")[0]):
             detail = {"key": payload.partition(":")[0]}
         else:
             detail = json.loads(payload)
@@ -876,6 +876,7 @@ def _check_interruption(config, manifest, layout):
 
 
 def _restore_plan(config, manifest):
+    """Plan the moves of an archive that _inspect has just checked."""
     directory = config.inventory_directory
     folder = manifest.folder
     configured = config.inventory.path if config.inventory is not None else None
@@ -894,13 +895,9 @@ def _restore_plan(config, manifest):
         target = directory / filename
         source_present = _present(source)
         target_present = _present(target)
-        if source_present:
-            _require_regular(source, what="archived client file", allow_links=True)
         if target_present:
             _require_regular(target, what="client inventory destination", allow_links=True)
             if source_present and _same_identity(source, target):
-                if source.lstat().st_nlink != 2:
-                    raise ArchiveConflict(_extra_links(source, folder.name))
                 plan.append(("unlink", filename))
                 layout.append("H")
                 continue
@@ -912,8 +909,6 @@ def _restore_plan(config, manifest):
             continue
         if not source_present:
             raise StateError(f"the client archive is missing {filename}")
-        if source.lstat().st_nlink != 1:
-            raise ArchiveConflict(_extra_links(source, folder.name))
         plan.append(("move", filename))
         layout.append("A")
     if set(client_file_names(directory, manifest.key)) - names:

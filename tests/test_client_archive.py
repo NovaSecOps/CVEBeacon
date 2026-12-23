@@ -1773,6 +1773,85 @@ def test_later_deletion_allows_retry_of_older_generation(deployment):
     assert _only_archive(config).name == newer
 
 
+def test_interrupted_second_deletion_is_recoverable(deployment):
+    # The deletion of the earlier generation must not count as this one.
+    config, users, _, browser = deployment
+    older = removed(config, users)
+    url = "/watch/clients/add"
+    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+    key, payloads = write_client(config, CLIENT)
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin", fault=_crash_after_moves(1))
+    newer = next(entry.name for entry in _archives(config) if entry.name != older)
+    assert f"restore-client {newer}" in browser.get(REMOVED).text
+    assert restore_client(config, newer) == newer
+    assert all((config.inventory_directory / name).read_bytes() == data for name, data in payloads.items())
+    assert _only_archive(config).name == older
+
+
+@pytest.mark.parametrize("links", [1, 2])
+def test_only_one_half_link_can_come_from_an_interrupted_move(deployment, links):
+    config, users, _, browser = deployment
+    archive = removed(config, users)
+    folder = _archive_folder(config, archive)
+    names = client_archive._move_order(_manifest(config, archive)["files"])
+    for name in names[:links]:
+        os.link(folder / name, config.inventory_directory / name)
+    assert _only_archive(config).state == ("unfinished" if links == 1 else "invalid")
+
+
+def test_recreation_before_the_deletion_audit_blocks_the_retry(deployment):
+    config, users, _, browser = deployment
+    key, _ = write_client(config, CLIENT, history=0, sync=0)
+    with pytest.raises(Crash):
+        delete_client(config, key, CLIENT, users=users, actor="admin", fault=_crash_before_audit)
+    archive = _only_archive(config).name
+    users.record_action("client_added", username="admin", detail=json.dumps({"client": CLIENT, "key": key}))
+    folder = _archive_folder(config, archive)
+    (folder / f"{key}.client").rename(config.inventory_directory / f"{key}.client")
+    assert _only_archive(config).state == "invalid"
+    assert "restore-client" not in browser.get(REMOVED).text
+
+
+def test_early_audit_entries_do_not_block_a_retry(deployment):
+    config, users, _, browser = deployment
+    other = managed_client_key(OTHER)
+    users.record_action("client_added", username="admin", detail=f'{other}:{{"client": "{OTHER}"}}')
+    archive = removed(config, users)
+    with pytest.raises(Crash):
+        restore_client(config, archive, fault=_crash_after_moves(1))
+    assert restore_client(config, archive) == archive
+
+
+def test_blocked_update_names_the_newest_archive(deployment):
+    config, users, _, _ = deployment
+    names = [removed(config, users) for _ in range(2)]
+    for name in names:
+        (_archive_folder(config, name) / f"{managed_client_key(CLIENT)}.client").unlink()
+    assert client_archive.blocking_archive(config).name == max(names)
+
+
+def test_restore_after_recreation_names_the_client(deployment):
+    config, users, _, browser = deployment
+    archive = removed(config, users)
+    form = restore_form(browser, archive)
+    url = "/watch/clients/add"
+    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+    response = browser.post(RESTORE, data=form)
+    assert response.status_code == 409 and "same name" in response.text
+
+
+def test_restore_after_outside_change_suggests_a_restart(deployment):
+    config, users, _, browser = deployment
+    archive = removed(config, users)
+    form = restore_form(browser, archive)
+    path = config.config_path
+    path.write_text(path.read_text(encoding="utf-8").replace('database = "state.db"', 'database = "other.db"'),
+                    encoding="utf-8", newline="\n")
+    response = browser.post(RESTORE, data=form)
+    assert response.status_code == 409 and "restart the dashboard" in response.text
+
+
 def test_retry_requires_readable_creation_evidence(deployment):
     config, users, _, browser = deployment
     archive = removed(config, users)

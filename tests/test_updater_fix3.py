@@ -274,6 +274,24 @@ def test_unfinished_client_archive_refuses_a_symlinked_inventory_directory(tmp_p
     assert caught.value.reason_code == "preflight-invalid-client-archive"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="modes need POSIX")
+@pytest.mark.parametrize("archives", [False, True])
+def test_update_accepts_a_group_readable_inventory_directory(tmp_path, archives):
+    config = write_config(tmp_path, inventory=False)
+    private_directory(config.inventory_directory, owner_only=True)
+    if archives:
+        key = client_key("Example client")
+        folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
+        _unfinished_archive(folder, key, "Example client")
+        (folder / f"{key}.client").write_bytes(b"PROFILE")
+        for path in folder.iterdir():
+            path.chmod(0o600)
+    config.inventory_directory.chmod(0o750)
+    native = object.__new__(u.Native)
+    native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
+    native.unfinished_client_archive()
+
+
 def test_unfinished_client_archive_loads_a_watch_off_config_with_only_web_sync(tmp_path):
     config = write_config(tmp_path, inventory=False)
     key = client_key("Example client")
