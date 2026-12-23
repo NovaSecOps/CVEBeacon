@@ -6,14 +6,14 @@ Released {{DATE}}.
 
 ### See how each client is doing
 
-- **Client progress.** A new page compares two scans for each client: how many advisories are new, still found and no longer found, how many are on the CISA or EU list of exploited flaws, and which could not be compared. It covers 7, 30 or 90 days, the last calendar month or the time since a date you choose, and prints one report per client or for all clients. A report for a finished month keeps the same two scans when you print it again later. Only assets with a client are included.
-- **An ordinary inventory now counts as a complete scan.** Until now one asset without any result, or without a version, made every scan count as failed, and Clients stayed empty or old. A scan now counts as successful when the whole inventory was read and every required source answered. If a required source fails, the pages keep the last successful scan. The pages show how many assets have no conclusive result, so a zero is not an all-clear.
-- **Clearer counts.** Home and Findings separate what the latest scan confirmed from older and incomplete results, and each count opens the entries behind it. Counts of exploited flaws name the lists they use.
+- **Client progress.** Compare two successful scans for one client or all clients. See which advisories are new, still found, no longer found or could not be compared, and how many are on the CISA or EU list of exploited flaws. Look back 7, 30 or 90 days, choose a date or print the last calendar month. A finished month keeps the same two scans. Only assets with a client are included.
+- **Complete scans can have gaps.** Previously, even one empty search could make a scan count as failed. Now a scan can succeed when the whole inventory was read and every required source answered. Check how many assets have no conclusive result. If a required source fails, Clients and Client progress keep the last successful scan. Home and Findings can show partial results.
+- **Clearer counts.** Home and Findings separate what the latest scan confirmed from older and incomplete results. Open a finding count to see the entries behind it.
 
 ### Work through findings
 
-- **Dismiss findings.** Dismiss a finding with a reason, an explanation and an end date, and reopen it at any time. A dismissal ends by itself when the finding, its risk, the asset or its version changes. Alerts, totals, reports and exports still include dismissed findings.
-- **Fewer false "changed" alerts.** When a source is down, known scores and exploitation flags are kept. A confirmed new listing or higher score still sends an alert.
+- **Dismiss findings.** Dismiss an eligible finding with a reason, an explanation and an end date. You can reopen it earlier. A scan can also reopen it, for example when it finds a higher CVSS score, a new KEV listing or a different version. Alerts, totals, reports and exports still include dismissed findings.
+- **Fewer false "changed" alerts.** When a source is down, known scores and CISA or EU listings are kept, so the outage itself no longer looks like a change. A confirmed new listing or a higher score can still send an alert.
 - **Manual query.** Check any product, package, PURL or CPE, with or without a version, also without an inventory file.
 - **One unreadable stored finding no longer stops a scan.** The scan warns instead, and reports incomplete coverage when it matters for the result.
 
@@ -28,27 +28,27 @@ Released {{DATE}}.
 ### Updates
 
 - **Updates** shows when the updater has not picked up a request, why an update was refused and what to do next.
-- **Safer updates from 0.5.0 on.** The updater checks the installed version before it stops the dashboard and refuses an update that it could not undo.
-- **`cvebeacon doctor`** now stops when Extensions or Automation do not match the core version.
+- **Safer updates from 0.5.0 on.** The updater checks free space and runs the installed version’s health check before it stops the dashboard.
+- **`cvebeacon doctor`** now stops when Extensions or Automation do not fit the installed Core version.
 
 ## Before you upgrade from 0.4.0
 
-1. **Stop scheduled jobs, make a backup** and copy it outside the data directory, together with the configuration and the Web sync files (`*.web-sync`). You need them to go back.
-2. **Check the installation.** Run `cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as the service account. Repair what it reports until it ends with code `0`. Otherwise a failed update cannot go back to 0.4.0 by itself.
-3. **Check the free disk space.** The installed 0.4.0 updater does this upgrade and does not check it for you.
-4. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you. After a manual upgrade, run `python -m pip check` and `cvebeacon doctor`.
+1. **Stop scheduled jobs and standalone detectors.** Wait for active jobs to finish. Check [free disk space](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#space-needed-for-a-native-update) yourself. The installed 0.4.0 updater skips that check.
+2. **Check the installation.** As the service account, run `cvebeacon --config CONFIG doctor --local-state --allow-watch-only` where `CONFIG` is your configuration file. Back up before repairs. Fix problems and repeat until it exits `0` without inventory warnings. If the update fails, 0.4.0 can only be started again when this check passes.
+3. **Back up the working installation.** Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050). Keep the verified backup with managed data, configuration, `*.web-sync` files, schedules and external inputs together outside the data directory. Repeat after any repair.
+4. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you. After a manual upgrade, run `python -m pip check` and `cvebeacon --config CONFIG doctor` before restarting jobs.
 
 After the upgrade:
 
-- **Run an inventory scan** before you dismiss findings. **Client progress** needs two successful scans. If earlier scans counted as failed, it can compare from the second scan after the upgrade.
-- **Permissions.** Only administrators can dismiss findings at first. Add **Dismiss findings** to other roles yourself.
-- **Exit codes stay the same.** A scan with coverage warnings still ends with code `4`, also when it was successful. The scan status shows the difference.
+- **Run an inventory scan** before you dismiss findings. **Client progress** needs two successful scans. For a first monthly report, get one successful scan now and another near the end of this month (UTC), then choose **Last month** next month.
+- **Permissions.** Only administrators can dismiss findings at first. Grant **View** and **Dismiss findings** to other roles that need them.
+- **Exit codes stay the same.** A scan with coverage warnings can succeed and still return code `4`. Check **Latest attempt** on Home.
 - **Numbers can change.** Home counts a finding only when its asset has the same client, site, product and version in the latest scan. Client progress counts each advisory once per client, dismissed ones included.
 - **Auto.** Existing web rows start under manual control. Hand them over under **Web assets > Changes**.
 - **Scheduled `web-detect`** for the name of a removed client stops with exit code 1 until you restore the client or run it once with `--reuse-archive ARCHIVE`.
 - **Dismissals end** when you restore a backup or the client they belong to.
 
-**Going back to 0.4.0** needs the copies from before the upgrade. Dismissals are lost, and alerts sent since those copies are sent again. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050).
+**Going back to 0.4.0** needs the copies from before the upgrade. Dismissals are lost, and alerts sent since those copies were made may be sent again. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050).
 
 ## Artifacts
 
