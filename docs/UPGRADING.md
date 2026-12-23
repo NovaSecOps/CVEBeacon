@@ -18,13 +18,6 @@ Copy it outside the data directory with the configuration, the `*.web-sync`
 files, the schedules and any inputs outside the backup, such as an external
 inventory, secrets or a separate Automation database.
 
-Install matching versions of Core and any companion packages you use. Extensions
-requires `cvebeacon>=0.5.0,<0.6`, and Automation also requires
-`cvebeacon-extensions>=0.5.0,<0.6`. The native updater installs them together.
-For a manual upgrade, install all wheels in one command in a fresh environment.
-Then run `python -m pip check` and `cvebeacon doctor` before you restart the
-jobs. `doctor` stops with code `2` if a companion package does not match.
-
 **Before updating from 0.4.0**, run
 `cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as
 the service account. Repair every client list it names and run it again. If an
@@ -32,6 +25,13 @@ update fails, the rollback uses the health check of 0.4.0. That check stops at
 a damaged client list, so the dashboard stays off and scans stay blocked until
 an administrator completes the recovery. Keep the update journal and the backup
 in that case.
+
+Install matching versions of Core and any companion packages you use. Extensions
+requires `cvebeacon>=0.5.0,<0.6`, and Automation also requires
+`cvebeacon-extensions>=0.5.0,<0.6`. The native updater installs them together.
+For a manual upgrade, install all wheels in one command in a fresh environment.
+Then run `python -m pip check` and `cvebeacon doctor` before you restart the
+jobs. `doctor` stops with code `2` if a companion package does not match.
 
 **Run an inventory scan after upgrading.** Only administrators can dismiss
 findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other

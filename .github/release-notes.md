@@ -33,8 +33,9 @@ Released {{DATE}}.
 ## Before you upgrade from 0.4.0
 
 1. **Stop scheduled jobs, make a backup** and copy it outside the data directory, together with the configuration and the Web sync files (`*.web-sync`). You need them to go back.
-2. **Check the free disk space.** The installed 0.4.0 updater does this upgrade and does not check it for you.
-3. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you. After a manual upgrade, run `python -m pip check` and `cvebeacon doctor`.
+2. **Repair damaged client lists.** Run `cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as the service account and repair every list it names. Otherwise a failed update could not go back to 0.4.0 by itself.
+3. **Check the free disk space.** The installed 0.4.0 updater does this upgrade and does not check it for you.
+4. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you. After a manual upgrade, run `python -m pip check` and `cvebeacon doctor`.
 
 After the upgrade:
 
