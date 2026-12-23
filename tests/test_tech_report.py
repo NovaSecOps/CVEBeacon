@@ -1,5 +1,6 @@
 """Client technology exposure reports use saved inventory and local state."""
 
+from contextlib import closing
 import csv
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
@@ -8,6 +9,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import re
+import sqlite3
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -1964,6 +1966,20 @@ def test_products_read_findings_only_for_displayed_rows_and_all_their_sites(seed
     assert "1 CVE</a>" in products_page(seeded)
     assert "2 CVEs" in products_page(seeded, view="tech")
     assert selected == [{"x"}, {"x", "y"}]
+
+
+def test_products_ignore_an_impossible_stored_score(seeded):
+    config, _ = seeded
+    save_review(config, [PRODUCTS[0]])
+    asset = Asset("current", "nginx", "nginx", "1.25.3", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50, 51)])
+    with closing(sqlite3.connect(config.database_path)) as db, db:
+        for number, score in ((50, 12), (51, 5.0)):
+            db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.vulnerability.cvss_score',?) "
+                       "WHERE cve_id=?", (score, id_for(number)))
+    found = tech_report._read_findings(config.database_path, CLIENT, {"current": asset.target_key}, summary=True)[0]
+    assert found["current"].top == 5.0 and len(found["current"]) == 2
 
 
 def test_matched_group_keeps_only_scanned_versions_with_its_results(seeded):

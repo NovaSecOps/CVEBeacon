@@ -120,6 +120,26 @@ def _decode(encoded):
         return None
 
 
+def _other_cve(names, identifiers: set[str]) -> bool:
+    return any(name and name.upper().startswith("CVE-") and name not in identifiers for name in names)
+
+
+def _links_for_product(db, asset_id: str, identifiers: set[str], links: list) -> list:
+    """Drop links to other CVEs, left from when the asset was a package.
+
+    One package advisory can name several CVEs. Each is its own finding for a product.
+    """
+    joined = set()
+    for primary in {row[1] for row in links} - identifiers:
+        stored = db.execute("SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?",
+                            (asset_id, primary)).fetchone()
+        saved = _stored_finding(stored[0])["vulnerability"] if stored else {}
+        names = (primary, saved.get("cve_id"), *saved.get("aliases", ()), *saved.get("source_ids", ()))
+        if _other_cve(names, identifiers):
+            joined.add(primary)
+    return [row for row in links if row[1] not in joined and not _other_cve((row[0],), identifiers)]
+
+
 def _stored_finding(encoded: str) -> dict:
     """Validate the usable structure without changing the observation or its fingerprint."""
     finding = _decode(encoded)
@@ -547,6 +567,10 @@ class StateStore:
                             f"SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND alias IN ({marks})"
                             f" UNION SELECT alias,primary_id FROM advisory_aliases WHERE asset_id=? AND primary_id IN ({marks})",
                             (finding.asset.asset_id, *identifiers) * 2).fetchall()
+                        one_cve = (finding.vulnerability.cve_id
+                                   and result.asset.identity_path not in {"purl", "ecosystem", "commit"})
+                        if one_cve:
+                            alias_rows = _links_for_product(db, finding.asset.asset_id, identifier_set, alias_rows)
                         linked = {row[1] for row in alias_rows if row[0] in identifier_set}
                         candidates = sorted(set(identifiers) | linked)
                         marks = ",".join("?" for _ in candidates)
@@ -578,7 +602,8 @@ class StateStore:
                                 ") SELECT identifier FROM names",
                                 (*candidates, finding.asset.asset_id, finding.asset.asset_id),
                             )
-                            snapshot_identifiers.update(row[0] for row in known)
+                            snapshot_identifiers.update(
+                                row[0] for row in known if not (one_cve and _other_cve(row, identifier_set)))
                         for identifier in sorted(snapshot_identifiers):
                             value = identifier.strip().upper()
                             if not value:
