@@ -1126,7 +1126,9 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict, c
 
 def _check_data_folder(config, database):
     if database.parent.resolve() != config.database_path.parent.resolve():
-        raise BackupError("Restore refused because changing the data folder would hide the recovery record.")
+        raise BackupError(f"This backup keeps its data in {database.parent}, but this installation uses the data folder "
+                          f"{config.database_path.parent}. Set [state] database to {database} and [backup] directory "
+                          f"to {backup_root(config)}, then restore again.")
 
 
 def _preflight_data_folder(config, backup_id):

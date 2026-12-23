@@ -296,7 +296,10 @@ says what to stop or wait for.
 
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery
-record. Under the shared run lock, it verifies the selected backup contents and
+record of an interrupted restore. To restore a backup that keeps its data in
+another folder, set `[state] database` to the path named in the message and
+`[backup] directory` to the folder that holds the backup, then restore again.
+Under the shared run lock, it verifies the selected backup contents and
 validates the backed-up configuration with the running loader. It refuses a
 configuration that this version cannot load and a backup whose state or watch
 schema is newer than the running code. It then keeps an automatic `pre-restore`

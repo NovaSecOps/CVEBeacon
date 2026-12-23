@@ -21,6 +21,7 @@ from cvebeacon import managed_inventory, shodan_internetdb, update_state, web_as
 from cvebeacon.config import InventoryConfig
 from cvebeacon.dashboard_jobs import JobManager, JobStore
 from cvebeacon.errors import ConfigurationError
+from cvebeacon.state import StateStore
 from test_backup import _accounts, _login, delay, manifest, replace_file, seed, values, write_manifest
 from test_backup_create_managed import CURRENT, write
 from test_backup_managed import assert_private, make_public
@@ -761,6 +762,33 @@ def test_restore_refuses_to_move_the_recovery_marker(tmp_path, capsys, managed, 
     assert "data folder" in capsys.readouterr().err
     assert path.read_bytes() == live and not key.exists()
     assert not (tmp_path / "B").exists() and list(saved.path.parent.iterdir()) == [saved.path]
+
+
+def test_advice_for_another_data_folder_works(tmp_path):
+    cfg = write_config(tmp_path, inventory=False)
+    path = cfg.config_path
+    original = path.read_bytes()
+    old = original.replace(b'"state.db"', b'"old/state.db"')
+    path.write_bytes(old)
+    source = backup.load_config(path)
+    StateStore(source.database_path).initialize()
+    saved = backup.create(source, include_managed=False)
+    # Only the backup folder reaches the new installation.
+    new = original.replace(b'"state.db"', b'"new/state.db"')
+    path.write_bytes(new)
+    live = backup.load_config(path)
+    StateStore(live.database_path).initialize()
+    store = live.database_path.parent / "backups"
+    saved.path.parent.rename(store)  # Unlike a copy, this keeps the owner-only access on Windows.
+    source.database_path.parent.rename(tmp_path / "gone")
+    with pytest.raises(backup.BackupError) as caught:
+        backup.restore(live, saved.id)
+    message = str(caught.value)
+    assert f"database to {source.database_path} and" in message and f"directory to {store}," in message
+    directory = json.dumps(str(store)).encode()
+    path.write_bytes(old + b"\n[backup]\ndirectory = " + directory + b"\n")
+    assert backup.restore(backup.load_config(path), saved.id)["restored"] == saved.id
+    assert source.database_path.is_file() and path.read_bytes() == old
 
 
 def test_restore_rechecks_data_folder_under_lock(tmp_path, monkeypatch):
