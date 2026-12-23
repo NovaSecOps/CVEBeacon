@@ -394,6 +394,7 @@ def test_windows_read_or_acl_failure(windows_acl, monkeypatch, denied):
     buffers = configure_acl(windows_acl, monkeypatch, [(0, 0, 1, 2)])
     windows_acl._create = Mock(return_value=ctypes.c_void_p(-1).value if denied else 123)
     windows_acl._close = Mock()
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     windows_acl.validate_handle = Mock(wraps=windows_acl.validate_handle)
     with pytest.raises(StateError):
         windows_acl.validate_readable_path(Path("source"))
@@ -403,6 +404,18 @@ def test_windows_read_or_acl_failure(windows_acl, monkeypatch, denied):
     else:
         windows_acl.validate_handle.assert_called_once_with(123)
         windows_acl._close.assert_called_once_with(123)
+
+
+@pytest.mark.parametrize("code", [32, 33])
+def test_windows_sharing_failure_preserves_cause(windows_acl, monkeypatch, code):
+    windows_acl._create = Mock(return_value=ctypes.c_void_p(-1).value)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: code, raising=False)
+    error = PermissionError("busy")
+    error.winerror = code
+    monkeypatch.setattr(ctypes, "WinError", lambda number: error, raising=False)
+    with pytest.raises(PermissionError) as caught:
+        windows_acl.validate_readable_path(Path("source"))
+    assert caught.value.winerror == code
 
 
 @pytest.mark.parametrize("kind", ["reparse", "alias"])

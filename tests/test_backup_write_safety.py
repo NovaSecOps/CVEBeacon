@@ -131,7 +131,8 @@ def _manifest_matches(path: Path, target: str | None) -> bool:
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
-def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch, persistent, capsys):
     from types import SimpleNamespace
     from cvebeacon import publication
 
@@ -145,14 +146,24 @@ def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch):
             return publish(destination, value)
         with (destination / "manifest.json").open("rb") as reader:
             def release(_):
-                reader.close()
-                closed.append(True)
+                if not persistent:
+                    reader.close()
+                    closed.append(True)
             clock = SimpleNamespace(monotonic=iter([0, 1, 3]).__next__, sleep=release)
             with monkeypatch.context() as patch:
                 patch.setattr(publication, "time", clock)
                 publish(destination, value)
 
     monkeypatch.setattr(backup, "_write_manifest", read_baseline)
+    if persistent:
+        assert cli.main(["--config", str(config.config_path), "backup", "create"]) == 1
+        message = capsys.readouterr().err
+        saved, = backup.list_backups(config)
+        assert str(saved.path / "manifest.json") in message and "close open readers" in message
+        assert "without managed data" in message and backup.MANAGED_BASELINE_REASON in message
+        assert backup.verify(config, saved.id).managed_reason == backup.MANAGED_BASELINE_REASON
+        assert not list(saved.path.glob("m*.bin"))
+        return
     created = backup.create(config)
     assert closed == [True] and created.managed == "included"
     assert backup.verify(config, created.id).managed == "included"

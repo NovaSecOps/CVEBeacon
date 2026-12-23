@@ -107,10 +107,17 @@ def test_pending_is_preserved(tmp_path, mode):
     assert not current.exists()
 
 
-def test_detector_contention_and_damage(tmp_path, capsys):
+@pytest.mark.parametrize("uppercase", [False, True])
+def test_detector_contention_and_damage(tmp_path, capsys, uppercase):
     contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
+    output = tmp_path / "web-inventory" / CURRENT
+    with contract.output_lock(output):
+        pass
+    if uppercase and os.name == "nt":
+        lock = output.with_name(CURRENT + ".lock")
+        lock.rename(lock.with_name(lock.name.upper()))
+    with contract.output_lock(output):
         with pytest.raises(backup.BackupError, match="detector"):
             backup.restore(cfg, saved.id)
         check(cfg, False)
@@ -326,7 +333,7 @@ def test_pending_on_updater_restore(tmp_path, capsys):
 def test_detector_cannot_publish_across_marker(tmp_path):
     contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    write(tmp_path / ".restore-pending", b"{}")
+    web_assets.replace_bytes(tmp_path / ".restore-pending", b"{}")
     with pytest.raises(contract.ExtensionError, match="restore"):
         with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
             pytest.fail("extension admitted a publisher")

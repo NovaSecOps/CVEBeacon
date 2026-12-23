@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sqlite3
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -77,6 +78,45 @@ def test_restore_validation_copies_are_private(tmp_path, monkeypatch):
     assert len(checked) == 1 and not checked[0].exists()
 
 
+@pytest.mark.parametrize("folder", [True, False])
+def test_staging_retries_name_collisions(tmp_path, monkeypatch, folder):
+    cfg = secret_config(tmp_path)
+    saved = backup.create(cfg, include_secrets=True)
+    prefix = ".backup-validate-" if folder else ".backup-config-"
+    occupied = tmp_path / (prefix + "aaaaaaaa")
+    keep = write(occupied / "note", b"mine") if folder else write_state(occupied, b"mine")
+    names = iter(["aaaaaaaa", "bbbbbbbb"] if folder else ["00000000", "aaaaaaaa", "bbbbbbbb"])
+    monkeypatch.setattr(backup, "secrets", SimpleNamespace(token_hex=lambda _: next(names)))
+    restored, directory, copies = backup._validate_restored_config(cfg, saved.path, manifest(saved))
+    try:
+        assert keep.read_bytes() == b"mine" and next(iter(copies.values())).is_file()
+        assert (directory if folder else restored.config_path).name == prefix + "bbbbbbbb"
+    finally:
+        shutil.rmtree(directory)
+
+
+def test_failed_validation_unlink_removes_key_copies(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    saved = backup.create(cfg, include_secrets=True)
+    unlink = Path.unlink
+    blocked = []
+
+    def remove(path, *args, **kwargs):
+        if path.name.startswith(".backup-config-"):
+            blocked.append(path)
+            if os.name == "nt":
+                with path.open("rb"):
+                    return unlink(path, *args, **kwargs)
+            raise PermissionError(errno.EACCES, "busy", str(path))
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, saved.id)
+    assert str(blocked[0]) in str(error.value)
+    assert not list(tmp_path.glob(".backup-validate-*")) and not folders.pending_restore(cfg)
+
+
 def test_marker_still_present_after_failed_open_blocks_changes(tmp_path, monkeypatch):
     from cvebeacon import restore_marker
 
@@ -99,6 +139,164 @@ def test_restore_error_preserves_native_paths_and_reason():
     assert source in detail and target in detail and "cross volume" in detail
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows write sharing")
+@pytest.mark.parametrize("keep_open", [False, True])
+def test_managed_copy_excludes_same_size_writers(tmp_path, monkeypatch, keep_open):
+    cfg = write_config(tmp_path, inventory=False)
+    chunk = 128 * 1024
+    data = b"1" * (2 * chunk)
+    source = write(cfg.inventory_directory / CURRENT, data)
+    initial = source.stat()
+    read = os.read
+    writers, readers = [], []
+
+    def overwrite(fd, count):
+        contents = read(fd, count)
+        if count == chunk and not readers and os.path.samestat(initial, os.fstat(fd)):
+            with source.open("rb") as reader:
+                readers.append(reader.read(1))
+            try:
+                writer = source.open("r+b")
+            except PermissionError:
+                return contents
+            writers.append(writer)
+            writer.write(b"2" * len(data))
+            writer.flush()
+            if not keep_open:
+                writer.close()
+                os.utime(source, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+        return contents
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "read", overwrite)
+            saved = backup.create(cfg)
+    finally:
+        for writer in writers:
+            writer.close()
+    assert readers == [b"1"] and backup.verify(cfg, saved.id).managed == "included"
+    source.write_bytes(b"live")
+    backup.restore(cfg, saved.id)
+    assert source.read_bytes() == data
+    assert not writers
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing violations")
+@pytest.mark.parametrize("mode", ["exclusive", "writer", "brief", "local"])
+def test_busy_copy_source(tmp_path, monkeypatch, mode):
+    import ctypes
+    from cvebeacon import publication, windows_private
+
+    cfg, saved = example(tmp_path)
+    source = cfg.inventory_directory / CURRENT
+    if mode == "local":
+        source = write(cfg.inventory_directory / "custom.csv", b"private input")
+    handle = windows_private._create(str(source), 0x40000000, 0 if mode == "exclusive" else 7,
+                                     None, 3, 0, None)
+    assert handle != ctypes.c_void_p(-1).value
+    waits = []
+
+    def release(delay):
+        nonlocal handle
+        waits.append(delay)
+        if mode == "brief":
+            windows_private._close(handle)
+            handle = None
+
+    clock = SimpleNamespace(monotonic=lambda: 3 * len(waits), sleep=release)
+    monkeypatch.setattr(publication, "time", clock)
+    try:
+        if mode == "local":
+            with pytest.raises(backup.BackupError) as error:
+                backup.restore(cfg, saved.id)
+            reason = str(error.value)
+            check(cfg, False)
+        else:
+            created = backup.create(cfg)
+            assert created.managed == ("included" if mode == "brief" else "failed")
+            reason = created.managed_reason
+        assert len(waits) == 1
+        if mode != "brief":
+            assert source.name in reason and "in use" in reason and "ACL" not in reason
+            assert "close" in reason.lower() and "retry" in reason.lower()
+    finally:
+        if handle is not None:
+            windows_private._close(handle)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
+@pytest.mark.parametrize("name", ["config.toml", "secret.txt"])
+def test_read_only_target_stops_before_swap(tmp_path, monkeypatch, name):
+    from cvebeacon import publication
+
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    write(cfg.inventory_directory / CURRENT, b"saved")
+    saved = backup.create(cfg, include_secrets=True)
+    target = tmp_path / name
+    target.chmod(0o400)
+    monkeypatch.setattr(publication, "time", SimpleNamespace(monotonic=iter(range(0, 100, 3)).__next__))
+    monkeypatch.setattr(folders.Folders, "swap", lambda plan: pytest.fail("swap started"))
+    try:
+        with pytest.raises(backup.BackupError, match="read-only") as error:
+            backup.restore(cfg, saved.id)
+        assert str(target) in str(error.value) and not folders.pending_restore(cfg)
+    finally:
+        target.chmod(0o600)
+
+
+def test_transient_case_matches_native_names(tmp_path):
+    cfg, saved = example(tmp_path)
+    lock = write(tmp_path / "web-inventory" / (CURRENT + ".lock").upper())
+    temporary = write(tmp_path / "web-assets" / (".WEB-ASSETS-" + "A" * 32 + ".TMP"))
+    local = write(lock.with_name("other.lock"), b"keep")
+    result = backup.restore(cfg, saved.id)
+    for path in (lock, temporary):
+        assert (Path(result["kept"]) / path.relative_to(tmp_path)).is_file()
+        assert path.exists() == (os.name != "nt")
+    assert local.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("folder", ["store", "validation"])
+@pytest.mark.parametrize("action", ["create", "restore"])
+def test_untrusted_backup_folder_needs_owner_access(tmp_path, folder, action):
+    cfg, saved = example(tmp_path)
+    path = saved.path.parent
+    if folder == "validation":
+        path = tmp_path / ".backup-validate-a1234567"
+        write(path / "0", b"private")
+    make_public(path)
+    with pytest.raises(backup.BackupError) as error:
+        backup.create(cfg) if action == "create" else backup.restore(cfg, saved.id)
+    message = str(error.value)
+    assert str(path) in message and "owner-only" in message and "CVEBeacon" in message
+    if folder == "validation":
+        assert "inspect" in message.lower() and (path / "0").read_bytes() == b"private"
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize("skip", [False, True])
+@pytest.mark.parametrize("kind", ["database", "config", "secret"])
+def test_foreign_backup_paths_refused(tmp_path, capsys, managed, skip, kind):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True, include_managed=managed)
+    data = manifest(saved)
+    foreign = "/state/file" if os.name == "nt" else r"C:\state\file"
+    if kind == "database":
+        data["databases"][0]["path"] = foreign
+    elif kind == "config":
+        data["config"]["source"] = foreign
+    else:
+        data["secrets"][0]["path"] = foreign
+    write_manifest(saved, data)
+    argv = ["--config", str(cfg.config_path), "backup", "restore", saved.id, "--yes"]
+    assert cli.main(argv + (["--no-managed"] if skip else [])) == 2
+    message = capsys.readouterr().err
+    assert "operating system" in message and "configured paths" in message and "--no-managed" in message
+    assert not folders.pending_restore(cfg) and len(backup.list_backups(cfg)) == 1
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
 def test_open_reader_blocks_restore_until_closed(tmp_path, monkeypatch):
     from cvebeacon import publication
@@ -111,6 +309,7 @@ def test_open_reader_blocks_restore_until_closed(tmp_path, monkeypatch):
         with pytest.raises(backup.BackupError, match="close open readers") as error:
             backup.restore(cfg, saved.id)
         assert str(cfg.config_path) in str(error.value)
+        assert "read-only" in str(error.value) and "access" in str(error.value)
         assert folders.pending_restore(cfg)
     backup.restore(cfg, saved.id)
     check(cfg, True)
@@ -858,6 +1057,93 @@ def test_undo_first_even_if_next_choice_missing(tmp_path, monkeypatch, managed, 
         assert store.get(job.id).message == "test"
 
 
+def stop_before_first_replacement(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    cfg = secret_config(data)
+    seed(cfg)
+    key = write(tmp_path / "keys" / "retired.txt", b"saved key")
+    cfg.config_path.write_bytes(cfg.config_path.read_bytes().replace(b"secret.txt", b"../keys/retired.txt"))
+    saved = backup.create(backup.load_config(cfg.config_path), include_secrets=True)
+    key.unlink()
+    cfg = write_config(data, inventory=False)
+    other = backup.create(cfg)
+    script = """
+import os, sys
+from cvebeacon import backup
+backup._replace_staged = lambda item: os._exit(47)
+backup.restore(backup.load_config(sys.argv[1]), sys.argv[2])
+"""
+    child = subprocess.run([sys.executable, "-c", script, str(cfg.config_path), saved.id])
+    assert child.returncode == 47
+    loose = [*data.glob(".backup-*-*"), *key.parent.glob(".backup-secret-*")]
+    assert len(loose) == 4 and loose[-1].read_bytes() == b"saved key"
+    return cfg, other, key, loose
+
+
+@pytest.mark.parametrize("another", [False, True])
+def test_undo_removes_only_interrupted_staging(tmp_path, another):
+    cfg, other, key, loose = stop_before_first_replacement(tmp_path)
+    unrelated = write(key.parent / ".backup-secret-abcdef12", b"mine")
+    safety = folders.pending_restore(cfg)["safety"]
+    result = backup.restore(cfg, other.id if another else safety)
+    assert result.get("undo", False) == (not another)
+    assert not any(path.exists() for path in loose)
+    assert not key.exists() and not folders.pending_restore(cfg)
+    backup.create(cfg)
+    assert unrelated.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("problem", ["busy", "link", "directory"])
+def test_undo_names_unremovable_staging(tmp_path, monkeypatch, problem):
+    cfg, _, key, loose = stop_before_first_replacement(tmp_path)
+    path = loose[-1]
+    if problem == "busy":
+        unlink = Path.unlink
+
+        def remove(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError("busy")
+            return unlink(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", remove)
+    elif problem == "link":
+        os.link(path, key.parent / "other")
+    else:
+        path.unlink()
+        path.mkdir()
+    with pytest.raises(backup.BackupError) as error:
+        backup.restore(cfg, folders.pending_restore(cfg)["safety"])
+    assert str(path) in str(error.value) and path.exists() and folders.pending_restore(cfg)
+
+
+def test_staging_record_precedes_data_and_legacy_marker_still_works(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    original = shutil.copyfileobj
+    checked = []
+
+    def copy(source, output, *args, **kwargs):
+        record = folders.pending_restore(cfg)
+        if record:
+            loose = [p for p in tmp_path.glob(".backup-*-*") if os.path.samestat(p.stat(), os.fstat(output.fileno()))]
+            if loose:
+                assert loose[0].name in record.get("staged", {}).values()
+                assert loose[0].stat().st_size == 0
+                checked.append(loose[0])
+        return original(source, output, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy)
+    safety = stop_after_publication(cfg, saved, monkeypatch)
+    assert len(checked) == 4
+    record = folders.pending_restore(cfg)
+    record.pop("staged")
+    write_state(tmp_path / folders.MARKER, backup._encode_manifest(record))
+    assert backup.restore(cfg, safety)["undo"] and not folders.pending_restore(cfg)
+    assert len(checked) == 8
+
+
 def test_undo_only_reinstates_unreferenced_key_and_removes_new_files(tmp_path, monkeypatch):
     cfg = secret_config(tmp_path)
     seed(cfg)
@@ -875,6 +1161,8 @@ def test_undo_only_reinstates_unreferenced_key_and_removes_new_files(tmp_path, m
 
 
 def test_manual_steps_work_with_an_unused_key_file(tmp_path, monkeypatch):
+    tmp_path /= "Köln Süd"
+    tmp_path.mkdir()
     cfg = secret_config(tmp_path)
     seed(cfg)
     saved = backup.create(cfg, include_secrets=True)
@@ -887,16 +1175,22 @@ def test_manual_steps_work_with_an_unused_key_file(tmp_path, monkeypatch):
         patch.setattr(backup, "_replace_staged", fail)
         with pytest.raises(backup.BackupError, match="Correct this first and run") as error:
             backup.restore(cfg, saved.id, include_managed=False)
-    command = str(error.value).split("then run cvebeacon ")[1].split(". ")[0]
+    command = str(error.value).split("then run ")[-1]
     (tmp_path / folders.MARKER).unlink()
-    args = ["--config", str(cfg.config_path), "backup", "restore", safety, "--no-managed"]
-    if os.name == "nt":
-        assert command == subprocess.list2cmdline(args)
-    else:
-        assert shlex.split(command) == args
-    assert cli.main([*args, "--yes"]) == 0
+    run_recovery_command(command, cfg, safety)
     assert safety in command and key.read_bytes() == b"unused now"
     assert cfg.config_path.read_bytes() == original
+
+
+def run_recovery_command(command, cfg, safety):
+    args = ["cvebeacon", "--config", str(cfg.config_path), "backup", "restore", safety, "--no-managed"]
+    if os.name == "nt":
+        assert command == subprocess.list2cmdline(args)
+        subprocess.run(command + " --yes", check=True)
+    else:
+        parsed = shlex.split(command)
+        assert parsed == args
+        assert cli.main([*parsed[1:], "--yes"]) == 0
 
 
 def test_account_command_checks_again_after_the_password_prompt(tmp_path, monkeypatch, capsys):
@@ -962,14 +1256,7 @@ def test_check_every_original_before_undo(tmp_path, monkeypatch, lost):
         (tmp_path / role).rename(tmp_path / ("aside-" + role))
         (kept / role).rename(tmp_path / role)
     marker.unlink()
-    args = ["cvebeacon", "--config", str(cfg.config_path), "backup", "restore", safety, "--no-managed"]
-    command = text.split("then run ")[-1]
-    if os.name == "nt":
-        assert command == subprocess.list2cmdline(args)
-    else:
-        assert shlex.split(command) == args
-    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
-    assert cli.main(args[1:]) == 0
+    run_recovery_command(text.split("then run ")[-1], cfg, safety)
     check(cfg, False)
 
 
