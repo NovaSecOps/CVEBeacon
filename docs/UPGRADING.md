@@ -29,9 +29,11 @@ exit 2 before changing any data. Correct the setting before continuing.
 
 ### Before the upgrade
 
-1. **Send waiting alerts first** if you can: run a scan with 0.3.x and check that
-   no delivery is pending or failed. If you later go back to the copies taken
-   here, alerts that were still waiting in them are sent again.
+1. **Send waiting alerts first** if you can. With 0.3.x, `cvebeacon run` sends
+   scan and watch alerts, and `cvebeacon-auto notify run` those of the extra
+   channels. Then check that no delivery is still waiting or failed. If you
+   later go back to the copies taken here, alerts that were still waiting in
+   them are sent again.
 2. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
    configuration file and selected secret files. Also copy the configured
    inventory file, the whole `inventories/` directory including hidden entries
