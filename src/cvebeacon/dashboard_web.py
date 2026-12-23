@@ -454,7 +454,7 @@ def _check_key(client, item):
     return urlsafe_b64encode(digest[:16]).rstrip(b"=").decode("ascii")
 
 
-def query_product(config):
+def query_product(config, *, asset=None):
     """Resolve a Products link read-only, including on query and inventory prefill POSTs."""
     if "web" not in request.args:
         return None
@@ -469,6 +469,8 @@ def query_product(config):
     except (CVEBeaconError, OSError, ValueError):
         products = ()
     for item in products:
+        if asset is not None and item.get("asset_id") != asset:
+            continue
         if _check_key(client, item) == key and (fields := _check_fields(item)):
             mode = "package" if "ecosystem" in fields else "cpe" if "cpe" in fields else "product"
             return dict(client=client, site=item.get("hostname", ""), key=key, mode=mode,
@@ -1826,12 +1828,15 @@ def create_web_blueprint(config):
     @blueprint.post("/products/check")
     @requires(("view", "run"))
     def check_version():
-        """Open Check with the version typed beside the product; the query page validates the rest."""
+        """Carry the version from the matching saved detection into Check."""
         asset = _text(request.args, "asset", required=True)
-        return redirect(url_for(
-            "query", client=_text(request.args, "client", required=True, limit=120),
-            web=_text(request.args, "web", required=True, limit=64),
-            version=_text(request.form, "v-" + asset, limit=100) or None), code=303)
+        version = _text(request.form, "v-" + asset, limit=100)
+        if has_control_characters(version):
+            abort(400)
+        product = query_product(config, asset=asset)
+        if not product:
+            abort(400)
+        return redirect(url_for("query", client=product["client"], web=product["key"], version=version or None), code=303)
 
     @blueprint.post("/inventory/preview")
     @requires(MANAGE)

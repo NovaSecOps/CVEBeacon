@@ -135,6 +135,14 @@ configuration, included password and key files and any included managed data.
 In a dashboard restore, the live account database and job-history database
 remain active so the running job can report its outcome.
 
+The private account database includes finding dismissals and their explanations,
+even with `--no-managed`. Both restore routes clear the scan history used to
+validate dismissals in the staged monitoring database. This reopens findings
+even if the dashboard keeps its current accounts. The saved alert history
+and people's decisions remain in their respective databases. Run a fresh
+scan and make a new decision to dismiss a finding again. An automatic
+rollback preserves the previous work lists.
+
 ### What happens to managed files
 
 The restore command and the Backups page replace the private `inventories/` directory

@@ -6,7 +6,7 @@
 {{ page_header('Manual query', 'Check one product or package without saving findings or changing alerts.') }}
 {% if changed_client %}
 {% call callout('warning', 'This detection has changed') %}
-<p>Open <a href="{{ url_for('web.products', client=changed_client) }}">Products</a> and choose <strong>Check</strong> again to use the current detection. You can also check the entries below without a client or site.</p>
+<p>Open <a href="{{ url_for('web.products', client=changed_client) }}">Products</a> and choose <strong>Check</strong> again to use the current detection.{% if values.values() | select | list %} You can also check the entries below without a client or site.{% endif %}</p>
 {% endcall %}
 {% endif %}
 {% if web %}
@@ -87,7 +87,7 @@
 <details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
 {% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
-{{ finding_detail(f, vulncheck_on) }}
+{{ finding_detail(f, vulncheck_on, result.cvedb_on) }}
 </details>
 {% endfor %}
 </details>

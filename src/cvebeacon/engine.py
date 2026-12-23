@@ -14,9 +14,9 @@ from .errors import SourceError
 from .http import HttpClient
 from .identity import identity_conflict, normalize_asset
 from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability, score_or_none
-from .reconcile import merge_vulnerabilities, reconcile
+from .reconcile import CVSS_CONFLICT, merge_vulnerabilities, reconcile
 from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
-from .sources.common import now_health, as_float
+from .sources.common import cvss_metrics, now_health
 from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
 from .sources.osv import OSVSource, OSVResult
@@ -188,14 +188,9 @@ class QueryEngine:
                 try:
                     for item in self._official_evidence(identifier):
                         evidence[identifier].append(item)
-                        metrics = item.details.get("metrics", [])
-                        for metric in metrics if isinstance(metrics, list) else []:
-                            if not isinstance(metric, dict):
-                                continue
-                            for key in ("cvssV4_0", "cvssV3_1", "cvssV3_0", "cvssV2_0"):
-                                data = metric.get(key)
-                                if isinstance(data, dict):
-                                    claims[identifier].append(Vulnerability(identifier, cvss_score=as_float(data.get("baseScore")), cvss_vector=data.get("vectorString"), cvss_version=data.get("version")))
+                        for (score, vector, version), _ in cvss_metrics("cve_list", item.details):
+                            claims[identifier].append(Vulnerability(
+                                identifier, cvss_score=score, cvss_vector=vector, cvss_version=version))
                         references = item.details.get("references", [])
                         claims[identifier].append(Vulnerability(identifier, references=tuple(ref["url"] for ref in references if isinstance(ref, dict) and isinstance(ref.get("url"), str))))
                         decisions[identifier].append(evaluate_cve_evidence(asset, item))
@@ -271,7 +266,7 @@ class QueryEngine:
                           for value in claims[identifier] if value.cvss_score is not None)
             first = next(severities, None)
             if any(claim != first for claim in severities):
-                finding = replace(finding, conflicts=finding.conflicts + ("CVSS claims differ; the highest reported base score is displayed; see source evidence",))
+                finding = replace(finding, conflicts=finding.conflicts + (CVSS_CONFLICT,))
             findings.append(finding)
 
         def priority(item):
@@ -310,7 +305,8 @@ class QueryEngine:
                 same_target = previous_asset.target_key == target.target_key
                 if same_target or item.get("stored_aliases"):
                     self._package_history[target].append(PackageHistory.from_finding(item, same_target))
-            if previous_asset.identity_path not in {"purl", "ecosystem", "commit"}:
+            if (previous_asset.identity_path not in {"purl", "ecosystem", "commit"}
+                    and item["vulnerability"].get("cve_id")):
                 self._known_targets[previous_asset.target_key].add(item["vulnerability"]["cve_id"])
         package_assets = {asset.target_key: asset for asset in packages.values()}
         self._osv_results = self.osv.query_many(list(package_assets.values())) if package_assets and self.config.sources.osv_enabled else {}

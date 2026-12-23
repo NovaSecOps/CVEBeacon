@@ -5,10 +5,10 @@ from typing import NamedTuple
 
 from .applicability import Decision, VERSION_UNKNOWN_REASON, known_version
 from .errors import SourceError
-from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability, score_or_none
+from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
-from .sources.common import as_float, cve_id, cve_ids, now_health
+from .sources.common import best_cvss, cve_id, cve_ids, now_health
 from .sources.osv import BASE_URL
 from .identity import name_key
 
@@ -24,12 +24,13 @@ class PackageHistory(NamedTuple):
     source_ids: tuple[str, ...]
     target_groups: tuple[tuple[str, ...], ...]
     stored_aliases: tuple[str, ...]
+    actionable: bool
 
     @classmethod
     def from_finding(cls, item, same_target):
         stored = tuple(item.get("stored_aliases", ()))
         if not same_target:
-            return cls((), (), stored)
+            return cls((), (), stored, False)
         vuln = item["vulnerability"]
         sources = tuple(vuln.get("source_ids", ()))
         groups = tuple(tuple(names) for names in item.get("package_groups", ()))
@@ -37,7 +38,7 @@ class PackageHistory(NamedTuple):
             # The stored advisory_id can be an old representative absent from
             # the last answer. Actual primary names are already in these fields.
             groups = (tuple(name for name in (vuln.get("cve_id"), *vuln.get("aliases", ()), *sources) if name),)
-        return cls(sources, groups, stored)
+        return cls(sources, groups, stored, item.get("applicability") != A.NOT_AFFECTED)
 
 
 def fixed_versions(asset, record):
@@ -54,32 +55,55 @@ def fixed_versions(asset, record):
     return tuple(sorted(values))
 
 
-def alias_groups(records, known_aliases=()):
-    """Union only explicit authoritative aliases; never related IDs or prose."""
+def _known_groups(known_aliases):
     groups = []
-    # Historical authoritative links remain relevant when a refreshed record
-    # omits aliases. Keep them out of the raw source record and evidence.
     for identifiers in known_aliases:
         identifiers = set(identifiers)
-        selected = [group for group in groups if identifiers & group[0]]
+        selected = [group for group in groups if identifiers & group]
         for group in selected:
-            identifiers.update(group[0]); groups.remove(group)
-        groups.append((identifiers, []))
+            identifiers.update(group)
+            groups.remove(group)
+        groups.append(identifiers)
+    return groups
+
+
+def retained_groups(previous, current):
+    """Keep distinct same-target links when an incomplete refresh adds names."""
+    groups = (group for item in (previous, current)
+              for group in PackageHistory.from_finding(item, True).target_groups)
+    return sorted(sorted(names) for names in _known_groups(groups))
+
+
+def alias_groups(records, known_aliases=(), *, incomplete=False):
+    """Union only explicit authoritative aliases; never related IDs or prose."""
+    groups = [(names, []) for names in _known_groups(known_aliases)]
+    known = {name for names, _ in groups for name in names} if incomplete else set()
     for record in records:
         identifiers = {record["id"], *record.get("aliases", [])}
         selected = [group for group in groups if identifiers & group[0]]
+        if incomplete and len(selected) > 1:
+            # Defer links between stored advisories. Enrich each with its own
+            # CVEs before selecting scores or looking up list membership.
+            prior = [group for group in selected if known & group[0]]
+            if len(prior) > 1:
+                owner = next((group for group in prior if record["id"] in group[0]), prior[0])
+                for group in prior:
+                    if group is not owner:
+                        identifiers.difference_update(group[0])
+                        selected.remove(group)
         members = [record]
         for group in selected:
             identifiers.update(group[0]); members.extend(group[1]); groups.remove(group)
         groups.append((identifiers, members))
-    return [group for group in groups if group[1]]
+    return [group for group in groups if group[1] or (incomplete and any(map(cve_id, group[0])))]
 
 
-def _package_groups(records, history):
+def _package_groups(records, history, *, incomplete):
     known = (names for prior in history for names in prior.target_groups)
-    groups = [(names, members, ()) for names, members in alias_groups(records, known)]
-    # Join only groups present in these answers. No historical name becomes
-    # an OSV record, a CVE lookup or part of the current source evidence.
+    groups = [(names, members, ()) for names, members in alias_groups(records, known, incomplete=incomplete)
+              if members or any(prior.actionable and not names.isdisjoint(group)
+                                for prior in history for group in prior.target_groups)]
+    # Index links join existing groups without supplying records or CVEs of their own.
     for prior in history:
         if len(groups) < 2:
             break
@@ -100,10 +124,13 @@ def query_package(engine, asset, data, history=()):
     health = [now_health("osv", H.DEGRADED if data.error and data.records else H.FAILED if data.error else H.OK,
                          data.error or f"{len(data.records)} package advisory records retrieved")]
     findings = []
-    for identifiers, records, parts in _package_groups(data.records, history):
+    for identifiers, records, parts in _package_groups(data.records, history, incomplete=bool(data.error)):
         cves = sorted(identifier for identifier in identifiers if cve_id(identifier))
         primary = cves[0] if cves else min(record["id"] for record in records)
         claims, evidence, decisions = [], [], []
+        if not records:
+            # An earlier alias can still supply risk, never package applicability.
+            claims.append(Vulnerability(primary, aliases=tuple(sorted(identifiers - {primary}))))
         for record in records:
             try:
                 decision = evaluate_osv(asset, record, commit_match=record["id"] in data.matched_ids)
@@ -124,9 +151,10 @@ def query_package(engine, asset, data, history=()):
                 details={"id": record["id"], "aliases": record.get("aliases", []), "state": "withdrawn" if record.get("withdrawn") else "published",
                          "affected": record.get("affected", []), "severity": record.get("severity", []),
                          "database_specific": record.get("database_specific", {})}))
+        assessment = decisions
         if data.error:
-            decisions.append(Decision(A.NEEDS_REVIEW, "required OSV discovery or record retrieval is incomplete"))
-        finding = reconcile(asset, merge_vulnerabilities(claims), evidence, decisions)
+            assessment = [*decisions, Decision(A.NEEDS_REVIEW, "required OSV discovery or record retrieval is incomplete")]
+        finding = reconcile(asset, merge_vulnerabilities(claims), evidence, assessment)
         if (finding.applicability == A.NOT_AFFECTED and any(d.state == A.COVERAGE_UNKNOWN for d in decisions)
                 and (parts or len(alias_groups(records)) > 1)):
             finding = replace(finding, applicability=A.NEEDS_REVIEW, confidence="limited",
@@ -162,15 +190,9 @@ def query_package(engine, asset, data, history=()):
                 else:
                     values = []
                     for item in engine._official_evidence(identifier):
-                        metrics = []
-                        for metric in item.details.get("metrics", []):
-                            if isinstance(metric, dict):
-                                metrics.extend(value for key, value in metric.items() if key.startswith("cvss") and isinstance(value, dict))
-                        claims = [Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
-                            cvss_score=as_float(m.get("baseScore")), cvss_vector=m.get("vectorString"),
-                            cvss_version=m.get("version")) for m in metrics or [{}]]
-                        # Keep the first of equal scores. Another version or vector would look like a change.
-                        values.append((max(claims, key=lambda c: -1 if (v := score_or_none(c.cvss_score)) is None else v),
+                        score, vector, version = best_cvss("cve_list", item.details)
+                        values.append((Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
+                            cvss_score=score, cvss_vector=vector, cvss_version=version),
                             replace(item, role="cve_enrichment", statement="Official CVE alias metadata; package applicability is assessed separately")))
                 for vuln, item in values:
                     by_cve[identifier].consider(vuln)

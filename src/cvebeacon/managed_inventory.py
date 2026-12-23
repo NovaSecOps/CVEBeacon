@@ -377,7 +377,10 @@ def _publish_locked(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
     if not is_unassigned:
-        require_no_unfinished_archive(config, path.stem)
+        try:
+            require_no_unfinished_archive(config, path.stem)
+        except ConfigurationError as exc:
+            raise InventoryRevisionConflict(str(exc)) from exc
     # Readers skip a current file that is still linked in its archive, so its asset IDs look free.
     for other in directory.glob("*.json"):
         if other.lstat().st_nlink > 1:

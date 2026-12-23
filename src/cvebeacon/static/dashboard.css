@@ -485,6 +485,7 @@ a.home-secondary-item .home-secondary-label { color: var(--link); text-decoratio
   background: var(--neutral-bg); color: var(--neutral-text);
   font-size: .78rem; font-weight: 650; line-height: 1.4; white-space: nowrap;
 }
+.finding-row .break .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .badge-neutral { background: var(--neutral-bg); color: var(--neutral-text); border-color: var(--neutral-border); }
 .badge-critical { background: var(--critical-bg); color: var(--critical-text); border-color: var(--critical-border); }
 .badge-high { background: var(--high-bg); color: var(--high-text); border-color: var(--high-border); }
@@ -618,6 +619,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inventory-summary dl { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2); }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
 .inventory-preview-title { overflow-wrap: anywhere; }
+.inventory-preview-title, #inventory-client option { white-space: pre-wrap; }
+.inventory-client-name, #destination > * { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .client-detail { overflow-wrap: anywhere; }
 .removed-clients :is(.card-title, .client-row h3, label[for="f-confirm_name"]) { white-space: pre-wrap; }
 .client-detail .page-actions form { margin: 0; }
