@@ -43,8 +43,7 @@ def pending_restore(config):
                 and backup._valid_hash(record["manifest"])):
             return record
     except FileNotFoundError:
-        if not present(path.parent):
-            return None
+        return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError, CVEBeaconError):
         pass
     return {"unreadable": True}

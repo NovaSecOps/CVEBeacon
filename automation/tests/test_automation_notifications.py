@@ -19,7 +19,7 @@ from cvebeacon_automation.notifications.reader import core_reader, event_batch, 
 from cvebeacon.clients import affected_clients_on_connection
 from cvebeacon.models import (
     Applicability,
-    Asset,
+    Asset, Evidence,
     Finding,
     QueryResult,
     Vulnerability,
@@ -843,7 +843,7 @@ def test_invalid_version_summary_label_fails_closed(tmp_path, secrets):
 @pytest.mark.parametrize("failure", ["capacity", "malformed", "oversize", "sqlite_limit", "invalid_utf8", "invalid_label"])
 def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(tmp_path, secrets, monkeypatch, failure):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
-    from cvebeacon_automation.notifications import ledger as ledger_module
+    from cvebeacon_automation.notifications import ledger as ledger_module, reader as reader_module
 
     cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
     path = tmp_path / "core.db"
@@ -857,12 +857,16 @@ def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(
         original = db.execute("SELECT payload_json FROM events WHERE event_id=3").fetchone()[0]
         damaged = json.loads(original)
         damaged["asset"]["client"] = []
+        oversize = json.loads(original)
+        oversize["asset"]["client"] = "x" * 65536
+        if failure == "sqlite_limit":
+            monkeypatch.setattr(reader_module, "MAX_STORED", 200000)
         if failure == "capacity":
             monkeypatch.setattr(ledger_module, "MAX_ROWS", 2)
         elif failure == "invalid_utf8":
             db.execute("UPDATE events SET payload_json=CAST(x'FF' AS TEXT) WHERE event_id=3")
         else:
-            bad = {"malformed": "{", "oversize": original + " " * 65536,
+            bad = {"malformed": "{", "oversize": json.dumps(oversize),
                    "sqlite_limit": original + " " * 200000, "invalid_label": json.dumps(damaged)}
             db.execute("UPDATE events SET payload_json=? WHERE event_id=3", (bad[failure],))
     result = dispatch(cfg, path, wire, clock)
@@ -882,6 +886,32 @@ def test_preparation_failure_sends_earlier_alerts_and_retries_from_failed_event(
     assert not result["errors"] and result["attempted"] == 1
     assert result["channels"]["slack"]["states"]["accepted"] == 4
     assert f"{4 - expected} possible CVEs" in json.loads(wire.calls[-1][3])["text"]
+
+
+@pytest.mark.parametrize("applicability", [Applicability.AFFECTED, Applicability.NEEDS_REVIEW])
+def test_products_with_many_versions_do_not_block_later_alerts(tmp_path, secrets, applicability):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+
+    cfg, clock, wire = config(tmp_path, ("slack",)), Clock(), Wire()
+    path = tmp_path / "core.db"
+    versions = [{"vulnerable": True, "criteria": f"cpe:2.3:o:example:router:{i}:*:*:*:*:*:*:*"} for i in range(5000)]
+    evidence = Evidence("nvd", "applicability", "affected", details={"configurations": versions})
+    asset = Asset("router", "Example", "Router", "" if applicability is Applicability.NEEDS_REVIEW else "1.0")
+    reason = VERSION_UNKNOWN_REASON if applicability is Applicability.NEEDS_REVIEW else "exact"
+    large = Finding(asset, Vulnerability("CVE-2026-2000", summary="x" * 90000, cvss_score=9.8, cisa_kev=True,
+                                         references=("https://example.org/" + "x" * 90000,)),
+                    applicability, "high", reason, (evidence,))
+    small = Asset("small", "Example", "Tool", "1.0")
+    later = Finding(small, Vulnerability("CVE-2026-2001"), Applicability.AFFECTED, "high", "exact")
+    StateStore(path).record_scan([QueryResult(asset, (large,), ()), QueryResult(small, (later,), ())])
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT max(length(payload_json)) FROM events").fetchone()[0] > 400000
+    result = dispatch(cfg, path, wire, clock)
+    assert not result["errors"] and not result["unhealthy"] and result["attempted"] == 2
+    messages = " ".join(json.loads(call[3])["text"] for call in wire.calls)
+    assert "CVE-2026-2000" in messages and "CVE-2026-2001" in messages
+    assert "9.8" in messages or applicability is Applicability.NEEDS_REVIEW
+    assert dispatch(cfg, path, wire, clock)["attempted"] == 0
 
 
 def test_unparseable_package_sends_individual_review(tmp_path, secrets):

@@ -32,6 +32,7 @@ from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .private_storage import private_directory, private_file, validate_file
 from .launching import command_prefix, child_environment
+from .state import STORED_FINDING_ERROR
 from .watch.users import _pin_database
 
 LOG = logging.getLogger(__name__)
@@ -1209,6 +1210,9 @@ class JobManager(_JobLane):
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)
+            if (code == 2 and job.operation in {"scan", "run"}
+                    and f"error: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
+                message = STORED_FINDING_ERROR
         if job.operation == "backup-restore":
             details = [line for line in self.store.log_tail(job).splitlines()
                        if line.startswith(("restored ", "Managed files ", "warning:", "error:", "restore failed"))]

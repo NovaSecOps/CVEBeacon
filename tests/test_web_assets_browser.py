@@ -76,7 +76,8 @@ def product(asset_id, hostname, name, category="framework", confidence="high", v
 
 def render_page(tmp_path, client, query, harness, fragment="", *, path="/web-assets/products",
                 name="browser-page.html", harness_name="browser-harness.js", return_path=False):
-    response = client.get(path, query_string={"client": "Acme", **query})
+    defaults = {} if path == "/findings" else {"client": "Acme"}
+    response = client.get(path, query_string={**defaults, **query})
     assert response.status_code == 200, response.text
     static = Path(dashboard_web.__file__).parent / "static"
     text = response.text

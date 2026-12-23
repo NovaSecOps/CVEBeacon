@@ -31,7 +31,7 @@
 </div>
 {% call card('Source observations', 'What each data source reported for this asset when it was last checked.') %}{% if data.health and not coverage.observed %}<p>These results are for an earlier version or identity of this asset.</p>{% endif %}{{ health_table(data.health) }}{% endcall %}
 {% call card('Findings for this asset', 'Vulnerabilities recorded against this asset. Open a row for the assessment and any evidence that was recorded.') %}
-{% if rows %}{{ findings_table(rows, data.vulncheck_on) }}{% else %}{{ empty_state('No findings recorded for this asset', 'No vulnerability was matched to this asset, or the scan has not checked it yet. This is not proof of complete vulnerability coverage; review coverage and source status above.') }}{% endif %}
+{% if rows %}{{ findings_table(rows, data.vulncheck_on) }}{% elif data.findings_incomplete %}<p>Could not read the findings for this asset.</p>{% else %}{{ empty_state('No findings recorded for this asset', 'No vulnerability was matched to this asset, or the scan has not checked it yet. This is not proof of complete vulnerability coverage; review coverage and source status above.') }}{% endif %}
 {% endcall %}
 <details class="disclosure"><summary>Technical details</summary>
 <dl>
