@@ -6,12 +6,13 @@ from flask import Blueprint, abort, current_app, flash, g, redirect, render_temp
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
 from .updater import (
-    EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
-    read_status, request_update, status_time, unsupported_reason,
+    ADVICE, DISK_HINT, EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
+    read_status, request_update, space_message, status_time, unsupported_reason,
 )
 
 
 UPDATE_REASON_TEXT = {
+    **ADVICE,
     "preflight-crontab-unreadable": "The crontab could not be read inside the update service.",
     "preflight-managed-crontab": "A managed schedule must be removed before the updater can continue.",
     "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with cvebeacon inventory restore-client before updating.",
@@ -95,6 +96,8 @@ def _display_status(config):
             continue
         entry = dict(value)
         entry["reason_text"] = _reason_text(entry.get("reason"))
+        if entry.get("reason") == "space-low":
+            entry["reason_text"] = space_message(entry)
         when = status_time(entry)
         entry["time_display"] = when.strftime("%Y-%m-%d %H:%M UTC") if when is not None else ""
         status[key] = entry
@@ -127,11 +130,19 @@ def _display_status(config):
         elif warning == "update committed; temporary-file cleanup needs administrator review":
             status["finalization_text"] = UPDATE_REASON_TEXT["finalize-cleanup-failed"]
 
+    followup = status.get("recovery_text") or status.get("finalization_text")
     if latest.get("reason_text") and not (
         status.get("recovery_text") and (latest is update or latest.get("reason") == "recovery-incomplete")
     ):
         status["failure"] = latest["reason_text"]
-        status["failure_action"] = "recover" if latest.get("reason") == "recovery-incomplete" else "apply"
+        if latest.get("reason") not in ADVICE and not followup:
+            status["failure_action"] = "recover" if latest.get("reason") == "recovery-incomplete" else "apply"
+    if latest.get("disk_full") or (followup and update.get("disk_full")):
+        status["disk_hint"] = DISK_HINT
+    failures = ("refused", "refused; administrator review required", "busy", "rolled-back", "rollback-failed", "recovery-refused")
+    if not followup and (update.get("unknown_failure") or
+                         (latest.get("result") in failures and not latest.get("reason_text"))):
+        status["generic"] = UPDATE_REASON_TEXT["update-failed"]
     return status
 
 
@@ -193,7 +204,10 @@ def create_blueprint(config):
             )
         try:
             request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"])
-        except (CVEBeaconError, OSError):
+        except (CVEBeaconError, OSError) as exc:
+            if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":
+                return render_template("error.html", code=400, queue_uncertain=True,
+                                       message="We could not confirm the update was queued. Check Updates before retrying."), 400
             return render_template("error.html", code=400, service_error=True, message="Update request refused."), 400
         return redirect(url_for("updates.index"), code=303)
 

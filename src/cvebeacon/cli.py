@@ -1607,6 +1607,12 @@ def run(args: argparse.Namespace) -> int:
             return _run_scan(config, report=args.report)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
+    except (CVEBeaconError, OSError, sqlite3.Error) as exc:
+        if args.command in ("migrate", "doctor") and os.environ.get("CVEBEACON_UPDATE_CHILD") == "1":
+            from .updater import disk_full
+            if disk_full(exc):
+                return 74
+        raise
     finally:
         if lock is not None:
             lock.release()

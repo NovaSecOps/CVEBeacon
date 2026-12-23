@@ -9,6 +9,8 @@
 {% call callout('info', 'Page not found') %}<p>The page or record you asked for does not exist. Check the address, or go back and open it from the list again.</p>{% endcall %}
 {% elif code == 403 and request.endpoint == 'bootstrap' %}
 {% call callout('warning', 'Administrator setup is closed') %}<p>This page only creates the first administrator. CVEBeacon closes it once an account exists, and it accepts connections only from the computer running CVEBeacon. To manage accounts, sign in and use the Users page.</p>{% endcall %}
+{% elif queue_uncertain %}
+{% call callout('warning', 'Update request unconfirmed') %}<p>{{ message }}</p>{% endcall %}
 {% elif service_error %}
 {% call callout('warning', 'The release service is not available') %}<p>CVEBeacon could not complete the release check or update request. The release feed or local storage may be unavailable. Check the configuration and logs, then try again.</p>{% if message %}<p>{{ message }}</p>{% endif %}{% endcall %}
 {% elif code == 403 %}

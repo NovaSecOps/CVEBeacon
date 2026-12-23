@@ -698,13 +698,32 @@ name. A request arriving during a manual apply is consumed with an explicit
 cleanly for refusals and has no start-rate limit; contention cannot disable the
 path unit. PathExists is checked again after a triggered service exits.
 
+### Space needed for a native update
+
+**The installed version runs the updater.** Check space manually for this
+upgrade. Starting with the next update, it checks before download and again
+after verification, before writing the journal or stopping services.
+Recovery skips both checks.
+
+| Storage | Additional space |
+| --- | --- |
+| Temporary files | 2 MiB for staging, plus advertised downloads on the first check if sizes are valid. |
+| Releases | 125% of the larger of allocated environment space and unpacked compatible wheels (largest per package). |
+| Snapshots | All databases with full write-ahead logs (WAL), managed files and config, rounded up per copy to whole blocks, plus 8 MiB. |
+| Data | Twice the migrated databases, the largest other database (both include WAL), the largest managed file and config. |
+
+Add **100 MiB or 10%, whichever is larger**, once per file system. A 20 MiB
+download, 69 MiB environment and 5 MiB database on one disk need about
+**232 MiB** free. Updates and `cvebeacon update check` show the last counts
+of snapshots with manifests and release directories with environments,
+including partial installations. Retention is unchanged.
+
 ### When an update is refused
 
-The Updates page shows a plain-language reason. The updater records its fixed
-reason code in update status and `update-audit.jsonl`; raw subprocess output is
-withheld. An administrator can run `cvebeacon update apply` to see safe command
-details. If recovery is incomplete, run `cvebeacon update recover` before
-retrying an update.
+If a disk or quota filled, free space first. Follow the original error and
+run `cvebeacon update recover` for unfinished recovery. Unknown reasons get
+generic guidance. Check the service log if status and audit writes failed.
+An unconfirmed request may already be queued. Check Updates before retrying.
 
 **"The release check failed" on 0.2.6 and older.** Those versions refuse a
 release list larger than 512 KiB. GitHub lists every artifact of each release, so
@@ -722,6 +741,12 @@ update, the Updates page works again.
 
 | Reason code | Meaning |
 | --- | --- |
+| `space-low` | The named storage needs more space. The message rounds required MiB up and available MiB down. On shared storage the largest contributor is named and the amounts cover the whole file system. Free space there and retry. |
+| `space-unknown` | The updater could not read a size or available space. Check mounts, file access and service account permissions, then retry. |
+| `update-busy` | Another updater holds the update lock. Wait for it to finish and check its result before retrying. |
+| `config-busy` | A configuration change holds the editor lock. Let it finish and retry. |
+| `run-busy` | A scan or another writer holds a run lock. Check Operations and retry when it finishes. |
+| `release-exists` | This version’s directory exists. Run `cvebeacon update recover`, then inspect it. Remove only a confirmed failed staging directory. |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
@@ -754,8 +779,10 @@ update, the Updates page works again.
 
 ## Transaction and rollback
 
-The updater takes a separate exclusive update lock. After signature and checksum
-verification it stops configured timers, waits for current oneshot services and
+The updater takes a separate exclusive update lock. It checks for busy config
+and run locks before downloading and again before starting the transaction.
+After signature and checksum verification and the second check it stops
+configured timers, waits for current oneshot services and any newly acquired
 run locks without killing syncs, then stops the dashboard. SQLite's online
 backup captures every database under the data directory, including WAL contents.
 The snapshot also captures the config and recognized managed inventory files,
