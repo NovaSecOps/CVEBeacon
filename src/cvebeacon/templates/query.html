@@ -30,7 +30,7 @@
 {% endif %}
 {% if result.findings %}
 <p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {% if result.exploited is none %}KEV status unknown{% else %}{{ result.exploited }} on KEV lists{% endif %}</p>
-{% if result.kev_lists %}<p>KEV lists checked · {{ result.kev_lists|join(', ') }}</p>{% endif %}
+{% if result.kev_lists %}<p>KEV lists enabled · {{ result.kev_lists|join(', ') }}</p>{% endif %}
 <p>Highest CVSS seen · {% if result.highest is not none %}<strong>{{ result.highest }}</strong> {{ severity_badge(result.severity) }}{% else %}Unknown{% endif %} · {{ result.unscored }} unscored</p>
 {% if result.unassigned %}<p>{{ result.unassigned }} {{ 'advisory' if result.unassigned == 1 else 'advisories' }} without a CVE · {% if result.versioned %}{{ result.other_affected }} affected · {% endif %}{{ result.other_review }} {{ 'needs' if result.other_review == 1 else 'need' }} review</p>{% endif %}
 {% else %}

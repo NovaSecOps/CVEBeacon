@@ -689,7 +689,7 @@ def test_only_listed_alias_has_catalogue_label(watch_only, monkeypatch, source, 
     totals(page, "2 apply · 0 need review · 1 on KEV lists", "Unknown · 2 unscored")
     heading, = [line for line in lines(page, "summary") if line.startswith(CVE)]
     assert OTHER + " · " + label in heading and CVE + " · " + label not in heading
-    assert "KEV lists checked · " + label in page
+    assert "KEV lists enabled · " + label in page
     assert label in page.split("<dt>KEV lists</dt>")[1].split("</dd>")[0]
 
 
