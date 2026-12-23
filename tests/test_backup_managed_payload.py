@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 from unittest.mock import Mock
 
 import pytest
@@ -13,7 +12,9 @@ import pytest
 from cvebeacon import backup_managed as managed
 from cvebeacon import backup_managed_payload as payload
 from cvebeacon import private_storage, web_assets, web_inventory_sync
-from test_backup_managed import CLIENT, CURRENT, KEY, SNAPSHOT, WEB, config, delete, make_public, snapshot, write
+from test_backup_managed import (
+    CLIENT, CURRENT, KEY, SNAPSHOT, WEB, assert_private, config, delete, make_public, snapshot, write,
+)
 from test_web_inventory import snapshot as web_snapshot
 
 ROOTS = ("inventories", "inventories/.archive", "web-assets", "web-inventory")
@@ -112,8 +113,7 @@ def test_exact_bytes_and_read_only_verification(config, destination, tmp_path, m
         blob = destination / f"m{index:06d}.bin"
         data = (state / item.relative_path).read_bytes()
         assert blob.read_bytes() == data
-        if os.name == "posix":
-            assert stat.S_IMODE(blob.stat().st_mode) == 0o600
+        assert_private(blob)
         digest = hashlib.sha256(data).hexdigest()
         assert row == dict(role=item.role, archive=item.archive, basename=item.basename,
                            name=blob.name, size=len(data), sha256=digest)

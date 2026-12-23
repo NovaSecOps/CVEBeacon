@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -11,8 +12,6 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from contextlib import closing
-import stat
 import tarfile
 import threading
 from types import SimpleNamespace
@@ -28,6 +27,7 @@ from cvebeacon.state import StateStore
 from cvebeacon.watch.store import SCHEMA_VERSION as WATCH_SCHEMA
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_backup_managed import assert_private
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -913,8 +913,6 @@ def test_restore_leaves_live_data_recorded_absent(tmp_path, include_managed):
 
 
 def test_restore_recreates_missing_private_job_directory(tmp_path):
-    if os.name != "posix":
-        pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     store = JobStore(tmp_path / "dashboard-jobs")
     store.initialize()
@@ -922,7 +920,7 @@ def test_restore_recreates_missing_private_job_directory(tmp_path):
     import shutil
     shutil.rmtree(tmp_path / "dashboard-jobs")
     backup.restore(config, created.id)
-    assert stat.S_IMODE((tmp_path / "dashboard-jobs").stat().st_mode) == 0o700
+    assert_private(tmp_path / "dashboard-jobs")
     assert JobStore(tmp_path / "dashboard-jobs").active() == ()
 
 
@@ -992,8 +990,7 @@ def test_restore_is_refused_while_dashboard_jobs_are_active(tmp_path):
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_secret_files_are_excluded_by_default(tmp_path, include_managed):
     secret = tmp_path / "smtp-secret.txt"
-    secret.write_text("synthetic secret", encoding="utf-8")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"synthetic secret")
     channels = """
 [watch.channels.mail]
 type = "smtp"
@@ -1014,16 +1011,15 @@ password_file = "smtp-secret.txt"
     assert data["secrets"][0]["reference"] == "watch.channels.mail.password"
     copied = included.path / data["secrets"][0]["file"]
     assert copied.read_text(encoding="utf-8") == "synthetic secret"
-    if os.name == "posix":
-        assert stat.S_IMODE(copied.stat().st_mode) & 0o077 == 0
+    assert_private(copied.parent)
+    assert_private(copied)
 
 
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_duplicate_secret_references_share_one_entry_and_restore(
         tmp_path, include_managed):
     secret = tmp_path / "shared-secret.txt"
-    secret.write_text("shared value", encoding="utf-8")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"shared value")
     channels = """
 [watch.channels.one]
 type = "smtp"
@@ -1049,6 +1045,7 @@ password_file = "shared-secret.txt"
     secret.write_text("live value", encoding="utf-8")
     result = backup.restore(config, created.id)
     assert secret.read_text(encoding="utf-8") == "shared value"
+    assert_private(secret)
     safety = next(item for item in backup.list_backups(config) if item.id == result["safety"])
     safety_secret = manifest(safety)["secrets"][0]
     assert (safety.path / safety_secret["file"]).read_text(encoding="utf-8") == "live value"
@@ -1059,8 +1056,7 @@ def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path, incl
     data = tmp_path / "data"
     data.mkdir()
     secret = tmp_path / "secret.txt"
-    secret.write_text("outside secret", encoding="utf-8")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"outside secret")
     path = tmp_path / "config.toml"
     path.write_text(
         """
@@ -1094,6 +1090,7 @@ password_file = "secret.txt"
     result = backup.restore(load_config(path), created.id)
     assert result["secrets"] == ["watch.channels.mail.password"]
     assert secret.read_text(encoding="utf-8") == "outside secret"
+    assert_private(secret)
 
 
 def test_backup_discovery_ignores_the_client_archive(tmp_path, monkeypatch):
@@ -1177,16 +1174,13 @@ def test_discovery_skips_old_backup_directories(tmp_path):
 
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_backup_permissions_are_private(tmp_path, include_managed):
-    if os.name != "posix":
-        pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_secrets=False, include_managed=include_managed)
-    assert stat.S_IMODE((tmp_path / "backups").stat().st_mode) == 0o700
-    assert stat.S_IMODE(created.path.stat().st_mode) == 0o700
+    assert_private(tmp_path / "backups")
+    assert_private(created.path)
     for path in created.path.rglob("*"):
-        if path.is_file():
-            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+        assert_private(path)
 
 
 def test_old_config_without_backup_section_keeps_working(tmp_path):

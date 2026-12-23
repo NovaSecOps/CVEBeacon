@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import errno
@@ -13,8 +14,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from contextlib import closing
-import stat
 import subprocess
 import sys
 import tarfile
@@ -34,9 +33,9 @@ from cvebeacon import (
     web_assets,
     web_inventory,
 )
+from cvebeacon.backup import private_file
 from cvebeacon.config import BackupConfig
 from cvebeacon.models import Asset
-from cvebeacon.backup import private_file
 from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.channels import ChannelConfig, SecretRef
@@ -773,8 +772,7 @@ def test_verify_prints_managed_status(tmp_path, capsys):
 
 def test_restore_prompt_and_page_mention_included_passwords_and_keys(tmp_path, capsys, monkeypatch):
     secret = tmp_path / "secret.txt"
-    secret.write_text("synthetic secret", encoding="utf-8")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"synthetic secret")
     channel = ChannelConfig(
         "mail", "smtp",
         options={"password": SecretRef("mail-password", file=secret)},

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import errno
 import html
 import json
@@ -10,7 +11,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
@@ -148,8 +148,9 @@ def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch):
                 reader.close()
                 closed.append(True)
             clock = SimpleNamespace(monotonic=iter([0, 1, 3]).__next__, sleep=release)
-            monkeypatch.setattr(publication, "time", clock)
-            publish(destination, value)
+            with monkeypatch.context() as patch:
+                patch.setattr(publication, "time", clock)
+                publish(destination, value)
 
     monkeypatch.setattr(backup, "_write_manifest", read_baseline)
     created = backup.create(config)

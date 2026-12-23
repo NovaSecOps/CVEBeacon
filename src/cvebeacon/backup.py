@@ -612,7 +612,7 @@ def _write_manifest(destination: Path, manifest: dict) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, destination / BACKUP_MANIFEST)
+        replace_file(temporary, destination / BACKUP_MANIFEST)
     finally:
         try:
             temporary.unlink()

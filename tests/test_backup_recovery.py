@@ -1,5 +1,6 @@
 """Recovery boundaries, retention and restore scope."""
 
+from contextlib import closing
 import errno
 import json
 import os
@@ -9,8 +10,6 @@ import shlex
 import shutil
 import subprocess
 import sqlite3
-from contextlib import closing
-import stat
 from types import SimpleNamespace
 
 import pytest
@@ -20,12 +19,11 @@ from cvebeacon import managed_inventory, shodan_internetdb, update_state, web_as
 from cvebeacon.config import InventoryConfig
 from cvebeacon.dashboard_jobs import JobManager, JobStore
 from cvebeacon.errors import ConfigurationError
-from cvebeacon.backup import private_directory, private_file
 from test_backup import _accounts, _login, delay, manifest, seed, values, write_manifest
 from test_backup_create_managed import CURRENT, write
+from test_backup_managed import assert_private, make_public
 from test_backup_restore_managed import check, example
 from test_backup_write_safety import secret_config
-from test_backup_managed import make_public
 from watch_support import write_config
 
 
@@ -45,8 +43,8 @@ def test_restore_staging_and_published_keys_stay_private(tmp_path, monkeypatch):
     checked = []
 
     def check_private(item):
-        os.close(private_file(tmp_path / folders.MARKER, readonly=True))
-        os.close(private_file(item.temporary, readonly=True))
+        assert_private(tmp_path / folders.MARKER)
+        assert_private(item.temporary)
         checked.append(item.kind)
         publish(item)
 
@@ -54,7 +52,7 @@ def test_restore_staging_and_published_keys_stay_private(tmp_path, monkeypatch):
     backup.restore(cfg, saved.id)
     assert set(checked) == {"database", "config", "secret"}
     for path in (key, cfg.config_path):
-        os.close(private_file(path, readonly=True))
+        assert_private(path)
     assert key.read_bytes() == b"synthetic secret"
 
 
@@ -68,9 +66,9 @@ def test_restore_validation_copies_are_private(tmp_path, monkeypatch):
     def check_private(path, **kwargs):
         if path.name.startswith(".backup-config-"):
             directory, = tmp_path.glob(".backup-validate-*")
-            private_directory(directory, owner_only=True, create=False)
-            os.close(private_file(directory / "0", readonly=True))
-            os.close(private_file(path, readonly=True))
+            assert_private(directory)
+            assert_private(directory / "0")
+            assert_private(path)
             checked.append(path)
         return load(path, **kwargs)
 
@@ -247,10 +245,19 @@ def test_warning_repeats_scope_and_locates_store(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("action", ["create", "scheduled", "prune", "restore"])
-def test_unreadable_marker_blocks_changes(tmp_path, action):
+@pytest.mark.parametrize("damage", ["json", "permissions"])
+def test_unreadable_marker_blocks_changes(tmp_path, action, damage):
     cfg, saved = example(tmp_path)
     delay(saved, 30)
-    marker = write_state(tmp_path / folders.MARKER, b"{")
+    marker = tmp_path / folders.MARKER
+    if damage == "json":
+        write_state(marker, b"{")
+    else:
+        folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+        assert_private(marker)
+        assert folders.pending_restore(cfg)["backup"] == saved.id
+        make_public(marker)
+    original = marker.read_bytes()
     cfg = replace(cfg, backup=replace(cfg.backup, keep_min=0))
     if action == "prune":
         result = backup.prune(cfg)
@@ -264,7 +271,8 @@ def test_unreadable_marker_blocks_changes(tmp_path, action):
                 backup.create(cfg, created_by=action)
         message = str(error.value)
     assert "restore-kept" in message and ".restore-pending" in message and "remove" in message
-    assert saved.path.exists() and marker.read_bytes() == b"{"
+    assert "marker is unreadable" in message
+    assert saved.path.exists() and marker.read_bytes() == original
 
 
 def test_pending_marker_stops_capture_and_all_deletions(tmp_path, monkeypatch):
@@ -611,16 +619,14 @@ def test_linked_inventory_core_restore(tmp_path, pending):
         assert values(cfg.database_path) == ["state original"]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
 def test_private_before_filling_backup_files(tmp_path, monkeypatch):
     cfg = secret_config(tmp_path)
     seed(cfg)
     original = Path.chmod
-    modes = {}
 
     def record(path, mode, *args, **kwargs):
         if "backups" in path.parts and path.is_file():
-            modes[path.name] = stat.S_IMODE(path.stat().st_mode)
+            assert_private(path)
         original(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "chmod", record)
@@ -631,7 +637,7 @@ def test_private_before_filling_backup_files(tmp_path, monkeypatch):
         os.umask(previous)
     for row in manifest(saved)["files"]:
         path = saved.path / row["name"]
-        assert modes.get(path.name, stat.S_IMODE(path.stat().st_mode)) == 0o600
+        assert_private(path)
 
 
 def test_rollback_instructions_cover_old_stores_and_writers():
@@ -1167,21 +1173,21 @@ def test_job_log_number_after_restore_and_private_output(tmp_path):
                 assert ("private log" in text) == (role == "admin")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
 def test_restore_private_database_before_filling(tmp_path, monkeypatch):
     cfg, saved = example(tmp_path)
     cfg.database_path.unlink()
     connect = sqlite3.connect
-    modes = []
+    checked = []
 
     def record(path, *args, **kwargs):
-        if path == cfg.database_path:
-            modes.append(stat.S_IMODE(path.stat().st_mode) if path.exists() else None)
+        if path == cfg.database_path and not checked:
+            assert_private(path)
+            checked.append(path)
         return connect(path, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", record)
     backup.restore(cfg, saved.id)
-    assert modes[0] == 0o600
+    assert checked == [cfg.database_path]
 
 
 def test_restore_submission_cannot_cross_locked_publication(tmp_path, monkeypatch):

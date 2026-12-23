@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -12,7 +13,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from contextlib import closing
 import stat
 import tarfile
 from unittest.mock import Mock

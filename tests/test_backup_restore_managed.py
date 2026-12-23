@@ -1,11 +1,11 @@
 """Restore publication, concurrent dashboard reads and interrupted folder swaps."""
 
+from contextlib import closing
 import errno
 import json
 import os
 from pathlib import Path
 import sqlite3
-from contextlib import closing
 import subprocess
 import sys
 
