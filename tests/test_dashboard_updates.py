@@ -1,9 +1,11 @@
 """Update permissions, request audit and escaped release status."""
 from dataclasses import replace
 import json
+import os
 import pytest
 
 from cvebeacon import dashboard, dashboard_update, update_transaction, updater
+from cvebeacon.private_storage import private_directory
 from cvebeacon.config import UpdateConfig
 from cvebeacon.errors import StateError
 from cvebeacon.dashboard_config import check_document, dashboard_authority_changed
@@ -16,6 +18,8 @@ def updates(tmp_path, monkeypatch):
     users = new_accounts(config)
     app = dashboard.create_app(config)
     monkeypatch.setattr(dashboard_update, "unsupported_reason", lambda: None)
+    # The synthetic release checks in these tests start at 0.1.1.
+    monkeypatch.setattr(dashboard_update, "version", lambda _: "0.1.0")
     return config, users, app.test_client()
 
 
@@ -310,6 +314,8 @@ def test_safe_update_guidance_and_counts(updates, role, reason, expected):
         assert "snapshots" in page and "123 MiB" in page
     if reason == "migrate-failed":
         assert page.count("The disk or quota was full. Free space first.") == 1
+    if reason == "release-exists":
+        assert "update recover only if no updater is running" in page
 
 
 def test_update_space_fields_cannot_supply_display_text(updates):
@@ -430,6 +436,134 @@ def test_update_confirms_then_waits(updates):
     assert submit(client, "/updates/request", version="0.4.0", confirm="0.4.0").status_code == 303
     page = client.get("/updates/").text
     assert "Update request for 0.4.0 is waiting" in page and "Update now" not in page
+
+
+@pytest.mark.parametrize("damage", ["empty", "partial", "linked", "directory", "unreadable"])
+def test_damaged_request_has_safe_instructions_and_stays_put(updates, damage, monkeypatch):
+    config, users, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.5.0"})
+    assert submit(client, "/updates/request", version="0.5.0").status_code == 200
+    if damage == "directory":
+        private_directory(path, owner_only=True)
+    else:
+        path.write_bytes(b"" if damage == "empty" else b'{"user":"private-user"')
+        if damage == "linked":
+            os.link(path, path.with_name("second"))
+        if damage == "unreadable":
+            read = updater.read_bounded
+
+            def unavailable(file, limit):
+                if file == path:
+                    raise PermissionError("private-error")
+                return read(file, limit)
+
+            monkeypatch.setattr(updater, "read_bounded", unavailable)
+    original = path.stat()
+    page = client.get("/updates/").text
+    assert "cannot read" in page and "update-request.json" in page
+    assert "systemctl start cvebeacon-update.service" in page and "no updater is running" in page
+    assert "Request update" not in page and "private-user" not in page and "private-error" not in page
+    response = submit(client, "/updates/request", version="0.5.0", confirm="0.5.0")
+    assert "update-request.json" in (client.get(response.location) if response.status_code == 303 else response).text
+    assert os.path.samestat(original, path.stat()) and path.stat().st_nlink == original.st_nlink
+    assert not any(row.action.startswith("update_request:") for row in users.audit_entries())
+    viewer = client.application.test_client()
+    login(viewer, "viewer")
+    assert "update-request.json" not in viewer.get("/updates/").text
+
+
+def test_waiting_request_explains_retry_and_manual_upgrade_frees_next_version(updates, monkeypatch):
+    config, users, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(path, dict(version="0.5.0", user="admin", time=updater.stamp()), mode=0o600)
+    original = path.read_bytes()
+    updater.atomic_json(status, {"available": "0.5.1"})
+    monkeypatch.setattr(dashboard_update, "version", lambda _: "0.4.0")
+    page = client.get("/updates/").text
+    assert "systemctl status cvebeacon-update.path" in page and "systemctl start cvebeacon-update.path" in page
+    assert "Request update" not in page and "0.5.0 is waiting" in page
+    monkeypatch.setattr(dashboard_update, "version", lambda _: "0.5.0")
+    page = client.get("/updates/").text
+    assert "Request update" in page and "is waiting" not in page and path.read_bytes() == original
+    assert submit(client, "/updates/request", version="0.5.1").status_code == 200
+    assert path.read_bytes() == original
+    assert submit(client, "/updates/request", version="0.5.1", confirm="0.5.1").status_code == 303
+    assert updater.read_request(path) == "0.5.1"
+    assert sum(row.action == "update_request:0.5.1" for row in users.audit_entries()) == 1
+
+
+def test_stale_request_does_not_offer_the_installed_version(updates, monkeypatch):
+    config, users, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(path, dict(version="0.5.0", user="admin", time=updater.stamp()))
+    updater.atomic_json(status, {"available": "0.5.0"})
+    assert submit(client, "/updates/request", version="0.5.0").status_code == 200
+    monkeypatch.setattr(dashboard_update, "version", lambda _: "0.5.0")
+    page = client.get("/updates/").text
+    assert "is waiting" not in page and "Request update" not in page
+    assert submit(client, "/updates/request", version="0.5.0", confirm="0.5.0").status_code == 303
+    assert updater.read_request(path) == "0.5.0"
+    assert not any(row.action.startswith("update_request:") for row in users.audit_entries())
+
+
+def test_pickup_during_stale_retry_keeps_claim_and_newer_request(updates, monkeypatch):
+    config, _, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    claimed = path.with_name(".claimed-update-test")
+    updater.atomic_json(path, dict(version="0.1.0", user="admin", time=updater.stamp()))
+    updater.atomic_json(status, {"available": "0.5.0"})
+    read = updater.read_request
+
+    def pickup(file):
+        waiting = read(file)
+        if waiting == "0.1.0":
+            path.rename(claimed)
+            updater.atomic_json(path, dict(version="0.6.0", user="admin", time=updater.stamp()))
+        return waiting
+
+    monkeypatch.setattr(updater, "read_request", pickup)
+    assert submit(client, "/updates/request", version="0.5.0").status_code == 200
+    assert submit(client, "/updates/request", version="0.5.0", confirm="0.5.0").status_code == 303
+    assert read(claimed) == "0.1.0" and read(path) == "0.6.0"
+
+
+def test_confirmation_needs_review_in_this_session(updates):
+    config, users, first = updates
+    second = first.application.test_client()
+    login(first)
+    login(second)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.5.0"})
+    assert submit(first, "/updates/request", version="0.5.0").status_code == 200
+    response = submit(second, "/updates/request", version="0.5.0", confirm="0.5.0")
+    assert response.status_code == 303
+    page = second.get(response.location).text
+    assert "in this session" in page and "review the version" in page and "confirm again" in page
+    assert "Update request not sent" in page
+    assert not path.exists() and not any(row.action.startswith("update_request:") for row in users.audit_entries())
+    assert submit(first, "/updates/request", version="0.5.0", confirm="0.5.0").status_code == 303
+    assert updater.read_request(path) == "0.5.0"
+
+
+@pytest.mark.parametrize("entry", [{}, {"result": "updated", "finalization_reason": "finalize-timers-failed"},
+                                   {"result": "rollback-failed", "recovery_reason": "recovery-incomplete"}])
+def test_running_updater_only_recommends_recovery_if_stopped(updates, monkeypatch, entry):
+    config, _, client = updates
+    login(client)
+    prefix = config.config_path.parent
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: prefix)
+    updater.atomic_json(prefix / updater.STATUS, {"last_update": entry})
+    (prefix / updater.JOURNAL).write_bytes(b"{}")
+    page = client.get("/updates/").text
+    assert "If the updater is running, wait" in page
+    assert "Run <code>cvebeacon update recover</code> only if no updater is running" in page
+    if not entry:
+        assert "Update recovery needs attention" not in page
 
 
 @pytest.mark.parametrize("waiting", [False, True])
