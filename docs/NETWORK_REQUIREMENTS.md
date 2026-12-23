@@ -2,6 +2,10 @@
 
 CVEBeacon uses DNS and outbound HTTPS over TCP 443. It does not require inbound access for its CLI workflows.
 
+By default, the HTTP client sends `CVEBeacon/<installed version>` as its
+User-Agent. An explicit `[http]` setting such as `user_agent = "CVEBeacon/0.1"`
+keeps sending that value. Remove the setting to follow installed versions.
+
 ## Anonymous core vulnerability sources
 
 | Purpose | Destination |

@@ -83,6 +83,7 @@ class Snapshot:
     disabled: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     lists: dict[str, bool] = field(default_factory=dict)
     shodan: set[str] = field(default_factory=set)
+    euvd_matches: set[str] = field(default_factory=set)
     reassigned: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
@@ -140,6 +141,7 @@ def _inventory(db, run):
     for asset, source, status in db.execute(
         """SELECT asset_id,source,status FROM source_health h WHERE run_id=?
            AND (source IN ('cisa_kev','eu_kev','shodan_cvedb') OR status IN ('failed','degraded')
+                OR (source='euvd' AND message GLOB '[1-9]* product search results*')
                 OR (status='disabled' AND source IN ('osv','nvd','euvd','cve_list')))
            AND NOT (status='disabled' AND source IN ('nvd','euvd','cve_list')
                     AND EXISTS (SELECT 1 FROM source_health o WHERE o.run_id=h.run_id
@@ -152,6 +154,8 @@ def _inventory(db, run):
         if status == "ok":
             if source == "shodan_cvedb":
                 snapshot.shodan.add(asset)
+            elif source == "euvd":
+                snapshot.euvd_matches.add(asset)
             continue
         snapshot.unavailable[asset].add(source)
         if source in OPTIONAL_SOURCES or (status == "disabled" and source in LISTS):
@@ -185,6 +189,30 @@ def _unconfirmed(asset, key, old, new):
     if previous.commit or current.commit:
         return not previous.commit or not current.commit or previous.commit == current.commit
     return current.unidentified or current.version == previous.version or not known_version(current.version)
+
+
+def _euvd_unconfirmed(db, prior, key, old, new):
+    """A version change cannot substitute for the only product search that found this CVE."""
+    for asset in prior.assets:
+        previous, current = old.assets[asset], new.assets.get(asset)
+        if (not current or current.client != key or current.version == previous.version
+                or previous.package or current.package or previous.commit or current.commit
+                or asset in new.euvd_matches):
+            continue
+        # A later metadata-only event can follow discovery when EUVD is switched off.
+        # Look back only as far as the earlier scan, preferring NVD on a shared hit.
+        hit = db.execute(
+            """SELECT json_extract(item.value,'$.source') AS source
+               FROM events e JOIN runs r USING(run_id)
+               CROSS JOIN json_each(CASE WHEN json_valid(e.payload_json) THEN e.payload_json END,'$.evidence') item
+               WHERE e.asset_id=? AND e.cve_id=? AND r.rowid <= (SELECT rowid FROM runs WHERE run_id=?)
+                 AND item.type='object' AND source IN ('nvd','euvd')
+                 AND json_extract(item.value,'$.role') NOT IN ('cve_enrichment','cvss')
+               ORDER BY r.rowid DESC,source DESC LIMIT 1""", (asset, prior.advisory, old.run.run_id)
+        ).fetchone()
+        if hit and hit[0] == "euvd":
+            return True
+    return False
 
 
 def _reassigned(db, run):
@@ -425,6 +453,8 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             # A detection can miss a product or a whole site, so absence alone proves nothing.
             if any(asset not in new.assets and WEB_ASSET_ID.fullmatch(asset) for asset in prior.assets):
                 missing = "The latest web detection did not report this product. The earlier finding is unconfirmed."
+            elif _euvd_unconfirmed(db, prior, key, old, new):
+                missing = "Only EUVD reported this advisory. No EUVD product results for the new version."
             elif any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
                 missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
         finding = current or prior

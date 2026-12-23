@@ -3,3 +3,4 @@ assets:
     vendor: Example Vendor
     product: Example Product
     version: 1.0.0
+    client: Example Client

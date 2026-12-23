@@ -4,10 +4,13 @@
 {% block title %}Client progress · CVEBeacon{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='client_progress.css') }}">{% endblock %}
 
+{% if report and report.latest %}
+{% set stamps = scan_stamps([report.latest.completed_at, report.earlier.completed_at if report.earlier else report.oldest]) %}
+{% endif %}
 {% macro times() %}
 <div class="progress-times">
-  <span>Earlier scan <strong>{{ watch_stamp(report.earlier.completed_at) if report.earlier else 'Unavailable' }}</strong></span>
-  <span>Latest scan <strong>{{ watch_stamp(report.latest.completed_at) }}</strong></span>
+  <span>Earlier scan <strong>{{ stamps[report.earlier.completed_at] if report.earlier else 'Unavailable' }}</strong></span>
+  <span>Latest scan <strong>{{ stamps[report.latest.completed_at] }}</strong></span>
 </div>
 {% endmacro %}
 
@@ -124,7 +127,7 @@ Dismissed findings are included.</p>
 {% endif %}
 {% if not report.earlier %}
 {% call callout('info', 'No earlier successful scan on or before ' ~ report.target) %}
-{% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ watch_stamp(report.oldest) }}</a>
+{% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ stamps[report.oldest] }}</a>
 {% else %}A second successful scan is needed to compare findings.{% endif %}
 {% endcall %}
 {% endif %}

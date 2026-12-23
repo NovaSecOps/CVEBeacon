@@ -73,6 +73,7 @@ def material_fingerprint(finding: Finding) -> str:
 SNAPSHOT_PARTS = frozenset({"findings", "assets", "health", "events", "deliveries"})
 STORED_FINDING_ERROR = "Could not read a stored finding. Other findings were scanned. Check the monitoring database."
 ASSET_WARNINGS = "Scan completed with asset coverage warnings."
+OPTIONAL_WARNINGS = "Scan completed with optional source warnings."
 # When extending Asset, accept the preceding field set here as well as the new one.
 _ASSET_FIELDS = frozenset(Asset.__dataclass_fields__)
 _LEGACY_ASSET_FIELDS = {"asset_id", "vendor", "product", "version"}

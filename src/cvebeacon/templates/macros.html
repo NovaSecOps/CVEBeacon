@@ -161,7 +161,7 @@ path = "inventory.csv"</pre>
 {% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}{% set freshness = {'stale': 'Stale', 'cached observation': 'From an earlier check', 'query observation': 'Checked for this view'}.get(row.freshness, 'Not known') %}<tr>
 <td>{{ row.asset_id }}</td>
 <td>{{ row.source }}</td>
-<td>{{ badge(status_label, variant) }}</td>
+<td>{% if row.unidentified %}{{ badge('Answered', 'neutral') }}<br>Product not identified{% else %}{{ badge(status_label, variant) }}{% endif %}</td>
 <td>{{ freshness }}</td>
 <td>{{ watch_stamp(row.checked_at) if row.checked_at else 'Not recorded' }}<br><span class="muted">{{ watch_stamp(row.freshness_at) if row.freshness_at else 'Source timestamp unavailable' }}</span></td>
 <td>{{ row.message }}</td>

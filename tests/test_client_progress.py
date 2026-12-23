@@ -877,3 +877,24 @@ def test_random_histories_against_rendered_page(page):
                                 else:
                                     why = "Scan no longer reports it"
                                 assert f"{asset} · {why}" in item
+
+
+def test_seconds_only_for_distinct_visible_scans_in_the_same_minute(tmp_path, monkeypatch):
+    from cvebeacon import dashboard_setup
+
+    monkeypatch.setattr(dashboard_setup, "schedule_scan_state", lambda config: "none")
+    config = write_config(tmp_path)
+    config.inventory.path.write_text("asset_id,vendor,product,version,client\na,Acme,Example,1,Alder\n",
+                                     encoding="utf-8", newline="\n")
+    browser = dashboard.create_app(config).test_client()
+    store = StateStore(config.database_path)
+    scan(store, THEN, result("a", "ONE", "TWO"))
+    assert "23:59:49 UTC" not in browser.get("/history").text
+    scan(store, THEN.replace(":49+", ":57+"), result("a", "THREE"))
+    for text in (body(browser), body(browser, oldest="yes"), body(browser, oldest="yes", print="yes"),
+                 browser.get("/history").text, browser.get("/").text):
+        assert "23:59:49 UTC" in text and "23:59:57 UTC" in text
+    assert "23:59:49 UTC" not in browser.get("/history?cve=ONE").text
+    scan(store, NOW, result("a", "FOUR"))
+    assert "12:15 UTC" in browser.get("/history").text
+    assert "23:59 UTC" in body(browser, oldest="yes")

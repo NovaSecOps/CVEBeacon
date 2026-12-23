@@ -165,6 +165,7 @@ def register_watch(app, config: AppConfig) -> None:
         "store": WatchStore(config.watch.database),
     }
     app.jinja_env.globals["watch_stamp"] = _stamp
+    app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
     app.jinja_env.globals["delivery_label"] = _delivery_label
     app.register_blueprint(bp)
@@ -177,8 +178,16 @@ def _state():
     return state["config"], state["store"]
 
 
-def _stamp(value: str | None) -> str:
-    return format_timestamp(value) if value else ""
+def _stamp(value: str | None, *, seconds: bool = False) -> str:
+    return format_timestamp(value, seconds=seconds) if value else ""
+
+
+def _scan_stamps(values):
+    """Use seconds only for scans sharing a displayed UTC minute in this list."""
+    stamps = [(value, _stamp(value)) for value in values if value]
+    counts = Counter(minute for _, minute in stamps)
+    return {value: format_timestamp(value, seconds=True) if counts[minute] > 1 else minute
+            for value, minute in stamps}
 
 
 def _page_number(name: str = "page") -> int:

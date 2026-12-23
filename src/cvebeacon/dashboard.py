@@ -1467,7 +1467,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.get("/sources")
     @requires("view")
     def sources():
+        from .engine import AMBIGUOUS_CPE, NO_CPE_MATCH, QUALIFIED_CPE
+
         data = snapshot(parts={"health"})
+        for row in data["health"]:
+            if (row["source"] == "nvd" and row["status"] == "ok"
+                    and row["message"] in {NO_CPE_MATCH, AMBIGUOUS_CPE, QUALIFIED_CPE}):
+                row["unidentified"] = True
         data["health"] = list(data["health"]) + off_health_rows(config)
         return render_template("sources.html", data=data)
 

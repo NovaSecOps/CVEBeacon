@@ -144,6 +144,7 @@ value directly. Aliases and merge keys are refused.
 ### Compare client scans
 
 From **Home** or **Clients**, open **Client progress**. Check both scan times.
+Scans in the same minute show seconds.
 The default looks back 30 days from the latest successful scan. Choose **7
 days**, **90 days** or a date to use the last earlier successful scan on or
 before that day in UTC. Select a client name to open its lists. A single
@@ -168,7 +169,9 @@ An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. **No results** means the searches returned nothing. An earlier
 finding followed by an empty answer goes under **Not compared**, unless the
-product has a new version or commit. Packages stay under **Not compared**, and so
+product has a new version or commit. If only EUVD found the advisory, a new
+version still needs a nonempty EUVD product search to confirm the change.
+Packages stay under **Not compared**, and so
 do products missing from the latest saved web detection. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
@@ -380,6 +383,10 @@ cvebeacon --config cvebeacon.toml scan --report xlsx
 The run shares discovery for identical software targets. Each asset keeps its own history, so two assets with the same package and version can need different alias checks. Completed findings, source health, events, and pending notification work are committed together. A run that fails before commit does not appear as successful state. Notification attempts occur after this commit so failures can retry safely.
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
+
+The scan summary counts assets without a conclusive result and names failed or
+incomplete sources separately. An optional source can fail even when every
+asset has a result.
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 

@@ -210,3 +210,100 @@ def test_disabled_lookup_delivery_failure_and_partial_inventory(mixed, monkeypat
     last = store.dashboard_snapshot()
     assert last["latest"]["status"] == last["attempt"]["status"] == "failed"
     assert last["successful"] == data["successful"]
+
+
+@pytest.mark.parametrize("problem", ["optional", "required", "limit"])
+def test_summary_separates_source_problems_from_asset_results(mixed, monkeypatch, capsys, problem):
+    from cvebeacon.models import HealthStatus, SourceHealth
+
+    config, store, _ = mixed
+    inventory(config, [ROWS[0], ROWS[0]])
+    with sources(config, problem=problem) as engine:
+        results = engine.scan(cli._load_inventory(config, config.inventory))
+    if problem != "limit":
+        name = "vulncheck" if problem == "optional" else "epss"
+        failure = SourceHealth(name, HealthStatus.FAILED, utc_now(), "private detail")
+        results = [replace(row, source_health=tuple(h for h in row.source_health if h.source != name) + (failure,))
+                   for row in results]
+    monkeypatch.setattr(cli, "_run_query", lambda *a, **kw: results)
+    monkeypatch.setattr(cli, "dashboard_job_id", lambda: 1)
+    assert cli.main(["--config", str(config.config_path), "scan"]) == 4
+    lines = capsys.readouterr().out.splitlines()
+    run = store.dashboard_snapshot()["latest"]["run_id"]
+    assert lines[0].startswith(f"run {run}: 2 assets, 2 findings, ")
+    assert f"{2 if problem == 'limit' else 0} assets without a conclusive result" in lines[0]
+    assert "private detail" not in lines[0]
+    if problem == "limit":
+        assert "incomplete sources: nvd" in lines[0]
+        assert lines[-1] == "Scan completed with asset coverage warnings."
+    else:
+        assert f"failed sources: {name}" in lines[0] and lines[0].count(name) == 1
+        if problem == "optional":
+            assert lines[-1] == "Scan completed with optional source warnings."
+        else:
+            assert len(lines) == 1
+    assert store.dashboard_snapshot()["attempt"]["status"] == ("failed" if problem == "required" else "completed")
+
+
+@pytest.mark.parametrize("reply", ["empty", "disabled", "missing", "answered", "nvd-only-answer"])
+def test_version_change_does_not_clear_a_finding_only_euvd_discovered(mixed, reply):
+    from datetime import date
+    from test_client_progress import scan
+
+    config, store, browser = mixed
+    inventory(config, [ROWS[0]])
+    asset, = cli._load_inventory(config, config.inventory)
+    with sources(config) as query:
+        query.euvd.search = lambda *a, **kw: [(Vulnerability(PACKAGE), Evidence(
+            "euvd", "independent_enrichment", "test", details={"products": ["widget"]}))]
+        query._official_evidence = lambda identifier: (Evidence("cve_list", "cna", "test"),)
+        scan(store, "2026-01-01", *query.scan([asset]))
+        if reply == "disabled":
+            query.config = replace(config, sources=replace(config.sources, euvd_enabled=False))
+            scan(store, "2026-01-02", *query.scan([asset], known_findings=store.latest_findings()))
+        if reply != "nvd-only-answer":
+            query.nvd.vulnerabilities = lambda **kwargs: NVDResult()
+        query.euvd.search = lambda *a, **kw: [(Vulnerability(PRODUCT), Evidence(
+            "euvd", "independent_enrichment", "test"))] if reply == "answered" else []
+        latest = scan(store, "2026-01-03", *query.scan([replace(asset, version="2")],
+                                                       known_findings=store.latest_findings()))
+    if reply == "missing":
+        with store.transaction() as db:
+            db.execute("DELETE FROM source_health WHERE run_id=? AND source='euvd'", (latest,))
+    report = client_progress(config.database_path, day=date(2026, 1, 2))
+    row, = report["clients"]
+    if reply == "answered":
+        assert (row["gone"], row["held"]) == (1, 0)
+        return
+    assert (row["gone"], row["held"]) == (int(reply != "nvd-only-answer"), 1)
+    text = plain(browser.get(URL + "?date=2026-01-02").text)
+    if reply != "nvd-only-answer":
+        assert PRODUCT in text.split("No longer found · 1")[1].split("Not compared · 1")[0]
+    held = text.split("Not compared · 1")[1]
+    assert PACKAGE in held and "EUVD" in held
+
+
+def test_sources_distinguishes_unidentified_product_from_zero_matches(mixed):
+    config, store, browser = mixed
+    inventory(config, [ROWS[2], ROWS[1]])
+    assert cli._run_scan(config) == 4
+    health = [row for row in store.dashboard_snapshot()["health"] if row["source"] == "nvd"]
+    assert [row["status"] for row in health] == ["ok", "ok"]
+    text = plain(browser.get("/sources").text)
+    assert "item-0 nvd Answered Product not identified" in text
+    assert "item-1 nvd OK" in text
+
+
+def test_home_shows_seconds_only_when_the_attempt_is_a_different_scan(mixed, monkeypatch):
+    from cvebeacon import state
+
+    config, _, browser = mixed
+    inventory(config, [ROWS[0]])
+    monkeypatch.setattr(state, "_timestamp", lambda: "2026-01-01T10:00:11+00:00")
+    assert cli._run_scan(config) == 0
+    assert "10:00:11 UTC" not in browser.get("/").text
+    monkeypatch.setattr(state, "_timestamp", lambda: "2026-01-01T10:00:35+00:00")
+    monkeypatch.setattr(cli, "QueryEngine", lambda cfg: sources(cfg, problem="outage"))
+    assert cli._run_scan(config) == 4
+    header = plain(browser.get("/").text).split("Last successful full scan")[1].split("Stale scan data")[0]
+    assert "10:00:11 UTC" in header and "10:00:35 UTC" in header
