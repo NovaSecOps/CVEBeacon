@@ -378,7 +378,7 @@ def _publish_locked(
     if not is_unassigned:
         from .client_archive import require_no_unfinished_archive
 
-        require_no_unfinished_archive(directory, path.stem)
+        require_no_unfinished_archive(config, path.stem)
 
     recover(directory, users.path)
     private_directory(directory, owner_only=True)

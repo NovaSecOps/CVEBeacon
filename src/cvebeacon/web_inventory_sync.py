@@ -15,7 +15,7 @@ from . import web_inventory_actions as actions
 from .applicability import exact_cpe_version
 from .config import WEB_SYNC_MODES, AppConfig, load_config
 from .dashboard_inventory import _commit_change, _current, _publish, _revision
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import CVEBeaconError, ConfigurationError, StateError
 from .identity import identity_conflict, normalize_asset, package_name, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
 from .inventory_journal import pending_exists, recover, remove_file
@@ -87,7 +87,7 @@ def mode(config, allowlist):
 def _require_writable(config, client):
     from .client_archive import require_no_unfinished_archive
 
-    require_no_unfinished_archive(config.inventory_directory, client_key(client))
+    require_no_unfinished_archive(config, client_key(client))
 
 
 def save_mode(config, allowlist, client, value, removal, users, proof):
@@ -252,12 +252,15 @@ def clear_restored_binding(path, *, staged=False):
     """Revoke a restored run without needing the original allowlist label."""
     raw = read_bytes(path) if staged else None
     try:
-        state = _read_state(path, raw=raw)
+        # Read before decoding so a transient failure cannot look like rejected state.
+        state = _read_state(path, raw=raw if staged else read_bytes(path))
         if not state or not state["binding"]:
             return
         # A sync session must be able to encode the original state before applying it.
         _encoded(state)
-    except ConfigurationError:
+    except OSError as exc:
+        raise StateError("Web sync state could not be read. Restore is unfinished.") from exc
+    except (ConfigurationError, StateError, ValueError):
         # Rejected state cannot authorize a retry. Preserve it for recovery.
         return
     _revoke_binding(path, state)

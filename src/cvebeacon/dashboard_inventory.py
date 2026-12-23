@@ -19,7 +19,7 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 
 from . import shodan_internetdb, web_assets
 from .client_archive import (
-    ARCHIVE_NAME, ARCHIVES_PER_PAGE, ArchiveConflict, ArchiveEntry, ArchiveLimit,
+    ARCHIVES_PER_PAGE, ArchiveConflict, ArchiveEntry, ArchiveLimit, RestoreWarning,
     archive_detail, archive_page, client_file_names, delete_client, restore_client,
 )
 from .clients import client_name, client_page
@@ -173,7 +173,7 @@ def _commit_change(config, event, key, detail, changes, *, system=False, sync_cl
     if key != UNASSIGNED_KEY:
         from .client_archive import require_no_unfinished_archive
 
-        require_no_unfinished_archive(config.inventory_directory, key)
+        require_no_unfinished_archive(config, key)
     users = UserStore(config.watch.users_database) if system else _users()
     if system and not users.path.is_file():
         raise StateError("The account database is required to audit inventory sync.")
@@ -762,12 +762,12 @@ def create_blueprint(config):
     @requires(MANAGE)
     def removed_detail(archive):
         _changes_allowed(config)
-        if not ARCHIVE_NAME.fullmatch(archive):
-            abort(400)
         try:
             entry = archive_detail(config, archive)
         except (ArchiveConflict, FileNotFoundError):
             return archive_error("This archive is no longer available. Check the list again.", 409)
+        except ConfigurationError:
+            abort(400)
         except (CVEBeaconError, OSError):
             return archive_error("Archive storage is unavailable. Check storage and try again.", 503)
         token = None
@@ -799,9 +799,10 @@ def create_blueprint(config):
                            authorize=_require_writer)
         except ArchiveLimit:
             return archive_error("The archive check exceeds the dashboard limit. Check archives on the command line.", 409)
+        except RestoreWarning as exc:
+            return archive_error(str(exc), 409)
         except ArchiveConflict:
-            return archive_error("The archive or inventory may have changed. Check for a client with the same "
-                                 "name or duplicate asset IDs. If a scan is running, wait for it to finish.", 409)
+            return archive_error("The archive or inventory changed. Check for a client with the same name.", 409)
         except (CVEBeaconError, OSError, ValueError):
             return archive_error("Restore may be incomplete. Check the client and archive.", 503)
         pending_restores.remove(token)

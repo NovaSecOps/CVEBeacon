@@ -5,7 +5,7 @@
 {% macro archive_info(item, listing=false) %}
 {% if item.created_at %}<span>{{ inventory_timestamp(item.created_at) }} · {{ item.files }} file{{ '' if item.files == 1 else 's' }}</span>{% endif %}
 <span>{{ badge(item.state|capitalize, 'success' if item.state == 'complete' else 'warning') }}</span>
-{% if listing and item.state == 'complete' %}<a href="{{ url_for('client_inventory.removed_detail', archive=item.name) }}">Preview<span class="visually-hidden"> {{ item.client }} from {{ inventory_timestamp(item.created_at) }}</span></a>{% endif %}
+{% if listing and item.state == 'complete' %}<a href="{{ url_for('client_inventory.removed_detail', archive=item.name) }}">Preview<span class="visually-hidden"> {{ item.client }} from {{ item.name.split('-')[1] }}</span></a>{% endif %}
 <p class="muted"><code>{{ item.name }}</code></p>
 {% if item.state == 'unfinished' %}
 <p>Finish the interrupted move on the command line. Run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
@@ -14,7 +14,7 @@
 {% endif %}
 {% endmacro %}
 {% block content %}
-<div class="client-detail">
+<div class="client-detail removed-clients">
 {% if entry %}
 <p><a href="{{ url_for('client_inventory.removed') }}">Removed clients</a></p>
 {{ page_header('Restore client' if token else 'Client archive') }}

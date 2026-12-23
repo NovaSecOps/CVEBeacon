@@ -1717,6 +1717,18 @@ class UserStore:
                 return row["actor"], row["at"], detail.get("mode") == "restore"
         return None
 
+    def client_file_events(self):
+        """Read creation and deletion evidence without initializing account storage."""
+        try:
+            with closing(self._connect(create=False)) as db:
+                yield from db.execute(
+                    "SELECT action, at FROM cb_user_audit WHERE action GLOB 'client_added:*' "
+                    "OR action GLOB 'inventory_saved:*' OR action GLOB 'client_deleted:*' "
+                    "OR action GLOB 'client_restored:*' ORDER BY id"
+                )
+        except sqlite3.Error as exc:
+            raise StateError("Cannot check client audit history.") from exc
+
     def audit_entries(self) -> tuple[UserAuditEntry, ...]:
         self.initialize()
         with closing(self._connect()) as db:

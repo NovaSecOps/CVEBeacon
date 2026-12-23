@@ -44,6 +44,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
         ("preflight-crontab-unreadable", "The crontab could not be read inside the update service."),
         ("preflight-unfinished-client-archive",
          "An unfinished client delete or restore must be finished with"),
+        ("preflight-invalid-client-archive", "Ask an administrator to inspect client archive storage"),
         ("backup-database-busy", "A database stayed busy while the update backup was being created."),
     ],
 )
@@ -57,6 +58,8 @@ def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(upda
     login(client, "viewer")
     page = client.get("/updates/")
     assert expected in page.text
+    if reason == "preflight-invalid-client-archive":
+        assert "restore-client" not in page.text
     assert "Run <code>cvebeacon update apply</code> as an administrator to see details" in page.text
 
 

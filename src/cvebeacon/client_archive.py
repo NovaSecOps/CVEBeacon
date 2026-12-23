@@ -23,7 +23,7 @@ import stat
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .inventory_journal import ARCHIVE as HISTORY_NAME, SYNC_STATE_NAME, recover
 from .locking import OperationLock
-from .managed_inventory import KEY, client_key, normalized_client, read_inventory, read_profile
+from .managed_inventory import KEY, ManagedInventoryCollision, client_key, normalized_client, read_inventory, read_profile
 from .private_storage import private_directory, private_file
 from .snapshot import sync_directory
 from .web_inventory import decode_json, read_bytes
@@ -46,6 +46,10 @@ class ArchiveConflict(ConfigurationError):
     """A busy operation or conflicting files prevent a safe restore."""
 
 
+class RestoreWarning(ArchiveConflict):
+    """A restore refusal safe to display on the dashboard."""
+
+
 class ArchiveLimit(StateError):
     """A complete listing would exceed the dashboard's storage read limit."""
 
@@ -57,7 +61,6 @@ class ArchiveManifest:
     key: str
     client: str
     created_at: str
-    created_by: str
     files: tuple[str, ...]
     digest: str
 
@@ -225,7 +228,7 @@ def _read_manifest(folder: Path, key: str, *, owner_only=True, budget=None):
         raise StateError("the client archive manifest is invalid")
     return ArchiveManifest(
         folder=folder, name=folder.name, key=key, client=client,
-        created_at=created_at, created_by=created_by, files=tuple(files),
+        created_at=created_at, files=tuple(files),
         digest=hashlib.sha256(raw).hexdigest(),
     )
 
@@ -262,7 +265,7 @@ def _new_archive(directory: Path, key: str, client: str, actor: str, files):
         "version": MANIFEST_VERSION,
         "client_key": key,
         "client": client,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_at": _stamp(folder.name).replace(tzinfo=timezone.utc).isoformat(timespec="seconds"),
         "created_by": actor,
         "files": list(files),
     }
@@ -297,14 +300,16 @@ def _inspect(folder, *, owner_only=True, budget=None):
     if (normalized_client(manifest.client) != manifest.client
             or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:Z|[+]00:00)", manifest.created_at)):
         raise StateError("invalid archive date or name")
-    created = datetime.fromisoformat(manifest.created_at)
+    datetime.fromisoformat(manifest.created_at)
+    # Earlier writers read the clock again for the manifest. The folder name decides order and date.
+    created = _stamp(folder.name).replace(microsecond=0, tzinfo=timezone.utc)
     names = set(manifest.files)
     with os.scandir(folder) as entries:
         for index, entry in enumerate(entries):
             # An interrupted storage probe can leave two empty names.
             if index > len(names) + 2 or (entry.name != MANIFEST_NAME and entry.name not in names
                                          and not _probe_entry(folder / entry.name)):
-                raise StateError("unexpected archive entry")
+                raise StateError("Unexpected archive entry. Inspect the archive before restoring.")
     state = "complete"
     members = {}
     for name in manifest.files:
@@ -315,7 +320,7 @@ def _inspect(folder, *, owner_only=True, budget=None):
             continue
         if info.st_nlink != 1:
             if info.st_nlink != 2 or not _same_identity(member, folder.parent.parent / name):
-                raise StateError("unexpected archive links")
+                raise ArchiveConflict(_extra_links(member, folder.name))
             state = "unfinished"
         members[member] = _metadata(info)
     if (any(_metadata(member.lstat()) != value for member, value in members.items())
@@ -331,9 +336,12 @@ def _inspect(folder, *, owner_only=True, budget=None):
     ), manifest
 
 
-def _entry(folder, *, owner_only=True, budget=None):
+def _entry(folder, *, config=None, owner_only=True, budget=None):
     try:
-        return _inspect(folder, owner_only=owner_only, budget=budget)[0]
+        entry, manifest = _inspect(folder, owner_only=owner_only, budget=budget)
+        if entry.state == "unfinished" and config is not None:
+            _restore_plan(config, manifest)
+        return entry
     except ArchiveLimit:
         raise
     except (CVEBeaconError, OSError, ValueError):
@@ -376,7 +384,7 @@ def archive_detail(config, name):
         raise ArchiveConflict("archive no longer available")
     folder = root / name
     folder.lstat()
-    return _entry(folder)
+    return _entry(folder, config=config)
 
 
 def archive_page(config, page=None):
@@ -389,7 +397,7 @@ def archive_page(config, page=None):
         start = (page - 1) * ARCHIVES_PER_PAGE
         folders = folders[start:start + ARCHIVES_PER_PAGE]
     budget = _ReadBudget(MAX_LIST_BYTES) if page is not None else None
-    return tuple(_entry(folder, budget=budget) for folder in folders), total, total != len(paths)
+    return tuple(_entry(folder, config=config, budget=budget) for folder in folders), total, total != len(paths)
 
 
 def list_archives(config):
@@ -397,29 +405,42 @@ def list_archives(config):
     return archive_page(config)[0]
 
 
-def _unfinished_archive(directory: Path, key: str, *, skip=None):
+def _unfinished(directory, *, config=None, key=None, skip=None):
     budget = _ReadBudget(MAX_LIST_BYTES) if skip is not None else None
-    for entry in _archive_paths(directory, bounded=skip is not None):
-        if entry != skip and entry.name.startswith(f"{key}-") and _entry(entry, budget=budget).state != "complete":
-            return entry.name
-    return None
+    owner_only = config is not None or key is not None
+    paths = _archive_paths(directory, bounded=skip is not None, owner_only=owner_only)
+    if key is None:
+        paths = sorted(paths, reverse=True)
+    for folder in paths:
+        matches = folder.name.startswith(f"{key}-") if key else ARCHIVE_NAME.fullmatch(folder.name)
+        if folder == skip or not matches:
+            continue
+        entry = _entry(folder, config=config, owner_only=owner_only, budget=budget)
+        if entry.state != "complete":
+            yield entry
 
 
 def unfinished_archives(directory: Path):
-    """Every archive that still holds or links live files, newest first."""
-    paths = _archive_paths(directory, owner_only=False)
-    return tuple(folder.name for folder in sorted(paths, reverse=True)
-                 if ARCHIVE_NAME.fullmatch(folder.name) and _entry(folder, owner_only=False).state != "complete")
+    """Names of all invalid or interrupted archives."""
+    return tuple(entry.name for entry in _unfinished(directory))
 
 
-def require_no_unfinished_archive(directory: Path, key: str):
+def blocking_archive(config, key=None):
+    return next(_unfinished(config.inventory_directory, config=config, key=key), None)
+
+
+def archive_warning(entry):
+    if entry.state == "invalid":
+        return f"Inspect the invalid client archive {entry.name} and its manifest before continuing."
+    return (f"A delete or restore of this client is unfinished: {entry.name}. Run "
+            f"`cvebeacon inventory restore-client {entry.name}` first.")
+
+
+def require_no_unfinished_archive(config, key: str):
     """Refuse a managed-file write while a delete or restore is unfinished."""
-    name = _unfinished_archive(directory, key)
-    if name is not None:
-        raise ConfigurationError(
-            f"A delete or restore of this client is unfinished: {name}. Run "
-            f"`cvebeacon inventory restore-client {name}` first."
-        )
+    entry = blocking_archive(config, key)
+    if entry:
+        raise ConfigurationError(archive_warning(entry))
 
 
 def path_inside_archive(path: Path, directory: Path) -> bool:
@@ -444,34 +465,17 @@ def _same_path(first, second):
     return one == two or os.path.normcase(str(one)) == os.path.normcase(str(two))
 
 
-def _linked_archive(directory: Path, key: str, name: str):
-    target = directory / name
-    for folder in _archive_paths(directory):
-        match = ARCHIVE_NAME.fullmatch(folder.name)
-        if match is None or match.group("key") != key:
-            continue
-        if _require_private_directory(folder) and _same_identity(target, folder / name):
-            return folder.name
-    return None
-
-
-def _validate_sources(directory: Path, names, *, key: str):
+def _validate_sources(directory: Path, names):
     for name in names:
         path = directory / name
         if not _require_regular(path, allow_links=True):
             continue
         if path.lstat().st_nlink == 1:
             continue
-        archive = _linked_archive(directory, key, name)
-        if archive is None:
-            raise ConfigurationError(
-                f"Delete refused because {path.name} has extra hard links. Remove "
-                "the extra link or replace the file with an unlinked owner-only "
-                "copy, then retry."
-            )
         raise ConfigurationError(
-            "A restore of this client is unfinished. Run "
-            f"`cvebeacon inventory restore-client {archive}` again first."
+            f"Delete refused because {path.name} has extra hard links. Remove "
+            "the extra link or replace the file with an unlinked owner-only "
+            "copy, then retry."
         )
 
 
@@ -686,16 +690,10 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
     current = client_file_names(directory, key)
     if not current:
         raise ConfigurationError("This client has no managed inventory files to delete.")
-    _validate_sources(directory, current, key=key)
     private_directory(directory, owner_only=True)
     _cleanup_probes(directory)
-    unfinished = _unfinished_archive(directory, key)
-    if unfinished is not None:
-        raise ConfigurationError(
-            f"An unfinished archive exists for this client: {unfinished}. Run "
-            f"`cvebeacon inventory restore-client {unfinished}` to put its files "
-            "back, or inspect and remove that folder, then delete again."
-        )
+    require_no_unfinished_archive(config, key)
+    _validate_sources(directory, current)
     root_present = _present(directory / ARCHIVE_DIRECTORY)
     folder, payload = _new_archive(directory, key, client, actor, current)
     files = tuple(payload["files"])
@@ -767,19 +765,14 @@ def _move_no_replace(source: Path, target: Path, *, fault=None):
     # cannot leave the file in neither place.
     sync_directory(target.parent)
     _fault(fault, f"linked:{target.name}")
-    try:
-        os.unlink(source)
-    except OSError:
-        # The link is published; a rerun sees both names and removes the
-        # archive copy after confirming they still refer to the same file.
-        raise
+    # The link is published; a rerun sees both names and removes the
+    # archive copy after confirming they still refer to the same file.
+    os.unlink(source)
     sync_directory(source.parent)
 
 
 def _checked_manifest(config, archive, preview):
     """Only a complete, unchanged archive may start a dashboard restore."""
-    from .inventory import load_inventory
-
     directory = config.inventory_directory
     if not ARCHIVE_NAME.fullmatch(archive) or archive != preview.name:
         raise ArchiveConflict("Invalid client archive.")
@@ -790,7 +783,7 @@ def _checked_manifest(config, archive, preview):
         entry, manifest = _inspect(folder)
         if entry != preview or entry.state != "complete":
             raise ArchiveConflict("The client archive changed.")
-        if client_file_names(directory, entry.key) or _unfinished_archive(directory, entry.key, skip=folder):
+        if client_file_names(directory, entry.key) or next(_unfinished(directory, key=entry.key, skip=folder), None):
             raise ArchiveConflict("There are live or unfinished files for this client.")
         for name in manifest.files:
             os.close(private_file(folder / name, readonly=True))
@@ -798,16 +791,36 @@ def _checked_manifest(config, archive, preview):
                 raise ArchiveConflict("A destination is the configured inventory.")
         if entry.profile and read_profile(folder, entry.key)["name"] != entry.client:
             raise ArchiveConflict("The archived profile belongs to a different client.")
-        if entry.current:
-            name = f"{entry.key}.json"
-            rows = read_inventory(read_bytes(folder / name), client=entry.client)
-            load_inventory(config.inventory_for_management(), managed_candidate=(directory / name, rows),
-                           snapshot_directory=config.database_path.parent / "web-inventory", require_all=True)
         return manifest
-    except ArchiveLimit:
+    except (ArchiveConflict, ArchiveLimit):
         raise
     except (CVEBeaconError, OSError, ValueError) as exc:
-        raise ArchiveConflict("The archive or current inventories could not be verified.") from exc
+        raise RestoreWarning("The archive could not be read. Check the files and their permissions.") from exc
+
+
+def _check_current(config, manifest, name):
+    from .inventory import load_inventory
+
+    try:
+        rows = read_inventory(read_bytes(manifest.folder / name), client=manifest.client)
+        load_inventory(config.inventory_for_management(), managed_candidate=(config.inventory_directory / name, rows),
+                       snapshot_directory=config.database_path.parent / "web-inventory", require_all=True)
+    except ManagedInventoryCollision as exc:
+        raise RestoreWarning("A duplicate asset ID prevents restore. Give each asset a unique ID.") from exc
+    except (CVEBeaconError, OSError, ValueError) as exc:
+        raise RestoreWarning("An inventory could not be read or validated. Check the inventory files.") from exc
+
+
+def _check_settings(config):
+    from .config import load_config
+
+    try:
+        live = load_config(config.config_path, allow_state_only=True)
+    except (CVEBeaconError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise RestoreWarning("The inventory settings could not be read. Check the configuration.") from exc
+    if (live.inventory_for_management() != config.inventory_for_management()
+            or live.managed_inventory != config.managed_inventory or live.database_path != config.database_path):
+        raise RestoreWarning("Inventory settings changed. Open the archive again.")
 
 
 def restore_client(config, archive, *, users=None, actor=None, fault=None, preview=None, authorize=None):
@@ -816,7 +829,7 @@ def restore_client(config, archive, *, users=None, actor=None, fault=None, previ
 
     lock = OperationLock(config, "client-inventory")
     if not lock.acquire():
-        raise ArchiveConflict("A scan or inventory change is in progress. Try again when it finishes.")
+        raise RestoreWarning("A scan or inventory change is in progress. Try again when it finishes.")
     try:
         update_transaction.ensure_ready("dashboard-write" if preview else "inventory")
         if restore_marker.present(config.database_path.parent):
@@ -834,6 +847,34 @@ def restore_client(config, archive, *, users=None, actor=None, fault=None, previ
         lock.release()
 
 
+def _check_interruption(config, manifest, layout):
+    from .watch.users import UserStore
+
+    deleted = recreated = False
+    stamp = _stamp(manifest.name).replace(tzinfo=timezone.utc)
+    for action, at in UserStore(config.watch.users_database).client_file_events():
+        event, _, payload = action.partition(":")
+        # Older inventory saves recorded the key and revision directly.
+        if event == "inventory_saved" and KEY.fullmatch(payload.partition(":")[0]):
+            detail = {"key": payload.partition(":")[0]}
+        else:
+            detail = json.loads(payload)
+        if not isinstance(detail, dict):
+            raise StateError("Invalid client audit entry. Inspect the archive.")
+        key = detail.get("key") or (detail.get("client") and client_key(detail["client"]))
+        if key != manifest.key:
+            continue
+        if event == "client_deleted":
+            deleted |= detail.get("archive") == manifest.name
+            recreated = False
+        elif detail.get("archive") != manifest.name and (deleted or datetime.fromisoformat(at) > stamp):
+            recreated = True
+    # A restore leaves a live prefix and possibly one half-link. A deletion
+    # interrupted before audit can also leave an untouched live suffix.
+    if recreated or not re.fullmatch("L*H?A*", layout if deleted else layout.rstrip("L")):
+        raise ArchiveConflict("The live files do not match an interrupted move. Inspect the archive.")
+
+
 def _restore_plan(config, manifest):
     directory = config.inventory_directory
     folder = manifest.folder
@@ -846,6 +887,7 @@ def _restore_plan(config, manifest):
             "different inventory path before restoring."
         )
     plan = []
+    layout = []
     names = set(manifest.files)
     for filename in _move_order(manifest.files):
         source = folder / filename
@@ -860,19 +902,27 @@ def _restore_plan(config, manifest):
                 if source.lstat().st_nlink != 2:
                     raise ArchiveConflict(_extra_links(source, folder.name))
                 plan.append(("unlink", filename))
+                layout.append("H")
                 continue
             if source_present:
                 raise ArchiveConflict(_already_exists(target, folder.name))
             if target.lstat().st_nlink != 1:
                 raise ArchiveConflict(_extra_links(target, folder.name))
+            layout.append("L")
             continue
         if not source_present:
             raise StateError(f"the client archive is missing {filename}")
         if source.lstat().st_nlink != 1:
             raise ArchiveConflict(_extra_links(source, folder.name))
         plan.append(("move", filename))
+        layout.append("A")
     if set(client_file_names(directory, manifest.key)) - names:
         raise ArchiveConflict("A client with the same key already exists.")
+    if len(plan) != len(names) or "H" in layout:
+        try:
+            _check_interruption(config, manifest, "".join(layout))
+        except (TypeError, ValueError) as exc:
+            raise StateError("Cannot check client audit history. Inspect the archive.") from exc
     return plan
 
 
@@ -925,12 +975,16 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
                 sync_directory(directory / ARCHIVE_DIRECTORY)
                 return folder.name
             raise StateError("the client archive manifest is missing")
-        manifest = _read_manifest(folder, ARCHIVE_NAME.fullmatch(folder.name)["key"])
+        _, manifest = _inspect(folder)
     plan = _restore_plan(config, manifest)
+    current = f"{manifest.key}.json"
+    if ("move", current) in plan:
+        _check_current(config, manifest, current)
     # Serialize permission changes with publication. Audit uses its own connection.
     with users.transaction() if preview is not None else nullcontext() as db:
         if preview is not None:
             actor = authorize(db).username
+            _check_settings(config)
             _remove_probe_files(folder)
         _move_files(directory, manifest, plan, fault)
     if not _audit_exists(users, "client_deleted", folder.name):
