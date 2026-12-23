@@ -234,7 +234,7 @@ def test_web_coverage_stale_scan_and_stale_payload_await_scan(blank):
     config = blank[0]
     client = seed(blank, [PRODUCTS[0]])
     write_managed(config, [Asset("id", "nginx", "nginx", "1.25.3", client="Acme")])
-    record(config, "id", 9.8)
+    StateStore(config.database_path).record_scan([result("id", 9.8, site="")])
     for table in ("scan_assets", "current_findings"):
         with StateStore(config.database_path).transaction() as db:
             db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.version','')")
@@ -633,28 +633,28 @@ def test_confidence_badges_read_high_is_good(blank):
 
 # Known CVEs -----------------------------------------------------------------------
 
-def record(config, asset_id, *scores, site=""):
-    asset = Asset(asset_id, vendor="nginx", product="nginx", version="1.25.3", client="Acme", system_id=site)
+def result(asset_id, *scores, site="a.example", start=1000):
+    asset = Asset(asset_id, "nginx", "nginx", "1.25.3", client="Acme", system_id=site)
     findings = tuple(
-        Finding(asset, Vulnerability(f"CVE-2026-{1000 + index}", cvss_score=score), A.AFFECTED, "high",
+        Finding(asset, Vulnerability(f"CVE-2026-{start + index}", cvss_score=score), A.AFFECTED, "high",
                 "reason", (Evidence("cve_list", "cna", "statement"),))
         for index, score in enumerate(scores))
-    StateStore(config.database_path).record_scan([QueryResult(
-        asset, findings, (SourceHealth("cve_list", H.OK, utc_now(), "ok"),), None, None)])
+    return QueryResult(asset, findings, (SourceHealth("cve_list", H.OK, utc_now(), "ok"),))
 
 
 def test_known_cves_column_for_monitored_unmonitored_and_clear(blank):
     config = blank[0]
     client = seed(blank)
     assert save_inventory(client, preview(client, ["w-nginx", "w-lodash"])).status_code == 303
-    record(config, "w-nginx-m", 9.8, 5.0, site="a.example")
+    nginx_result = result("w-nginx-m", 9.8, 5.0)
+    StateStore(config.database_path).record_scan([nginx_result])
     card = products_card(page(client))
     nginx = row(card, "nginx")
     assert 'badge-critical">Critical' in nginx and ">2 CVEs</a>" in nginx
     assert "asset=w-nginx-m" in nginx
     assert "Awaiting scan" in row(card, "Lodash")
     lodash = next(asset for asset in managed_rows(config) if asset.product == "lodash")
-    StateStore(config.database_path).record_scan([QueryResult(lodash, (), ())])
+    StateStore(config.database_path).record_scan([nginx_result, QueryResult(lodash, (), ())])
     assert "No CVEs found yet" in row(products_card(page(client)), "Lodash")
     assert "Not monitored" in row(card, "WordPress")
     tech = products_card(page(client, view="tech"))
@@ -667,8 +667,7 @@ def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(sna
     save_snapshot(config, "s1", "s2")
     products = [dict(PRODUCTS[0], asset_id="s1"), dict(PRODUCTS[0], asset_id="s2", hostname="c.example")]
     client = seed(snapshots_on, products)
-    record(config, "s1", 5.0, site="a.example")
-    record(config, "s2", 7.5, site="c.example")
+    StateStore(config.database_path).record_scan([result("s1", 5.0), result("s2", 7.5, site="c.example", start=1001)])
     tech = row(products_card(page(client, view="tech")), "nginx")
     assert 'badge-high">High' in tech and "2 CVEs" in tech
     sites = products_card(page(client))
@@ -678,11 +677,12 @@ def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(sna
 def test_known_cves_lookup_failure_shows_unavailable_and_keeps_the_page(snapshots_on, monkeypatch):
     save_snapshot(snapshots_on[0], "w-nginx")
     client = seed(snapshots_on)
+    from cvebeacon import tech_report
     from cvebeacon.errors import StateError
 
-    def broken(self, asset_ids, *, scans):
+    def broken(*args, **kwargs):
         raise StateError("boom")
-    monkeypatch.setattr(StateStore, "finding_summary", broken)
+    monkeypatch.setattr(tech_report, "_read_findings", broken)
     text = page(client)
     assert "Unavailable" in row(products_card(text), "nginx")
 
@@ -693,7 +693,7 @@ def test_review_prediction_does_not_provide_snapshot_status_or_known_cves(snapsh
     if has_snapshot:
         save_snapshot(config, "w-lodash")
     client = seed(snapshots_on)
-    record(config, "w-nginx", 9.8)
+    StateStore(config.database_path).record_scan([result("w-nginx", 9.8)])
     card = products_card(page(client))
     nginx = row(card, "nginx")
     assert "Ready to add" in nginx and "Not monitored" in nginx
