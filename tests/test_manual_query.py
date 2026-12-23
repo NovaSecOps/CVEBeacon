@@ -156,8 +156,11 @@ def test_web_check_permissions_and_stale_detection(blank, monkeypatch):
         if "view" in grants:
             assert check_links(page(client)) == ([link] if "run" in grants else [])
         assert client.get(link).status_code == (200 if len(grants) == 2 else 403)
-    save_products(config, [dict(PRODUCTS[0], product="replacement")])
-    assert admin.get(link).status_code in {400, 404, 409}
+    assert admin.get(link + "&mode=cpe").status_code == 400
+    save_products(config, [dict(PRODUCTS[0], versions=["1.27.0"])])
+    changed = admin.get(link)
+    assert changed.status_code == 404 and "This detection has changed" in changed.text
+    assert 'href="/web-assets/products?client=Acme"' in changed.text
 
 
 def test_query_cannot_bypass_missing_accounts_during_inventory_recovery(setup, monkeypatch):
@@ -543,8 +546,11 @@ def test_case_variant_dispute_matches_scan(tmp_path):
 
     records = [record(aliases=[CVE.lower()]), record(id="OTHER", aliases=[CVE, OTHER],
                                                     events=[{"introduced": "2"}])]
-    with engine(tmp_path, records) as scanner:
+    with engine(tmp_path, records + [record(id="UNRELATED", aliases=["CVE-2026-1236"])]) as scanner:
         scan, = scanner.scan([package()])
+    unrelated, = [f for f in scan.findings if f.vulnerability.primary_id == "CVE-2026-1236"]
+    assert unrelated.applicability == A.AFFECTED
+    scan = replace(scan, findings=tuple(f for f in scan.findings if f is not unrelated))
     result = dashboard._query_result(scan)
     assert [row["applicability"] for row in result["findings"]] == [f.applicability for f in scan.findings]
     assert all(f.applicability == A.NEEDS_REVIEW for f in scan.findings)
@@ -608,6 +614,19 @@ def test_official_scores_case_and_range(watch_only, monkeypatch, scores):
     expected = "8.6 High" if scores[0] else "0.0 None"
     totals(page, "1 applies · 0 need review · Exploitation unknown", expected + " · 0 unscored")
     assert any(row.startswith(CVE + " · Affected") for row in lines(page, "summary"))
+
+
+@pytest.mark.parametrize("state", ["PUBLISHED", "REJECTED"])
+def test_official_record_keeps_first_tied_score_and_state(watch_only, monkeypatch, state):
+    metrics = [{f"cvssV{version.replace('.', '_')}": dict(version=version, baseScore=9.8, vectorString=f"vector-{version}")}
+               for version in ("3.1", "3.0", "4.0")]
+    payload = {"dataVersion": "5.1", "cveMetadata": {"cveId": CVE, "state": state},
+               "containers": {"cna": {"metrics": metrics}}}
+    monkeypatch.setattr("cvebeacon.engine.HttpClient.get_json", lambda self, url, **kwargs: payload)
+    page = package_page(watch_only, monkeypatch, record(aliases=[CVE]), cve_enabled=True)
+    decision = "1 applies · 0 need review" if state == "PUBLISHED" else "0 apply · 1 needs review"
+    totals(page, decision + " · Exploitation unknown", "9.8 Critical · 0 unscored")
+    assert "9.8 · 3.1 · vector-3.1" in page
 
 
 def test_product_preserves_valid_score_before_merge(watch_only, monkeypatch):

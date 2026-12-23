@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from .applicability import Decision, VERSION_UNKNOWN_REASON, known_version
 from .errors import SourceError
-from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability
+from .models import Applicability as A, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, Vulnerability, score_or_none
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import as_float, cve_id, cve_ids, now_health
@@ -169,7 +169,8 @@ def query_package(engine, asset, data, history=()):
                         claims = [Vulnerability(identifier, rejected=item.details.get("state") == "REJECTED",
                             cvss_score=as_float(m.get("baseScore")), cvss_vector=m.get("vectorString"),
                             cvss_version=m.get("version")) for m in metrics or [{}]]
-                        values.append((merge_vulnerabilities(claims),
+                        # Keep the first of equal scores. Another version or vector would look like a change.
+                        values.append((max(claims, key=lambda c: -1 if (v := score_or_none(c.cvss_score)) is None else v),
                             replace(item, role="cve_enrichment", statement="Official CVE alias metadata; package applicability is assessed separately")))
                 for vuln, item in values:
                     by_cve[identifier].consider(vuln)

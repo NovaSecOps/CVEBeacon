@@ -5,6 +5,8 @@
 {{ page_header('This request could not be completed') }}
 {% if restore_blocked %}
 <p>Changes are paused until the restore finishes.</p>
+{% elif code == 404 and request.args.web %}
+{% call callout('info', 'This detection has changed') %}<p>A newer detection may have replaced this entry. Open <a href="{{ url_for('web.products', client=request.args.client) }}">Products</a> and choose <strong>Check</strong> again.</p>{% endcall %}
 {% elif code == 404 %}
 {% call callout('info', 'Page not found') %}<p>The page or record you asked for does not exist. Check the address, or go back and open it from the list again.</p>{% endcall %}
 {% elif code == 403 and request.endpoint == 'bootstrap' %}
