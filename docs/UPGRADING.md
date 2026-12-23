@@ -686,7 +686,9 @@ administrator account can check or request an update. Release notes are shown
 as escaped plain text with HTML comments removed. Choose **Request update**
 and review the version. **Confirm update request** saves the request and
 records it in the account audit. The **Updates** page shows **Update request
-for VERSION is waiting** until the updater picks it up. The dashboard itself
+for VERSION is waiting** until the updater picks it up. A new request cannot
+replace a waiting one. If the available version changes, review the new
+version and confirm again. The dashboard itself
 never installs anything. Install
 `cvebeacon-update.path` and its one-shot service, and
 explicitly enable the path unit to process requests. The privileged process
@@ -725,7 +727,8 @@ including partial installations. Retention is unchanged.
 If a disk or quota filled, free space first. Follow the original error and
 run `cvebeacon update recover` for unfinished recovery. Unknown reasons get
 generic guidance. Check the service log if status and audit writes failed.
-An unconfirmed request may already be queued. Check Updates before retrying.
+The updater may already have picked up an unconfirmed request. Wait for a
+result on **Updates** or check the updater log before retrying.
 
 **"The release check failed" on 0.2.6 and older.** Those versions refuse a
 release list larger than 512 KiB. GitHub lists every artifact of each release, so

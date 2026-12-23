@@ -18,7 +18,7 @@
 {% if entry %}
 <p><a href="{{ url_for('client_inventory.removed') }}">Removed clients</a></p>
 {{ page_header('Restore client' if token else 'Client archive') }}
-{% call card(entry.client or 'Invalid archive') %}
+{% call card(entry.client or ('Unfinished archive' if entry.state == 'unfinished' else 'Invalid archive')) %}
 {{ archive_info(entry) }}
 {% if token %}
 <h3>What comes back</h3>
@@ -50,7 +50,7 @@
 {% call card('Client archives', 'Newest first') %}
 {% for item in entries %}
 <article class="client-row">
-  <h3>{{ item.client or 'Invalid archive' }}</h3>
+  <h3>{{ item.client or ('Unfinished archive' if item.state == 'unfinished' else 'Invalid archive') }}</h3>
   {{ archive_info(item, listing=true) }}
 </article>
 {% endfor %}

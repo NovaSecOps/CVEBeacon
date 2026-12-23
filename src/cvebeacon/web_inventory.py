@@ -151,8 +151,8 @@ def sync_identity_matches(inputs, item):
     return len(key) != 11 and inputs == [vendor, product]
 
 
-def read_bytes(path: Path, limit: int = MAX_BYTES) -> bytes:
-    descriptor = private_file(path, readonly=True, share_delete=True)
+def read_bytes(path: Path, limit: int = MAX_BYTES, *, linked_to: Path | None = None) -> bytes:
+    descriptor = private_file(path, readonly=True, share_delete=True, linked_to=linked_to)
     with os.fdopen(descriptor, "rb") as handle:
         if os.fstat(handle.fileno()).st_size > limit:
             raise ValueError("file exceeds size limit")

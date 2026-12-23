@@ -295,7 +295,12 @@ def _inspect(folder, *, owner_only=True, budget=None):
     private_directory(folder, owner_only=owner_only, create=False)
     before = _metadata(folder.lstat())
     path = folder / MANIFEST_NAME
-    original = _metadata(path.lstat())
+    try:
+        original = _metadata(path.lstat())
+    except FileNotFoundError as exc:
+        if not any(folder.iterdir()) and _metadata(folder.lstat()) == before:
+            return ArchiveEntry(folder.name, "", match["key"], "", 0, "unfinished"), None
+        raise StateError("the client archive manifest is missing") from exc
     manifest = _read_manifest(folder, match["key"], owner_only=owner_only, budget=budget)
     if (normalized_client(manifest.client) != manifest.client
             or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(?:Z|[+]00:00)", manifest.created_at)):
@@ -339,7 +344,7 @@ def _inspect(folder, *, owner_only=True, budget=None):
 def _entry(folder, *, config=None, owner_only=True, budget=None):
     try:
         entry, manifest = _inspect(folder, owner_only=owner_only, budget=budget)
-        if entry.state == "unfinished" and config is not None:
+        if entry.state == "unfinished" and config is not None and manifest is not None:
             _restore_plan(config, manifest)
         return entry
     except ArchiveLimit:
@@ -502,7 +507,9 @@ def _fault(fault, label):
 
 def _audit_exists(users, action: str, archive: str):
     prefix = action + ":"
-    for entry in users.audit_entries():
+    for entry in reversed(users.audit_entries()):
+        if action == "client_restored" and entry.action == "client_restore_started:" + archive:
+            break
         if not entry.action.startswith(prefix):
             continue
         try:
@@ -798,12 +805,14 @@ def _checked_manifest(config, archive, preview):
         raise RestoreWarning("The archive could not be read. Check the files and their permissions.") from exc
 
 
-def _check_current(config, manifest, name):
+def _check_current(config, manifest, name, *, linked=False):
     from .inventory import load_inventory
 
     try:
-        rows = read_inventory(read_bytes(manifest.folder / name), client=manifest.client)
-        load_inventory(config.inventory_for_management(), managed_candidate=(config.inventory_directory / name, rows),
+        target = config.inventory_directory / name
+        data = read_bytes(manifest.folder / name, linked_to=target if linked else None)
+        rows = read_inventory(data, client=manifest.client)
+        load_inventory(config.inventory_for_management(), managed_candidate=(target, rows),
                        snapshot_directory=config.database_path.parent / "web-inventory", require_all=True)
     except ManagedInventoryCollision as exc:
         raise RestoreWarning("A duplicate asset ID prevents restore. Give each asset a unique ID.") from exc
@@ -852,8 +861,11 @@ def _check_interruption(config, manifest, layout):
 
     deleted = recreated = False
     stamp = _stamp(manifest.name).replace(tzinfo=timezone.utc)
-    for action, at in UserStore(config.watch.users_database).client_file_events():
+    for action, at in UserStore(config.watch.users_database).client_file_events(manifest.name):
         event, _, payload = action.partition(":")
+        if event == "client_restore_started":
+            deleted = True  # A complete archive had no live suffix when this restore began.
+            continue
         # Older entries recorded the key directly.
         if KEY.fullmatch(payload.partition(":")[0]):
             detail = {"key": payload.partition(":")[0]}
@@ -923,8 +935,6 @@ def _restore_plan(config, manifest):
 
 def _move_files(directory, manifest, plan, fault):
     folder = manifest.folder
-    if any(action == "move" for action, _ in plan):
-        _probe_restore_path(directory, folder, operation="restore")
     for action, filename in plan:
         _fault(fault, f"before:{filename}")
         source = folder / filename
@@ -957,30 +967,38 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
     if preview is not None:
         manifest = _checked_manifest(config, archive, preview)
         folder = manifest.folder
+        entry = preview
     else:
         folder = _archive_folder(directory, archive)
         private_directory(directory, owner_only=True)
         private_directory(directory / ARCHIVE_DIRECTORY, owner_only=True)
         private_directory(folder, owner_only=True)
         _cleanup_probes(directory)
-        if not _present(folder / MANIFEST_NAME):
+        entry, manifest = _inspect(folder)
+        if manifest is None:
             # CLI retry after removing the manifest but before removing the folder.
-            if not any(folder.iterdir()):
-                folder.rmdir()
-                sync_directory(directory / ARCHIVE_DIRECTORY)
-                return folder.name
-            raise StateError("the client archive manifest is missing")
-        _, manifest = _inspect(folder)
+            folder.rmdir()
+            sync_directory(directory / ARCHIVE_DIRECTORY)
+            return folder.name
     plan = _restore_plan(config, manifest)
     current = f"{manifest.key}.json"
-    if ("move", current) in plan:
-        _check_current(config, manifest, current)
-    # Serialize permission changes with publication. Audit uses its own connection.
-    with users.transaction() if preview is not None else nullcontext() as db:
-        if preview is not None:
+    linked = ("unlink", current) in plan
+    if linked or ("move", current) in plan:
+        _check_current(config, manifest, current, linked=linked)
+    if preview is not None:
+        with users.transaction() as db:
             actor = authorize(db).username
             _check_settings(config)
             _remove_probe_files(folder)
+    if any(action == "move" for action, _ in plan):
+        _probe_restore_path(directory, folder, operation="restore")
+    if entry.state == "complete":
+        # A dashboard backup can restore the same archive while retaining later audit rows.
+        users.record_action("client_restore_started", username=actor, actor=actor, detail=folder.name)
+    # The start must be durable before the first move. Serialize publication with permission changes.
+    with users.transaction() if preview is not None else nullcontext() as db:
+        if preview is not None:
+            actor = authorize(db).username
         _move_files(directory, manifest, plan, fault)
     if not _audit_exists(users, "client_deleted", folder.name):
         _audit(

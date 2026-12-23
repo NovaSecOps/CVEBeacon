@@ -35,7 +35,7 @@
 <form method="post" action="{{ url_for('updates.check_now') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="form-actions">{{ button('Check for updates', kind='secondary') }}</div></form>
 {% if waiting %}
 {% call callout('info', 'Update request for ' ~ waiting ~ ' is waiting') %}<p>The updater has not picked up this request yet.</p>{% endcall %}
-{% elif status.available and not notice %}
+{% elif status.available and not notice and not status.recovery_text and not status.finalization_recover %}
 <form method="post" action="{{ url_for('updates.queue') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ status.available }}">
 <div class="form-actions">{{ button('Request update') }}</div></form>
 <p class="muted">The updater checks the release signature and makes a backup before installing this version. Until then, this installation keeps running the current version.</p>

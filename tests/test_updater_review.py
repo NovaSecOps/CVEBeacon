@@ -706,6 +706,64 @@ def test_held_writer_refuses_before_stopping_any_service(transaction, role, monk
     assert ("configuration change" if role == "config" else "scan") in message and "retry" in message
 
 
+def test_short_lived_run_lock_clears_on_second_probe(transaction, monkeypatch):
+    updater, _, config = transaction
+    lock = RunLock(config.watch.database.parent / u.LOCK_NAME)
+    pauses = []
+
+    def release(delay):
+        pauses.append(delay)
+        lock.release()
+
+    monkeypatch.setattr(u, "time", SimpleNamespace(sleep=release, monotonic=u.time.monotonic))
+    with lock:
+        assert updater.apply("0.1.1")["result"] == "updated"
+    assert pauses == [0.1]
+
+
+@pytest.mark.parametrize("failure", ["timers", "archive"])
+def test_lost_main_result_still_requires_recovery(transaction, monkeypatch, failure):
+    import fcntl
+    from cvebeacon import dashboard_update, update_transaction
+
+    updater, native, config = transaction
+    prefix = updater.policy.prefix
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: prefix)
+    publish = u._publish_status
+
+    def busy(path, entry):
+        if path.name != u.STATUS:
+            return publish(path, entry)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            publish(path, entry)
+        finally:
+            os.close(fd)
+
+    def full(*args):
+        raise OSError(errno.ENOSPC, PRIVATE)
+
+    u.atomic_json(config.config_path.parent / u.REQUEST, dict(version="0.1.1", user="admin", time=u.stamp()))
+    with monkeypatch.context() as patch:
+        patch.setattr(u, "_publish_status", busy)
+        if failure == "timers":
+            patch.setattr(updater, "_resume_timers", full)
+            assert updater.apply(from_request=True)["result"] == "updated"
+        else:
+            native.failure = "migrate"
+            patch.setattr(updater, "_archive", full)
+            with pytest.raises(u.UpdateError, match="previous release"):
+                updater.apply(from_request=True)
+    assert u.read_record(prefix)["phase"] == "complete"
+    status = dashboard_update._display_status(config)
+    assert "last_update" not in status and status["last_request"]["disk_full"]
+    assert status["disk_hint"] == u.DISK_HINT and status.get("failure_action") != "apply"
+    assert status.get("recovery_text") or status.get("finalization_recover")
+    assert updater.recover()["result"] == ("updated" if failure == "timers" else "rolled-back")
+    assert u.read_record(prefix) is None
+
+
 def test_busy_updater_has_safe_manual_and_request_advice(transaction):
     updater, _, config = transaction
     with RunLock(updater.policy.prefix / "update.lock", command=PRIVATE):
@@ -795,6 +853,51 @@ def test_disk_full_restoring_keeps_both_reasons_and_fence(transaction, monkeypat
     assert updater.recover()["result"] == "rolled-back"
     assert value(config.watch.database) == "old" and not u.read_record(updater.policy.prefix)
     assert "disk_full" not in u.read_status(config)["last_update"]
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, getattr(errno, "EDQUOT", 122), errno.EACCES])
+def test_preflight_child_reports_only_confirmed_disk_errors(transaction, monkeypatch, number):
+    updater, _, config = transaction
+    native = object.__new__(u.Native)
+    native.policy = updater.policy
+    native.service_access = native.managed_cron = lambda *args: None
+    native.lock_paths = lambda *args: (config.watch.database.parent / u.LOCK_NAME,)
+    run = subprocess.run
+    codes = []
+
+    def child(args, **kwargs):
+        code = (f"import tempfile,sys\nsys.path.insert(0, {str(Path(u.__file__).parents[1])!r})\n"
+                f"def full(**kwargs): raise OSError({number}, {PRIVATE!r})\ntempfile.mkstemp = full\n")
+        result = run([sys.executable, "-I", "-c", code + args[3], *args[4:]], **kwargs)
+        codes.append(result.returncode)
+        return result
+
+    monkeypatch.setattr(subprocess, "run", child)
+    with pytest.raises(u.UpdateError) as caught:
+        native.preflight(Path(sys.prefix))
+    full = number != errno.EACCES
+    assert codes == [74 if full else 1]
+    assert u.disk_full(caught.value) is full and PRIVATE not in str(caught.value)
+    assert "journal" not in str(caught.value)
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, getattr(errno, "EDQUOT", 122)])
+def test_venv_failure_rolls_back_with_disk_hint(transaction, monkeypatch, number):
+    updater, native, config = transaction
+    run = subprocess.run
+
+    def fail_venv(args, **kwargs):
+        if args[1:5] == ["-I", "-S", "-m", "venv"]:
+            return subprocess.CompletedProcess(args, 1, b"", f"Error: [Errno {number}] {PRIVATE}".encode())
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_venv)
+    native.install = object.__new__(u.Native).install
+    with pytest.raises(u.UpdateError, match="previous release"):
+        updater.apply("0.1.1")
+    entry = u.read_status(config)["last_update"]
+    assert entry["result"] == "rolled-back" and entry["reason"] == "install-failed"
+    assert entry.get("disk_full") and PRIVATE not in json.dumps(entry)
 
 
 @pytest.mark.parametrize("worker", ["pip", "helper", "copy", "migration"])
@@ -1142,6 +1245,10 @@ def test_oversized_manifest_metadata_omits_download_estimate(signed, name, limit
     (["python", "-I", "-m", "pip", "--isolated", "install"], b"warning: ERROR: [Errno 28] No space left on device", 1),
     (["python", "-I", "-m", "pip", "--isolated", "install"], b"ERROR: Invalid path /No space left on device/", 1),
     (["cvebeacon", "migrate"], b"database or disk is full", 2),
+    (["python", "-I", "-c", "pass"], b"Error: [Errno 28]", 74),
+    (["python", "-I", "-S", "-m", "venv", "dest"], b"warning: Error: [Errno 28]", 1),
+    (["python", "-I", "-S", "-m", "venv", "dest"], b"Error: [Errno 280]", 1),
+    (["python", "-I", "-S", "-m", "venv", "dest"], b"Error: [Errno 13]", 74),
 ])
 def test_unrelated_child_diagnostics_are_not_disk_errors(monkeypatch, command, stderr, code):
     native = object.__new__(u.Native)

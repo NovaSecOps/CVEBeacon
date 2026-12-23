@@ -226,7 +226,8 @@ and cannot overwrite a recreated client. Run a scan. Confirm a new detection
 before using Auto. To resume host exposure lookups, acknowledge them again on
 the client's exposure page.
 
-If a move stops, changes to that client are blocked. Use
+If a move stops, changes to that client are blocked until it finishes. Saves
+for other clients can be blocked too. The message names the archive. Use
 `cvebeacon inventory archives` to check the archive and
 `cvebeacon inventory restore-client ARCHIVE` to finish an interrupted move.
 Ask an administrator to inspect invalid archives.

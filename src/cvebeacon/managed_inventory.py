@@ -334,6 +334,7 @@ def _publish_locked(
     Client profiles and web sync state are staged only for client targets.
     ``before_commit`` runs inside the account transaction and may raise to cancel.
     """
+    from .client_archive import require_no_unfinished_archive
     from .inventory import MAX_CONTRACT_ROWS, load_inventory
 
     if system:
@@ -376,10 +377,11 @@ def _publish_locked(
     if not config.managed_inventory:
         raise ConfigurationError("Managed inventory is disabled.")
     if not is_unassigned:
-        from .client_archive import require_no_unfinished_archive
-
         require_no_unfinished_archive(config, path.stem)
-
+    # Readers skip a current file that is still linked in its archive, so its asset IDs look free.
+    for other in directory.glob("*.json"):
+        if other.lstat().st_nlink > 1:
+            require_no_unfinished_archive(config, other.stem)
     recover(directory, users.path)
     private_directory(directory, owner_only=True)
     try:

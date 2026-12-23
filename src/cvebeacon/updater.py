@@ -231,8 +231,8 @@ def read_bounded(path, limit):
     return raw
 
 
-def atomic_json(path, value, *, mode=0o644, advisory=False):
-    """Replace a file through an anchored parent; never follow its old inode."""
+def atomic_json(path, value, *, mode=0o644, advisory=False, exclusive=False):
+    """Publish through an anchored parent, optionally requiring a vacant name."""
     path = Path(path)
     if platform.system() == "Windows":
         # Check-only Windows installs still persist their advisory status.
@@ -246,7 +246,7 @@ def atomic_json(path, value, *, mode=0o644, advisory=False):
                 json.dump(value, stream, ensure_ascii=True)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if advisory and occupied is None:
+            if exclusive or (advisory and occupied is None):
                 os.rename(temporary, path)  # Windows rename fails if the name is now occupied.
             else:
                 if advisory and _previous_advisory(path) != occupied:
@@ -277,7 +277,7 @@ def atomic_json(path, value, *, mode=0o644, advisory=False):
             json.dump(value, stream, ensure_ascii=True)
             stream.flush()
             os.fsync(stream.fileno())
-        if advisory and occupied is None:
+        if exclusive or (advisory and occupied is None):
             os.link(name, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
             os.unlink(name, dir_fd=parent)
         else:
@@ -346,15 +346,21 @@ def request_update(config, target, proof, users):
     if not config.update.enabled:
         raise UpdateError("updates are disabled")
     release_version(target)
+    path, _ = control_paths(config.config_path)
     with users.transaction() as db:
         actor = users.require_admin_in(db, proof)
+        try:
+            return read_request(path)
+        except FileNotFoundError:
+            pass
         request = {"version": target, "user": actor.username, "time": stamp()}
         users._append_audit(db, "update_request:" + target, actor.username, request["time"], actor=actor.username)
     # Authorization and its audit are durable before the path unit can run.
-    path, _ = control_paths(config.config_path)
     try:
         private_directory(path.parent)
-        atomic_json(path, request, mode=0o600)
+        atomic_json(path, request, mode=0o600, exclusive=True)
+    except FileExistsError:
+        return read_request(path)
     except (OSError, CVEBeaconError) as exc:
         raise UpdateError("cannot publish the update request", reason_code="queue-uncertain") from exc
 
@@ -980,8 +986,10 @@ class Native:
             helper = args[1:4] == ["-I", "-m", "cvebeacon.update_state"] or "CVEBEACON_UPDATE_CHILD" in env
             pip = args[1:6] == ["-I", "-m", "pip", "--isolated", "install"] and re.search(
                 rb"^ERROR: (?:Could not install packages due to an OSError: )?\[Errno (?:28|122)\]", result.stderr or b"", re.M)
-            cause = OSError(errno.ENOSPC, DISK_HINT) if (helper and result.returncode == 74) or pip else None
-            raise UpdateError("update subprocess failed (details withheld); inspect the transaction journal") from cause
+            venv = args[1:5] == ["-I", "-S", "-m", "venv"] and re.match(
+                rb"Error: \[Errno (?:28|122)\]", result.stderr or b"")
+            cause = OSError(errno.ENOSPC, DISK_HINT) if (helper and result.returncode == 74) or pip or venv else None
+            raise UpdateError("update subprocess failed (details withheld)") from cause
         return result if completed else result.stdout
 
     def active(self, unit):
@@ -1073,23 +1081,28 @@ class Native:
         paths = self.lock_paths(venv / "bin/python")
         # Probe using the same credentials and checked lock implementations as
         # the transaction. Contention is allowed; inaccessible storage is not.
-        code = """import os,sys,tempfile
+        code = """import errno,os,sys,tempfile
 from pathlib import Path
 from cvebeacon.updater import ConfigLock
 from cvebeacon.locking import RunLock
 from cvebeacon.private_storage import private_directory
-for directory in {Path(p).parent for p in sys.argv[1:]}:
-    private_directory(directory)
-    fd, path = tempfile.mkstemp(prefix='.update-preflight-', dir=directory)
-    os.close(fd)
-    os.unlink(path)
-ConfigLock(sys.argv[1]).probe()
-for path in sys.argv[2:]:
-    RunLock(path).probe()
+try:
+    for directory in {Path(p).parent for p in sys.argv[1:]}:
+        private_directory(directory)
+        fd, path = tempfile.mkstemp(prefix='.update-preflight-', dir=directory)
+        os.close(fd)
+        os.unlink(path)
+    ConfigLock(sys.argv[1]).probe()
+    for path in sys.argv[2:]:
+        RunLock(path).probe()
+except OSError as exc:
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        sys.exit(74)
+    raise
 """
         self.run([venv / "bin/python", "-I", "-c", code,
                   self.policy.config.with_name(".config-" + self.policy.config.name + ".lock"), *paths],
-                 service=True, timeout=None)
+                 service=True, timeout=None, env={**SAFE_ENV, "CVEBEACON_UPDATE_CHILD": "1"})
 
     def lock_paths(self, python, backup=None, manifest_hash=None):
         action = "recovery-paths" if backup else "paths"

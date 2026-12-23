@@ -1,8 +1,10 @@
 """Read-only release status and administrator-only update requests."""
 from importlib.metadata import version
+import os
 
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 
+from . import update_transaction
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
 from .updater import (
@@ -79,6 +81,11 @@ def _reason_text(code):
     return UPDATE_REASON_TEXT.get(code) if isinstance(code, str) else None
 
 
+def _journal_present():
+    prefix = update_transaction.installation_prefix()
+    return prefix is not None and os.path.lexists(prefix / update_transaction.JOURNAL)
+
+
 def _display_status(config):
     persisted = read_status(config)
     status = {key: persisted[key] for key in ("notes", "available", "last_check",
@@ -130,6 +137,8 @@ def _display_status(config):
         elif warning == "update committed; temporary-file cleanup needs administrator review":
             status["finalization_text"] = UPDATE_REASON_TEXT["finalize-cleanup-failed"]
 
+    if _journal_present() and not (status.get("recovery_text") or status.get("finalization_recover")):
+        status["recovery_text"] = "An update transaction is still pending. If the updater is running, wait for it to finish."
     followup = status.get("recovery_text") or status.get("finalization_text")
     if latest.get("reason_text") and not (
         status.get("recovery_text") and (latest is update or latest.get("reason") == "recovery-incomplete")
@@ -195,20 +204,34 @@ def create_blueprint(config):
         target = _text(request.form, "version", required=True, limit=96)
         if unsupported_reason() or not config.update.enabled or not diagnostic_version(target):
             abort(400)
-        if _text(request.form, "confirm") != target:
+        confirming = _text(request.form, "confirm") == target
+        # A fast updater can consume the file between two clicks on the same form.
+        with current_app.extensions["account_sessions"].lock:
+            pending = g.entry.pending_update == target
+            if not confirming:
+                g.entry.pending_update = target
+            elif pending:
+                g.entry.pending_update = None
+        if not confirming:
             return render_template(
                 "confirm_action.html", title="Confirm update request", target=target,
                 question=f"Request an update to version {target}?",
                 explanation="The updater checks the release signature and makes a backup before installation.",
                 fields={"version": target}, cancel=url_for("updates.index"),
             )
+        if read_status(config).get("available") != target:
+            flash("The available version changed. Review Updates and confirm the current version.", "update_check_failed")
+            return redirect(url_for("updates.index"), code=303)
+        if not pending or _journal_present():
+            return redirect(url_for("updates.index"), code=303)
         try:
             request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"])
         except (CVEBeaconError, OSError) as exc:
             if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":
                 return render_template("error.html", code=400, queue_uncertain=True,
-                                       message="We could not confirm the update was queued. Check Updates before retrying."), 400
-            return render_template("error.html", code=400, service_error=True, message="Update request refused."), 400
+                                       message="We could not confirm the update was queued. Wait for a result on Updates "
+                                               "or check the updater log before retrying."), 400
+            return render_template("error.html", code=400, queue_refused=True), 400
         return redirect(url_for("updates.index"), code=303)
 
     return bp
