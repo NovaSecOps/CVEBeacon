@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import lru_cache
@@ -29,6 +29,7 @@ class Asset:
     client: str
     version: str
     gap: str = ""
+    empty: bool = False
 
 
 @dataclass(slots=True)
@@ -71,6 +72,8 @@ class Snapshot:
     run: ScanInfo | None
     assets: dict[str, Asset] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
+    inconclusive: Counter = field(default_factory=Counter)
+    empty: Counter = field(default_factory=Counter)
     unavailable: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     lists: dict[str, bool] = field(default_factory=dict)
     shodan: set[str] = field(default_factory=set)
@@ -83,10 +86,13 @@ def _inventory(db, run):
         return snapshot
     incomplete = 0
     version_known = lru_cache(maxsize=1024)(known_version)
-    for key, name, asset, version, commit, coverage_type, coverage in db.execute(
+    for key, name, asset, version, commit, coverage_type, coverage, answered, found in db.execute(
         """SELECT c.client_key,c.client,c.asset_id,json_extract(a.payload_json,'$.asset.version'),
                   json_extract(a.payload_json,'$.asset.commit'),json_type(a.payload_json,'$.coverage'),
-                  json_extract(a.payload_json,'$.coverage')
+                  json_extract(a.payload_json,'$.coverage'),
+                  EXISTS (SELECT 1 FROM source_health h WHERE h.run_id=c.run_id AND h.asset_id=c.asset_id
+                          AND h.source IN ('nvd','euvd','osv') AND h.status='ok'),
+                  EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id)
            FROM scan_asset_clients c LEFT JOIN scan_assets a
              ON a.run_id=c.run_id AND a.asset_id=c.asset_id AND json_valid(a.payload_json)
            WHERE c.run_id=?""", (run.run_id,)
@@ -99,10 +105,13 @@ def _inventory(db, run):
             gap = "Check not recorded"
         elif coverage_type != "null":
             incomplete += 1
-            gap = "Coverage unknown" if coverage == "coverage_unknown" else "Incomplete check"
+            if not answered:
+                gap = "Coverage unknown" if coverage == "coverage_unknown" else "Incomplete check"
         elif not commit and not version_known(version):
             gap = "Version not recorded"
-        snapshot.assets[asset] = Asset(key, version, gap)
+        if coverage_type != "null":
+            snapshot.inconclusive[key] += 1
+        snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found))
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -137,6 +146,7 @@ def _inventory(db, run):
         if source in OPTIONAL_SOURCES or (status == "disabled" and source in LISTS):
             continue
         item.gap = (item.gap + ", " if item.gap else "") + f"{source} {status}"
+    snapshot.empty.update(item.client for item in snapshot.assets.values() if item.empty and not item.gap)
     return snapshot
 
 
@@ -296,11 +306,11 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
     return group, excluded
 
 
-def _counts(group):
+def _counts(group, snapshot, key):
     affected = sum(f.affected for f in group.values())
     known = sum(f.exploited is True and f.affected for f in group.values())
     unknown = sum(f.exploited is None and f.affected for f in group.values())
-    return affected, known, len(group) - affected, unknown
+    return affected, known, len(group) - affected, unknown, snapshot.inconclusive[key], snapshot.empty[key]
 
 
 def _unmatched_names(group, other):
@@ -373,6 +383,9 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
     added = gone = held = 0
     for prior, current, ambiguous in _matches(before, after):
         missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
+        if not current and not missing and any(
+                (item := new.assets.get(asset)) and item.client == key and item.empty for asset in prior.assets):
+            missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
         finding = current or prior
         if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
                 and any(asset in side.assets and asset not in side.shodan
@@ -406,7 +419,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
         if items:
             sections.append(dict(title=title, total=len(items), rows=rows))
     return dict(name=new.names.get(key) or old.names[key], sections=sections,
-                then=_counts(before) if then else None, now=_counts(after) if now else None,
+                then=_counts(before, old, key) if then else None, now=_counts(after, new, key) if now else None,
                 added=added, gone=gone, held=held, comparable=then and now,
                 gaps=len(gaps), unchecked=nsmallest(limit, gaps.items()))
 
@@ -464,6 +477,11 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
         selected = names
         if client:
             selected = [client.casefold()] if client.casefold() in names else []
+            if not selected and not db.execute(
+                "SELECT 1 FROM runs r CROSS JOIN scan_asset_clients c USING(run_id) "
+                "WHERE r.status='completed' AND c.client_key=? LIMIT 1", (client.casefold(),)
+            ).fetchone():
+                return {}
         keys = set(selected)
         gaps = defaultdict(dict)
         for asset in old.assets.keys() | new.assets.keys():

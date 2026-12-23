@@ -436,9 +436,9 @@ def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     kpis = home_kpis(page)
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
     assert '<span class="stat-value">2</span><span class="stat-label">Findings needing review</span>' in kpis
-    assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
-    assert home_severity(page).count(">Not known<") == 10
-    assert page.count("coverage was incomplete") == 1
+    assert "<rect" in home_severity(page) and "For assets in the current inventory." in home_severity(page)
+    assert home_severity(page).count('<td class="num">0</td>') == 5
+    assert "1 asset without a conclusive result" in kpis and "coverage was incomplete" not in page
 
 
 def test_home_scan_read_error_is_unknown_and_does_not_render_zero(tmp_path, monkeypatch):

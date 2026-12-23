@@ -1,0 +1,177 @@
+"""A completed inventory can contain inconclusive asset checks."""
+
+from dataclasses import replace
+
+import pytest
+
+from cvebeacon import cli, dashboard, dashboard_inventory, dashboard_setup
+from cvebeacon.client_progress import client_progress
+from cvebeacon.clients import affected_clients, client_page
+from cvebeacon.config import load_config
+from cvebeacon.engine import QueryEngine
+from cvebeacon.errors import CVEBeaconError, SourceError
+from cvebeacon.managed_inventory import client_key
+from cvebeacon.models import Evidence, Vulnerability, utc_now
+from cvebeacon.sources.nvd import CPECandidate, NVDResult
+from cvebeacon.sources.osv import OSVResult
+from cvebeacon.state import StateStore
+from cvebeacon.stix import read_latest_successful_scan
+from cvebeacon.watch.messages import webhook_payload
+from cvebeacon.watch.statements import build_fields
+from test_client_progress import URL, plain
+from test_dashboard_page_performance import _summary_values
+from test_managed_inventory import write_managed
+from test_osv import record
+from test_versionless_scan import nvd_evidence
+from test_watch_messages import event
+
+
+PRODUCT = "CVE-2026-1234"
+PACKAGE = "CVE-2026-2345"
+HEADER = "asset_id,vendor,product,version,ecosystem,client\n"
+ROWS = ("Acme,widget,1,", "Acme,empty,1,", "Acme,unknown,1,", "Acme,widget,,",
+        ",example,1,PyPI", ",empty,1,PyPI")
+
+
+def inventory(config, rows):
+    config.inventory.path.write_text(HEADER + "".join(
+        f"item-{i},{row},Client-{i % 8}\n" for i, row in enumerate(rows)
+    ), encoding="utf-8", newline="\n")
+
+
+def sources(config, *, problem=""):
+    engine = QueryEngine(config)
+    cpe = "cpe:2.3:a:acme:widget:*:*:*:*:*:*:*:*"
+    engine.nvd.resolve_cpes = lambda a: [] if a.product == "unknown" else [
+        CPECandidate(cpe.replace("widget", a.product), "", "a", "acme", a.product)]
+
+    def nvd(**kwargs):
+        if problem == "outage":
+            raise SourceError("nvd", "offline")
+        if "empty" in (kwargs.get("cpe_name") or ""):
+            return NVDResult()
+        return NVDResult(((Vulnerability(PRODUCT), nvd_evidence(cpe)),), problem == "limit")
+
+    engine.nvd.vulnerabilities = nvd
+    engine.nvd.by_id = lambda identifier: []
+    engine.euvd.search = lambda vendor, product, **kw: [
+        (Vulnerability(PRODUCT), Evidence("euvd", "enrichment", "test"))
+    ] if product == "widget" and problem != "empty-euvd" else []
+    engine._official_evidence = lambda identifier: (Evidence("cve_list", "cna", "test", details={"affected": []}),)
+    engine._catalog = lambda name: {}
+    engine.osv.query_many = lambda assets: {
+        a.target_key: OSVResult((record(aliases=[PACKAGE]),)) if a.product == "example" else OSVResult()
+        for a in assets}
+    return engine
+
+
+@pytest.fixture
+def mixed(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text("[inventory]\npath='items.csv'\n[state]\ndatabase='state.db'\n"
+                    "[sources]\nepss_enabled=false\nvulncheck_enabled=false\n", encoding="utf-8", newline="\n")
+    config = load_config(path)
+    monkeypatch.setattr(cli, "QueryEngine", sources)
+    for module in (dashboard_inventory, dashboard_setup):
+        monkeypatch.setattr(module, "schedule_scan_state", lambda config: "none")
+    app = dashboard.create_app(config)
+    app.testing = True
+    yield config, StateStore(config.database_path), app.test_client()
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_ordinary_inventory_updates_clients_home_alerts_and_exports(mixed):
+    config, store, browser = mixed
+    inventory(config, [ROWS[i // 8 % len(ROWS)] for i in range(300)])
+    for _ in range(2):
+        assert cli._run_scan(config) == 4
+        data = store.dashboard_snapshot()
+        assert data["latest"]["coverage_unknown_count"] == 196
+        assert data["latest"]["status"] == data["attempt"]["status"] == "completed"
+        assert data["successful"]["run_id"] == data["attempt"]["run_id"]
+    scan, clients, total = client_page(config.database_path)
+    assert total == 8 and scan.run_id == data["latest"]["run_id"]
+    assert sum(c.inconclusive for c in clients) == 196
+    assert all((c.affected, c.needs_review, c.review_assets) == (2, 0, 6) for c in clients)
+    home = browser.get("/").text
+    assert "Latest attempt</a> Finished" in home and "196 assets without a conclusive result" in home
+    assert _summary_values(home)["Assets with unknown coverage"] == "148"
+    assert 'href="/findings?view=coverage"' in home
+    assert "of 196 coverage records" in browser.get("/findings?view=coverage").text
+    totals = client_progress(config.database_path, oldest=True)["totals"]
+    assert totals["then"] == totals["now"] == (16, 0, 0, 0, 196, 148)
+    assert totals["gaps"] == 0
+    for url in ("/watch/clients", f"/watch/clients/{client_key('Client-0')}?name=Client-0"):
+        text = plain(browser.get(url).text)
+        assert "25 assets without a conclusive result" in text and "latest scan or delivery failed" not in text
+    impacts = affected_clients(config.database_path, [PRODUCT])
+    alert = event(cve_id=PRODUCT)
+    fields = build_fields(alert.view, first_seen=None, generated_at=utc_now(), client_impacts=impacts[PRODUCT])
+    assert fields["affected_clients"] == ", ".join(c.name for c in clients)
+    payload = webhook_payload([alert], {}, clients=impacts)
+    assert [row["name"] for row in payload["events"][0]["affected_clients"]] == [c.name for c in clients]
+    snapshot = read_latest_successful_scan(config.database_path)
+    assert snapshot.run_id == scan.run_id and len(snapshot.findings) == 152
+
+
+def test_answered_empty_search_is_quiet_but_lost_results_are_held(mixed):
+    config, _, browser = mixed
+    inventory(config, [ROWS[0], ROWS[1], ROWS[5], ROWS[2]])
+    assert cli._run_scan(config) == 4
+    inventory(config, [ROWS[1], ROWS[1], ROWS[5], ROWS[2]])
+    assert cli._run_scan(config) == 4
+    report = client_progress(config.database_path, oldest=True, printable=True)
+    assert report["totals"]["gaps"] == report["totals"]["gone"] == 0
+    assert report["totals"]["held"] == 1 and report["totals"]["now"][-2:] == (4, 4)
+    assert not read_latest_successful_scan(config.database_path).findings
+    for mode in ("", "&print=yes"):
+        text = plain(browser.get(URL + "?oldest=yes" + mode).text)
+        assert "Inconclusive assets" in text and "No results" in text
+        assert "Incomplete checks can lower counts" not in text and "item-1" not in text
+        one = plain(browser.get(URL + "?oldest=yes&client=Client-0" + mode).text)
+        assert "No longer found 0" in one and "Not compared · 1" in one
+        assert "No results for this asset in the latest scan" in one and PRODUCT in one
+
+
+def test_only_completed_observations_replace_export_details(mixed, monkeypatch):
+    config, store, _ = mixed
+    inventory(config, [ROWS[0]])
+    assert cli._run_scan(config) == 0
+    for problem in ("empty-euvd", "empty-euvd", "outage", "limit"):
+        monkeypatch.setattr(cli, "QueryEngine", lambda cfg: sources(cfg, problem=problem))
+        assert cli._run_scan(config) == 4
+        data = store.dashboard_snapshot()
+        if problem == "empty-euvd":
+            saved = data["latest"]["run_id"]
+            assert data["attempt"]["status"] == "completed"
+        else:
+            assert data["latest"]["status"] == data["attempt"]["status"] == "failed"
+        assert data["latest"]["coverage_unknown_count"] == 1
+        snapshot = read_latest_successful_scan(config.database_path)
+        assert snapshot.run_id == saved and len(snapshot.findings) == 1
+        assert snapshot.findings[0].last_seen == snapshot.completed_at
+
+
+def test_disabled_lookup_delivery_failure_and_partial_inventory(mixed, monkeypatch):
+    config, store, _ = mixed
+    config = replace(config, sources=replace(config.sources, osv_enabled=False))
+    inventory(config, [ROWS[4], ROWS[0]])
+    assert cli._run_scan(config) == 4
+    assert store.dashboard_snapshot()["attempt"]["status"] == "completed"
+    assert client_progress(config.database_path)["totals"]["gaps"] == 1
+
+    def failed(*args):
+        raise CVEBeaconError("delivery failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "configured_channels", lambda cfg: ("teams",))
+        patch.setattr(cli, "_notify_pending", failed)
+        assert cli._run_scan(config) == 3
+    data = store.dashboard_snapshot()
+    assert data["latest"]["status"] == "completed" and data["attempt"]["status"] == "failed"
+    damaged = write_managed(config.inventory_directory, "Other", "lost")
+    damaged.write_text("{", encoding="utf-8", newline="\n")
+    assert cli._run_scan(config) == 4
+    last = store.dashboard_snapshot()
+    assert last["latest"]["status"] == last["attempt"]["status"] == "failed"
+    assert last["successful"] == data["successful"]

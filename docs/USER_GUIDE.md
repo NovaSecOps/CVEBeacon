@@ -166,7 +166,9 @@ advisory is new again with its original first seen date. **No longer found**
 means the later scan stopped reporting it as affected or needing review.
 An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
-lower count. Expand **How to read this page** for the column definitions.
+lower count. **No results** means the searches returned nothing. An earlier
+finding followed by an empty answer on the same asset goes under **Not
+compared**. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
@@ -181,6 +183,12 @@ counts as affected. Select **Assets needing review** to see every version
 check still recorded for that client, including the second asset. Each asset
 counts once, even if several findings need review. Counts include dismissed
 findings. Profiles absent from that scan appear separately.
+
+A successful scan read the whole inventory and got answers from every
+enabled required source it queried. It can still exit `4`. Check the number
+of assets without a conclusive result alongside each client's findings.
+It includes unknown coverage and coverage needing review, even when there
+are no findings.
 
 Select a client to see findings, saved assets and version history. The summary
 links each count to its list and shows the last inventory change, last
@@ -496,9 +504,9 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
-After an old, unfinished, incomplete or failed scan, Home shows a warning and
-the last known counts. A scan count that would be zero says **Not known**,
-including in the severity breakdown.
+If the scan is old or the latest attempt failed or is unfinished, Home shows
+a warning and the last known counts. A zero says **Not known**, including
+in the severity breakdown. Asset coverage warnings alone do not hide zeros.
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,

@@ -11,9 +11,9 @@
 .progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
 .progress-table td:first-child { font-weight: 600; }
 #content .progress-table th { overflow-wrap: normal; }
-.progress-table thead th:first-child { width: 18%; }
-.progress-table thead th:nth-child(3) { width: 20%; }
-.progress-table thead th:nth-child(5) { width: 8%; }
+.progress-table.review-table { table-layout: auto; }
+.progress-table thead th:first-child, .progress-table thead th:nth-child(5) { width: 17%; }
+.progress-pair { display: inline-block; }
 .progress-terms { color: var(--text-muted); font-size: .9rem; }
 .progress-numbers {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
@@ -57,7 +57,8 @@
   #content .table-wrap { box-shadow: none; overflow: visible; }
   #content .progress-table :is(th, td) { padding: 5pt 3pt; }
   .progress-table tbody td { font-size: 9pt; }
-  .progress-table thead th { font-size: 8pt; }
+  .progress-table thead th { font-size: 8pt; text-transform: none; letter-spacing: normal; }
+  .progress-table .muted { font-size: 8pt; white-space: nowrap; }
   .progress-table tr { break-inside: avoid; }
   #content .progress-screen { display: none; }
   #content :is(.badge, .callout) { print-color-adjust: exact; }

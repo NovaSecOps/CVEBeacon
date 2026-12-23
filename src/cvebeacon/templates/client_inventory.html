@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% set nav_active = 'client_inventory.index' if is_unassigned else 'watch.clients' %}
 {% from 'watch_macros.html' import stamp %}
-{% from 'macros.html' import client_warning, current_assets, review_assets %}
+{% from 'macros.html' import client_warning, current_assets, review_assets, inconclusive_assets %}
 {% from 'ui.html' import button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
@@ -41,7 +41,8 @@
 {% endif %}
 
 {{ client_warning(scan_status) }}
-{% if summary %}<h2 class="section-heading">At last successful scan</h2>{% endif %}
+{% if summary %}<h2 class="section-heading">At last successful scan</h2>
+<p>{{ summary.assets }} scanned · {{ inconclusive_assets(summary.inconclusive) }}</p>{% endif %}
 <div class="card client-summary">
 <dl>
   {% if not is_unassigned %}

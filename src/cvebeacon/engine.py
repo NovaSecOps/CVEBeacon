@@ -138,6 +138,8 @@ class QueryEngine:
         decisions: dict[str, list[Decision]] = defaultdict(list)
         nvd_ids: set[str] = set()
         cpe: str | None = None
+        # A completed lookup can still leave product coverage uncertain.
+        inconclusive = False
         version_known = known_version(asset.version)
         for identifier in getattr(self, "_known_targets", {}).get(asset.target_key, ()):
             claims[identifier].append(Vulnerability(identifier))
@@ -162,7 +164,8 @@ class QueryEngine:
                         matches = f"{len(nvd_ids)} exact-version matches" if version_known else f"{len(nvd_ids)} CVEs for all versions"
                         health.append(now_health("nvd", HealthStatus.OK, f"{resolution}; {matches}"))
                 else:
-                    health.append(now_health("nvd", HealthStatus.DEGRADED, resolution))
+                    inconclusive = True
+                    health.append(now_health("nvd", HealthStatus.OK, resolution))
             except SourceError as exc:
                 health.append(now_health("nvd", HealthStatus.FAILED, str(exc)))
         else:
@@ -174,8 +177,11 @@ class QueryEngine:
                 for vuln, item in values:
                     claims[vuln.cve_id].append(vuln)
                     evidence[vuln.cve_id].append(item)
-                status = HealthStatus.OK if values else HealthStatus.DEGRADED
-                health.append(now_health("euvd", status, f"{len(values)} product search results" + ("; independent discovery coverage is unconfirmed" if not values else "")))
+                message = f"{len(values)} product search results"
+                if not values:
+                    inconclusive = True
+                    message += "; independent discovery coverage is unconfirmed"
+                health.append(now_health("euvd", HealthStatus.OK, message))
             except SourceError as exc:
                 health.append(now_health("euvd", HealthStatus.FAILED, str(exc)))
         else:
@@ -256,7 +262,7 @@ class QueryEngine:
                     EPSS_URL, score_date.isoformat(),
                     details={"score": score, "percentile": percentile, "score_date": score_date.isoformat()},
                 ))
-            if any(item.source in {"nvd", "cve_list", "euvd"} and item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for item in health):
+            if inconclusive or any(item.source in {"nvd", "cve_list", "euvd"} and item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for item in health):
                 decisions[identifier].append(Decision(Applicability.NEEDS_REVIEW, "core applicability sources are incomplete"))
             finding = reconcile(asset, vuln, evidence[identifier], decisions[identifier])
             if not version_known:
@@ -282,11 +288,14 @@ class QueryEngine:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "one or more authoritative sources were unavailable or incomplete"
         elif not findings:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "no results is not proof of complete vulnerability coverage"
+        elif inconclusive:
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, "EUVD returned no matching products"
         elif not version_known:
             coverage, reason = Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON
         else:
             coverage, reason = None, None
-        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason)
+        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason,
+                           discovery_inconclusive=inconclusive)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]

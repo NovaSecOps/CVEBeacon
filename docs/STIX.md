@@ -45,7 +45,9 @@ have a client label. `--client` selects findings for a named client only and
 does not select assets with no client.
 
 The source is the newest inventory run with `status='completed'` in the state
-database. A failed or degraded run does not replace the last successful run.
+database. Asset coverage warnings can occur in a completed run. An unreadable
+inventory or a failed required lookup leaves the last successful run in place.
+Check Coverage before interpreting an empty export.
 An empty state or a filter that matches nothing still produces a valid bundle:
 the `objects` member is omitted, because STIX 2.1 `objects` is an optional set
 of one or more objects rather than an empty list.

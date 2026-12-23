@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'macros.html' import health_summary_table, inventory_notice, scan_warning %}
+{% from 'macros.html' import health_summary_table, inventory_notice, scan_warning, inconclusive_assets %}
 {% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist %}
 {% from 'home_charts.html' import horizontal_count_bars, weekly_coverage_line %}
 {% block title %}Home · CVEBeacon{% endblock %}
@@ -45,6 +45,10 @@
 <div class="home-kpis" id="home-kpis">
 {% if inventory_configured and data.latest %}<p class="summary-line">One finding per asset and advisory. Includes findings from earlier scans.</p>{% endif %}
 {% call stat_grid() %}{% for item in home.cards %}{{ stat(item.value, item.title, item.help, item.tone, item.href) }}{% endfor %}{% endcall %}
+{% if home.inventory_state in ('available', 'uncertain') %}
+{% set unclear = data.counts['Coverage unknown assets'] + data.counts['Assets needing coverage review'] %}
+{% if unclear %}<p class="summary-line"><a href="{{ url_for('findings', view='coverage') }}">{{ inconclusive_assets(unclear) }}</a></p>{% endif %}
+{% endif %}
 </div>
 {% if inventory_configured %}
 <section class="home-secondary-row" id="home-secondary-counts" aria-label="Additional inventory counts">

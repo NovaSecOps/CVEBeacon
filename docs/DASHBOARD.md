@@ -89,8 +89,9 @@ A compact row below the cards also shows **Assets**, **Assets to check**,
 source is on. The KEV counts cover findings for the current inventory. Each
 primary CVE ID counts once. A match can come from an alias. Select a count
 above zero to open those findings. Assets to check is the separate count of
-inventory assets marked for coverage review; it is not part of Assets with
-unknown coverage. Scan-dependent counts say **Not known** before the first
+inventory assets marked for coverage review. The link below the main cards adds
+these to **Assets with unknown coverage** and opens both groups in Coverage.
+Scan-dependent counts say **Not known** before the first
 scan. When the result is over 24 hours old, its time is unreliable, or the
 latest attempt failed or is unfinished, one warning at the top says so. Counts
 above zero then still show the last stored result. A zero says **Not known**
@@ -125,7 +126,7 @@ show zero says **Not known** in the chart and its table.
 
 Next to it, or below it on small screens, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
-needs review or coverage unknown. A completed run plots its count, normally 0.
+needs review or coverage unknown. A completed run plots its count as a solid point.
 A failed run with coverage warnings plots its count with a hollow point; when
 any plotted point comes from such a run, a key inside the chart says **Count
 from an incomplete run**. Only the latest plotted week shows its count on the
@@ -916,7 +917,8 @@ change scan or delivery state.
   Each row shows all available CVSS scores with versions and providers, the
   published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
-- **Clients** lists 50 scanned clients per page. The first page also shows
+- **Clients** lists 50 scanned clients per page. Each row shows how many
+  scanned assets lack a conclusive result. The first page also shows
   profiles absent from the latest successful scan. If saved details cannot be
   read, **Totals are incomplete** replaces the affected results.
   Choose **Show findings** for one list or **Show
@@ -967,7 +969,9 @@ Open **Client progress** from Home or Clients with the `view` permission.
 The page reads saved scans only. **Earlier** is the last successful scan on
 or before the selected UTC day, excluding the latest successful scan itself.
 The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
-If the date is too early, choose the oldest available scan.
+If the date is too early, choose the oldest available scan. A scan can finish
+with coverage warnings when the whole inventory was read and all enabled
+required sources answered. The dashboard job then succeeds with code `4`.
 
 Each advisory counts once per client. **Affected advisories** takes priority
 over **Advisories needing review**. Dismissed findings count, but assets without a client do
@@ -984,8 +988,11 @@ an identifier seen in the latest scan to open Findings for that client.
 **Still found** means both scans reported the advisory as affected or needing
 review. A returning advisory counts as new and keeps its first seen date.
 **No longer found** can follow an asset move or removal and does not prove a
-repair. **Assets with incomplete checks** counts each asset once per client
-across both scans. **Not compared** covers incomplete
+repair. **Inconclusive assets** counts unknown coverage and coverage needing
+review in each scan. **No results** counts assets whose searches returned nothing.
+An earlier finding followed by an empty search on the same asset is **Not
+compared**. **Assets with incomplete checks** counts assets with skipped or
+unfinished checks once per client across both scans. **Not compared** also covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a
 merge or split. Disabled product lookups do not prevent comparison of
 packages checked by OSV. An optional source outage only holds back findings

@@ -121,6 +121,18 @@ def test_dates_ties_failed_attempts_and_input_validation(page):
     assert browser.get(URL + "?client=Missing&print=yes").status_code == 404
 
 
+def test_older_client_can_change_date_even_when_neither_scan_contains_it(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, result("a", "PAST", client="Earlier"))
+    scan(store, NOW, result("b", "OTHER"))
+    assert "PAST" in body(browser, client="Earlier")
+    for query in ({}, {"print": "yes"}):
+        text = body(browser, client="Earlier", days=90, **query)
+        assert "No results for this client" in text and "OTHER" not in text
+        assert "oldest=yes" in text
+
+
 def test_reasons_mixed_status_and_private_print(page):
     path, browser = page
     store = StateStore(path)
@@ -651,7 +663,7 @@ def test_overview_total_and_latest_only_links(page):
     text = body(browser, date="2026-10-02")
     assert "<article" not in text and "CVE-2026-1200" not in text
     assert overview(text)[-1] == ("All clients", "3 → 3", "2 (1 not recorded) → 2 (1 not recorded)",
-                                  "0 → 0", "1", "1", "0")
+                                  "0 → 0", "0 → 0", "1", "1", "0")
     link = unescape(re.search(r'<a href="([^"]+)">Alder &amp; Co</a>', text)[1])
     assert "date=2026-10-02" in link
     detail = browser.get(link).text
@@ -750,7 +762,7 @@ def expected(client, old, new, past, latest):
     held = len(groups["Not compared"]) if before and after else 0
     row = (client + (" Partial checks" if partial else "") + (f" {held} not compared" if held else ""), pair(len(confirmed), len(affected)),
            pair(sum(any(past[n][1:]) for n in confirmed), sum(any(latest[n][1:]) for n in affected)),
-           pair(len(prior - confirmed), len(current - affected)),
+           pair(len(prior - confirmed), len(current - affected)), pair(0, 0),
            *(str(len(groups[label])) if before and after else "—" for label in ("New", "No longer found")),
            str(len(partial)))
     return row, groups, prior, current

@@ -30,6 +30,10 @@ path = "inventory.csv"</pre>
 {% elif count == 0 %}<span class="muted">No longer in the inventory</span>{% else %}Could not check{% endif %}
 {% endmacro %}
 
+{% macro inconclusive_assets(count) -%}
+{{ count }} asset{{ '' if count == 1 else 's' }} without a conclusive result
+{%- endmacro %}
+
 {% macro review_assets(client) -%}
 <a aria-label="{{ client.name }} · Assets needing review · {{ client.review_assets }}" href="{{ url_for('findings', scan_client=client.name, applicability='needs_review') }}">{{ client.review_assets }}</a>
 {%- endmacro %}

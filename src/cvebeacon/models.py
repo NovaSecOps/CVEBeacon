@@ -229,6 +229,7 @@ class QueryResult:
     coverage: Applicability | None = None
     coverage_reason: str | None = None
     cves: dict[str, QueryCVE] = field(default_factory=dict, repr=False, compare=False)
+    discovery_inconclusive: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {

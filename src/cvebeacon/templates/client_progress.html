@@ -26,7 +26,7 @@ Dismissed findings are included.</p>
     <li>Known exploited counts affected advisories listed as used in attacks.</li>
     <li>New advisories appear only in the latest scan. An advisory that returns keeps its first seen date.</li>
     <li>No longer found is not proof of a repair. An asset may have been removed or moved.</li>
-    <li>Assets with incomplete checks missed a required source in either scan. A dash means no comparison.</li>
+    <li>Inconclusive assets include checks needing review and searches with no results. Assets with incomplete checks missed a check in either scan. A dash means no comparison.</li>
     <li>Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.</li>
   </ul>
 </details>
@@ -40,9 +40,12 @@ Dismissed findings are included.</p>
 {% for index in range(3) %}
 {{ caller(index, '—' if index == 1 and not report.lists else count(row.then, index) ~ ' → ' ~ count(row.now, index)) }}
 {% endfor %}
-{{ caller(3, row.added if row.comparable else '—') }}
-{{ caller(4, row.gone if row.comparable else '—') }}
-{{ caller(5, row.gaps) }}
+{% set coverage %}<span>{{ count(row.then, 4) }} → {{ count(row.now, 4) }}
+{%- if row.then and row.then[5] or row.now and row.now[5] %}<br><span class="muted">No results <span class="progress-pair">{{ count(row.then, 5) }} → {{ count(row.now, 5) }}</span></span>{% endif %}</span>{% endset %}
+{{ caller(3, coverage) }}
+{{ caller(4, row.added if row.comparable else '—') }}
+{{ caller(5, row.gone if row.comparable else '—') }}
+{{ caller(6, row.gaps) }}
 {% endmacro %}
 
 {% macro identifier(value, owner, entry) -%}
@@ -83,7 +86,7 @@ Dismissed findings are included.</p>
 {% endmacro %}
 
 {% block content %}
-{% set labels = ['Affected advisories', 'Known exploited', 'Advisories needing review', 'New', 'No longer found', 'Assets with incomplete checks'] %}
+{% set labels = ['Affected advisories', 'Known exploited', 'Advisories needing review', 'Inconclusive assets', 'New', 'No longer found', 'Assets with incomplete checks'] %}
 {% set endpoint = 'watch.client_progress' %}
 <div class="progress-screen">
 {% if printable %}
@@ -91,7 +94,7 @@ Dismissed findings are included.</p>
 <p><a href="{{ url_for(endpoint, client=client or none, **selection) }}">Back to the report</a></p>
 {% else %}
 {% call page_header('Client progress', 'Compare advisories from two successful inventory scans.') %}
-{% if client and report and report.total > 1 %}{{ link_button('All clients', url_for(endpoint, **selection), 'secondary') }}{% endif %}
+{% if client and report %}{{ link_button('All clients', url_for(endpoint, **selection), 'secondary') }}{% endif %}
 {% if report and report.clients %}{{ link_button('Print this client' if report.single else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
 {% endcall %}
 {% if report and report.latest %}
@@ -124,7 +127,11 @@ Dismissed findings are included.</p>
 {% endcall %}
 {% endif %}
 {% if not report.clients %}
+{% if client %}
+{{ empty_state('No results for this client', 'Choose another date to find a scan that includes this client.') }}
+{% else %}
 {{ empty_state('No clients on this page' if report.total else 'No clients in these scans', 'Choose another page.' if report.total else 'Clients appear when a scanned asset has a client label.') }}
+{% endif %}
 {% elif report.totals %}
 <div class="progress-overview">
 <div{% if not printable %} class="progress-paper"{% endif %}><h2 class="progress-paper">Client progress</h2>{{ times() }}</div>

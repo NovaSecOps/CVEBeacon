@@ -15,6 +15,31 @@ Before upgrading, keep a verified backup that includes managed data and
 separate copies of the configuration and any inputs outside the backup.
 Install matching versions of Core and any companion packages you use.
 
+**Run an inventory scan after upgrading.** Only administrators can dismiss
+findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
+roles that need it. A new scan is required before the first dismissal.
+
+A scan succeeds when the whole inventory was read and every enabled required
+source answered its requests. Missing versions, unidentified products, empty
+searches and disabled sources can still leave assets without a conclusive
+result. Check that count on Home, Clients and Client progress. Exit code
+`4` and the coverage count are unchanged. A failed delivery still fails the
+attempt even when the scan results were saved.
+
+Clients, comparisons, statements, alerts and STIX can now use these scans.
+Older failed runs stay failed because the database cannot show whether an
+inventory file was skipped. If there is no earlier successful scan, run two
+scans and choose **Compare with the oldest scan**. If a client appears only
+in older scans, choosing another period may show **No results for this
+client**. Choose a date that includes it.
+
+**Check scheduled `web-detect` commands.** For a removed client, detection
+stops with exit code `1`. Restore the client first, or confirm reuse of the
+name with `--reuse-archive ARCHIVE` using the archive named in the message.
+Reuse leaves the archive intact. Detection writes a new `.web-sync` file
+that blocks a later restore. Stop detection and move that file aside before
+retrying the restore.
+
 **Products** now counts all saved products and shows up to 500 rows per page.
 Check each batch of up to 2,000 ready products before saving it. When direct
 evidence identifies a product but gives no version, choose **Add without
@@ -22,9 +47,9 @@ a version** where available. Possible matches need review. Inference alone
 cannot be added. See [Web assets](DASHBOARD.md#client-web-technology-detection)
 for the matching rules.
 
-**Affected findings** and **Needs review** on Home now also need a matching
-observation in the latest scan. The numbers can drop after the upgrade although
-the inventory is unchanged. Older results stay in **Findings**.
+**Affected findings** and **Needs review** on Home count retained findings
+when the asset matches the client, site, product and version in the latest
+scan. Counts can drop after the upgrade. Older results stay in **Findings**.
 
 The Technology report now counts each ID once per site in **Total current
 CVEs**, even across products. Detail exports identify the inventory versions
@@ -48,8 +73,8 @@ backup puts the restored rows under manual control again.
 
 1. Stop scheduled jobs and standalone detectors, turn off Auto and finish
    any pending restore with the current release. Stop all writers.
-2. Save the newer data separately. Later edits will be lost on rollback
-   unless you reconcile them separately.
+2. Save the newer data separately. Restoring the old copies loses dismissals
+   and later edits. Alerts sent since those copies were made can be sent again.
 3. Restore the matching 0.4.0 Core and Extensions together with the
    pre-upgrade configuration, accounts, databases, managed inventory and
    Web assets, including the original `.web-sync` files. Use the paired

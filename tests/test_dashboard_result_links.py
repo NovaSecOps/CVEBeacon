@@ -627,6 +627,21 @@ def test_asset_page_isolates_truncated_rows(results, asset, expected):
     assert "Totals are incomplete" not in client.get("/asset?asset_id=a2").text
 
 
+@pytest.mark.parametrize("operation", ["scan", "run"])
+def test_offline_inventory_job_finishes_with_coverage_warnings(results, operation):
+    _, store, client = results
+    app = client.application
+    app.extensions["dashboard_users"].add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    login(client)
+    response = client.post("/operations/run", data={"csrf": csrf(client, "/account"), "operation": operation})
+    assert response.status_code == 303
+    job = app.extensions["dashboard_jobs"].wait(int(response.location.rsplit("/", 1)[1]))
+    assert (job.status, job.exit_code) == ("succeeded", 4)
+    assert store.dashboard_snapshot()["attempt"]["status"] == "completed"
+    detail = client.get(response.location).text
+    assert "Coverage is incomplete" in detail and "assets without a conclusive result" in detail
+
+
 @pytest.mark.parametrize("payload", ["'{'", "json_set(payload_json,'$.asset.version',NULL)"])
 def test_dashboard_scan_reports_unreadable_findings_and_records_the_run(results, payload):
     _, store, client = results

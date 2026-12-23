@@ -17,6 +17,7 @@ import warnings
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
+from enum import IntEnum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -41,7 +42,7 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import ASSET_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -1335,6 +1336,11 @@ def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     return checks
 
 
+class _ScanExit(IntEnum):
+    # Keep the public code while distinguishing it from source or inventory failure.
+    ASSET_WARNINGS = 4
+
+
 def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
     store = StateStore(config.database_path)
     attempt_id = store.start_scan()
@@ -1347,7 +1353,7 @@ def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
         except CVEBeaconError:
             LOG.error("scan completion status could not be recorded")
         raise
-    store.finish_scan(attempt_id, successful=code == 0)
+    store.finish_scan(attempt_id, successful=code == 0 or code is _ScanExit.ASSET_WARNINGS)
     return code
 
 
@@ -1379,7 +1385,8 @@ def _run_all(config: AppConfig, *, yes: bool = False) -> int:
     if 3 in parts:
         return 3
     if 4 in parts:
-        return 4
+        # A combined job only gets the scan's warning marker if Watch also succeeded.
+        return parts[0] if not any(parts[1:]) else 4
     if 1 in parts:
         return 1
     if any(code != 0 for code in parts):
@@ -1543,7 +1550,8 @@ def run(args: argparse.Namespace) -> int:
                 archive = removed_client(config, args.client)
                 if archive and args.reuse_archive != archive:
                     print(f"A removed client has this name. Run cvebeacon inventory restore-client {archive} "
-                          f"or repeat with --reuse-archive {archive} to continue.", file=sys.stderr)
+                          f"or repeat with --reuse-archive {archive} to continue. Reusing the name creates "
+                          "a .web-sync file that blocks a later restore while it is in place.", file=sys.stderr)
                     return 1
             return run_detection(config, args.client, plan=args.plan)
         if args.command == "backup":
@@ -1770,17 +1778,19 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             )
             channels = configured_channels(config)
             observations = list(results)
+            incomplete = bool(managed_warnings or stored_warning)
             while True:
                 try:
                     run_id, events = store.record_scan(
                         observations, channels=channels, attempt_id=attempt_id,
-                        inventory_incomplete=bool(managed_warnings or stored_warning),
+                        inventory_incomplete=incomplete,
                     )
                     break
                 except AliasCollision as exc:
                     # The transaction rolled back. Retain the affected asset's
                     # baseline and report both claims, then save the other assets.
                     index = exc.index
+                    incomplete = True
                     results[index] = replace(results[index], coverage=Applicability.COVERAGE_UNKNOWN,
                                              coverage_reason=str(exc))
                     observations[index] = replace(results[index], findings=())
@@ -1811,7 +1821,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            return 4 if warnings or degraded or managed_warnings or stored_warning else 0
+            if degraded or incomplete:
+                return 4
+            return _ScanExit.ASSET_WARNINGS if warnings else 0
         results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
@@ -1946,7 +1958,10 @@ def main(argv: list[str] | None = None) -> int:
         # The HTTP library logs full request URLs at INFO. A Teams Workflow URL is a secret.
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
-        return run(args)
+        code = run(args)
+        if code is _ScanExit.ASSET_WARNINGS and dashboard_job_id() is not None:
+            print(ASSET_WARNINGS)
+        return int(code)
     except CVEBeaconError as exc:
         print(f"error: {exc}", file=sys.stderr); return 2
     except MemoryError:

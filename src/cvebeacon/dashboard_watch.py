@@ -556,7 +556,7 @@ def client_progress():
     report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest),
                      client=client, page=page, printable=bool(printing),
                      cvedb=config.cvedb_active(), vulncheck=vulncheck)
-    if client and report is not None and not report.get("clients"):
+    if client and report == {}:
         abort(404)
     selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
     return render_template("client_progress.html", report=report, selection=selection,
