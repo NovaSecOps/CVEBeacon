@@ -33,7 +33,7 @@ def _require(condition):
 
 
 def _signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, managed.changed_ns(info)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _private_chain(directory):
@@ -60,9 +60,7 @@ def _destination(config, directory):
 
 def _opened_source(source):
     try:
-        return backup._open_copy_source(source)
-    except managed.ManagedSourceError:
-        raise
+        return private_storage.private_file(source, readonly=True)
     except FileNotFoundError:
         raise _Changed from None
     except OSError:

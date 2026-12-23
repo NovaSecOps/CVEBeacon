@@ -14,6 +14,7 @@
 {{ link_button(back_label, back_url, kind='secondary') }}
 {% endcall %}
 {{ steps(['Choose a file', 'Review and save'], current=2) }}
+{% if not conflict %}
 {{ replacement_summary() }}
 {% if preview.missing_columns %}
 {% call callout('warning', 'Match the required columns') %}
@@ -25,6 +26,7 @@
 <p><a href="#save-options">Go to save options</a></p>
 {% endif %}
 {% call callout('info', 'Nothing is saved yet') %}<p>Changing the column matching or moving between pages only updates this preview. Nothing is stored until you choose Save inventory.</p>{% endcall %}
+{% endif %}
 {% if error %}{% call callout('danger', 'Inventory could not be saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 
 {% call card('Review this inventory') %}
@@ -45,6 +47,10 @@
   <input type="hidden" name="token" value="{{ token }}">
   <input type="hidden" name="page" value="{{ preview.page }}">
 
+  {% if pasted %}
+  <div class="form-actions">{{ button('Edit pasted rows', kind='secondary', name='action', value='edit') }}</div>
+  {% endif %}
+  {% if not conflict %}
   <h3>Match your columns</h3>
   <p class="help" id="column-help">Choose the matching column for each field. Use a unique Asset ID for each row. Vendor and Product identify most software; Version is optional, and a row without one is scanned for every version of the product.</p>
   <p class="help">{{ term('CPE', 'a standard name for a product and version') }} and {{ term('PURL', 'a standard name for a software package') }} are optional.</p>
@@ -110,6 +116,7 @@
     {% endif %}
     <span class="help">Save becomes available when at least one row is ready and no row has an error.</span>
   </div>
+  {% endif %}
 </form>
 {% endcall %}
 {% endblock %}

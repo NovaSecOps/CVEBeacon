@@ -378,7 +378,7 @@ def _publish_locked(
     if not is_unassigned:
         from .client_archive import require_no_unfinished_archive
 
-        require_no_unfinished_archive(directory, path.stem)
+        require_no_unfinished_archive(config, path.stem)
 
     recover(directory, users.path)
     private_directory(directory, owner_only=True)
@@ -531,6 +531,8 @@ def _publish_locked(
     label = (rows[0].client if rows else "") if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
               **(extra_detail or {})}
+    if data is not None:
+        detail["revision"] = hashlib.sha256(data).hexdigest()
     sync_directory(directory.parent)
     try:
         with users.transaction() as db:

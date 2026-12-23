@@ -79,6 +79,7 @@ EVALUATION_BATCH = 5000
 DELIVERY_RETRY_BASE_SECONDS = 300
 DELIVERY_RETRY_CAP_SECONDS = 6 * 3600
 DELIVERY_MAX_ATTEMPTS = 10
+DELIVERY_STATE_SQL = "CASE WHEN d.status='failed' AND d.attempts >= ? THEN 'given_up' ELSE d.status END"
 DELIVERY_SELECT_LIMIT = 1000
 DELIVERY_RECOVERY_SECONDS = 600
 DELIVERY_RETRY_FLOOR = "1970-01-01T00:00:00+00:00"
@@ -2145,12 +2146,27 @@ class WatchStore:
             raise StateError("watch database contains an invalid CVSS entry") from exc
         return {identifier: display_cvss(normalized_cvss(entries)) for identifier, entries in scores.items()}
 
+    @staticmethod
+    def _delivery_filter(state, channel):
+        sql, values = "", []
+        if channel:
+            sql += " AND d.channel=?"
+            values.append(channel)
+        if state == "attention":
+            sql += " AND d.status!='sent'"
+        elif state:
+            sql += f" AND {DELIVERY_STATE_SQL}=?"
+            values.extend((DELIVERY_MAX_ATTEMPTS, state))
+        return sql, values
+
     def events(
         self,
         *,
         limit: int = 50,
         rule: str | None = None,
         pending: bool | None = False,
+        state: str | None = None,
+        channel: str | None = None,
         kind: str | None = None,
         initial: bool | None = None,
         cve: str | None = None,
@@ -2173,16 +2189,16 @@ class WatchStore:
         if rule is not None:
             clauses.append("e.rule = ?")
             parameters.append(rule.casefold())
-        if pending is True:
-            clauses.append(
-                "EXISTS (SELECT 1 FROM watch_delivery d "
-                "WHERE d.event_id=e.id AND d.status='pending')"
-            )
-        elif pending is None:
-            clauses.append(
-                "NOT EXISTS (SELECT 1 FROM watch_delivery d "
-                "WHERE d.event_id=e.id AND d.status='pending')"
-            )
+        if state or channel:
+            match, values = self._delivery_filter(state, channel)
+            clauses.append("EXISTS (SELECT 1 FROM watch_delivery d WHERE d.event_id=e.id" + match + ")")
+            parameters.extend(values)
+        if pending is True or pending is None:
+            match, values = self._delivery_filter(None, channel)
+            predicate = "EXISTS" if pending else "NOT EXISTS"
+            clauses.append(f"{predicate} (SELECT 1 FROM watch_delivery d "
+                           "WHERE d.event_id=e.id AND d.status='pending'" + match + ")")
+            parameters.extend(values)
         if kind is not None:
             clauses.append("e.kind = ?")
             parameters.append(kind)
@@ -2254,7 +2270,8 @@ class WatchStore:
         return tuple(output)
 
     def event_deliveries(
-        self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None
+        self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None,
+        state: str | None = None, channel: str | None = None,
     ) -> dict[int, EventDeliveries]:
         """Return capped per-channel deliveries for the selected events.
 
@@ -2270,6 +2287,7 @@ class WatchStore:
         if len(identifiers) > 500:
             raise StateError("too many delivery events selected")
         marks = ",".join("?" for _ in identifiers)
+        match, values = self._delivery_filter(state, channel)
         with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
@@ -2277,9 +2295,9 @@ class WatchStore:
                 "SELECT d.event_id,d.channel,d.status,d.attempts,d.last_error,"
                 "d.updated_at,ROW_NUMBER() OVER ("
                 "PARTITION BY d.event_id ORDER BY d.channel) AS row_number "
-                "FROM watch_delivery d WHERE d.event_id IN (" + marks + ")"
+                "FROM watch_delivery d WHERE d.event_id IN (" + marks + ")" + match +
                 ") WHERE row_number <= ? ORDER BY event_id, channel",
-                (*identifiers, per_event + 1),
+                (*identifiers, *values, per_event + 1),
             ).fetchall()
         output = {
             identifier: EventDeliveries() for identifier in identifiers
@@ -3911,8 +3929,9 @@ class WatchStore:
                 (attempts, following, error[:500], identifier),
             )
 
-    def view(self, identifier: str, *, catalogs: Sequence[str] = ()) -> Any | None:
-        with self.read() as db:
+    def view(self, identifier: str, *, catalogs: Sequence[str] = (),
+             db: sqlite3.Connection | None = None) -> Any | None:
+        with self.read() if db is None else nullcontext(db) as db:
             return self._view(db, identifier, catalogs)
 
     def status(self, *, catalogs: Sequence[str] = ()) -> dict[str, Any]:

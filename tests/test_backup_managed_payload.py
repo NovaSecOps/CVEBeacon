@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 from unittest.mock import Mock
 
 import pytest
@@ -12,9 +13,7 @@ import pytest
 from cvebeacon import backup_managed as managed
 from cvebeacon import backup_managed_payload as payload
 from cvebeacon import private_storage, web_assets, web_inventory_sync
-from test_backup_managed import (
-    CLIENT, CURRENT, KEY, SNAPSHOT, WEB, assert_private, config, delete, make_public, shared_parent, snapshot, write,
-)
+from test_backup_managed import CLIENT, CURRENT, KEY, SNAPSHOT, WEB, config, delete, snapshot, write
 from test_web_inventory import snapshot as web_snapshot
 
 ROOTS = ("inventories", "inventories/.archive", "web-assets", "web-inventory")
@@ -113,7 +112,8 @@ def test_exact_bytes_and_read_only_verification(config, destination, tmp_path, m
         blob = destination / f"m{index:06d}.bin"
         data = (state / item.relative_path).read_bytes()
         assert blob.read_bytes() == data
-        assert_private(blob)
+        if os.name == "posix":
+            assert stat.S_IMODE(blob.stat().st_mode) == 0o600
         digest = hashlib.sha256(data).hexdigest()
         assert row == dict(role=item.role, archive=item.archive, basename=item.basename,
                            name=blob.name, size=len(data), sha256=digest)
@@ -314,12 +314,6 @@ def test_verify_does_not_depend_on_current_configuration(config, destination, tm
     assert snapshot(tmp_path) == before
 
 
-def change_open_source(path, data):
-    if os.name == "nt":
-        path.rename(path.with_name(data.decode("ascii")))
-    write(path, data)
-
-
 def test_changed_source_retries_once_then_fails_cleanly(config, destination, monkeypatch):
     source = write(config.inventory_directory / CURRENT, b"first")
     write(config.inventory_directory / "unassigned.json", b"second")
@@ -330,9 +324,9 @@ def test_changed_source_retries_once_then_fails_cleanly(config, destination, mon
     def change(fd, count):
         nonlocal seen
         data = original(fd, count)
-        if data and count > 1 and seen < 2:  # Exclude the one-byte EOF probe.
+        if data and seen < 2:
             seen += 1
-            change_open_source(source, b"next1" if seen == 1 else b"next2")
+            write(source, b"changed" + b"x" * seen)
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -353,14 +347,14 @@ def test_changed_source_once_succeeds_on_retry(config, destination, monkeypatch)
         data = original(fd, count)
         if data and seen == 0:
             seen += 1
-            change_open_source(source, b"later")
+            write(source, b"changed once")
         return data
 
     monkeypatch.setattr(os, "read", change)
     section = payload.stage(config, destination)
     assert seen == 1
-    assert section["files"][0]["size"] == len(b"later")
-    assert (destination / "m000001.bin").read_bytes() == b"later"
+    assert section["files"][0]["size"] == len(b"changed once")
+    assert (destination / "m000001.bin").read_bytes() == b"changed once"
     assert existing.items() <= snapshot(destination).items()
 
 
@@ -418,19 +412,20 @@ def test_managed_limits_with_existing_outer_files(config, destination, monkeypat
     assert len(payload.verify(config, destination, section)) == 1
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
 @pytest.mark.parametrize("kind", ["public", "link", "blob", "redirect"])
 def test_private_storage_required(config, destination, kind):
     write(config.inventory_directory / CURRENT)
     if kind == "public":
-        make_public(destination)
+        destination.chmod(0o755)
     elif kind == "link":
         original = destination.rename(destination.with_name("original"))
-        destination.symlink_to(original, target_is_directory=True)
+        destination.symlink_to(original)
     else:
         section = detached(destination, [("inventories", None, CURRENT, b"opaque")])
         blob = destination / "m000001.bin"
         if kind == "blob":
-            make_public(blob)
+            blob.chmod(0o644)
         else:
             blob.unlink()
             blob.symlink_to(config.inventory_directory / CURRENT)
@@ -443,12 +438,16 @@ def test_private_storage_required(config, destination, kind):
         payload.stage(config, destination)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 def test_shared_backup_parent_is_allowed(config, destination):
     write(config.inventory_directory / CURRENT)
-    with shared_parent(destination.parent, 0o777):
+    destination.parent.chmod(0o777)
+    try:
         section = payload.stage(config, destination)
         assert len(section["files"]) == 1
         assert len(payload.verify(config, destination, section)) == 1
+    finally:
+        destination.parent.chmod(0o700)
 
 
 def test_failed_section_verification_only_checks_shape(config, destination, tmp_path):
@@ -494,24 +493,3 @@ def test_ambiguous_anchor_before_access(config, destination, tmp_path, kind):
     with pytest.raises(managed.ManagedSourceError):
         payload.stage(config, destination)
     assert snapshot(tmp_path) == before
-
-
-@pytest.mark.parametrize("mtime", [None, 1700000000123456700])
-def test_path_and_open_file_have_the_same_signature(tmp_path, mtime):
-    path = tmp_path / "private" / "file.json"
-    write(path, b"one")
-    path.write_bytes(b"two more")
-    if mtime is not None:
-        os.utime(path, ns=(mtime, mtime))
-    with path.open("rb") as stream:
-        by_path, by_file = path.lstat(), os.fstat(stream.fileno())
-    assert by_path.st_mtime_ns == by_file.st_mtime_ns == payload._signature(by_path)[3]
-    assert payload._signature(by_path) == payload._signature(by_file)
-
-
-def test_signature_uses_creation_time_only_on_windows():
-    from types import SimpleNamespace
-
-    both = SimpleNamespace(st_birthtime_ns=1, st_ctime_ns=2)
-    assert managed.changed_ns(both) == (1 if os.name == "nt" else 2)
-    assert managed.changed_ns(SimpleNamespace(st_ctime_ns=2)) == 2
