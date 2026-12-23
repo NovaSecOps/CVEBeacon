@@ -32,7 +32,7 @@ from .clients import (
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import inspect_inventory, load_inventory, normalize_version
+from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Applicability, Asset, HealthStatus
@@ -1481,9 +1481,12 @@ def run(args: argparse.Namespace) -> int:
             print(scheduling.timer_control(args.action))
         return 0
     from .update_transaction import ensure_ready
-    ensure_ready(args.command)
+    transaction = ensure_ready(args.command)
     if args.command == "doctor":
         _check_companion_versions()
+        # The 0.4.0 updater sets no marker. Its open transaction and flags identify the check.
+        args.updating = os.environ.get("CVEBEACON_UPDATE_CHILD") == "1" or bool(
+            transaction and transaction["phase"] == "health" and args.local_state and args.allow_watch_only)
     if args.command == "dashboard":
         from .dashboard_auth import hash_password
         print(hash_password())
@@ -1879,16 +1882,16 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         managed_warnings: list[str] = []
         # The updater must be able to finish or roll back when a list was already damaged.
         # The dashboard is needed to repair it.
-        updating = os.environ.get("CVEBEACON_UPDATE_CHILD") == "1"
         try:
             assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
-        except InventoryValidationError:
-            if not (updating and managed_warnings):
+        except EmptyInventoryError:
+            if not managed_warnings:
                 raise
             assets = []
         store.initialize()
         checks = {"configuration": "ok", "inventory": f"ok ({len(assets)} assets)", "state": "ok", "teams_secret": "not required" if not config.teams.enabled else ("set" if config.secret(config.teams.webhook_env) else "missing"), "email_secrets": "not required" if not config.email.enabled else ("set" if all(config.secret(x) for x in (config.email.tenant_id_env, config.email.client_id_env, config.email.client_secret_env)) else "missing")}
         if managed_warnings:
+            checks["inventory"] = f"incomplete ({len(assets)} readable assets)"
             checks["managed_inventory"] = managed_warnings
         if args.local_state:
             checks["teams_secret"] = checks["email_secrets"] = "not checked (local state only)"
@@ -1896,7 +1899,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["live_sources"] = _live_source_checks(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
-        return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not updating) else 0
+        return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not args.updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
         target = args.schedule_target or default_command(

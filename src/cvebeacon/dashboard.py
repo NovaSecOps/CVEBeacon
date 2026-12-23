@@ -1432,7 +1432,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if not is_post:
             # Static report pages do not need to parse a standalone configured file.
             warnings = []
-            if inventory.managed_directory is not None:
+            if inventory.managed_directory is not None or inventory.web_snapshots:
                 with report_cache_lock:
                     try:
                         stamp = _report_inventory_stamp(inventory, report_snapshots)
