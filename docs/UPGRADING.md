@@ -29,7 +29,10 @@ exit 2 before changing any data. Correct the setting before continuing.
 
 ### Before the upgrade
 
-1. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
+1. **Send waiting alerts first** if you can: run a scan with 0.3.x and check that
+   no delivery is pending or failed. If you later go back to the copies taken
+   here, alerts that were still waiting in them are sent again.
+2. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
    configuration file and selected secret files. Also copy the configured
    inventory file, the whole `inventories/` directory including hidden entries
    and `*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/`
@@ -37,7 +40,7 @@ exit 2 before changing any data. Correct the setting before continuing.
    channels, also copy the Automation ledger. Take all copies at the same point
    in time with the writers stopped, and keep a verified copy outside the data
    directory.
-2. **Check space in the Automation ledger** if many alerts are waiting. See
+3. **Check space in the Automation ledger** if many alerts are waiting. See
    [notification extensions](NOTIFICATION_EXTENSIONS.md).
 
 Install the core, extensions and automation packages at the same version. The
@@ -48,8 +51,9 @@ previously installed package at the release version automatically.
 No state or watch database migration is needed: their schemas are unchanged
 from 0.3.0. Opening an existing account database creates an empty
 `cb_exposure_consent` table and keeps existing accounts, roles and audit
-records. `migrate` and `doctor` still check the integrity of every database.
-With large databases this takes a while and prints nothing until it is done.
+records. `migrate` and `doctor` still check the integrity of the state, watch
+and account databases. With large databases this takes a while and prints
+nothing until it is done.
 
 ### After the upgrade
 
@@ -110,7 +114,8 @@ configured inventory file, and the matching `inventories/`, `web-assets/`,
 `web-inventory/`, `web-fingerprints/` and allowlist CA bundle copies from the
 same point in time, together with the Automation ledger if you use it. Move the
 live data folders aside rather than overlaying them, as in the 0.2.x section
-below. Changes made after those copies are lost.
+below. Changes made after those copies are lost. Alerts that were waiting in
+the copies are sent again, even if 0.4.0 already delivered them.
 
 A 0.3.0 executable accepts the other data written by 0.4.0:
 
@@ -124,9 +129,10 @@ A 0.3.0 executable accepts the other data written by 0.4.0:
   not visible as live inventory to 0.3.0, and 0.3.0 cannot restore them; use
   `cvebeacon inventory restore-client ARCHIVE` with 0.4.0 before rolling back if
   the client should be live.
-- An unfinished inventory change is completed by the next 0.3.0 run that loads
-  the inventory, for example `cvebeacon inventory validate`; the journal marker
-  is removed and the staged inventory is published.
+- An unfinished inventory change is settled by the next 0.3.0 run that loads
+  the inventory, for example `cvebeacon inventory validate`. It publishes the
+  change if its audit entry was already saved and discards it otherwise. Open
+  the dashboard with 0.4.0 before going back and check that the change is there.
 - Saved results of a detection run by 0.4.0 Extensions are readable by 0.3.0
   and can be inspected and saved in its older state format.
 

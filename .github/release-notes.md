@@ -7,7 +7,7 @@ Released {{DATE}}.
 ### Daily work
 
 - **Home, Findings and Alerts.** Home starts with the last successful scan and what needs attention. A zero that the last scan could not confirm says "Not known". Findings shows totals for all pages of the current filters. Alerts shows the delivery status and the highest known CVSS score.
-- **One summary per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. Now each product and client gets one summary with the number of possible and known exploited CVEs. Confirmed findings are still listed one by one and come first. This applies to email, Teams and all Automation channels.
+- **One summary per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. When the missing version is the only reason for review, each product and client now gets one summary with the number of possible and known exploited CVEs. Confirmed findings come first, one line each. This applies to email, Teams and all Automation channels. Automation can split a long summary over several messages.
 - **Large findings no longer block alerts.** In 0.3.0, a finding for a product with hundreds of affected versions, such as a router or processor family, could stop every later alert on the Automation channels. After the upgrade, Automation continues with the waiting alerts.
 - **Separated advisories no longer stop scans.** In 0.3.0, two linked package advisories that a source later separated could stop this and every later scan for all assets. Scans now finish and keep the known findings, also on an installation where this already happened.
 - **Links and filters.** Linked counts on Home and Clients open the entries they count. Alerts can be filtered by exact client, delivery state and channel. Current findings follow an asset when it moves to another client.
@@ -56,10 +56,10 @@ These are measurements with synthetic data.
 After the upgrade:
 
 - **Run one new detection per client** that uses automatic inventory changes. Results saved by 0.3.x are shown but not applied.
-- **Scan alerts** can arrive in up to five messages per run on each built-in scan channel.
+- **Scan alerts** can arrive in up to five messages per run on each built-in scan channel. If more alerts are waiting, the fifth message gives only a number for the ones it does not list. **History** has all of them.
 - **Client archives.** Accounts with `view` and `manage_inventory` can now archive clients.
 
-The state and watch databases need no migration. **Going back to 0.3.0** by hand has extra steps. Version 0.3.0 cannot read the new Web sync files (`*.web-sync`) or backups that include client data, and it can delete those backups as expired. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040). The native updater attempts to restore the previous release and data after a failed update. Starting a backup restore resets consent for host exposure lookups. A user with `manage_web_assets` can enable them again per client. See the [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md).
+The state and watch databases need no migration. **Going back to 0.3.0** by hand has extra steps. Version 0.3.0 cannot read the new Web sync files (`*.web-sync`) or backups that include client data, and it can delete those backups as expired. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040). The native updater attempts to restore the previous release and data after a failed update. Starting a backup restore resets consent for host exposure lookups. A user with `view` and `manage_web_assets` can enable them again per client. See the [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md).
 
 ## Artifacts
 
