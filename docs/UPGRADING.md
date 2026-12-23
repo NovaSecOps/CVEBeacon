@@ -8,14 +8,23 @@ preserve existing records. Back up before upgrading with
 `cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
 older executable against newer schemas.
 
-## Web inventory and 0.4.0
+## Web inventory from 0.3.0 or 0.4.0
 
 Before upgrading, keep a verified backup that includes managed data and
 separate copies of the configuration and any inputs outside the backup.
-Rows from 0.4.0 have no record of who last wrote them. They stay under manual
-control, including those added by Auto. In Auto mode, **Changes** shows how
-many web inventory rows need manual decisions. Review future changes there.
-Accepting an update leaves the row under manual control.
+Web rows from 0.3.0 or 0.4.0 without a record of who last wrote them
+start under manual control, including rows added by Auto. Accepting a
+version update leaves a manual row under your control.
+
+To let Auto handle future changes, run a complete detection for the client.
+In Review or Auto mode, open **Changes** and review **Rows outside Auto**.
+Select up to 100 rows per page, choose **Let Auto manage the selected rows**
+and confirm the count. The product and site must still match. The detected
+version can differ. Repeat for the remaining rows you want to hand over.
+Confirmation leaves the mode and versions unchanged. On the next complete
+detection in Auto mode, Auto may update the versions and, if automatic
+removal is enabled, remove missing rows after the grace period. Restoring a
+backup puts the restored rows under manual control again.
 
 ### Going back to 0.4.0
 

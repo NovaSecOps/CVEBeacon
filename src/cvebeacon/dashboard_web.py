@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import hmac
 import json
 import math
 import re
@@ -81,11 +82,17 @@ _REASON_LABELS = {
 _ROW_LIMIT = 500
 
 
-def _sync_page_number(values):
-    value = values.get("sync_page", "")
+def _sync_page_number(values, name="sync_page"):
+    value = values.get(name, "")
     if not 1 <= len(value) <= 6 or not value.isascii() or not value.isdecimal():
         return 1
     return max(1, int(value))
+
+
+def _handover_token(current, page, selection=None):
+    data = [g.sid, current.client, page, _revision(current.previous), _revision(current.before),
+            current.evidence and current.evidence.revision, current.settings.mode, selection]
+    return hmac.digest(current_app.secret_key, json.dumps(data).encode(), "sha256").hex()
 
 
 def _client_sync_mode(config, client):
@@ -121,7 +128,7 @@ def section_tab_counts(config, client, *, output=None, document=None, ready_coun
             reviews = file_reviews
         if ready_count is None:
             ready_count = _ready_product_count(
-                config, document.get("client", client), output, products[:1000])
+                config, document.get("client", client), output, products)
     counts["detection"] = len((reviews or [])[:1000])
     counts["products"] = ready_count
     return counts
@@ -153,8 +160,8 @@ def _ready_product_count(config, client, output, products):
             managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
             pass
-    match_products(client, products, snapshots, managed_assets)
-    return actions.ready_count(products)
+    match_products(client, products, snapshots, managed_assets, limit=actions.PRODUCT_LIMIT)
+    return actions.ready_count(products[:actions.PRODUCT_LIMIT])
 
 
 def _passthrough_query(values):
@@ -270,6 +277,7 @@ _REPORTED_LABELS = {"reported": "Reported", "not": "Not reported", "changed": "C
 _CONFIDENCE_NAMES = {"high": "High", "medium": "Medium", "low": "Low"}
 _SYNC_MESSAGES = {
     "mode": "Inventory sync setting saved.",
+    "confirm-handover": "Auto can manage the selected rows after the next complete detection.",
     "ignore": "Product ignored until it changes.",
     "keep-version": "Kept the inventory version.",
     "update": "Updated the inventory version.",
@@ -902,7 +910,7 @@ def create_web_blueprint(config):
                 if review_path.exists() or review_path.is_symlink():
                     detail = decode_json(read_bytes(review_path))
                     products, reviews, run = _review_metadata(detail, client)
-                    truncated = len(products) > 1000 or len(reviews) > 1000
+                    truncated = len(products) > actions.PRODUCT_LIMIT or len(reviews) > 1000
                     versions_hidden = any(item.get("reason") == "version-unknown" for item in reviews)
                     for item in reviews:
                         display, target_url = _redirect_target_urls(item.get("redirect_target"))
@@ -928,7 +936,7 @@ def create_web_blueprint(config):
                                     counts[reason] = counts.get(reason, 0) + 1
                             reason_counts = [(reason, _REASON_LABELS[reason], counts[reason])
                                              for reason in _REASON_LABELS if reason in counts]
-                    products, reviews = products[:1000], reviews[:1000]
+                    reviews = reviews[:1000]
                 if page == "detection":
                     last_job = next((job for job in manager().store.recent(200)
                                      if job.operation in {"web-detect", "web-plan"}
@@ -944,7 +952,7 @@ def create_web_blueprint(config):
             "html": "markup", "url": "link", "script": "script",
             "style": "stylesheet", "manifest": "manifest", "robots": "robots.txt",
         }
-        for item in products:
+        for item in products[:actions.PRODUCT_LIMIT]:
             labels = [evidence_words[kind] for kind in item.get("evidence_types", [])
                       if kind in evidence_words]
             labels.extend(f"Inferred from {source}" for source in item.get("implied_by", []))
@@ -972,7 +980,8 @@ def create_web_blueprint(config):
         if products:
             from .tech_report import match_products
 
-            targets = match_products(client, products, snapshots, managed_assets)
+            targets = match_products(client, products, snapshots, managed_assets, limit=actions.PRODUCT_LIMIT)
+            products = products[:actions.PRODUCT_LIMIT]
         for item in products:
             _decorate_product(item)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
@@ -1136,6 +1145,8 @@ def create_web_blueprint(config):
                 "url": _product_url(client, flt, rep="changed")})
         add_selected = can_add and any(item["pickable"] for item in matched[:_ROW_LIMIT])
         selectable_any = add_selected or (can_report and any(item.get("asset_id") for item in matched))
+        manual = sync_view.manual_rows if page == "changes" and sync_view else []
+        manual_page = min(_sync_page_number(request.args, "manual_page"), max(1, math.ceil(len(manual) / 100)))
         sync_changes = [] if sync_view is None else sorted(
             ((identity, change) for identity, change in sync_view.proposals.items()
              if sync_settings.mode == "review" or change.kind == "remove" or change.manual),
@@ -1297,6 +1308,8 @@ def create_web_blueprint(config):
                                marked=marked, withdrawn=withdrawn, managed_enabled=config.managed_inventory,
                                ready_total=ready_total, managed_warning=managed_warning,
                                sync_settings=sync_settings, sync_view=sync_view,
+                               manual=manual, manual_page=manual_page,
+                               handover_token=_handover_token(sync_view, manual_page) if can_add and manual else "",
                                sync_changes=sync_changes[sync_start:sync_start + _ROW_LIMIT],
                                sync_groups=sync_groups, sync_total=len(sync_changes),
                                sync_page=sync_page, sync_pages=sync_pages,
@@ -1656,7 +1669,7 @@ def create_web_blueprint(config):
             except (CVEBeaconError, ValueError, OSError):
                 pass
         try:
-            products = _review_metadata(decode_json(read_bytes(review_path)), client)[0][:1000]
+            products = _review_metadata(decode_json(read_bytes(review_path)), client)[0]
         except (CVEBeaconError, ValueError, OSError):
             raise ConfigurationError("The saved detection results could not be read.") from None
         return products, snapshots
@@ -1700,7 +1713,8 @@ def create_web_blueprint(config):
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
-        match_products(client, products, snapshots, assets)
+        match_products(client, products, snapshots, assets, limit=actions.PRODUCT_LIMIT)
+        products = products[:actions.PRODUCT_LIMIT]
         coverage = WebCoverage(client, assets)
         description = ""
         if mode == "filtered":
@@ -1736,7 +1750,8 @@ def create_web_blueprint(config):
     def inventory_sync():
         client = form_client()
         action = _text(request.form, "action", required=True, limit=20)
-        if action not in {"mode", "ignore", "keep-version", "update", "remove", "keep-removal", "reconsider"}:
+        if action not in {"mode", "ignore", "keep-version", "update", "remove", "keep-removal", "reconsider",
+                          "handover", "confirm-handover"}:
             abort(400)
         lock = None
         active_mode = ""
@@ -1754,8 +1769,25 @@ def create_web_blueprint(config):
                 if current is None:
                     raise ConfigurationError(sync.STALE)
                 active_mode = current.settings.mode
-                current.decide(_text(request.form, "asset_id", required=True, limit=64),
-                               _text(request.form, "sync_token", required=True, limit=64), action)
+                if action in {"handover", "confirm-handover"}:
+                    page = _sync_page_number(request.form, "manual_page")
+                    rows = dict(current.manual_rows[(page - 1) * 100:page * 100])
+                    picks = request.form.getlist("manual")
+                    confirm = action == "confirm-handover"
+                    if not confirm and "all_manual" in request.form:
+                        picks = list(rows)
+                    token = _text(request.form, "handover_token", required=True, limit=64)
+                    expected = _handover_token(current, page, picks if confirm else None)
+                    if (not picks or len(picks) > 100 or len(set(picks)) != len(picks)
+                            or not set(picks).issubset(rows) or not hmac.compare_digest(token.encode(), expected.encode())):
+                        raise ConfigurationError(sync.STALE)
+                    if not confirm:
+                        return render_template("web_handover.html", client=client, picks=picks, page=page,
+                                               token=_handover_token(current, page, picks))
+                    current.handover({key: rows[key] for key in picks})
+                else:
+                    current.decide(_text(request.form, "asset_id", required=True, limit=64),
+                                   _text(request.form, "sync_token", required=True, limit=64), action)
         except PermissionError:
             abort(403)
         except ConfigurationError as exc:
@@ -1866,7 +1898,7 @@ def create_web_blueprint(config):
             return render(client, error=str(RunInProgress(lock.holder)), status=409)
         try:
             products, _ = saved_products(client)
-            known = {item["asset_id"]: item for item in products
+            known = {item["asset_id"]: item for item in products[:actions.PRODUCT_LIMIT]
                      if web_reported.ASSET_ID.fullmatch(item.get("asset_id") or "")}
             chosen = [asset_id for asset_id in dict.fromkeys(picks) if asset_id in known]
             path, output = paths(config, client)

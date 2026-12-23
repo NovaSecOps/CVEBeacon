@@ -13,9 +13,9 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import (GENERIC_VENDORS, MANUAL_SUFFIX, assignable_versions, inventory_vendor, npm_purl,
-                            ready_version, web_decision, web_product_key)
+from .web_inventory import (MANUAL_SUFFIX, inventory_vendor, npm_purl, product_key, ready_version, web_decision)
 
+PRODUCT_LIMIT = 1000
 MAX_PICKS = 2000
 MAX_VERSION = 100
 STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
@@ -28,14 +28,6 @@ SERVICE_REASON = "A third-party service has no installed version to scan."
 
 class RowRefused(ValueError):
     """A product cannot become an inventory row; the message is safe to show."""
-
-
-def shown_versions(item, decision=None):
-    """Compare assignable observations, falling back to an exact embedded version."""
-    versions = assignable_versions(v.strip() for v in item.get("versions", ()))
-    if not versions and (version := (decision or web_decision(item)).version):
-        return [version]
-    return versions
 
 
 def snapshot_index(client, rows, manifest):
@@ -99,15 +91,6 @@ def build_row(item, client, version):
     except (ValueError, InventoryValidationError, KeyError):
         raise RowRefused("These details cannot be saved as an inventory row.") from None
     return asset
-
-
-def product_key(item):
-    """The same product on different start pages shares a site and identity."""
-    vendor, product = item.get("vendor", ""), item.get("product") or item.get("name", "")
-    identity = web_product_key(product if vendor in GENERIC_VENDORS else vendor, product,
-                               cpe=item.get("cpe", ""), ecosystem=item.get("ecosystem", ""),
-                               package=item.get("package", ""))
-    return item.get("hostname", "").casefold(), identity
 
 
 def ready_count(items):

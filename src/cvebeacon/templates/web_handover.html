@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% from 'ui.html' import page_header, button %}
+{% block title %}Confirm Auto management · CVEBeacon{% endblock %}
+{% block content %}
+{{ page_header('Let Auto manage ' ~ picks|length ~ (' row' if picks|length == 1 else ' rows') ~ ' for ' ~ client ~ '?') }}
+<p>Auto may update each version and, if automatic removal is enabled, remove missing rows after the grace period.</p>
+<form method="post" action="{{ url_for('web.inventory_sync') }}" class="form-actions">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
+<input type="hidden" name="manual_page" value="{{ page }}"><input type="hidden" name="handover_token" value="{{ token }}">
+{% for key in picks %}<input type="hidden" name="manual" value="{{ key }}">{% endfor %}
+<input type="hidden" name="action" value="confirm-handover">{{ button('Confirm') }}
+<a class="btn btn-secondary" href="{{ url_for('web.changes', client=client, manual_page=page) }}">Cancel</a>
+</form>
+{% endblock %}

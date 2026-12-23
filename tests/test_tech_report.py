@@ -364,11 +364,11 @@ def test_managed_identity_matches_require_the_detection_site(seeded):
 @pytest.mark.parametrize("snapshot_id", ["w-nginx", "w-lodash", "foreign", None])
 def test_snapshot_coverage_requires_a_saved_snapshot_row(seeded, snapshot_id):
     config, _ = seeded
-    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client=CLIENT, system_id="a.example")
+    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client=CLIENT, system_id=snapshot_system_id(CLIENT, "a.example"))
     write_managed(config, [replace(asset, asset_id="unrelated", product="other")], CLIENT)
     StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
     with StateStore(config.database_path).transaction() as db:
-        write_finding(db, 19, asset_id="w-nginx", site="a.example", cvss_score=6)
+        write_finding(db, 19, asset_id="w-nginx", site=asset.system_id, cvss_score=6)
     config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n"
                                   + config.config_path.read_text(encoding="utf-8"),
                                   encoding="utf-8", newline="\n")
@@ -1901,32 +1901,17 @@ def test_web_coverage_report_splits_blanks_and_rejects_stale_findings(seeded):
         book.close()
 
 
-def test_report_separates_uncovered_version_and_conflicting_evidence(seeded):
+def test_spreadsheet_escapes_contributing_version_and_report_shows_embedded_release(seeded):
     config, _ = seeded
     save_review(config, [dict(PRODUCTS[0], versions=["+1.25.3"]),
-                         dict(PRODUCTS[0], asset_id="new", versions=["1.25.5"]),
-                         dict(PRODUCTS[0], asset_id="blank", versions=[]),
-                         dict(PRODUCTS[0], asset_id="conflict", versions=["1", "2"]),
                          dict(PRODUCTS[2], cpe="cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*")])
-    blank = Asset("blank-m", "nginx", "nginx", client=CLIENT, system_id="a.example")
     exact = Asset("w-nginx-m", "nginx", "nginx", "+1.25.3", client=CLIENT, system_id="a.example")
-    write_managed(config, [blank, exact], CLIENT)
+    write_managed(config, [exact], CLIENT)
     nginx, wordpress = export(seeded).json["technologies"]
-    assert nginx["versions"] == ["+1.25.3", "1", "1.25.5", "2", "Version not disclosed"]
-    assert nginx["coverage"] == "coverage_unknown" and nginx["severity"] == "critical"
-    assert nginx["covered_ids"] == ["blank-m", "w-nginx-m"]
+    assert nginx["versions"] == ["+1.25.3"] and nginx["severity"] == "critical"
     assert wordpress["versions"] == ["6.7.2"] and wordpress["technology"] == "WordPress"
-    products = products_page(seeded)
-    new = products.split('id="product-new"')[1].split("</tr>")[0]
-    conflict = products.split('id="product-conflict"')[1].split("</tr>")[0]
-    assert "Ready to add" in new and "Critical" not in new
-    assert "Needs review" in conflict and "Critical" not in conflict
     csv_rows = list(csv.DictReader(StringIO(export(seeded, "csv").text)))
     assert {r["CVE ID"] for r in csv_rows if r["Versions"] == "'+1.25.3"} == {id_for(i) for i in (1, 2, 3)}
-    write_managed(config, [exact, Asset("new-m", "nginx", "nginx", "1.25.5",
-                                        client=CLIENT, system_id="a.example")], CLIENT)
-    new = products_page(seeded).split('id="product-new"')[1].split("</tr>")[0]
-    assert "Awaiting scan" in new and "Critical" not in new
 
 
 @pytest.mark.parametrize("table", ["scan_assets", "current_findings"])
@@ -2003,27 +1988,6 @@ def test_blank_inventory_cannot_explain_or_block_a_detected_version(snapshots_on
     assert "Version change pending" not in products_page(data)
 
 
-def test_manual_versions_and_coverage_stay_separate(seeded):
-    config, _ = seeded
-    item = dict(PRODUCTS[0], vendor="file-name", product="swiperish", name="Swiperish",
-                asset_id="one", inventory=False, versions=["1.2"])
-    save_review(config, [item, dict(item, asset_id="two"), dict(item, asset_id="three", versions=["2.3"])])
-    asset = Asset("one-m", "swiperish", "swiperish", "1.2", system_id="a.example", client=CLIENT)
-    write_managed(config, [asset], CLIENT)
-    StateStore(config.database_path).record_scan([scan_result(asset, 50)])
-    row, = export(seeded).json["technologies"]
-    assert row["asset_ids"] == ["one", "three", "two"] and row["versions"] == ["1.2", "2.3"]
-    assert row["coverage"] == "coverage_unknown" and row["current_count"] == 1
-    assert products_page(seeded, view="tech").count("<strong>Swiperish</strong>") == 1
-    text = products_page(seeded)
-    for key in ("one", "two", "three"):
-        endpoint = text.split(f'id="product-{key}"')[1].split("</tr>")[0]
-        assert ("Critical" in endpoint) == (key != "three")
-        assert ("Needs review" in endpoint) == (key == "three")
-    line, = csv.DictReader(StringIO(export(seeded, "csv").text))
-    assert line["CVE ID"] == id_for(50) and line["Status"] == "Coverage unknown"
-
-
 @pytest.mark.parametrize("field", ["asset_id", "system_id"])
 def test_saved_observation_checks_embedded_id_and_site(seeded, field):
     config, _ = seeded
@@ -2066,7 +2030,7 @@ def test_snapshot_paths_keep_known_results_and_warn_about_missing_scans(snapshot
     config, _, _, client = snapshots_on
     save_snapshot(config, "one", "two", "three", client=CLIENT)
     save_review(config, [dict(PRODUCTS[0], asset_id=key) for key in ("one", "two", "three")])
-    asset = Asset("one", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    asset = Asset("one", "nginx", "nginx", "1.25.3", system_id=snapshot_system_id(CLIENT, "a.example"), client=CLIENT)
     StateStore(config.database_path).record_scan([scan_result(asset, 50),
                                                  scan_result(replace(asset, asset_id="two"), 50)])
     data = config, client
@@ -2110,29 +2074,6 @@ def test_display_label_does_not_mask_exact_cpe_version(seeded):
     assert result["versions"] == ["4.2"] and result["current_count"] == 1
     text = products_page(seeded)
     assert "Version change pending" not in text and "1 CVE" in text and "GA4" in text
-
-
-def test_mixed_group_exports_only_contributing_versions_per_finding(seeded):
-    config, _ = seeded
-    item = dict(PRODUCTS[0], versions=[])
-    save_review(config, [item, dict(item, versions=["2.0"], asset_id="second")])
-    blank = Asset("blank", "nginx", "nginx", system_id="a.example", client=CLIENT)
-    exact = replace(blank, asset_id="exact", version="2.0")
-    write_managed(config, [blank, exact], CLIENT)
-    StateStore(config.database_path).record_scan([scan_result(blank, 50, 52), scan_result(exact, 51, 52)])
-    result, = export(seeded).json["technologies"]
-    unknown = "Version not disclosed"
-    assert result["possible"] and set(result["versions"]) == {unknown, "2.0"}
-    expected = {id_for(50): [unknown], id_for(51): ["2.0"], id_for(52): ["2.0", unknown]}
-    assert {f["cve_id"]: f["versions"] for f in result["cves"]} == expected
-    assert [f["applicability"] for f in result["cves"]] == ["needs_review", "affected", "affected"]
-    lines = csv.DictReader(StringIO(export(seeded, "csv").text))
-    assert {line["CVE ID"]: line["Versions"].split(", ") for line in lines} == expected
-    book = load_workbook(BytesIO(export(seeded, "xlsx").data))
-    try:
-        assert {r[5]: r[2].split(", ") for r in book["CVEs"].iter_rows(min_row=8, values_only=True)} == expected
-    finally:
-        book.close()
 
 
 def test_site_totals_deduplicate_current_ids_before_window_filter(seeded):

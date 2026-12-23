@@ -25,8 +25,8 @@ from .private_storage import private_directory
 from .sources.nvd import split_cpe23
 from .web_endpoints import canonical_endpoint
 from .web_inventory import (GENERIC_VENDORS, MAX_BYTES, UNSAFE_ID_TEXT, WEB_ASSET_ID, WEB_SYNC_SCHEMA,
-                            WebCoverage, _timestamp, decode_json, npm_purl, read_bytes, read_web_snapshot,
-                            row_key, sync_identity_matches, valid_sync_identity, web_asset_id, web_associated,
+                            WebCoverage, _timestamp, decode_json, matches_version, npm_purl, read_bytes, read_web_snapshot,
+                            row_key, shown_versions, sync_identity_matches, valid_sync_identity, web_asset_id, web_associated,
                             web_decision)
 
 LOG = logging.getLogger("cvebeacon")
@@ -454,7 +454,7 @@ def settled_revision(config):
 
 def _binding(state, observation, inventory, profile, config_revision):
     """Bind the parent decision to the exact review, inventory (including absence) and sync state."""
-    digest = hashlib.sha256(b"web-matching-v2\0")
+    digest = hashlib.sha256(b"web-matching-v3\0")
     digest.update(_encoded({**state, "binding": ""}))
     digest.update(observation.revision.encode("ascii"))
     digest.update(_revision(inventory).encode("ascii"))
@@ -524,7 +524,7 @@ def _advance(state, observation, client, web_rows, applied_at):
         entry = entries.get(identity)
         item = observation.products.get(identity)
         row = web_rows.get(identity)
-        # Only an unchanged Auto write carries authority into another detection.
+        # Only an unchanged Auto write or explicitly handed-over row carries authority forward.
         digest = entry.get("digest", "") if entry and row else ""
         if digest and digest != actions.digest([row]):
             digest = ""
@@ -614,7 +614,7 @@ def _proposal(run_id, kind, identity, site_id, product, site, old=None, new=None
 def _version_update(item, old):
     decision = web_decision(item)
     version = decision.version
-    if not version or version == old.version or len(set(actions.shown_versions(item, decision))) != 1:
+    if not version or matches_version(old.version, [version]) or len(set(shown_versions(item, decision))) != 1:
         return None
     try:
         version = actions.typed_version(version)
@@ -671,7 +671,7 @@ def _product_changes(observation, entries, profile, coverage, web_rows, automati
             observed = web_decision(item)
             proposal = _addition(observation, identity, item, profile["name"], coverage, observed)
             if proposal is None:
-                if existing := coverage.plain_match(item, observed.version):
+                if existing := item["plain_match"]:
                     conflicts.add(existing)
                 continue
             decision = "ignore"
@@ -742,10 +742,21 @@ class Session:
     config_revision: str = ""
 
     @property
-    def manual_count(self):
+    def manual_rows(self):
         entries = self.state["entries"]
-        return sum(not (digest := entries.get(key, {}).get("digest")) or digest != actions.digest([row])
-                   for key, row in _web_rows(self.assets).items())
+        return [(key, row) for key, row in _web_rows(self.assets).items()
+                if not (digest := entries.get(key, {}).get("digest")) or digest != actions.digest([row])]
+
+    def handover(self, rows):
+        if not self.evidence or not self.evidence.complete or not rows:
+            raise ConfigurationError("Run a complete detection and select matching inventory rows.")
+        for key, row in rows.items():
+            item = self.evidence.products.get(key)
+            if not item or not web_associated(item, row):
+                raise ConfigurationError("Each selected product must still be detected at its original site.")
+            self.state["entries"][key]["digest"] = actions.digest([row])
+        self.state["binding"] = ""  # Wait for the next detection before any automatic change.
+        self._save_decision("handover", asset_ids=list(rows))
 
     def _refresh_binding(self):
         self.state["binding"] = (
@@ -861,8 +872,8 @@ class Session:
         if self.config.inventory is not None and self.config.inventory.web_snapshots:
             self.defer_uncovered_changes(selected, projected)
             return
-        coverage = WebCoverage(self.client, projected.values())
-        previous = WebCoverage(self.client, self.assets) if self.state["applied"] else None
+        coverage = WebCoverage(self.client, projected.values(), products=self.evidence.products.values())
+        previous = WebCoverage(self.client, self.assets, products=self.evidence.products.values()) if self.state["applied"] else None
         for identity, item in self.evidence.products.items():
             decision = web_decision(item)
             if previous is not None and not previous.covering(item, decision):
@@ -876,7 +887,7 @@ class Session:
     def defer_uncovered_changes(self, selected, projected):
         _, output = web_assets.read_paths(self.config, self.client)
         coverage = WebCoverage(self.client, projected.values(), _snapshots(self.client, output),
-                               require_same_site=True)
+                               products=self.evidence.products.values(), require_same_site=True)
         displaced = WebCoverage(self.client, (change.old for change in selected.values()),
                                 require_same_site=True)
         # Updates of the same product at a site may depend on one another.
@@ -919,9 +930,12 @@ class Session:
         entry.update(decision="" if action == "reconsider" else action,
                      signature=proposal.signature if action in {"ignore", "keep-version"} else "")
         self._refresh_binding()
+        self._save_decision(action, asset_id=identity)
+
+    def _save_decision(self, action, **detail):
         private_directory(self.path.parent, owner_only=True)
         _commit_change(self.config, "web_inventory_sync_" + action.replace("-", "_"), self.path.stem,
-                       {"client": self.profile["name"], "asset_id": identity},
+                       {"client": self.profile["name"], **detail},
                        {"sync": (self.state_file, _encoded(self.state))}, sync_client=self.client)
         self.finish_migration()
 
@@ -976,7 +990,7 @@ def session(config, client, *, confirmed_only=False):
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
         if settings.mode in {"review", "auto"}:
             snapshots = _snapshots(client, output) if snapshots_on else {}
-            coverage = WebCoverage(client, assets, snapshots)
+            coverage = WebCoverage(client, assets, snapshots, products=observation.products.values())
             proposals = _product_changes(observation, state["entries"], profile, coverage, web_rows,
                                          settings.mode == "auto", conflicts)
         conflicts.update(row.asset_id for key, row in web_rows.items()

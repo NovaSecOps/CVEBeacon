@@ -304,8 +304,29 @@ def web_associated(item, asset):
                 and key == observation_key(item, key[1]))
 
 
+def shown_versions(item, decision=None):
+    """Compare assignable observations, falling back to an exact embedded version."""
+    versions = assignable_versions(v.strip() for v in item.get("versions", ()))
+    if not versions and (version := (decision or web_decision(item)).version):
+        return [version]
+    return versions
+
+
+def product_key(item):
+    """The same product on different start pages shares a site and identity."""
+    vendor, product = item.get("vendor", ""), item.get("product") or item.get("name", "")
+    identity = web_product_key(product if vendor in GENERIC_VENDORS else vendor, product,
+                               cpe=item.get("cpe", ""), ecosystem=item.get("ecosystem", ""),
+                               package=item.get("package", ""))
+    return item.get("hostname", "").casefold(), identity
+
+
+def matches_version(version, detected):
+    return not detected or any(version == v or version.startswith((v + ".", v + "-")) for v in detected)
+
+
 def plain_keys(item, version):
-    """A plain row can be a duplicate, but cannot supply package findings."""
+    """Also reserve the package spelling when the display name is different."""
     if item.get("package") and version:
         for name in (item.get("product", ""), item["package"]):
             yield web_product_key(item.get("vendor", ""), name), version
@@ -314,24 +335,40 @@ def plain_keys(item, version):
 class WebCoverage:
     """One client's rows, indexed by site, strongest identity and effective version."""
 
-    def __init__(self, client, assets=(), snapshots=None, *, require_same_site=False):
-        self.client = client
-        self.snapshots = snapshots or {}
+    def __init__(self, client, assets=(), snapshots=None, *, products=(), require_same_site=False):
         self.require_same_site = require_same_site
         self.ids = set()
         self.keys = {}
         self.rows = {}
         self.reserved = {}
         self.package_names = {}
+        self.releases = {}
         owner = client.strip().casefold()
         for asset in assets:
-            self.ids.add(asset.asset_id.casefold())
-            if asset.client.strip().casefold() != owner:
-                continue
-            key = row_key(asset)
-            if key:
-                self.keys.setdefault((asset.system_id.casefold(), key), []).append(asset.asset_id)
-                self.rows[asset.asset_id] = asset
+            if asset.client.strip().casefold() == owner:
+                self.ids.add(asset.asset_id.casefold())
+                self._index(asset.system_id.casefold(), asset)
+        for item in products:
+            self.releases.setdefault(product_key(item), set()).update(shown_versions(item))
+            if snapshots and (row := snapshots.get(item.get("asset_id"))):
+                host = item.get("hostname", "")
+                if (host and row.asset_id.casefold() not in self.ids and row.asset_id not in self.rows
+                        and row.system_id.casefold() in (host.casefold(), web_system_id(client, host))):
+                    self._index(host.casefold(), row)
+
+    def _index(self, site, asset):
+        key = row_key(asset)
+        if not key:
+            return
+        self.rows[asset.asset_id] = asset
+        if asset.cpe:
+            self.keys.setdefault((site, ("cpe", *web_product_key("", "", cpe=asset.cpe))), []).append(asset)
+            if not asset.vendor or not asset.product:
+                return
+            identity = web_product_key(asset.vendor, asset.product)
+        else:
+            identity = key[0]
+        self.keys.setdefault((site, identity), []).append(asset)
 
     def _at_site(self, site, key):
         if site:
@@ -339,23 +376,33 @@ class WebCoverage:
         if not self.require_same_site:
             yield from self.keys.get(("", key), ())
 
-    def snapshot_row(self, item):
-        row = self.snapshots.get(item.get("asset_id"))
-        host = item.get("hostname", "")
-        if (row and host and row.asset_id.casefold() not in self.ids
-                and row.system_id.casefold() in (host.casefold(), web_system_id(self.client, host))):
-            return row
-        return None
+    def _candidates(self, item, site):
+        if item.get("package"):
+            yield from self._at_site(site, npm_purl(item["package"], ""))
+        if cpe := item.get("cpe"):
+            yield from self._at_site(site, ("cpe", *web_product_key("", "", cpe=cpe)))
+        identity = web_product_key(inventory_vendor(item), item.get("product", ""))
+        for asset in self._at_site(site, identity):
+            if not (cpe and asset.cpe):
+                yield asset
 
     def covering(self, item, decision):
-        key = observation_key(item, decision.version)
-        if key is None:
-            return []
-        found = list(self._at_site(item.get("hostname", "").casefold(), key))
-        row = self.snapshot_row(item)
-        if row and row_key(row) == key:
-            return [row.asset_id, *found]
-        return found
+        key = product_key(item)
+        seen = self.releases.get(key, ())
+        item["shown_versions"] = shown_versions(item, decision)
+        versions = item["releases"] = item["shown_versions"] or sorted(seen)
+        covered, pending = [], set()
+        for asset in self._candidates(item, key[0]):
+            if self.require_same_site:
+                # Displacing a monitored row requires proof of the exact scan target.
+                if row_key(asset) == observation_key(item, decision.version):
+                    covered.append(asset.asset_id)
+            elif matches_version(asset.version, versions):
+                covered.append(asset.asset_id)
+            elif asset.version and not matches_version(asset.version, seen or versions):
+                pending.add(asset.version)
+        item["inventory_versions"] = [] if covered else sorted(pending)
+        return covered
 
     def occupied(self, item):
         return (item.get("asset_id", "") + MANUAL_SUFFIX).casefold() in self.ids
@@ -363,9 +410,9 @@ class WebCoverage:
     def plain_match(self, item, version):
         site = item.get("hostname", "").casefold()
         for key in plain_keys(item, version):
-            for asset_id in self._at_site(site, key):
-                if not self.rows[asset_id].cpe:
-                    return asset_id
+            for asset in self._at_site(site, key[0]):
+                if not asset.cpe and asset.version == version and asset.asset_id.casefold() in self.ids:
+                    return asset.asset_id
             selected = self.reserved.get((site, key))
             if selected and not selected.cpe:
                 return selected.asset_id
@@ -376,9 +423,10 @@ class WebCoverage:
         site, key = asset.system_id.casefold(), row_key(asset)
         if existing := self.plain_match(item, asset.version):
             return existing
-        for asset_id in self._at_site(site, key):
-            if asset_id not in moving:
-                return asset_id
+        for existing in self._candidates(item, site):
+            if (existing.asset_id.casefold() in self.ids and existing.asset_id not in moving
+                    and matches_version(existing.version, [asset.version])):
+                return existing.asset_id
         if (site, key) in self.reserved:
             return self.reserved[site, key].asset_id
         if not asset.cpe and (site, key) in self.package_names:
@@ -391,13 +439,18 @@ class WebCoverage:
 
     def classify(self, item, decision=None):
         decision = decision or web_decision(item)
-        if decision.conflict:
-            return "review", []
+        item["id_in_use"] = self.occupied(item)
+        item["plain_match"] = None
         covered = self.covering(item, decision)
+        if set(item.get("evidence_types", ())) == {"implied"}:
+            return "review", []
         if covered:
             return "monitored", covered
-        if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision.version):
-            return "ready", []
+        if item["inventory_versions"] or item["id_in_use"] or not item.get("asset_id"):
+            return "review", []
+        if ready_version(item, decision):
+            item["plain_match"] = self.plain_match(item, decision.version)
+            return ("review" if item["plain_match"] else "ready"), []
         return ("service" if decision.service else "review"), []
 
 

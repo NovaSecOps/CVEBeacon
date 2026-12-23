@@ -11,8 +11,7 @@ import json
 import re
 import unicodedata
 
-from .web_inventory import decode_json
-from .web_inventory_actions import shown_versions
+from .web_inventory import decode_json, shown_versions
 
 SUFFIX = ".reported.json"
 MAX_MARKS = 20_000

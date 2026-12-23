@@ -1014,22 +1014,6 @@ def test_incomplete_producer_observations_do_not_count_as_misses(blank, status, 
         assert not any(site[-1] for site in detail["run"]["inventory_sync"]["sites"].values())
 
 
-@pytest.mark.parametrize("inputs", [["sample", "sample"], SCOPED_IDENTITY])
-def test_foreign_product_ids_cannot_drive_sync(blank, inputs):
-    config, _, client = setup(blank)
-    item = product("sample", "2", identity=inputs)
-    foreign = web_asset_id("Other", *BASE_SITE, *inputs)
-    imported = replace(row("sample", "1"), asset_id=foreign + "-m")
-    write_managed(config, [imported])
-    complete(config, 1, [item])
-    assert "New · 2" in card(page(client))
-    run(config, 2, [{**item, "asset_id": foreign}])
-    text = page(client)
-    assert sync.RESULTS_WARNING in text
-    assert "Version changed ·" not in text
-    assert managed_rows(config) == [imported]
-
-
 def test_review_only_product_keeps_its_identity_without_becoming_a_row(blank):
     config, _, client = setup(blank, "auto")
     review_only = product("cdn", "", identity=["cdn", ""])

@@ -24,10 +24,9 @@
 {% endcall %}
 {% endif %}
 {% if sync_view and sync_settings.mode == 'auto' %}
-{% set manual = sync_view.manual_count %}
 {% if manual %}
 {% call callout('info', 'Manual decisions in Auto mode') %}
-<p>{{ manual }} web inventory row{{ ' requires' if manual == 1 else 's require' }} manual decisions. This includes older rows without a record of who saved them. Use Update, Keep or Remove for each future change.</p>
+<p>{{ manual|length }} web inventory row{{ ' requires' if manual|length == 1 else 's require' }} manual decisions. This includes older rows without a record of who saved them. Use Update, Keep or Remove for future changes, or choose which rows Auto may manage.</p>
 {% endcall %}
 {% endif %}
 {% endif %}
@@ -82,6 +81,27 @@
 {% if sync_page < sync_pages %}<a class="btn btn-secondary btn-small" href="{{ url_for('web.changes', client=client, sync_page=sync_page + 1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}
+{% endcall %}
+{% endif %}
+{% if handover_token %}
+{% call card('Rows outside Auto', 'Select only products confirmed at the same site by the latest complete detection.') %}
+<form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
+<input type="hidden" name="manual_page" value="{{ manual_page }}"><input type="hidden" name="handover_token" value="{{ handover_token }}">
+<label><input type="checkbox" name="all_manual"> Select all on this page</label>
+<div class="table-wrap"><table class="table-dense"><thead><tr><th scope="col">Select</th><th scope="col">Client</th><th scope="col">Site</th><th scope="col">Product</th><th scope="col">Version</th></tr></thead><tbody>
+{% for key, row in manual[(manual_page - 1) * 100:manual_page * 100] %}
+<tr><td><input type="checkbox" name="manual" value="{{ key }}" aria-label="Select {{ row.product }} on {{ row.system_id }}"></td>
+<td>{{ row.client }}</td><td>{{ row.system_id or 'Site not recorded' }}</td><td>{{ row.product }}</td><td>{{ row.version or 'Version not disclosed' }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<button type="submit" class="btn" name="action" value="handover">Let Auto manage the selected rows</button>
+</form>
+<nav class="pagination" aria-label="Rows outside Auto">
+{% if manual_page > 1 %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page-1) }}">Previous</a>{% endif %}
+<span>Page {{ manual_page }} of {{ (manual|length + 99) // 100 }}</span>
+{% if manual_page * 100 < manual|length %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page+1) }}">Next</a>{% endif %}
+</nav>
 {% endcall %}
 {% endif %}
 {% endif %}

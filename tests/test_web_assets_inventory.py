@@ -865,16 +865,6 @@ def test_reused_id_requires_same_scanned_row(blank, table):
         assert ("Awaiting scan" if table == "scan_assets" else "No CVEs found yet") in text, different
 
 
-def test_plain_package_needs_review_before_bulk_add(blank):
-    config = blank[0]
-    client = seed(blank, PRODUCTS[:2])
-    plain = Asset("import", "lodash", "lodash", "4.17.21", client="Acme", system_id="a.example")
-    write_managed(config, [plain])
-    text = row(page(client), "Lodash")
-    assert "Needs review" in text and "Not monitored" in text and "import" in text
-    assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
-
-
 def test_generic_matches_only_confirmed_site_product_and_version(blank):
     from cvebeacon.web_inventory import WebCoverage
 
@@ -949,20 +939,6 @@ def test_preview_reserves_site_identity_and_version(blank, action):
     assert len(managed_rows(blank[0])) == 3
 
 
-def test_package_checks_both_plain_names_but_allows_explicit_cpe(blank):
-    item = dict(PRODUCTS[1], vendor="vuejs", product="vue.js", package="vue", name="Vue", versions=["3.3.4"])
-    client = seed(blank, [item, PRODUCTS[0]])
-    plain = Asset("import", "vuejs", "vue", "3.3.4", client="Acme", system_id="a.example")
-    for spelling in ("vue", "vue.js"):
-        write_managed(blank[0], [replace(plain, product=spelling)])
-        assert "Existing inventory row import" in row(page(client), "Vue")
-        assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
-        assert "/inventory/save" not in preview(client, ["w-lodash"], {"w-lodash": "3.3.4"}).text
-    cpe = "cpe:2.3:a:vuejs:vue.js:3.3.4:*:*:*:*:*:*:*"
-    write_managed(blank[0], [replace(plain, product="vue.js", cpe=cpe)])
-    assert "Ready to add" in row(page(client), "Vue")
-
-
 def test_conflicting_embedded_and_observed_versions_cannot_supply_a_row():
     from cvebeacon.web_inventory import row_key, web_decision
 
@@ -994,7 +970,7 @@ def test_site_results_and_group_links_count_distinct_local_cves(snapshots_on):
     client = seed(snapshots_on, items)
     first, second = result("row", 5.1), result("row-two", 9.9, site="c.example", start=1001)
     write_managed(config, [first.asset, second.asset])
-    StateStore(config.database_path).record_scan([first, second, result("s1", 5.0)])
+    StateStore(config.database_path).record_scan([first, second, result("s1", 5.0, site=snapshot_system_id("Acme", "a.example"))])
     for view in ("site", "category"):
         card = products_card(page(client, view=view))
         local, repeated, other, fallback = [

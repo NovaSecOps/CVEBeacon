@@ -271,16 +271,34 @@ file evidence may also show its SHA-256 and byte count. Inferred products name
 the technology they follow and remain out of inventory rows when they have no
 direct evidence.
 
-Each product shows a status. **Monitored** means CVE scans cover it, either
-through the client's inventory or through saved web snapshots when
-`[inventory] web_snapshots = true`. **Ready to add** means detection found a
-usable version but no scan covers it yet. **Needs review** asks you to check the
-evidence. The version may be missing, conflicted or only a label such as `GA4`,
-or the result may come from a low-confidence banner or file name.
-**Third-party service** marks hosted services, analytics tags and CDNs
-with no package or CPE identity: they run elsewhere, so there is no installed
-version to add or scan. Confidence badges read the other way round from
-severity: High is green and Low is amber.
+**Monitored** means this client's managed inventory or an enabled web snapshot
+has a matching row. A scan may still be due. For a managed row, enter the
+hostname in **System ID** or leave it blank to cover all sites for this client.
+A snapshot gets its site from the saved detection with the same asset ID.
+
+When both entries have a CPE, the CPE identifies the product. Otherwise a
+detected package matches the package and ecosystem first. It can also match
+vendor and product on a row without an ecosystem. A row with an ecosystem
+matches only that package.
+
+The inventory version may equal the detected version or extend it with a dot
+or dash. For example, a detection of 2.4 matches 2.4.62 and 2.4-rc1, but
+excludes 2.40. A label such as v3 gives no version. When a page gives no
+version, CVEBeacon uses releases found on other pages for the same product and
+site. If none gives a release, any confirmed inventory version can match.
+Only then can a blank inventory version match. Its possible findings show
+**Needs review**.
+
+**Version change pending** names both versions when no row matches and no
+other endpoint at the site explains the inventory version. If that version
+belongs to another endpoint, you can add the new release separately.
+**Ready to add** means the detected release can go into inventory.
+**Needs review** asks you to check the evidence. The version may be missing,
+conflicted or only a label such as `GA4`, or the result may come from a
+low-confidence banner or file name. **Third-party service** marks hosted
+services, analytics tags and CDNs with no package or CPE identity. They run
+elsewhere, so there is no installed version to add or scan. High confidence
+is green and Low is amber.
 
 Users with `manage_inventory` can tick products in the **By site** view and
 choose **Add selected to inventory**. For a product that needs review, enter a
@@ -288,14 +306,15 @@ version if you know it. When direct evidence identifies the product but gives
 no version, tick **Add without a version** on that row. This selects the
 product too, even without JavaScript. **Clear** resets both choices. Leaving
 the field empty alone skips the row. **Add all ready products** skips these rows too.
-The confirmation page lists the proposed rows and flags possible matches for
-review. Saving rebuilds the rows from the saved detection results and adds them
-to the client's managed inventory through the same validated, journaled and
-audited path as the Inventory page, and creates the client and its inventory
-when none exists yet. Added rows use their own asset IDs, so turning on web
-snapshots later cannot cause an asset ID collision. Added rows do not follow
-later detections automatically. Review future changes on **Changes** or
-edit the client's inventory.
+When several starting pages show the same product and release at one site,
+**Add all** adds one row. The confirmation page lists the proposed rows and
+flags possible matches for review. Saving rebuilds the rows from the saved
+detection results and adds them to the client's managed inventory through
+the same validated, journaled and audited path as the Inventory page. This
+also creates the client and inventory if needed. Added rows use their own
+asset IDs, so turning on web snapshots later cannot cause an asset ID
+collision. They stay under manual control until you give Auto permission to
+manage selected rows on **Changes**.
 
 ### Add by filters and confidence
 
@@ -331,12 +350,11 @@ Marks are kept per client in a private file next to the saved detection results
 other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
-The **Known CVEs** column links to the inventory rows behind each count. Each
-site uses matching products from its own inventory and any rows the client
-saved without a site. A version must match one of the versions seen on that
-endpoint. If detection found no version, any inventory version can match.
-An inventory row with a blank version matches only an endpoint with no
-detected version. Its findings count as possible matches marked **Needs review**.
+The **Known CVEs** column links to the inventory rows behind each count.
+When the scanned release differs from the detection, **Scanned** identifies
+the release that supplied the findings. Both the latest scan observation and
+the saved finding must match the current inventory target, including its
+client, site and version.
 
 Each CVE counts once per group and once per site in each site total, even if
 it affects several products. Detail exports list the inventory versions that
@@ -346,8 +364,7 @@ appear in the evidence alongside an exact version from the CPE.
 Package advisories without a CVE count under
 their own IDs. Groups keep known results beside **Coverage unknown** when a
 detected version remains uncovered. An unknown count appears as a dash or a
-status label. **Version change pending** means no row matches and another
-inventory version at the site is unexplained by its other endpoints.
+status label. Run a scan after adding a product or changing its version.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and
@@ -406,7 +423,7 @@ detected** (Remove, Keep or Undo keep), with the counts and up to 500 proposals
 per page. Each group opens when it has proposals on the page. **Add** opens the
 normal inventory preview and returns to Changes after the product is saved, on
 the same proposal page.
-With **Off**, Changes shows only the settings card. Missing products keep their
+With **Off**, the Changes tab is hidden. Missing products keep their
 flags and **Remove**, **Keep** and **Undo keep** actions on Overview, where they
 remain reachable without the Changes tab. The rest of the sync setting still
 applies as the table below describes.
@@ -417,17 +434,26 @@ applies as the table below describes.
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
 | Auto | Adds ready products after a complete detection and shows the last automatic changes. |
 
-Auto updates or removes a row only when it last wrote that row and the row
-is unchanged. Replacing or restoring an inventory puts all its rows under
-manual control, even if the contents are identical. Adding rows leaves the
-older rows under their existing control. A row with a site covers that site
-only. An import without a site can cover every site for the same client.
+Auto can update or remove an unchanged row that it wrote or that you
+explicitly handed over. Replacing or restoring an inventory puts all its
+rows under manual control, even if the contents are identical. Appending
+rows preserves the existing decisions for older rows. Choosing **Update**
+for a manual row leaves future changes under your control.
 
-In Auto mode, **Changes** counts web inventory rows that require manual
-decisions. These include rows from older releases without a record of who
-wrote them, even if Auto originally added them. Use **Update**, **Keep** or
-**Remove** as appropriate. After **Update**, the next change still needs
-your decision.
+To give Auto permission, run a complete detection. Open **Changes** in Review
+or Auto mode. Users with `manage_inventory` can see **Rows outside Auto**,
+including older rows whose last writer is unknown. Check the client, site,
+product and version. Select individual rows or **Select all on this page**
+(up to 100), choose **Let Auto manage the selected rows**, check the count
+and confirm. Repeat for the remaining rows you want to hand over.
+
+The latest complete detection must still show each selected product at its
+original site. The version can differ. If a row or the detection has changed
+since you opened the list, reload it and select again. A rejected selection
+leaves the entire batch unchanged. Confirmation records permission in the
+audit log. It leaves the inventory and sync mode unchanged. On the next
+complete detection in Auto mode, Auto can update versions and, if automatic
+removal is enabled, remove missing rows after the grace period.
 
 In every mode, a web-added product missing from two consecutive complete
 detections of its site gets a **Not detected since YYYY-MM-DD** badge: in
@@ -643,8 +669,17 @@ technology** switches to the flat comparison table with the same filters. A
 technology can appear at multiple sites. Its status shows whether CVE scans
 cover it, and its expanded CVE list shows applicability, severity, dates and
 fixed versions when available. The total current count includes CVEs outside
-the selected window. The headline CVE counts count distinct CVE IDs across the
-selected technologies and sites.
+the selected window. Each site counts each ID once, even across technologies.
+The headline counts each ID once across all selected sites. Package advisories
+without a CVE count under their own IDs.
+
+The report follows the same matching rules as Products. **Awaiting scan**
+means the latest scan has no result for the matching inventory entry.
+**Coverage unknown** means a check was incomplete or a release remains
+uncovered. Known findings still count. Rows with findings list the scanned
+versions that supplied them. An unknown count appears as a dash or a status
+on screen, a blank cell in XLSX and `null` in JSON. Only a completed check
+can establish zero.
 
 The summary strip shows technologies, sites, CVEs in the window, critical CVEs
 and CISA KEV counts; the supporting line shows high, EU KEV (and VulnCheck KEV
