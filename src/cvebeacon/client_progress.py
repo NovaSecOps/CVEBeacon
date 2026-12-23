@@ -31,6 +31,8 @@ class Asset:
     gap: str = ""
     empty: bool = False
     unidentified: bool = False
+    package: bool = False
+    commit: str = ""
 
 
 @dataclass(slots=True)
@@ -88,13 +90,15 @@ def _inventory(db, run):
         return snapshot
     incomplete = 0
     version_known = lru_cache(maxsize=1024)(known_version)
-    for key, name, asset, version, commit, coverage_type, coverage, reason, answered, found in db.execute(
+    for key, name, asset, version, commit, coverage_type, coverage, reason, answered, found, package in db.execute(
         """SELECT c.client_key,c.client,c.asset_id,json_extract(a.payload_json,'$.asset.version'),
                   json_extract(a.payload_json,'$.asset.commit'),json_type(a.payload_json,'$.coverage'),
                   json_extract(a.payload_json,'$.coverage'),json_extract(a.payload_json,'$.coverage_reason'),
                   EXISTS (SELECT 1 FROM source_health h WHERE h.run_id=c.run_id AND h.asset_id=c.asset_id
                           AND h.source IN ('nvd','euvd','osv') AND h.status='ok'),
-                  EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id)
+                  EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id),
+                  coalesce(json_extract(a.payload_json,'$.asset.purl'),'')
+                    || coalesce(json_extract(a.payload_json,'$.asset.ecosystem'),'')
            FROM scan_asset_clients c LEFT JOIN scan_assets a
              ON a.run_id=c.run_id AND a.asset_id=c.asset_id AND json_valid(a.payload_json)
            WHERE c.run_id=?""", (run.run_id,)
@@ -114,7 +118,7 @@ def _inventory(db, run):
         if coverage_type != "null":
             snapshot.inconclusive[key] += 1
         snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found),
-                                       reason == UNIDENTIFIED_REASON)
+                                       reason == UNIDENTIFIED_REASON, bool(package), commit or "")
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -167,10 +171,16 @@ def _settle_gaps(old, new):
 
 
 def _unconfirmed(asset, key, old, new):
-    """No results at all only mean something when a known new version was checked."""
+    """No results at all only mean something when a new version or commit was checked."""
     previous, current = old.assets[asset], new.assets.get(asset)
-    return bool(current and current.client == key and current.empty and (
-        current.unidentified or current.version == previous.version or not known_version(current.version)))
+    if not current or current.client != key or not current.empty:
+        return False
+    if previous.package or current.package:
+        # OSV is asked for all versions, so even a repaired package still returns its advisories.
+        return True
+    if previous.commit or current.commit:
+        return not previous.commit or not current.commit or previous.commit == current.commit
+    return current.unidentified or current.version == previous.version or not known_version(current.version)
 
 
 def _reassigned(db, run):

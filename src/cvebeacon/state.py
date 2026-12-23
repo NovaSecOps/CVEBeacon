@@ -23,6 +23,7 @@ from .optional_sources import (
     CVEDB_FIELDS,
     CVEDB_ONLY_REASON,
     OPTIONAL_SOURCES,
+    lookup_failed,
     VULNCHECK_FIELDS,
     is_cvedb_only,
 )
@@ -670,13 +671,8 @@ class StateStore:
                 observed = set()
                 findings = [item for result in results for item in result.findings]
                 coverage_warnings = sum(result.coverage is not None for result in results)
-                degraded = any(
-                    health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED}
-                    for result in results for health in result.source_health
-                    if health.source not in OPTIONAL_SOURCES
-                )
                 # Asset-level uncertainty is counted even when every lookup finished.
-                status = "failed" if inventory_incomplete or degraded else "completed"
+                status = "failed" if inventory_incomplete or lookup_failed(results) else "completed"
                 scan_assets_rows: list[tuple] = []
                 scan_asset_client_rows: list[tuple] = []
                 source_health_rows: list[tuple] = []

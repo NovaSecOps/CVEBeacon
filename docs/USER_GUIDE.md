@@ -167,8 +167,8 @@ means the later scan stopped reporting it as affected or needing review.
 An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. **No results** means the searches returned nothing. An earlier
-finding followed by an empty answer on the same asset goes under **Not
-compared**. Expand **How to read this page** for the column definitions.
+finding followed by an empty answer goes under **Not compared**, unless the
+product has a new version or commit. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.

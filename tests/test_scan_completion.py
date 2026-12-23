@@ -127,13 +127,14 @@ def test_an_update_that_leaves_no_findings_is_progress(mixed, monkeypatch):
         return engine
 
     monkeypatch.setattr(cli, "QueryEngine", nothing_left)
-    # A product and a package were updated. The others cannot be identified or kept their version.
+    # Only the product update is known to help. OSV returns the advisories of a package for
+    # every version, so an empty answer says nothing about the new one.
     inventory(config, ["Acme,widget,2,", "Acme,unknown,2,", "Acme,empty,1,", ",example,2,PyPI"])
     assert cli._run_scan(config) == 4
     rows = client_progress(config.database_path, oldest=True, printable=True)["clients"]
     assert {row["name"]: (row["gone"], row["held"], row["gaps"]) for row in rows} == {
-        "Client-0": (1, 0, 0), "Client-1": (0, 1, 0), "Client-2": (0, 1, 0), "Client-3": (1, 0, 0)}
-    one = plain(browser.get(URL + "?oldest=yes&client=Client-3").text)
+        "Client-0": (1, 0, 0), "Client-1": (0, 1, 0), "Client-2": (0, 1, 0), "Client-3": (0, 1, 0)}
+    one = plain(browser.get(URL + "?oldest=yes&client=Client-0").text)
     assert "Version changed · 1 → 2 · No results for the new version" in one
 
 
@@ -175,7 +176,7 @@ def test_only_completed_observations_replace_export_details(mixed, monkeypatch):
         monkeypatch.setattr(cli, "QueryEngine", lambda cfg: sources(cfg, problem=problem))
         assert cli._run_scan(config) == 4
         data = store.dashboard_snapshot()
-        if problem == "empty-euvd":
+        if problem in ("empty-euvd", "limit"):
             saved = data["latest"]["run_id"]
             assert data["attempt"]["status"] == "completed"
         else:

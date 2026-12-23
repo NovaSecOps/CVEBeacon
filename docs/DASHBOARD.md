@@ -1001,7 +1001,8 @@ repair. **Inconclusive assets** counts unknown coverage and coverage needing
 review in each scan. **No results** counts assets whose searches returned nothing.
 An earlier finding followed by an empty search is **Not compared** if the
 asset still has the same version or the product could not be identified. After a
-version change it is **No longer found**. **Assets with incomplete checks** counts each asset once per client
+version or commit change it is **No longer found**. A package stays **Not
+compared**, because its search covers all versions. **Assets with incomplete checks** counts each asset once per client
 across both scans. A source, version or scan detail may be missing. **Not compared** also covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a
 merge or split. Disabled product lookups do not prevent comparison of
