@@ -291,7 +291,7 @@ class QueryEngine:
         assets = [normalize_asset(asset) for asset in assets]
         self._known_targets: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         self._known_package_ids = defaultdict(set)
-        self._known_package_aliases = defaultdict(list)
+        self._known_package_aliases = defaultdict(dict)
         current = {(a.asset_id, a.target_key) for a in assets}
         self._actionable_aliases = defaultdict(dict)
         for item in known_findings:
@@ -302,10 +302,11 @@ class QueryEngine:
             vulnerability = item["vulnerability"]
             if previous_asset.identity_path in {"purl", "ecosystem", "commit"}:
                 self._known_package_ids[key].update(vulnerability.get("source_ids", ()))
-                identifiers = {identifier for identifier in (
+                identifiers = frozenset(identifier for identifier in (
                     vulnerability.get("advisory_id"), vulnerability.get("cve_id"),
-                    *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())) if identifier}
-                self._known_package_aliases[key].append(identifiers)
+                    *vulnerability.get("aliases", ()), *vulnerability.get("source_ids", ())) if identifier)
+                # Group each distinct set once, preserving order across shared targets.
+                self._known_package_aliases[key][identifiers] = None
                 if (previous_asset.asset_id, key) in current and item.get("applicability") != Applicability.NOT_AFFECTED:
                     self._actionable_aliases[key].setdefault(previous_asset.asset_id, set()).update(identifiers)
             elif vulnerability.get("cve_id"):

@@ -1740,12 +1740,13 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 file=sys.stderr,
             )
             return 4
-        results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
+            stored_warnings: list[str] = []
+            results = _run_query(config, assets, known_findings=store.latest_findings(warnings=stored_warnings))
             channels = configured_channels(config)
             run_id, events = store.record_scan(
                 results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings),
+                inventory_incomplete=bool(managed_warnings or stored_warnings),
             )
             failures = []
             with HttpClient(config.http) as http:
@@ -1768,10 +1769,13 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             warnings = sum(result.coverage is not None for result in results)
             degraded = any(health.status in {HealthStatus.DEGRADED, HealthStatus.FAILED} for result in results for health in result.source_health)
             print(f"run {run_id}: {len(assets)} assets, {sum(len(x.findings) for x in results)} findings, {len(events)} material changes, {warnings} coverage warnings")
+            for warning in stored_warnings:
+                print(f"warning: {warning}", file=sys.stderr)
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            return 4 if warnings or degraded or managed_warnings else 0
+            return 4 if warnings or degraded or managed_warnings or stored_warnings else 0
+        results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")

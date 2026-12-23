@@ -126,6 +126,92 @@ def nvd_score(value, score, *, key="cvssMetricV31", version="3.1", vector=None):
     value.nvd.vulnerabilities = lambda **kw: NVDResult((parsed,))
 
 
+def test_complete_scan_uses_first_preferred_nvd_metric(tmp_path):
+    value = engine(tmp_path)
+    parsed = NVDSource.parse_cve({"id": ID, "metrics": {
+        "cvssMetricV40": [{"cvssData": {"baseScore": 4.0, "version": "4.0"}}],
+        "cvssMetricV31": [{"cvssData": {"baseScore": 9.0, "version": "3.1"}}],
+    }})
+    value.nvd.vulnerabilities = lambda **kw: NVDResult((parsed,))
+    vuln = value.scan([ASSET])[0].findings[0].vulnerability
+    assert (vuln.cvss_score, vuln.cvss_version) == (4.0, "4.0")
+
+
+@pytest.mark.parametrize("provider", ["euvd", "nvd", "cve_list"])
+@pytest.mark.parametrize("version,vector", [("", None), ("3.1", "CVSS:3.0/AV:N")])
+def test_complete_scan_keeps_metrics_not_comparable_during_an_outage(tmp_path, provider, version, vector):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    store.record_scan(value.scan([ASSET]))
+    if provider == "euvd":
+        parsed = EUVDSource.parse_item({"id": ID, "baseScore": 9.8, "baseScoreVersion": version,
+                                        "baseScoreVector": vector})
+        value.euvd.search = lambda *a: [parsed]
+    elif provider == "nvd":
+        nvd_score(value, 9.8, version=version, vector=vector)
+    else:
+        metric = {"version": version, "vectorString": vector, "baseScore": 9.8}
+        value._official_evidence = lambda identifier: (Evidence(
+            "cve_list", "cna", "test", details={"metrics": [{"cvssV3_1": metric}]}),)
+    complete = value.scan([ASSET])
+    vuln = complete[0].findings[0].vulnerability
+    assert (vuln.cvss_score, vuln.cvss_version, vuln.cvss_vector) == (9.8, version or None, vector)
+    if provider == "euvd":
+        value._resolve_cpe = lambda asset: (None, "offline")
+    else:
+        value.euvd.search = lambda *a: []
+    assert not store.record_scan(value.scan([ASSET]))[1]
+    assert len(store.record_scan(complete)[1]) == 1
+    if provider == "cve_list" and not version:
+        # Older CVE List observations stored an empty version as literal text.
+        original = complete[0].findings[0]
+        legacy = replace(original, vulnerability=replace(vuln, cvss_version=""))
+        prior = StateStore(tmp_path / "legacy.db")
+        prior.record_scan([replace(complete[0], findings=(legacy,))])
+        assert not prior.record_scan(complete)[1]
+        assert prior.latest_findings()[0]["vulnerability"]["cvss_version"] is None
+
+
+def test_rise_in_stored_version_keeps_all_competing_metrics(tmp_path):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    nvd_score(value, 6.0)
+    store.record_scan(value.scan([ASSET]))
+    metrics = [{"cvssV3_1": {"version": "3.1", "baseScore": 7.0}},
+               {"cvssV4_0": {"version": "4.0", "baseScore": 9.3}},
+               {"cvssV3_1": {"version": "3.1", "baseScore": 8.8}}]
+    value._official_evidence = lambda identifier: (Evidence(
+        "cve_list", "cna", "test", details={"metrics": metrics}),)
+    complete = value.scan([ASSET])
+    value.euvd.search = lambda *a: []
+    partial = value.scan([ASSET])
+    assert partial[0].findings[0].vulnerability.cvss_score == 9.3
+    assert len(store.record_scan(partial)[1]) == 1
+    saved, = store.latest_findings()
+    assert saved["vulnerability"]["cvss_score"] == 8.8 and saved["vulnerability"]["cvss_version"] == "3.1"
+    claim, = [e for e in saved["evidence"] if e["role"] == "cvss" and e["source"] == "cve_list"]
+    assert claim["details"]["metrics"] == metrics
+    assert not store.record_scan(partial)[1]
+    assert len(store.record_scan(complete)[1]) == 1
+
+
+@pytest.mark.parametrize("initial,score,vector", [(6.0, 6.0, None), (6.0, 9.8, "CVSS:3.1/AV:N"), (9.8, 6.0, None)])
+def test_recovery_with_only_a_new_score_disagreement_is_silent(tmp_path, initial, score, vector):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    official, = value._official_evidence(ID)
+    nvd_score(value, initial)
+    store.record_scan(value.scan([ASSET]))
+    value._official_evidence = lambda identifier: (replace(official, details={
+        **official.details, "metrics": [{"cvssV3_1": {"version": "3.1", "baseScore": 9.8}}]}),)
+    value._resolve_cpe = lambda asset: (None, "offline")
+    assert len(store.record_scan(value.scan([ASSET]))[1]) == int(initial < 9.8)
+    value._resolve_cpe = lambda asset: (CPE, "test identity")
+    nvd_score(value, score, vector=vector)
+    assert not store.record_scan(value.scan([ASSET]))[1]
+    assert "CVSS claims differ" in store.latest_findings()[0]["conflicts"][-1]
+
+
 @pytest.mark.parametrize("score,version,vector", [
     (True, "3.1", None), ("9", "3.1", None), (9, "7.8", None), (9, "4.0", None),
     (9, 3.1, None), (9, "3.1", 42), (9, None, None),

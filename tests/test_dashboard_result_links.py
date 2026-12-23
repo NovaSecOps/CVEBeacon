@@ -12,9 +12,8 @@ import pytest
 
 from cvebeacon import cli, dashboard, dashboard_inventory, dashboard_setup, tech_report
 from cvebeacon.engine import QueryEngine
-from cvebeacon.errors import StateError
 from cvebeacon.managed_inventory import client_key
-from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, QueryResult, Vulnerability, utc_now
+from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability, utc_now
 from cvebeacon.notifications import alert_items
 from cvebeacon.reconcile import merge_vulnerabilities
 from cvebeacon.reporting import write_json, write_xlsx
@@ -466,7 +465,10 @@ def test_source_scores_are_sorted_and_displayed_without_changing_repeat_scans(tm
             for expected in (3, 0, 0):
                 scan = engine.scan([asset], known_findings=store.latest_findings())
                 assert len(store.record_scan(scan)[1]) == expected
-                assert [f.vulnerability.cvss_score for f in scan[0].findings] == [0, -1, 12]
+                assert [f.vulnerability.cvss_score for f in scan[0].findings] == [0, None, None]
+                _, first, second = scan[0].findings
+                assert first.evidence[0].details["cvss"]["baseScore"] == -1
+                assert second.evidence[0].details["metrics"]["cvssMetricV31"][0]["cvssData"]["baseScore"] == 12
         assert _finding_cves(client.get("/findings?severity=unknown").text) == ["CVE-2026-4001", "CVE-2026-4002"]
         assert _finding_cves(client.get("/findings?cvss=0").text) == ["CVE-2026-4003"]
         assert store.finding_summary(["a"]) == {"a": (3, 0)}
@@ -513,18 +515,20 @@ def test_unreadable_match_does_not_establish_a_zero(results):
     assert "No findings match" not in page and "0" not in _summary_values(page).values()
 
 
-def test_damaged_prior_finding_prevents_scan_overwrite(results):
+def test_damaged_prior_finding_waits_for_complete_scan_without_blocking_others(results):
     _, store, _ = results
     with store.transaction() as db:
         db.execute("UPDATE current_findings SET payload_json='{' WHERE cve_id='CVE-2026-0001'")
     asset = Asset("a1", "Acme", "Widget", "1", client="ClientA")
     rows = tuple(Finding(asset, Vulnerability(cve), A.AFFECTED, "high", "Match")
                  for cve in ("CVE-2026-9999", "CVE-2026-0001"))
-    with pytest.raises(StateError, match="stored finding"):
-        store.record_scan([QueryResult(asset, rows, ())])
+    failure = SourceHealth("nvd", HealthStatus.FAILED, utc_now(), "offline")
+    assert len(store.record_scan([QueryResult(asset, rows, (failure,))])[1]) == 1
     with store.reading() as db:
         assert db.execute("SELECT payload_json FROM current_findings WHERE cve_id='CVE-2026-0001'").fetchone()[0] == "{"
-        assert db.execute("SELECT COUNT(*) FROM current_findings").fetchone()[0] == 6
+        assert db.execute("SELECT COUNT(*) FROM current_findings").fetchone()[0] == 7
+    store.record_scan([QueryResult(asset, rows, ())])
+    assert not store.dashboard_snapshot()["findings_incomplete"]
 
 
 def test_missing_optional_scores_and_catalog_checks_stay_unknown(results):
@@ -555,14 +559,14 @@ def test_asset_page_isolates_truncated_rows(results, asset, expected):
 
 
 @pytest.mark.parametrize("payload", ["'{'", "json_set(payload_json,'$.asset.version',NULL)"])
-def test_dashboard_scan_stops_before_changing_damaged_findings(results, payload):
+def test_dashboard_scan_reports_unreadable_findings_and_records_the_run(results, payload):
     _, store, client = results
     with store.transaction() as db:
         db.execute(f"UPDATE current_findings SET payload_json={payload} WHERE cve_id='CVE-2026-0001'")
 
     def saved():
         with store.reading() as db:
-            return [tuple(row) for row in db.execute("SELECT * FROM current_findings ORDER BY asset_id,cve_id")]
+            return {row["cve_id"]: tuple(row) for row in db.execute("SELECT * FROM current_findings WHERE asset_id='a1'")}
 
     before = saved()
     app = client.application
@@ -571,14 +575,17 @@ def test_dashboard_scan_stops_before_changing_damaged_findings(results, payload)
     response = client.post("/operations/run", data={"csrf": csrf(client, "/account"), "operation": "scan"})
     assert response.status_code == 303
     job = app.extensions["dashboard_jobs"].wait(int(response.location.rsplit("/", 1)[1]))
-    assert saved() == before
-    assert job.status == "failed" and job.exit_code == 2
+    after = saved()
+    assert after["CVE-2026-0001"] == before["CVE-2026-0001"]
+    assert after["CVE-2026-0002"] != before["CVE-2026-0002"]
+    assert job.status == "failed" and job.exit_code == 4
     assert "stored finding" in job.message.lower()
     page = client.get(response.location).text.lower()
     assert "stored finding" in page and "traceback" not in page
     assert "cancelled" not in page and "refused" not in page
     with store.reading() as db:
-        assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 2
+        assert db.execute("SELECT status FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()[0] == "failed"
         assert db.execute("SELECT status FROM scan_attempts").fetchone()[0] == "failed"
 
 

@@ -174,11 +174,16 @@ def test_incomplete_historical_rows_do_not_roll_back_other_assets(tmp_path, miss
         db.execute("UPDATE current_findings SET payload_json=?", (json.dumps(payload),))
     other = replace(item, asset=replace(item.asset, asset_id="b"))
     assert len(store.record_scan([partial_result(other), partial_result(before)])[1]) == 1
-    assert len(store.record_scan([partial_result(item)])[1]) == 1
+    readable = missing in {"cvss_score", "cvss_vector", "cvss_version", "cisa_kev", "eu_kev"}
+    assert len(store.record_scan([partial_result(item)])[1]) == int(readable)
     assert len(store.latest_findings()) == 2
+    if not readable:
+        assert store.latest_findings()[0]["applicability"] == "needs_review"
+        with store.reading() as db:
+            assert db.execute("SELECT payload_json FROM current_findings WHERE asset_id='a'").fetchone()[0] == json.dumps(payload)
+    store.record_scan([QueryResult(item.asset, (item,), ())])
     assert store.latest_findings()[0]["vulnerability"]["cisa_kev"] is True
     assert store.latest_findings()[0]["vulnerability"]["cve_id"] == item.vulnerability.cve_id
-    store.record_scan([QueryResult(item.asset, (item,), ())])
 
 
 @pytest.mark.parametrize("score", ["bad", True, -2, [], 11])
@@ -195,46 +200,119 @@ def test_invalid_previous_score_is_incomparable(tmp_path, score):
     assert not store.record_scan([partial_result(current)])[1]
 
 
-@pytest.mark.parametrize("broken", ["{", "null", '{"vulnerability": []}'])
+@pytest.mark.parametrize("broken", ["{", "null", '{"vulnerability": []}', "asset_id", "empty_id", "version", "aliases", "source_ids"])
 def test_unreadable_history_is_isolated_for_review(tmp_path, broken):
     store = StateStore(tmp_path / "s.db")
     item = finding()
     store.record_scan([partial_result(item)])
+    if broken in {"asset_id", "empty_id", "version", "aliases", "source_ids"}:
+        payload = item.to_dict()
+        if broken == "asset_id":
+            del payload["asset"][broken]
+        elif broken == "empty_id":
+            payload["asset"]["asset_id"] = ""
+        elif broken == "version":
+            payload["asset"][broken] = 42
+        else:
+            payload["vulnerability"][broken] = [[]]
+        broken = json.dumps(payload)
     with store.transaction() as db:
         db.execute("UPDATE current_findings SET payload_json=?", (broken,))
     assert store.latest_findings()[0]["applicability"] == "needs_review"
     other = replace(item, asset=replace(item.asset, asset_id="b"))
-    store.record_scan([partial_result(other), partial_result(item)])
+    rejected = replace(item, vulnerability=replace(item.vulnerability, rejected=True))
+    assert len(store.record_scan([partial_result(other), partial_result(rejected)])[1]) == 1
     assert len(store.latest_findings()) == 2
     assert store.latest_findings()[0]["applicability"] == "needs_review"
+    with store.reading() as db:
+        assert db.execute("SELECT payload_json FROM current_findings WHERE asset_id='a'").fetchone()[0] == broken
+    store.record_scan([QueryResult(item.asset, (item,), (), A.COVERAGE_UNKNOWN)])
+    assert store.latest_findings()[0]["applicability"] == "needs_review"
+    store.record_scan([QueryResult(item.asset, (item,), ())])
+    assert store.latest_findings()[0]["applicability"] == "affected"
 
 
 @pytest.mark.parametrize("change", [{"version": "2"}, {"product": "Different"}])
 def test_outage_alert_uses_the_current_target(tmp_path, change):
     store = StateStore(tmp_path / "s.db")
     item = finding()
-    previous = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False), evidence=())
+    previous = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False,
+                                                   cvss_score=9.8, cvss_version="3.1"), evidence=())
     store.record_scan([QueryResult(item.asset, (previous,), ())])
-    current = replace(item, asset=replace(item.asset, **change), applicability=A.NEEDS_REVIEW)
+    asset = replace(item.asset, **change)
+    unscored = replace(previous, asset=asset, vulnerability=Vulnerability(item.vulnerability.cve_id, cisa_kev=False))
+    assert not store.record_scan([partial_result(unscored)])[1]
+    assert store.latest_findings()[0]["asset"] == previous.asset.to_dict()
+    complete = replace(previous, asset=asset)
+    assert not store.record_scan([QueryResult(asset, (complete,), ())])[1]
+    store.record_scan([QueryResult(item.asset, (previous,), ())])
+    current = replace(item, asset=asset, applicability=A.NEEDS_REVIEW, confidence="limited", reason="uncertain")
     store.record_scan([partial_result(current)], channels=("teams",))
     event, = store.pending_events("teams")
     saved = json.loads(event["payload_json"])
     assert saved["asset"] == current.asset.to_dict()
     assert saved["applicability"] == "needs_review"
+    assert saved["reason"] == current.reason and saved["confidence"] == current.confidence
+    assert saved["vulnerability"]["cvss_score"] == 9.8
 
 
-def test_authoritative_listing_makes_a_cvedb_hint_visible(tmp_path):
+@pytest.mark.parametrize("score,listed", [(9.1, True), (9.1, False), (7.0, False)])
+def test_authoritative_score_replaces_a_cvedb_hint(tmp_path, score, listed):
     store = StateStore(tmp_path / "s.db")
     item = finding()
     hint = replace(item, applicability=A.NEEDS_REVIEW, confidence="limited", reason=CVEDB_ONLY_REASON,
-                   vulnerability=Vulnerability(item.vulnerability.cve_id),
+                   vulnerability=Vulnerability(item.vulnerability.cve_id, cvss_score=score, cvss_version="3.1",
+                                               cisa_kev=False),
                    evidence=(Evidence("shodan_cvedb", "independent_enrichment", "hint"),))
     store.record_scan([QueryResult(item.asset, (hint,), ())])
-    store.record_scan([partial_result(item)], channels=("teams",))
+    metric = {"cvssData": {"baseScore": 7.0, "version": "3.1"}}
+    nvd = Evidence("nvd", "applicability", "test", details={"metrics": {"cvssMetricV31": [metric]}})
+    current = replace(item, evidence=(nvd, *item.evidence[1:]) if listed else (nvd,),
+                      vulnerability=replace(item.vulnerability, cvss_score=7.0, cvss_version="3.1", cisa_kev=listed))
+    store.record_scan([partial_result(current)], channels=("teams",))
     alert, = alert_items(store.pending_events("teams"))
-    assert alert.applicability == "needs_review" and alert.cisa_kev
+    assert alert.applicability == "needs_review" and alert.cisa_kev is listed and alert.cvss_score == 7.0
     saved, = store.latest_findings()
     assert saved["reason"] != CVEDB_ONLY_REASON and saved["confidence"] == "limited"
+
+
+@pytest.mark.parametrize("scenario", ["new", "rise", "new_then_rise"])
+def test_recovery_adds_missing_evidence_and_negative_catalogue_without_realerting(tmp_path, scenario):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    if scenario != "new":
+        before = replace(item, evidence=(), vulnerability=replace(item.vulnerability, cisa_kev=False))
+        initial = partial_result(before) if scenario == "new_then_rise" else QueryResult(item.asset, (before,), ())
+        store.record_scan([initial])
+    partial = partial_result(replace(item, evidence=item.evidence[1:]))
+    assert len(store.record_scan([partial], channels=("mail",))[1]) == 1
+    if scenario != "new":
+        assert not store.record_scan([partial])[1]
+    saved, = store.latest_findings()
+    event, = store.pending_events("mail")
+    assert json.loads(event["payload_json"]) == saved
+    assert saved.keys() == item.to_dict().keys() == store.dashboard_snapshot()["findings"][0]["finding"].keys()
+    recovered = replace(item, vulnerability=replace(item.vulnerability, eu_kev=False))
+    assert not store.record_scan([QueryResult(item.asset, (recovered,), ())])[1]
+    assert store.latest_findings() == [json.loads(json.dumps(recovered.to_dict()))]
+    # Once complete, a material evidence change must alert again.
+    assert len(store.record_scan([QueryResult(item.asset, (replace(recovered, evidence=()),), ())])[1]) == 1
+
+
+def test_rejection_retains_score_and_does_not_repeat_as_sources_alternate(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    original = replace(item, vulnerability=replace(item.vulnerability, cvss_score=9.8, cvss_version="3.1"))
+    store.record_scan([QueryResult(item.asset, (original,), ())])
+    rejected = replace(item, applicability=A.NEEDS_REVIEW, vulnerability=replace(item.vulnerability, rejected=True))
+    for index, failed in enumerate(("nvd", "euvd", "nvd")):
+        evidence = Evidence("cve_list", "cna", "test", details={"state": "REJECTED"})
+        current = replace(rejected, evidence=(evidence,) + (item.evidence if index == 1 else ()))
+        health = (SourceHealth(failed, HealthStatus.FAILED, utc_now(), "offline"),)
+        assert len(store.record_scan([QueryResult(item.asset, (current,), health)])[1]) == int(index == 0)
+        saved, = store.latest_findings()
+        assert saved["vulnerability"]["rejected"] and saved["vulnerability"]["cvss_score"] == 9.8
+        assert len(saved["evidence"]) == 1
 
 
 @pytest.mark.parametrize("missing", ["health", "evidence", "both", "wrong_id", "wrong_role"])
@@ -253,6 +331,21 @@ def test_early_listing_requires_healthy_catalogue_and_matching_evidence(tmp_path
         result = replace(result, source_health=result.source_health[:1])
     assert not store.record_scan([result])[1]
     assert store.latest_findings()[0]["vulnerability"]["cisa_kev"] is False
+
+
+def test_listing_replaces_stale_evidence_without_removing_other_positive(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    stale = Evidence("eu_kev", "known_exploitation", "old")
+    current = replace(stale, statement="listed")
+    previous = replace(item, evidence=item.evidence + (stale,))
+    store.record_scan([QueryResult(item.asset, (previous,), ())])
+    changed = replace(item, vulnerability=replace(item.vulnerability, cisa_kev=False, eu_kev=True),
+                      evidence=(current,))
+    assert len(store.record_scan([partial_result(changed)])[1]) == 1
+    saved, = store.latest_findings()
+    assert saved["vulnerability"]["cisa_kev"] and saved["vulnerability"]["eu_kev"]
+    assert [e["statement"] for e in saved["evidence"] if e["source"] == "eu_kev"] == ["listed"]
 
 
 def test_incomplete_refresh_still_records_new_and_rejected_findings(tmp_path):

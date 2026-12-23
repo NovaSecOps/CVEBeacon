@@ -50,7 +50,7 @@ def _metrics(source: str, details: dict) -> Iterator[tuple[str | None, Any, dict
         yield None, details["cvss"], {"cvss": details["cvss"], "euvd_id": details.get("euvd_id")}
 
 
-def cvss_metrics(source: str, details: dict) -> Iterator[tuple[tuple[float, str | None, str | None], dict]]:
+def cvss_metrics(source: str, details: dict, *, strict: bool = False) -> Iterator[tuple[tuple[float, str | None, str | None], dict]]:
     """Parse selectable scores and their evidence without the applicability claims."""
     for expected, data, evidence in _metrics(source, details):
         if not isinstance(data, dict):
@@ -60,13 +60,16 @@ def cvss_metrics(source: str, details: dict) -> Iterator[tuple[tuple[float, str 
         vector = data.get("baseScoreVector" if source == "euvd" else "vectorString")
         if type(score) not in (int, float) or not 0 <= score <= 10:
             continue
-        if version is not None and (version not in CVSS_VERSIONS or (expected and version != expected)):
+        if version is not None and not isinstance(version, str):
             continue
         if vector is not None and not isinstance(vector, str):
             continue
-        if version and vector and vector.startswith("CVSS:") and vector.partition("/")[0] != f"CVSS:{version}":
-            continue
-        yield (float(score), vector, version), evidence
+        if strict:
+            if version not in CVSS_VERSIONS or (expected and version != expected):
+                continue
+            if vector and vector.startswith("CVSS:") and vector.partition("/")[0] != f"CVSS:{version}":
+                continue
+        yield (float(score), vector, version or None), evidence
 
 
 def best_cvss(source: str, details: dict) -> tuple[float | None, str | None, str | None]:

@@ -10,6 +10,7 @@ from cvebeacon.engine import QueryEngine
 from cvebeacon.errors import SourceError, StateError
 from cvebeacon.identity import normalize_asset
 from cvebeacon.models import Asset, Applicability as A, Evidence, Finding, HealthStatus as H, QueryResult, SourceHealth, Vulnerability, utc_now
+from cvebeacon.notifications import alert_items
 from cvebeacon.package_query import alias_groups
 from cvebeacon.sources.osv import ADVISORY_LIMIT_ERROR, OSVResult
 from cvebeacon.state import StateStore, material_fingerprint
@@ -151,7 +152,11 @@ def test_grouping_changes_share_lookup_but_keep_local_metadata(tmp_path):
             return {a.target_key: OSVResult((record(),)) for a in assets}
         value.osv.query_many = query
         results = value.scan([first, second])
-    assert len(calls) == 1
+        assert len(calls) == 1
+        previous = [finding.to_dict() for result in results for finding in result.findings]
+        results = value.scan([first, second], known_findings=previous)
+        assert len(value._known_package_aliases[first.target_key]) == 1
+    assert len(calls) == 2
     assert results[1].asset == second and results[1].findings[0].asset == second
 
 
@@ -223,6 +228,73 @@ def risk_sources(value, *, cisa=(), eu=(), scores=None):
     value._official_evidence = lambda identifier: (Evidence(
         "cve_list", "cna", "test", details={"metrics": [{"cvssV3_1": {
             "version": "3.1", "baseScore": scores[identifier]}}]}),) if scores and identifier in scores else ()
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_healthy_osv_keeps_score_when_metadata_lookup_fails(tmp_path, listed):
+    store = StateStore(tmp_path / "s.db")
+    cve = record()["aliases"][0]
+    with engine(tmp_path, [record()]) as value:
+        risk_sources(value)
+        value.config = replace(value.config, sources=replace(value.config.sources, nvd_enabled=True))
+        def healthy(identifier):
+            return [(Vulnerability(identifier, cvss_score=9.8, cvss_version="3.1", cvss_vector="CVSS:3.1/AV:N"),
+                     Evidence("nvd", "cve_enrichment", "test"))]
+        def offline(identifier):
+            raise SourceError("nvd", "offline")
+        value.nvd.by_id = healthy
+        store.record_scan(value.scan([package()]))
+        value.nvd.by_id = offline
+        risk_sources(value, cisa=[cve] if listed else [])
+        assert len(store.record_scan(value.scan([package()]), channels=("mail",))[1]) == int(listed)
+        vuln = store.latest_findings()[0]["vulnerability"]
+        assert (vuln["cvss_score"], vuln["cvss_version"], vuln["cvss_vector"]) == (9.8, "3.1", "CVSS:3.1/AV:N")
+        if listed:
+            assert alert_items(store.pending_events("mail"))[0].cvss_score == 9.8
+        value.nvd.by_id = healthy
+        assert not store.record_scan(value.scan([package()]))[1]
+
+
+def test_missing_metadata_cannot_undo_a_package_rejection(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = native_finding()
+    rejected = replace(item, applicability=A.NEEDS_REVIEW, vulnerability=replace(item.vulnerability, rejected=True))
+    store.record_scan([QueryResult(item.asset, (rejected,), ())])
+    failure = SourceHealth("cve_list", H.DEGRADED, utc_now(), "offline")
+    assert not store.record_scan([QueryResult(item.asset, (item,), (failure,))])[1]
+    assert store.latest_findings()[0]["vulnerability"]["rejected"]
+    assert len(store.record_scan([QueryResult(item.asset, (item,), ())])[1]) == 1
+
+
+def test_partial_link_assigns_new_cve_to_record_owner_then_refreshes_joined_aliases(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    a, b, c = "CVE-2026-1111", "CVE-2026-2222", "CVE-2026-3333"
+    first, second = record(aliases=[a]), record(id="OTHER-2026-2", aliases=[b])
+    native = record(id="NATIVE-1", aliases=[])
+    linked = dict(second, aliases=[b, first["id"], c])
+    with engine(tmp_path, [first, second, native]) as value:
+        risk_sources(value)
+        store.record_scan(value.scan([package()]))
+    with engine(tmp_path, [linked, first, native], error="partial") as value:
+        risk_sources(value, cisa=[c])
+        assert len(store.record_scan(value.scan([package()], known_findings=store.latest_findings()))[1]) == 1
+        assert store.history()[0]["cve_id"] == b
+        saved = store.latest_findings()[1]["vulnerability"]
+        assert saved["source_ids"] == [second["id"]] and c in saved["aliases"]
+    with engine(tmp_path, [linked, first, native]) as value:
+        risk_sources(value)
+        store.record_scan(value.scan([package()], known_findings=store.latest_findings()))
+        assert len(store.latest_findings()) == 2
+    with engine(tmp_path, error="offline") as value:
+        def unavailable(identifier):
+            raise SourceError("osv", "offline")
+        value.osv.record = unavailable
+        risk_sources(value, eu=[c])
+        partial = value.scan([package(), replace(package(), asset_id="b")], known_findings=store.latest_findings())
+        assert not partial[1].findings
+        assert len(store.record_scan(partial)[1]) == 1
+        assert store.history()[0]["cve_id"] == a
+        assert store.latest_findings()[0]["vulnerability"]["eu_kev"]
 
 
 @pytest.mark.parametrize("outage", [True, False])
