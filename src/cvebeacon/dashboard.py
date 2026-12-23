@@ -347,8 +347,7 @@ def _report_inventory_stamp(inventory, snapshot_directory):
 
 def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session_app=None) -> Flask:
     running_version = package_version("cvebeacon")
-    if (not restore_marker.present(config.database_path.parent) and config.effective_inventory is None
-            and not (config.watch.enabled or config.has_managed_dashboard)):
+    if not restore_marker.present(config.database_path.parent) and not config.can_serve:
         raise CVEBeaconError(
             "the dashboard requires an inventory or watch mode; add [inventory] path or set [watch] enabled = true"
         )
@@ -399,6 +398,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
+                request.path.startswith("/watch/clients/removed") or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True

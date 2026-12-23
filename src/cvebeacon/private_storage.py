@@ -43,11 +43,18 @@ def _check_directory_chain(path: Path) -> None:
         current = current.parent
 
 
+def _expected_links(details, linked_to):
+    if linked_to is None:
+        return details.st_nlink == 1
+    # A client restore can leave exactly the live and archived names.
+    return details.st_nlink == 2 and os.path.samestat(details, linked_to.lstat())
+
+
 def validate_file(descriptor: int, path: Path,
-                  *, owner_only: bool = True) -> os.stat_result:
+                  *, owner_only: bool = True, linked_to: Path | None = None) -> os.stat_result:
     details = os.fstat(descriptor)
     current = path.lstat()
-    if (not stat.S_ISREG(details.st_mode) or details.st_nlink != 1
+    if (not stat.S_ISREG(details.st_mode) or not _expected_links(details, linked_to)
             or not stat.S_ISREG(current.st_mode)
             or getattr(current, "st_file_attributes", 0) & 0x400
             or (current.st_dev, current.st_ino) != (details.st_dev, details.st_ino)):
@@ -66,8 +73,11 @@ def validate_file(descriptor: int, path: Path,
 
 def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
                  readonly: bool = False, owner_only: bool = True,
-                 share_delete: bool = False, share_write: bool = True) -> int:
+                 share_delete: bool = False, share_write: bool = True,
+                 linked_to: Path | None = None) -> int:
     """Open without following links; new files are private unless relaxed."""
+    if linked_to is not None and (not readonly or create or linked_to == path):
+        raise StateError("unexpected linked file operation")
     try:
         current = path.lstat()
     except FileNotFoundError:
@@ -75,7 +85,7 @@ def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
     else:
         # Reject links before opening too: closing any descriptor of a live
         # SQLite inode would release this process's POSIX record locks.
-        if not stat.S_ISREG(current.st_mode) or current.st_nlink != 1:
+        if not stat.S_ISREG(current.st_mode) or not _expected_links(current, linked_to):
             raise StateError("operation storage must be a regular file without links")
     if os.name == "nt":
         from .windows_private import open_file
@@ -100,7 +110,7 @@ def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
     try:
         if os.name == "posix" and created and owner_only:
             os.fchmod(descriptor, 0o600)
-        validate_file(descriptor, path, owner_only=owner_only)
+        validate_file(descriptor, path, owner_only=owner_only, linked_to=linked_to)
         return descriptor
     except BaseException:
         if os.name == "posix":

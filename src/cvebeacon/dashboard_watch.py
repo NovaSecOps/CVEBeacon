@@ -27,6 +27,7 @@ from flask import (
     render_template,
     request,
     send_file,
+    session,
     stream_with_context,
     url_for,
 )
@@ -543,7 +544,6 @@ def clients():
     limit = 50
     from .dashboard_inventory import client_results
     scan, summaries, total, status, counts = client_results(config, limit=limit, offset=(page - 1) * limit)
-    from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
     managed = {}
     if config.managed_inventory and page == 1:
@@ -568,13 +568,12 @@ def clients():
             if item.is_cve and item.cve_id not in cve_paths:
                 cve_paths[item.cve_id] = url_for("watch.cve", cve_id=item.cve_id)
         findings[client.name] = groups
-    deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
         scan=scan, scan_status=status, current_counts=counts, expanded=request.args.get("expand") == "yes",
         clients=summaries, findings=findings, cve_paths=cve_paths,
         managed_clients=managed,
-        deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
+        notice=session.pop("client_notice", {}),
         managed_enabled=config.managed_inventory,
         client_links={client.name: client_key(client.name) for client in summaries
                       if client.name.strip()},

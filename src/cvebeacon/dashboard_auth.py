@@ -133,6 +133,7 @@ class AccountSession:
     csrf: str
     created: float
     touched: float
+    pending_update: str | None = None
 
 
 class AccountSessions:

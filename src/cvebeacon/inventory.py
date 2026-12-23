@@ -388,19 +388,24 @@ def validate_records(records: Iterable[Mapping[str, Any]]) -> list[Asset]:
 
 
 def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None = None,
-                   managed_warnings: list[str] | None = None, managed_candidate=None) -> list[Asset]:
+                   managed_warnings: list[str] | None = None, managed_candidate=None,
+                   require_all=False) -> list[Asset]:
     assets = _validate_rows(inventory_rows(config), config.columns) if config.path is not None else []
     if config.web_snapshots:
         if snapshot_directory is None:
             raise InventoryValidationError([ValidationIssue("web snapshots require the data directory")])
         from .web_inventory import append_snapshots
-        assets = append_snapshots(assets, snapshot_directory)
+        assets = append_snapshots(assets, snapshot_directory, require_all=require_all)
     if config.managed_directory is not None:
         from .managed_inventory import append_managed_inventory
+        if require_all:
+            managed_warnings = []
         assets = append_managed_inventory(
             assets, config.managed_directory, configured=config.path, users_path=config.managed_users_path,
             warnings=managed_warnings, candidate=managed_candidate,
         )
+        if require_all and managed_warnings:
+            raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
     if not assets:
         raise InventoryValidationError([ValidationIssue("inventory contains no valid records")])
     return assets
