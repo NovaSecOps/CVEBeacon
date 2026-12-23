@@ -8,7 +8,7 @@ import sqlite3
 import httpx
 import pytest
 
-from cvebeacon import cli, update_transaction
+from cvebeacon import cli, package_query, update_transaction
 from cvebeacon.client_progress import client_progress
 from cvebeacon.http import HttpClient
 from cvebeacon.models import Evidence, Vulnerability
@@ -127,24 +127,6 @@ def replies(mixed, monkeypatch):
         yield config, store, rows, listed, missing, calls
 
 
-@pytest.mark.parametrize("package", [False, True])
-def test_an_absent_official_record_cannot_lower_risk_or_repeat_alerts(replies, package):
-    config, store, rows, listed, missing, calls = replies
-    inventory(config, [ROWS[4] if package else ROWS[0]])
-    assert cli._run_scan(config) == 0
-    identifier = PACKAGE if package else PRODUCT
-    for status in (404, 404, 503, 404, 200, 200):
-        missing.clear()
-        if status != 200:
-            missing[identifier] = status
-        assert cli._run_scan(config) == (0 if status == 200 else 4)
-        assert states(store)[0] == ("failed" if status == 503 else "completed")
-        saved, = store.latest_findings()
-        assert saved["applicability"] == "affected"
-        assert saved["vulnerability"]["cvss_score"] == 8.7
-        assert len(store.history()) == 1
-
-
 def test_a_cve_that_never_had_a_record_stays_current(replies):
     config, store, rows, listed, missing, calls = replies
     inventory(config, [ROWS[0]])
@@ -165,17 +147,33 @@ def test_a_cve_that_never_had_a_record_stays_current(replies):
     assert len(store.history()) == 2
 
 
-def test_a_missing_record_does_not_hide_a_different_advisory_or_its_score(replies):
+def test_a_package_cve_that_never_had_a_record_still_updates(replies):
     config, store, rows, listed, missing, calls = replies
-    inventory(config, [ROWS[0]])
-    assert cli._run_scan(config) == 0
+    inventory(config, [ROWS[4]])
+    missing[PACKAGE] = 404
+    for changed, applicability in (({}, "affected"), ({"withdrawn": "2026-01-01T00:00:00Z"}, "needs_review"),
+                                   ({}, "affected"), ({}, "affected")):
+        rows[:] = [record(aliases=[PACKAGE], **changed)]
+        assert cli._run_scan(config) == 4
+        assert states(store)[0] == "completed"
+        saved, = store.latest_findings()
+        assert (saved["applicability"], saved["vulnerability"]["rejected"]) == (applicability, bool(changed))
+    # New, withdrawn and affected again. The repeated answer is no news.
+    assert len(store.history()) == 3
+
+
+def test_an_unpublished_alias_does_not_freeze_the_score_of_another(replies, monkeypatch):
+    config, store, rows, listed, missing, calls = replies
+    inventory(config, [ROWS[4]])
+    rows[:] = [record(aliases=[PACKAGE, PRODUCT])]
     missing[PRODUCT] = 404
-    listed.append(PACKAGE)
+    assert cli._run_scan(config) == 4
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 8.7
+    monkeypatch.setattr(package_query, "best_cvss", lambda *args: (5.0, None, "3.1"))
     assert cli._run_scan(config) == 4
     assert states(store)[0] == "completed"
-    assert {(row["cve_id"], row["event_type"]) for row in store.history()} == {
-        (PRODUCT, "new"), (PACKAGE, "new")}
-    assert [row["vulnerability"]["cvss_score"] for row in store.latest_findings()] == [8.7, 8.7]
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 5.0
+    assert len(store.history()) == 2
 
 
 @pytest.mark.parametrize("original", [record(aliases=[]), record(id="PYSEC-2026-9", aliases=["GHSA-aaaa-bbbb-cccc"])])

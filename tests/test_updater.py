@@ -291,7 +291,7 @@ class FakeNative:
             with sqlite3.connect(self.config.config_path.parent / "new.sqlite3") as db:
                 db.execute("CREATE TABLE introduced(id)")
             self.config.config_path.write_text(self.config.config_path.read_text() + "\n# migrated config\n")
-        if command == self.failure and self.fail_once:
+        if command == self.failure and release.name != "0.1.0" and self.fail_once:
             self.fail_once = False
             raise u.UpdateError("synthetic migration failure")
 
@@ -331,7 +331,7 @@ def test_apply_verifies_backs_up_migrates_switches_and_health_checks(transaction
     assert updater.apply("0.1.1") == {"result": "updated", "version": "0.1.1"}
     assert updater.current().name == "0.1.1"
     assert value(config.watch.database) == "new"
-    assert native.calls == ["probe", "stop", "freeze", "backup", "install", "migrate", "start", "doctor", "probe", "start"]
+    assert native.calls == ["probe", "doctor", "stop", "freeze", "backup", "install", "migrate", "start", "doctor", "probe", "start"]
     assert [row["step"] for row in updater.events] == ["check", "verify", "quiesce", "lock", "freeze", "backup", "install", "migrate", "switch", "start", "health"]
     assert json.loads((updater.policy.data / u.UPDATE_STATUS_DIR / u.STATUS).read_text(encoding="utf-8"))["value"]["last_update"]["result"] == "updated"
     assert json.loads((updater.policy.data / u.UPDATE_STATUS_DIR / u.STATUS).read_text(encoding="utf-8"))["value"]["last_check"]
@@ -673,6 +673,24 @@ def test_end_to_end_rollback_completes_with_no_client_archive(transaction):
     assert not (config.inventory_directory / ".archive").exists()
 
 
+def test_failing_health_check_refuses_the_update_while_the_dashboard_runs(transaction, monkeypatch):
+    updater, native, config = transaction
+
+    def command(release, command):
+        native.calls.append(command)
+        raise u.UpdateError("update subprocess failed (details withheld)")
+
+    monkeypatch.setattr(native, "command", command)
+    with pytest.raises(u.UpdateError):
+        updater.apply("0.1.1")
+    # A rollback would need the same check, so nothing may stop or change.
+    assert native.calls == ["probe", "doctor"]
+    assert u.read_record(updater.policy.prefix) is None
+    assert updater.current().name == "0.1.0"
+    result = json.loads((updater.policy.prefix / "update-result.json").read_text(encoding="utf-8"))
+    assert (result["result"], result["reason"]) == ("refused", "preflight-doctor")
+
+
 def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snapshot(
         transaction, monkeypatch):
     updater, native, config = transaction
@@ -711,7 +729,7 @@ def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snaps
     assert config.config_path.read_bytes() == before_config
     assert _inventory_tree(config) == before_inventory
     assert value(config.watch.database) == "old"
-    assert native.calls == ["probe", "stop", "stop", "freeze", "start", "doctor", "probe", "start"]
+    assert native.calls == ["probe", "doctor", "stop", "stop", "freeze", "start", "doctor", "probe", "start"]
     result = json.loads((updater.policy.prefix / "update-result.json").read_text(encoding="utf-8"))
     assert result["result"] == "rolled-back"
     assert result["reason"] == "preflight-unfinished-client-archive"
