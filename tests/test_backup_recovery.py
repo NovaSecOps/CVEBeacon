@@ -779,7 +779,7 @@ def test_advice_for_another_data_folder_works(tmp_path):
     live = backup.load_config(path)
     StateStore(live.database_path).initialize()
     store = live.database_path.parent / "backups"
-    shutil.copytree(saved.path.parent, store)
+    saved.path.parent.rename(store)  # Unlike a copy, this keeps the owner-only access on Windows.
     source.database_path.parent.rename(tmp_path / "gone")
     with pytest.raises(backup.BackupError) as caught:
         backup.restore(live, saved.id)
