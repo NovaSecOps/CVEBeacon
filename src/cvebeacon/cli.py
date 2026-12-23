@@ -42,6 +42,7 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
+from .optional_sources import lookup_failed
 from .state import ASSET_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
@@ -1821,9 +1822,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            if degraded or incomplete:
+            if incomplete or lookup_failed(results):
                 return 4
-            return _ScanExit.ASSET_WARNINGS if warnings else 0
+            return _ScanExit.ASSET_WARNINGS if warnings or degraded else 0
         results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):

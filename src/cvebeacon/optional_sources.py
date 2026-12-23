@@ -47,6 +47,15 @@ CVEDB_FIELDS = ("shodan_cvedb_kev", "shodan_cvedb_ransomware")
 OPTIONAL_SOURCES = frozenset({"vulncheck", "shodan_cvedb"})
 
 
+def lookup_failed(results: Iterable[QueryResult]) -> bool:
+    """Whether a required source did not answer. This alone decides if a scan succeeded."""
+    return any(
+        health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED}
+        and health.source not in OPTIONAL_SOURCES and not (result.capped and health.source == "nvd")
+        for result in results for health in result.source_health
+    )
+
+
 @dataclass(slots=True)
 class OptionalContext:
     """Optional-source caches and request counters for one scan call."""

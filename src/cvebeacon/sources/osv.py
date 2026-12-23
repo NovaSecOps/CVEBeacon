@@ -11,6 +11,7 @@ from .common import source_payload
 BASE_URL = "https://api.osv.dev/v1"
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{1,199}")
 ADVISORY_LIMIT = 5000
+UNSUPPORTED_IDENTITY = "package identity qualifiers/type are not supported for exact public lookup"
 ADVISORY_LIMIT_ERROR = "OSV query reached the advisory limit; results are incomplete"
 
 
@@ -68,7 +69,7 @@ class OSVSource:
         for asset in assets:
             query = query_identity(asset)
             if query is None:
-                output[asset.target_key] = OSVResult(error="package identity qualifiers/type are not supported for exact public lookup")
+                output[asset.target_key] = OSVResult(error=UNSUPPORTED_IDENTITY)
             else:
                 eligible.append((asset.target_key, query))
         for start in range(0, len(eligible), 100):

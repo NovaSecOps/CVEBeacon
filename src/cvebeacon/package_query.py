@@ -177,6 +177,7 @@ def query_package(engine, asset, data, history=()):
                          for identifier in cve_ids(finding.vulnerability)})
     metadata, extra = {}, {}
     by_cve = {key: QueryCVE() for key in active_ids}
+    unpublished = set()
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -185,6 +186,8 @@ def query_package(engine, asset, data, history=()):
             try:
                 if source == "nvd":
                     values = engine.nvd.by_id(identifier)
+                    if not values:
+                        unpublished.add(identifier)
                 elif source == "euvd":
                     values = engine.euvd.search("", "", identifier=identifier)
                 else:
@@ -198,8 +201,11 @@ def query_package(engine, asset, data, history=()):
                     by_cve[identifier].consider(vuln)
                     metadata.setdefault(identifier, []).append(vuln)
                     extra.setdefault(identifier, []).append(replace(item, role="cve_enrichment"))
-            except (SourceError, ValueError, TypeError):
-                failures += 1
+            except (SourceError, ValueError, TypeError) as exc:
+                # A reserved CVE has no official record yet. NVD must confirm that,
+                # so moved or missing files still count as a failure.
+                if not (source == "cve_list" and getattr(exc, "status_code", None) == 404 and identifier in unpublished):
+                    failures += 1
         health.append(now_health(source, H.DEGRADED if failures else H.OK,
             f"{len(active_ids) - failures}/{len(active_ids)} CVE metadata lookups completed; package applicability uses OSV"))
     catalogs = {}

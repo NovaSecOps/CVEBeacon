@@ -19,7 +19,7 @@ from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import cvss_metrics, now_health
 from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
-from .sources.osv import OSVSource, OSVResult
+from .sources.osv import OSVSource, OSVResult, UNSUPPORTED_IDENTITY, query_identity
 
 
 class QueryEngine:
@@ -118,6 +118,10 @@ class QueryEngine:
             if not self.config.sources.osv_enabled:
                 return QueryResult(asset, (), (now_health("osv", HealthStatus.DISABLED, "disabled by configuration"),),
                                    Applicability.COVERAGE_UNKNOWN, "required package source OSV is disabled")
+            if query_identity(asset) is None:
+                # Nothing is sent, so this is a limit of this asset and no source failure.
+                return QueryResult(asset, (), (now_health("osv", HealthStatus.OK, f"not requested; {UNSUPPORTED_IDENTITY}"),),
+                                   Applicability.COVERAGE_UNKNOWN, UNSUPPORTED_IDENTITY)
             from .package_query import query_package
             data = getattr(self, "_osv_results", {}).get(asset.target_key)
             if data is None:
@@ -139,7 +143,7 @@ class QueryEngine:
         nvd_ids: set[str] = set()
         cpe: str | None = None
         # A completed lookup can still leave product coverage uncertain.
-        inconclusive = False
+        inconclusive = capped = False
         version_known = known_version(asset.version)
         for identifier in getattr(self, "_known_targets", {}).get(asset.target_key, ()):
             claims[identifier].append(Vulnerability(identifier))
@@ -157,6 +161,7 @@ class QueryEngine:
                             else Decision(Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON))
                         nvd_ids.add(vuln.cve_id)
                     if data.truncated:
+                        capped = True
                         health.append(now_health(
                             "nvd", HealthStatus.DEGRADED,
                             f"{resolution}; result limit reached after {len(nvd_ids)} CVEs"))
@@ -295,7 +300,7 @@ class QueryEngine:
         else:
             coverage, reason = None, None
         return QueryResult(asset, tuple(findings), tuple(health), coverage, reason,
-                           discovery_inconclusive=inconclusive)
+                           discovery_inconclusive=inconclusive, capped=capped)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]
