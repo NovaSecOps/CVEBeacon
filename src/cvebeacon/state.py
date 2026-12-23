@@ -164,8 +164,8 @@ def _display_finding(encoded: str, review=None) -> dict | None:
     return display_finding(finding)
 
 
-def _list_finding(encoded, asset):
-    if asset is None or not (values := _decode(encoded)):
+def _list_finding(encoded, asset, decode=_decode):
+    if asset is None or not (values := decode(encoded)):
         return None
     vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values[3:]) if v is not None or k == "cve_id"}
     finding = {"applicability": values[0], "reason": values[1], "conflicts": values[2] or (),
@@ -415,6 +415,9 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
         vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        priority = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
+        if "event_type" in item:
+            item.update(client=(asset.get("client") or "").strip(), exploited=priority[0])
         key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
         if key is not None:
             key = (item["run_id"], item.get("channel"), item.get("state"), item.get("attempts"), key)
@@ -422,7 +425,7 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
                 groups[key] = (item, VersionSummary.from_asset(asset))
             groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
         elif applicability == "affected":
-            confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
+            confirmed.append((priority, item))
         elif len(other) < 20:
             other.append(item)
     confirmed.sort(key=lambda pair: pair[0], reverse=True)
@@ -1056,6 +1059,8 @@ class StateStore:
             retained = None
             if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
+            # The same advisory summary often occurs on many assets in one snapshot.
+            decode_summary = lru_cache(maxsize=256)(_decode)
             findings = []
             incomplete = False
             for row in read("findings", findings_sql, asset_values):
@@ -1072,7 +1077,7 @@ class StateStore:
                     elif finding := _list_finding(row["payload"], list_asset(row["asset"])):
                         finding["invalid_details"] = True
                 else:
-                    finding = _list_finding(row["payload"], list_asset(row["asset"]))
+                    finding = _list_finding(row["payload"], list_asset(row["asset"]), decode_summary)
                 if finding is None:
                     incomplete = True
                     continue

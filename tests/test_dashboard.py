@@ -336,7 +336,7 @@ def test_findings_coverage_callout_links_to_filtered_views(setup):
     client = setup[2]
     text = client.get("/findings").text
     assert "1 asset has unresolved coverage." in text
-    assert '<a href="/findings?applicability=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
+    assert '<a href="/findings?coverage=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
     filtered = client.get("/findings?applicability=coverage_unknown&asset=a").text
     assert "1 asset has unresolved coverage." in filtered
     missing = client.get("/findings?applicability=coverage_unknown&asset=absent").text

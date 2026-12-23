@@ -55,7 +55,7 @@ def test_coverage_callout_lists_unscanned_assets_and_keeps_filters(setup):
     target = link_for(page.text, "Review 1 asset with unknown coverage")
     query = parse_qs(urlparse(target).query)
     assert query == {
-        "applicability": ["coverage_unknown"],
+        "coverage": ["coverage_unknown"],
         "view": ["coverage"],
     }
 
@@ -63,7 +63,7 @@ def test_coverage_callout_lists_unscanned_assets_and_keeps_filters(setup):
                             "Review 1 asset with unknown coverage")
     query = parse_qs(urlparse(filtered_url).query)
     assert query["vendor"] == ["Acme"]
-    assert query["applicability"] == ["coverage_unknown"]
+    assert query["coverage"] == ["coverage_unknown"]
     assert query["view"] == ["coverage"]
 
     page = client.get(filtered_url)

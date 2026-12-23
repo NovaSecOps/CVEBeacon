@@ -374,6 +374,7 @@ def test_operations_shows_the_last_failed_job_of_each_kind(ops):
     store = app.extensions["dashboard_jobs"].store
     ops_login(client, "viewer")
     assert "Last run failed" not in recent_card(client)
+    assert recent_card(client).count('href="/operations/jobs"') == 1
     finish(store, "scan", "failed", 2)
     finish(store, "scan", "succeeded", 0)
     older = finish(store, "watch-notify", "failed", 3)
@@ -453,18 +454,23 @@ def test_finished_scan_links_to_its_findings(ops, operation, status, code, shown
     assert "Back to job history" in detail
     if shown:
         assert 'href="/findings?current=yes"' in detail and "Latest recorded scan" in detail
+        assert "Scan results are ready" in detail and "A later scan" not in detail
         assert ("Coverage is incomplete" in detail) == (code == 4)
         assert "CVE-2026-9876" in client.get("/findings?current=yes").text
 
 
-def test_job_uses_latest_partial_scan_even_after_delivery_failure(ops):
+@pytest.mark.parametrize("outcome,code,partial", [("failed", 2, False), ("succeeded", 0, True), ("failed", 3, True)])
+def test_job_distinguishes_a_later_scan(ops, monkeypatch, outcome, code, partial):
     config, _, app, client = ops
     ops_login(client)
-    job = finish(app.extensions["dashboard_jobs"].store, "scan", "failed", 3)
-    record_scan(config)
-    record_scan(config, incomplete=True)
+    monkeypatch.setattr(dashboard_jobs, "_utc_now", lambda: "2026-01-01T10:00:00.100000+00:00")
+    job = finish(app.extensions["dashboard_jobs"].store, "scan", outcome, code)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-01-01T10:00:00.200000+00:00")
+    record_scan(config, incomplete=partial)
     detail = client.get(f"/operations/jobs/{job.id}").text
-    assert "Coverage is incomplete" in detail and "View latest findings" in detail
+    assert "A later scan is available" in detail and "Scan results are ready" not in detail
+    assert ("Coverage is incomplete" in detail) == partial
+    assert "Latest recorded scan" in detail and "View latest findings" in detail
 
 
 def test_earlier_scan_in_same_second_does_not_count(ops, monkeypatch):
@@ -508,7 +514,8 @@ def test_home_known_exploited_counts_link_to_the_same_findings(tmp_path):
     counts = home_secondary(client.get("/").text)
     link = re.search(r'<a class="home-secondary-item" href="([^"]+)">(.*?)</a>', counts, re.S)
     assert unescape(link[1]) == "/findings?current=yes&cisa=yes"
-    assert '<strong class="home-secondary-value">1</strong><span class="home-secondary-label">CISA KEV CVEs</span>' in link[2]
+    assert '<strong class="home-secondary-value">1</strong><span class="home-secondary-label">CISA KEV CVE</span>' in link[2]
+    assert "1 affected asset" in link[2] and "1 affected assets" not in link[2]
     assert "Each primary CVE ID counts once. A match can come from an alias." in link[2]
     assert "CVE-2026-9876" in client.get(unescape(link[1])).text
     # Nothing to open behind a zero, and the inventory size is not a finding.
@@ -562,6 +569,7 @@ def test_watch_overview_says_how_to_watch_a_product(ops, name, editor):
     client = ops[3]
     ops_login(client, name)
     text = client.get("/watch").text
+    assert "A watch rule creates an alert" not in text and "Deliver pending alerts" in text
     assert ('<a href="/config/rules">Watch a product</a>' in text) == editor
     assert ("Ask someone who can edit alert rules" in text) == (not editor)
     assert (client.get("/config/rules").status_code == 403) == (not editor)

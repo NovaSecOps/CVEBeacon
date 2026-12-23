@@ -135,7 +135,7 @@ def test_home_totals_exclude_historical_rows_before_filtering(results):
     path, _, client = results
     change(path, "a1,Acme,Widget,1", "a1,Acme,Widget,2")
     change(path, "b1,Beta,Server,2,ClientB", "new,Beta,Server,2,ClientB")
-    links = re.findall(r'href="([^"]+)"', unescape(home_kpis(client.get("/").text)))
+    links = re.findall(r'href="([^"]+)"><span class="stat-value"', unescape(home_kpis(client.get("/").text)))
     for url, cve in zip(links[:2], ["CVE-2026-0004", "CVE-2026-0006"], strict=True):
         page = client.get(url).text
         assert _finding_cves(page) == [cve]

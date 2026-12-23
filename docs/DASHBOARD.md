@@ -78,8 +78,9 @@ Home offers an inventory link and keeps the Watch counts visible.
 asset and advisory. The same advisory on two assets counts twice. Both the
 latest scan's asset record and the finding must match the current asset ID,
 client, site, product identity and version. These counts include retained
-findings for matching assets. Open either card to see the same selection in
-**Findings**. A possible match for a product with no known release needs review.
+findings for matching assets. Open a total or its **latest**, **retained** or
+**incomplete** count to see that selection in **Findings**. A possible match
+for a product with no known release needs review.
 **Assets with unknown coverage** counts inventory assets whose latest scan does not establish
 coverage, including assets with no matching scan observation. Select that card
 to open **Coverage** filtered to **Coverage unknown**.
@@ -87,8 +88,9 @@ to open **Coverage** filtered to **Coverage unknown**.
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
 source is on. The KEV counts cover findings for the current inventory. Each
-primary CVE ID counts once. A match can come from an alias. Select a count
-above zero to open those findings. Assets to check is the separate count of
+primary CVE ID counts once. A match can come from an alias. The asset count
+includes each affected asset once per list. Open a positive CVE count to see
+all matches, including those needing review. Assets to check is the separate count of
 inventory assets marked for coverage review; it is not part of Assets with
 unknown coverage. Scan-dependent counts say **Not known** before the first
 scan. When the result is over 24 hours old, its time is unreliable, or the
@@ -100,7 +102,8 @@ no match was recorded for the current inventory. It cannot prove full coverage.
 Reload Home if the inventory changes while the page loads. Home flags
 incomplete totals if it cannot read a finding's summary.
 
-**Recent changes** and **Notification delivery** follow the counts. Scan alerts
+**Recent changes** shows the recorded client and flags known exploitation.
+**Notification delivery** follows. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure total links to **Recent scan deliveries** only when the table
 shows every failed delivery for that channel as an individual row. Scan totals
@@ -150,13 +153,13 @@ asset page.
 
 - **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. On a zero card, **Show these** changes the selection to that category. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
-- **Coverage** lists assets with unresolved coverage. **Clear all** removes every filter and keeps Coverage open.
+- **Coverage** lists current assets with unresolved coverage. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
-- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link flags incomplete coverage.
+- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage.
 - **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
 ### Check when a finding was observed
@@ -168,11 +171,14 @@ Open **Filters → Observation** to narrow the list.
 - **Latest scan** shows findings confirmed by a complete check of that asset.
   Another asset's failure, a delivery problem or a running scan does not undo
   that check. Check the date above the list.
-- **Retained** shows the earlier result, its date and why it remains
-  on the list. A scan that skips an advisory does not establish that it was fixed.
-- **Incomplete** means the asset check was missing or incomplete, or a later
-  attempt failed without saving results. Starting a retry leaves that warning
-  in place until the scan saves a result.
+- **Retained** shows older findings the latest stored scan did not confirm,
+  including results kept after a failed check. A skipped advisory may still apply.
+- **Incomplete** shows findings returned by the latest stored scan when
+  the asset check was partial or its details were missing.
+
+If a later attempt fails without saving results, findings from the last
+stored scan move to **Incomplete**. Older retained findings stay **Retained**.
+Starting a retry leaves that warning in place until the scan saves a result.
 
 An earlier **Not affected** result cannot rule out a current problem.
 
@@ -881,7 +887,8 @@ release (<version>).` A failed check says `The release check failed. Try again
 later.` To queue the advertised version, choose **Request update**, review the
 version and select **Confirm update request** in the same session. If the
 request stays on the page, check `cvebeacon-update.path` on the server.
-Leave an unreadable `update-request.json` in place for the updater. See the
+Leave an unreadable `update-request.json` in place and check the updater log.
+Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
@@ -974,7 +981,7 @@ over **Advisories needing review**. Dismissed findings count, but assets without
 not. **All clients** sums every page, so the same advisory can count for
 several clients. A warning above the table tells you how many clients were
 in only one scan. Their counts contribute to that scan's totals, but not
-to **New** or **No longer found**.
+to **New** or **No longer found**. Their advisories count as **Not compared**.
 Another line and a note under each client count the advisories that could
 not be compared. These can change the counts without being new or no longer
 found.
@@ -985,7 +992,7 @@ an identifier seen in the latest scan to open Findings for that client.
 review. A returning advisory counts as new and keeps its first seen date.
 **No longer found** can follow an asset move or removal and does not prove a
 repair. **Assets with incomplete checks** counts each asset once per client
-across both scans. **Not compared** covers incomplete
+across both scans. A source, version or scan detail may be missing. **Not compared** covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a
 merge or split. Disabled product lookups do not prevent comparison of
 packages checked by OSV. An optional source outage only holds back findings

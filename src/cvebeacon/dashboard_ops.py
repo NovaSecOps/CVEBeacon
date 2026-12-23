@@ -254,7 +254,10 @@ def _scan_since(config: AppConfig, job):
         return None
     scan = latest_recorded_scan(config.database_path)
     try:
-        return scan if scan and datetime.fromisoformat(scan["completed_at"]) >= datetime.fromisoformat(job.started_at) else None
+        if scan:
+            completed = datetime.fromisoformat(scan["completed_at"])
+            if completed >= datetime.fromisoformat(job.started_at):
+                return dict(scan, later=completed > datetime.fromisoformat(job.ended_at))
     except (AttributeError, TypeError, ValueError):
         return None
 

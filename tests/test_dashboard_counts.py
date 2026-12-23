@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import timedelta
 from html import unescape
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -15,6 +16,7 @@ from cvebeacon.private_storage import private_directory
 from test_dashboard import setup  # noqa: F401
 from test_dashboard_accounts import accounts, login  # noqa: F401
 from test_dashboard_decisions import dismiss, ready, scan_clock  # noqa: F401
+from test_dashboard_findings_fix2 import link_for
 from test_dashboard_page_performance import _finding_cves, _summary_values
 
 DETAIL = f"/watch/clients/{client_key('Example')}?name=Example"
@@ -118,6 +120,8 @@ def test_home_includes_retained_but_observation_filter_checks_run_even_on_tied_c
     home = client.get("/").text
     assert _summary_values(home)["Affected findings"] == "2"
     assert _summary_values(home)["Findings needing review"] == "1"
+    assert _finding_cves(client.get(link_for(home, "1 retained")).text) == ["CVE-2026-0001"]
+    assert _finding_cves(client.get(link_for(home, "1 latest")).text) == ["CVE-2026-0002"]
     url = unescape(re.search(r'href="([^"]*applicability=affected[^"]*)"', home)[1])
     page = client.get(url).text
     assert 'name="observation"' in page and "2 matching findings" in page
@@ -129,6 +133,97 @@ def test_home_includes_retained_but_observation_filter_checks_run_even_on_tied_c
         assert f'value="{value}" selected' in filtered and f"observation={value}" in filtered
     assert client.get("/findings?observation=other").status_code == 400
     assert client.get("/findings?observation=latest&observation=retained").status_code == 400
+
+
+def test_home_split_counts_incomplete_checks_and_failed_attempts(setup, scan_clock):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.NEEDS_REVIEW)),
+                       replace(scan_row("b", (2, A.NEEDS_REVIEW)), coverage=A.NEEDS_REVIEW)])
+    home = client.get("/").text
+    assert _finding_cves(client.get(link_for(home, "1 incomplete")).text) == ["CVE-2026-0002"]
+    store.finish_scan(store.start_scan(), successful=False)
+    home = client.get("/").text
+    assert "1 latest" not in home
+    assert len(_finding_cves(client.get(link_for(home, "2 incomplete")).text)) == 2
+
+
+def test_home_does_not_count_an_unreadable_scan_as_zero_findings(setup):
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json='{'")
+    assert "Scan data could not be checked" in client.get("/").text
+
+
+def test_direct_coverage_link_ignores_finding_only_filters(setup):
+    config, _, client = setup
+    inventory(config, "ab")
+    filters = dict(applicability="affected", exact_cve="CVE-2026-1234", advisory="test", asset="a")
+    page = client.get("/findings", query_string=dict(view="coverage", **filters)).text
+    assert "1 coverage record" in page and "Applies to:" not in page
+    assert parse_qs(urlsplit(link_for(page, "Back to findings")).query) == {k: [v] for k, v in filters.items()}
+
+
+def test_coverage_uses_asset_filters_and_returns_to_original_findings(ready):
+    config, store, _, client = ready
+    inventory(config, ["a", *(f"b{i}" for i in range(101))])
+    query = dict(work="open", current="yes", client="Example", observation="latest",
+                 cisa="no", applicability="affected", page="1")
+    findings = client.get("/findings", query_string=query).text
+    assert _finding_cves(findings) == ["CVE-2026-1234"]
+    coverage = client.get(link_for(findings, "Review 101 assets with unknown coverage")).text
+    for page in [coverage, client.get(link_for(coverage, "Next")).text]:
+        assert "Coverage is by asset" in page and "Client: Example" in page
+        assert "Coverage: Unknown" in page
+        for label in ("Confirmed in latest scan", "Open work", "CISA KEV: No", "Applies to: Affected"):
+            assert label not in page
+        back = link_for(page, "Back to findings")
+        assert parse_qs(urlsplit(back).query) == {k: [v] for k, v in query.items()}
+        assert _finding_cves(client.get(back).text) == ["CVE-2026-1234"]
+
+
+def test_incomplete_and_retained_explain_and_link_to_each_other(setup):
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    store.record_scan([replace(scan_row("a"), coverage=A.COVERAGE_UNKNOWN)])
+    page = client.get("/findings?client=Example&observation=incomplete").text
+    assert "0 matching findings" in page and "Incomplete shows" in page
+    retained = link_for(page, "Retained")
+    assert "client=Example" in retained
+    page = client.get(retained).text
+    assert _finding_cves(page) == ["CVE-2026-0001"] and "failed check" in page
+    assert "observation=incomplete" in link_for(page, "Incomplete")
+
+
+@pytest.mark.parametrize("observation", ["latest", "retained"])
+def test_coverage_back_does_not_add_applicability(setup, observation):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.AFFECTED), (2, A.AFFECTED))])
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    url = "/findings?observation=" + observation
+    page = client.get(url).text
+    coverage = client.get(link_for(page, "Review 1 asset with unknown coverage")).text
+    assert link_for(coverage, "Back to findings") == url
+    assert "Observation:" not in coverage and "1 coverage record" in coverage
+
+
+def test_home_kev_distinguishes_affected_assets_and_names_recent_clients(setup):
+    config, store, client = setup
+    inventory(config, "abc")
+    vuln = Vulnerability("CVE-2026-0001", cisa_kev=True, eu_kev=False)
+    rows = []
+    for name in "abc":
+        row = scan_row(name, (1, A.NEEDS_REVIEW if name == "c" else A.AFFECTED))
+        rows.append(replace(row, findings=(replace(row.findings[0], vulnerability=vuln),)))
+    store.record_scan(rows)
+    page = client.get("/").text
+    assert "CISA KEV CVE</span>" in page and "confirmed · 0 unknown. 2 affected assets." in page
+    recent = page.split("Recent changes", 1)[1].split("</ul>", 1)[0]
+    assert recent.count("Example") == 3 and recent.count("Known exploited") == 3
 
 
 def test_failed_checks_and_old_negative_are_never_shown_as_resolved(setup, scan_clock):

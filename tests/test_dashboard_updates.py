@@ -53,7 +53,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
         ("backup-database-busy", "A database stayed busy while the update backup was being created."),
     ],
 )
-def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(updates, reason, expected):
+def test_update_failure_distinguishes_diagnosis_from_installation(updates, reason, expected):
     config, _, client = updates
     updater.atomic_json(
         config.watch.database.parent / updater.STATUS,
@@ -65,7 +65,9 @@ def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(upda
     assert expected in page.text
     if reason == "preflight-invalid-client-archive":
         assert "restore-client" not in page.text
-    assert "Run <code>cvebeacon update apply</code> as an administrator to see details" in page.text
+    assert "Check the updater log for details." in page.text
+    assert "Run <code>cvebeacon update apply</code> only when ready to install" in page.text
+    assert "to see details" not in page.text
 
 
 def test_every_update_reason_code_has_plain_language_text():
@@ -464,6 +466,7 @@ def test_damaged_request_has_safe_instructions_and_stays_put(updates, damage, mo
     page = client.get("/updates/").text
     assert "cannot read" in page and "update-request.json" in page
     assert "systemctl start cvebeacon-update.service" in page and "no updater is running" in page
+    assert page.index("Starting the service can install a valid pending request") < page.index("systemctl start")
     assert "Request update" not in page and "private-user" not in page and "private-error" not in page
     response = submit(client, "/updates/request", version="0.5.0", confirm="0.5.0")
     assert "update-request.json" in (client.get(response.location) if response.status_code == 303 else response).text
@@ -485,6 +488,8 @@ def test_waiting_request_explains_retry_and_manual_upgrade_frees_next_version(up
     page = client.get("/updates/").text
     assert "systemctl status cvebeacon-update.path" in page and "systemctl start cvebeacon-update.path" in page
     assert "Request update" not in page and "0.5.0 is waiting" in page
+    assert "Check for updates" in page and "request that the available version is installed" not in page
+    assert page.index("Starting the watcher can install a valid pending request") < page.index("systemctl start")
     monkeypatch.setattr(dashboard_update, "version", lambda _: "0.5.0")
     page = client.get("/updates/").text
     assert "Request update" in page and "is waiting" not in page and path.read_bytes() == original

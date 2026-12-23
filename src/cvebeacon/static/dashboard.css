@@ -440,6 +440,9 @@ a.stat:hover { border-color: var(--accent); }
 .stat-success { border-left: 4px solid var(--success-text); }
 .home-kpis .stat:only-child { grid-column: 1 / -1; }
 .home-kpis .stat-value, .home-kpis .stat-help { overflow-wrap: anywhere; }
+.home-kpis .stat > a { color: inherit; text-decoration: none; }
+.home-kpis .stat > a:hover { text-decoration: underline; }
+.home-kpis .stat-help a { display: inline-block; max-width: 100%; }
 .home-secondary-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: var(--space-3);
   margin: 0 0 var(--space-5); padding: var(--space-3) var(--space-4);

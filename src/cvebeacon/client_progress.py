@@ -383,7 +383,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             finding.advisory in hidden or not hidden.isdisjoint(finding.aliases or ()))
         if missing or ambiguous or excluded or not (then and now):
             title = "Not compared"
-            held += then and now
+            held += 1
         else:
             title = "Still found" if prior and current else "New" if current else "No longer found"
             added += not prior
@@ -398,7 +398,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
         for finding, prior, current, ambiguous, missing, excluded in top:
             assets = nsmallest(3, finding.assets)
             reasons = []
-            if not current and not missing and not ambiguous and not excluded:
+            if title == "No longer found":
                 reasons = [f"{asset} · {_reason(asset, old, new)}" for asset in assets]
             rows.append(dict(finding=finding, earlier=not current, assets=assets, reasons=reasons,
                              previous=prior if current else None,

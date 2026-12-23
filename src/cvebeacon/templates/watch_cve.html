@@ -37,14 +37,13 @@
 <p>{{ report_mark(mark_entry) }}</p>
 {% endcall %}
 
-{% call card('Affected clients', 'Clients with an asset that matched this CVE in the latest successful inventory scan.') %}
+{% call card('Affected clients', 'Clients with an asset that matched this CVE in the latest successful inventory scan.' if affected_clients else '') %}
 {% if affected_clients %}
 <ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
 {% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
-<p>No client is affected by this CVE in the latest successful inventory scan.</p>
-<p class="help">This reflects the last successful scan only. It is not proof that no client is exposed.</p>
+<p>No client matched in the last successful scan. Exposure is still possible.</p>
 {% else %}
 <p>No successful inventory scan is available.</p>
 {% endif %}

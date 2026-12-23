@@ -1,7 +1,7 @@
 {% from 'ui.html' import card, callout, explain, table_wrap %}
 {#- Inventory sync settings. Included by the Changes page only. -#}
 {% call card('Inventory sync', 'Choose whether detection proposals wait for review or apply automatically.', id='sync-settings') %}
-{% if sync_notice %}{% call callout('success') %}<p>{{ sync_notice }}</p>{% endcall %}{% endif %}
+{% if sync_notice %}{% call callout('success') %}<p>{% if request.args.get('sync_result') == 'confirm-handover' and sync_settings and sync_settings.mode == 'review' %}Permission saved. Switch to Auto to apply changes after the next complete detection.{% else %}{{ sync_notice }}{% endif %}</p>{% endcall %}{% endif %}
 {% if sync_settings %}
 <p><span class="badge badge-info">Mode: {{ sync_settings.mode | title }}{% if sync_settings.mode_override == 'default' %} (global default){% else %} (client override){% endif %}</span>
 <span class="badge badge-{{ 'warning' if sync_settings.auto_remove else 'neutral' }}">Automatic removal: {% if sync_settings.mode == 'review' and sync_settings.remove_in_auto %}Off in Review, on in Auto{% else %}{{ 'on' if sync_settings.auto_remove else 'off' }}{% endif %}</span></p>

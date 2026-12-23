@@ -20,6 +20,7 @@ from .watch.reported import format_timestamp, validate_note
 from .watch.users import append_audit_row
 
 PERMISSIONS = {"view", "dismiss_findings"}
+MISSING_HISTORY = "Run a new scan. Scan history is missing or a client or backup was restored."
 
 
 def newest(users):
@@ -63,7 +64,7 @@ def blocked(data, row, asset, *, confirm_in=None):
     if g.get("restore_warning"):
         return "A restore is unfinished. Findings stay open."
     if (key, "") not in data["changes"]:
-        return "Run a new scan. Scan history is missing or a client or backup was restored."
+        return MISSING_HISTORY
     if data["settings"] is None:
         return f"Cannot read the configuration file {data['config_name']}."
     if data["identities"].get(key) != asset_key(asset):
@@ -100,7 +101,9 @@ def _changed(data, row, prior):
     runs, changes = data["runs"], data["changes"]
     key = row["key"]
     asset = changes.get((key[0], ""))
-    if not asset or prior["run_id"] not in runs:
+    if not asset:
+        return "Dismissal ended. " + MISSING_HISTORY
+    if prior["run_id"] not in runs:
         return "Dismissal ended because scan history is missing or a client or backup was restored."
     identity_reason = "Asset identity changed or scan history restarted."
     run, reason = changes.get(key, (asset[0], identity_reason))
