@@ -32,7 +32,7 @@ a backup. The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped with a warning, and the scan counts as incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
+individual snapshots that fail validation are skipped and make the scan incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask

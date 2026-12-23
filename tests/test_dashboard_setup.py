@@ -479,10 +479,7 @@ def test_setup_docs_quote_the_presence_only_inventory_text():
         text = " ".join((docs / name).read_text(encoding="utf-8").split())
         assert "“An inventory is set up.”" in text
         assert "If a snapshot folder cannot be listed, Home shows Unknown;" in text
-        assert (
-            "individual snapshots that fail validation are skipped and logged."
-            in text
-        )
+        assert "individual snapshots that fail validation are skipped and make the scan incomplete." in text
         assert "Inventory problems are reported" not in text
 
 
