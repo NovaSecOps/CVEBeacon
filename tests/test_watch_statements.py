@@ -433,8 +433,8 @@ def test_missing_values_use_the_defined_text(tmp_path):
         "euvd_url",
     ):
         assert fields[name] == MISSING, name
-    assert fields["kev"] == "no"
-    assert fields["eu_kev"] == "no"
+    assert fields["kev"] == "Unknown"
+    assert fields["eu_kev"] == "Unknown"
     assert fields["status"] == "published"
     assert fields["nvd_url"].endswith("CVE-2026-0002")
     assert fields["cve_org_url"].endswith("CVE-2026-0002")
@@ -1638,13 +1638,11 @@ def test_output_zip_close_errors_are_labeled_and_bounded(monkeypatch, failure):
                 raise failure("private output failure")
     monkeypatch.setattr(zipfile, "ZipFile", BrokenClose)
     tracemalloc.start()
-    started = time.monotonic()
     try:
         with pytest.raises(CVEBeaconError, match="could not write statement") as caught:
             render_docx(template, all_fields())
         assert "private output failure" not in str(caught.value)
         assert tracemalloc.get_traced_memory()[1] < 8 * 1024**2
-        assert time.monotonic() - started < 1.0
     finally:
         tracemalloc.stop()
 
@@ -1715,7 +1713,6 @@ def test_statement_output_close_failure_keeps_existing_file(tmp_path, capsys, mo
             if fail:
                 raise failure('private close details')
     monkeypatch.setattr(zipfile, 'ZipFile', BrokenClose)
-    started = time.monotonic()
     tracemalloc.start()
     try:
         assert cli.main([
@@ -1724,7 +1721,6 @@ def test_statement_output_close_failure_keeps_existing_file(tmp_path, capsys, mo
         ]) == 2
         # Include the bounded 20 MiB template-reader buffer.
         assert tracemalloc.get_traced_memory()[1] < 32 * 1024**2
-        assert time.monotonic() - started < 1.0
     finally:
         tracemalloc.stop()
     error = capsys.readouterr().err

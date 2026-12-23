@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import client_archive, inventory_journal, update_state, web_assets, web_inventory_sync as sync
+from cvebeacon import client_archive, inventory_journal, update_state, web_assets, web_inventory_sync as sync, web_sync_maintenance
 from cvebeacon.config import InventoryConfig, WebConfig, load_config
 from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
@@ -32,6 +32,12 @@ PATH_SITE = ("https", HOST, 443, "/about")
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SAMPLE_CPE = "cpe:2.3:o:sample:sample:*:*:*:*:*:*:*:*"
 SCOPED_IDENTITY = ["\0".join(("product", "sample", "sample", "o", *("*",) * 7)), ""]
+
+
+@pytest.fixture(autouse=True)
+def unhurried_maintenance(monkeypatch):
+    """On a slow machine one check may stop early and continue at the next one."""
+    monkeypatch.setattr(web_sync_maintenance, "BATCH_SECONDS", 600)
 
 
 def product(name, version, *, npm=False, site=BASE_SITE, client="Acme", identity=None):
@@ -1982,6 +1988,7 @@ def test_maintenance_yields_between_expensive_entries(blank, monkeypatch):
         calls.append(client)
 
     monkeypatch.setattr(sync, "reconcile_locked", visit)
+    monkeypatch.setattr(maintenance, "BATCH_SECONDS", 0.25)
     monkeypatch.setattr(maintenance, "monotonic", lambda: 10 * len(calls))
     for count in (1, 2, 3):
         clock.tick()
@@ -2417,6 +2424,39 @@ def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
     if inventory.exists():
         assert managed_rows(config) == [row("manual", "2")]
     assert not auto_events(users)
+
+
+@pytest.mark.parametrize("kind", ["add", "update"])
+def test_legacy_auto_changes_link_to_fresh_detection(blank, monkeypatch, kind):
+    config, users, client = setup(blank, "auto")
+    write_managed(config, [row("sample", "1")])
+    items = [product("sample", "2" if kind == "update" else "1")]
+    if kind == "add":
+        items.append(product("extra", "1"))
+
+    def fail(*args, **kwargs):
+        raise OSError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "_publish", fail)
+        complete(config, 1, items)
+    assert "Automatic inventory changes are pending" in page(client)
+    path = sync.state_path(config, "Acme")
+    state = json.loads(read_bytes(path))
+    del state["binding"]
+    web_assets.replace_bytes(path, sync._encoded(state))
+    before = inventory_tree(config)
+    for _ in range(3):
+        reconcile(config)
+    text = page(client)
+    assert inventory_tree(config) == before and not auto_events(users)
+    assert managed_rows(config) == [row("sample", "1")]
+    assert [proposal.kind for proposal in sync.inspect(config, "Acme").proposals.values()] == [kind]
+    assert "Automatic inventory changes are pending" not in text
+    assert 'Run a new complete scan in <a href="/web-assets/detection?client=Acme">Detection</a>' in text
+    complete(config, 2, items)
+    assert set(managed_rows(config)) == {row(item["product"], item["versions"][0]) for item in items}
+    assert "Run a new complete scan in" not in page(client)
 
 
 @pytest.mark.parametrize("alias", [False, True])

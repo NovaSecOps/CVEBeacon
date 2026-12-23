@@ -10,6 +10,8 @@ from ._sqlite import BoundedConnection
 
 STATES = ("pending", "sending", "accepted", "retryable", "permanent", "ambiguous")
 MAX_ROWS = 100000
+# Beyond the largest valid notification clock, including in version 0.3.0.
+WAIT_FOR_SOURCE = 10**12 + 1
 MAX_DATABASE = 256 * 1024 * 1024
 TABLE_COLUMNS = {
     "deliveries": {"event_key", "channel", "destination", "provider", "purpose", "part", "text", "transaction_id",
@@ -128,22 +130,62 @@ def enforce_replay_scope(connection, bound, timestamp):
             AND attempts=0 AND state='pending'""", (bound.replay_scope, bound.channel.id, bound.destination))
 
 
-def prepare(connection, bound, event_key, parts, timestamp, cursor=None, purpose="event"):
+class LedgerFull(AutomationError):
+    def __init__(self, available):
+        super().__init__(f"Notification ledger full ({MAX_ROWS - available}/{MAX_ROWS} rows). "
+                         "Back up and archive accepted deliveries.")
+
+
+def available_rows(connection):
+    return MAX_ROWS - connection.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0]
+
+
+def defer(connection, bound, events, timestamp):
+    """Keep one unsplit message per event. Older readers see a future pending part."""
+    space = available_rows(connection)
+    if space <= 0:
+        raise LedgerFull(space)
+    with connection:
+        connection.executemany("""INSERT INTO deliveries
+            (event_key,channel,destination,provider,purpose,part,text,transaction_id,replay_scope,state,next_retry,updated_at)
+            VALUES (?,?,?,?,'event',0,?,?,?,'pending',?,?)""",
+            ((key, bound.channel.id, bound.destination, bound.channel.provider, text, "waiting-" + key,
+              bound.replay_scope, WAIT_FOR_SOURCE, timestamp) for key, text in events[:space]))
+    if len(events) > space:
+        raise LedgerFull(0)
+
+
+def waiting(connection, bound):
+    return connection.execute("""SELECT rowid,event_key,text FROM deliveries
+        WHERE channel=? AND destination=? AND state='pending' AND next_retry=?
+        ORDER BY rowid LIMIT ?""",
+        (bound.channel.id, bound.destination, WAIT_FOR_SOURCE, bound.channel.batch_size)).fetchall()
+
+
+def prepare(connection, bound, event_key, parts, timestamp, *, purpose="event",
+            members=(), exploited=False, other=False, waiting_row=None):
     if purpose not in {"event", "operational", "test"}:
         raise AutomationError("invalid_notification_purpose")
-    if connection.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] + len(parts) > MAX_ROWS:
-        raise AutomationError("notification_ledger_capacity")
+    keys = members or (event_key,)
+    space = available_rows(connection)
+    if len(keys) * len(parts) > space + int(waiting_row is not None):
+        raise LedgerFull(space)
     with connection:
+        # Replace a held message and insert all its parts atomically.
+        if waiting_row is not None:
+            connection.execute("DELETE FROM deliveries WHERE rowid=?", (waiting_row,))
         for index, text in enumerate(parts):
-            transaction = "cveb-" + digest((event_key + ":" + bound.channel.id + ":" + bound.destination + ":" + str(index)).encode("ascii"))
-            connection.execute("""INSERT OR IGNORE INTO deliveries
+            prefix = "cveb-review-" if other else "cveb-"
+            # A summary keeps the original per-event keys for replay detection.
+            # The shared part transaction is the unit of transmission and retry.
+            if members:
+                prefix = "group-kev-cveb-" if exploited else "group-cveb-"
+            transaction = prefix + digest((event_key + ":" + bound.channel.id + ":" + bound.destination + ":" + str(index)).encode("ascii"))
+            connection.executemany("""INSERT OR IGNORE INTO deliveries
                 (event_key,channel,destination,provider,purpose,part,text,transaction_id,replay_scope,state,updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?,'pending',?)""",
-                (event_key, bound.channel.id, bound.destination, bound.channel.provider, purpose, index, text, transaction,
-                 bound.replay_scope, timestamp))
-        if cursor:
-            connection.execute("UPDATE destinations SET cursor_id=?,cursor_run=? WHERE channel=? AND destination=?",
-                               (cursor[0], cursor[1], bound.channel.id, bound.destination))
+                ((key, bound.channel.id, bound.destination, bound.channel.provider, purpose, index, text, transaction,
+                  bound.replay_scope, timestamp) for key in keys))
 
 
 def recover(connection, timestamp):
@@ -163,7 +205,10 @@ def due(connection, bound, timestamp, event_key=None, purpose=None):
         AND NOT EXISTS (SELECT 1 FROM deliveries AS older WHERE older.event_key=deliveries.event_key
            AND older.channel=deliveries.channel AND older.destination=deliveries.destination
            AND older.part<deliveries.part AND older.state!='accepted')
-        ORDER BY updated_at,rowid LIMIT 1""",
+        ORDER BY CASE WHEN transaction_id LIKE 'group-kev-%' THEN 1
+                      WHEN transaction_id LIKE 'group-%' THEN 2
+                      WHEN transaction_id LIKE 'cveb-review-%' THEN 3
+                      ELSE 0 END,updated_at,rowid LIMIT 1""",
         (bound.channel.id, bound.destination, timestamp, event_key, event_key, purpose, purpose)).fetchone()
 
 
@@ -180,8 +225,9 @@ def next_due(connection, bound, event_key=None, purpose=None):
 
 def claim(connection, row, timestamp):
     with connection:
-        connection.execute("UPDATE deliveries SET state='sending',attempts=attempts+1,updated_at=? WHERE rowid=?",
-                           (timestamp, row["rowid"]))
+        connection.execute("""UPDATE deliveries SET state='sending',attempts=attempts+1,updated_at=?
+            WHERE channel=? AND destination=? AND transaction_id=? AND state IN ('pending','retryable')""",
+            (timestamp, row["channel"], row["destination"], row["transaction_id"]))
 
 
 def finish(connection, bound, row, outcome, timestamp, jitter):
@@ -193,8 +239,9 @@ def finish(connection, bound, row, outcome, timestamp, jitter):
             state, error = "ambiguous" if bound.channel.provider == "matrix" else "permanent", "attempts_exhausted"
     # A rate-limit delay is never down-clamped to the configured backoff cap.
     with connection:
-        connection.execute("UPDATE deliveries SET state=?,error=?,next_retry=?,updated_at=? WHERE rowid=?",
-                           (state, error, timestamp + delay, timestamp, row["rowid"]))
+        connection.execute("""UPDATE deliveries SET state=?,error=?,next_retry=?,updated_at=?
+            WHERE channel=? AND destination=? AND transaction_id=? AND state='sending'""",
+            (state, error, timestamp + delay, timestamp, row["channel"], row["destination"], row["transaction_id"]))
         connection.execute("UPDATE destinations SET next_send=? WHERE channel=? AND destination=?",
                            (timestamp + max(bound.channel.interval, delay), bound.channel.id, bound.destination))
         if outcome.provider_wide or bound.channel.provider in {"telegram", "slack"}:
@@ -206,11 +253,15 @@ def finish(connection, bound, row, outcome, timestamp, jitter):
 
 
 def summary(connection, channels):
-    result = {item.id: {"provider": item.provider, "enabled": item.enabled, "states": dict.fromkeys(STATES, 0)} for item in channels}
+    result = {item.id: {"provider": item.provider, "enabled": item.enabled, "states": dict.fromkeys(STATES, 0),
+                        "waiting_for_source": 0} for item in channels}
     if connection is not None:
-        for row in connection.execute("SELECT channel,state,COUNT(*) FROM deliveries GROUP BY channel,state"):
+        for row in connection.execute("""SELECT channel,state,COUNT(*),SUM(next_retry=?)
+                FROM deliveries GROUP BY channel,state""", (WAIT_FOR_SOURCE,)):
             if row[0] in result and row[1] in STATES:
                 result[row[0]]["states"][row[1]] = row[2]
+                if row[1] == "pending":
+                    result[row[0]]["waiting_for_source"] = row[3]
     unhealthy = any(item["enabled"] and any(item["states"][state] for state in ("sending", "retryable", "permanent", "ambiguous"))
                     for item in result.values())
     return {"version": 1, "channels": result, "unhealthy": unhealthy}

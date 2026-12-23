@@ -33,7 +33,7 @@ def _require(condition):
 
 
 def _signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, managed.changed_ns(info)
 
 
 def _private_chain(directory):
@@ -60,7 +60,9 @@ def _destination(config, directory):
 
 def _opened_source(source):
     try:
-        return private_storage.private_file(source, readonly=True)
+        return backup._open_copy_source(source)
+    except managed.ManagedSourceError:
+        raise
     except FileNotFoundError:
         raise _Changed from None
     except OSError:
@@ -370,7 +372,10 @@ def verify(config: AppConfig, destination: Path, section: dict) -> dict[str, tup
         directory = managed._absolute(destination)
         chain = _private_chain(directory)
         return _verify(directory, chain, section)
-    except (OSError, CVEBeaconError, ValueError):
+    except (OSError, CVEBeaconError, ValueError) as exc:
+        from .restore_marker import command
+        detail = f" ({exc})" if isinstance(exc, OSError) else ""
         raise managed.ManagedSourceError(
-            "the managed backup data could not be verified; for a client archive "
-            "problem run cvebeacon inventory archives") from None
+            f"The managed backup data could not be verified{detail}. Check owner-only permissions "
+            "and find another verified managed copy. To check live client archives only, run "
+            + command(config, "inventory", "archives")) from None

@@ -351,6 +351,10 @@ def notification_recipients(value):
     return tuple(item.strip() for item in value)
 
 
+def state_database_path(base: Path, data: dict) -> Path:
+    return _resolve(base, _table(data, "state").get("database", ".cvebeacon/state.db"))
+
+
 def load_config(
     path: str | Path, *, allow_state_only: bool = False
 ) -> AppConfig:
@@ -366,8 +370,7 @@ def load_config(
         raise ConfigurationError(f"cannot read configuration {config_path}: {exc}") from exc
 
     base = config_path.parent
-    state = _table(data, "state")
-    state_database = _resolve(base, state.get("database", ".cvebeacon/state.db"))
+    state_database = state_database_path(base, data)
     web = _table(data, "web")
     if set(web) - {"inventory_sync", "removal_grace_days", "inventory_auto_remove"}:
         raise ConfigurationError("unknown web setting")

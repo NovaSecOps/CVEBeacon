@@ -531,6 +531,8 @@ def _publish_locked(
     label = (rows[0].client if rows else "") if is_unassigned else client
     detail = {"client": label, "row_count": len(rows), "mode": audit_mode or mode,
               **(extra_detail or {})}
+    if data is not None:
+        detail["revision"] = hashlib.sha256(data).hexdigest()
     sync_directory(directory.parent)
     try:
         with users.transaction() as db:

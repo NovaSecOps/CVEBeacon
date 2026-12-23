@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 
+from cvebeacon import restore_marker
 from cvebeacon.config import load_config as load_core
 from cvebeacon.errors import CVEBeaconError
 from cvebeacon.inventory import load_inventory
@@ -46,6 +47,8 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
         code = 2
         try:
             core = load_core(config.core_config)
+            if restore_marker.present(core.database_path.parent):
+                raise AutomationError("core_restore_unfinished")
             output_pair = {config.inventory_path, manifest_path(config.inventory_path)}
             protected = input_paths(config) | {core.database_path}
             if output_pair & protected:
@@ -131,7 +134,7 @@ def run_pipeline(config: Config, *, scanner=None) -> int:
                 state["failures"].append("core_scan_coverage_warning" if code == 4 else "core_scan_failure")
             if config.notifications:
                 from .notifications.service import dispatch
-                result = dispatch(config, core.database_path)
+                result = dispatch(config, core.database_path, core)
                 state["notifications"] = result
                 if result["unhealthy"]:
                     state["failures"].append("notification_failure")

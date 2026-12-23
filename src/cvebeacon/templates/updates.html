@@ -33,9 +33,11 @@
 {% if accounts and current_user.is_admin and enabled %}
 {% call card('Administrator actions', 'Check again now, or request that the available version is installed.') %}
 <form method="post" action="{{ url_for('updates.check_now') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="form-actions">{{ button('Check for updates', kind='secondary') }}</div></form>
-{% if status.available and not notice %}
+{% if waiting %}
+{% call callout('info', 'Update request for ' ~ waiting ~ ' is waiting') %}<p>The updater has not picked up this request yet.</p>{% endcall %}
+{% elif status.available and not notice %}
 <form method="post" action="{{ url_for('updates.queue') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ status.available }}">
-<div class="form-actions">{{ button('Update now', confirm='Queue the update to version ' ~ status.available ~ '? The updater checks the release signature and makes a backup first.') }}</div></form>
+<div class="form-actions">{{ button('Request update') }}</div></form>
 <p class="muted">The updater checks the release signature and makes a backup before installing this version. Until then, this installation keeps running the current version.</p>
 {% endif %}
 {% endcall %}

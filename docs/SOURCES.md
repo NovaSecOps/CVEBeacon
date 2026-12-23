@@ -247,7 +247,9 @@ Check VulnCheck's terms of use for your use case.
   authoritative discovery. Refreshed findings use CVEDB metadata and evidence
   from the current scan; successful lookups still supply evidence when CVEDB
   health is degraded. An inactive source adds no metadata or evidence and its
-  optional fields are hidden from rendered output.
+  optional fields are hidden from rendered output. Unsent CVEDB-only alerts
+  wait until CVEDB is enabled again. Other alerts can still go out.
+  [Automation](NOTIFICATION_EXTENSIONS.md) reports the waiting count by channel.
 - Limitations: a missing CVEDB record is not proof that a product is
   unaffected. Shodan describes keyless CVEDB access as free for non-commercial
   use; check both providers' terms of use for your use case.

@@ -14,7 +14,7 @@
   {{ field('Client name', 'name', value=profile.name if profile else '', required=true, maxlength=120,
            help='Use the name your team and the client recognise. It appears in reports and on the Clients page.') }}
   {{ field('Contact', 'contact', value=profile.contact if profile else '', optional=true, maxlength=200,
-           help='Enter a name or contact details your team can refer to.') }}
+           help='For your team’s reference. CVEBeacon does not send alerts to this contact.') }}
   <div class="field">
     <label for="notes">Notes <span class="optional">(optional)</span></label>
     <textarea id="notes" name="notes" maxlength="1000" rows="3">{{ profile.notes if profile else '' }}</textarea>

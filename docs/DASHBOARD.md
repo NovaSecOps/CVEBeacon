@@ -20,7 +20,8 @@ With no configured file or dashboard inventory, `web_snapshots` disabled (the de
 
 ## Home setup checklist
 
-Home shows a **Getting started** checklist based on the current configuration
+Home links the next unfinished step to **Getting started** at the bottom of the page.
+The checklist uses the current configuration
 and recorded activity. It does not save or dismiss checklist state. The list
 opens when a step is unfinished or needs attention and otherwise starts
 collapsed.
@@ -31,8 +32,7 @@ a backup. The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped and logged. Scan status
-stays in the Scan activity card. A client is optional; a no-client-only inventory can complete
+individual snapshots that fail validation are skipped and logged. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
@@ -69,23 +69,44 @@ destination.
 
 ## Home
 
-After **Getting started**, Home shows five KPI cards: **Affected findings**,
-**Needs review**, **Assets with unknown coverage**, **Alerts waiting or
-uncertain**, and **Latest scan**. The inventory counts reuse the latest scan
-snapshot. **Affected findings** and **Needs review** count findings whose asset
+Home starts with the last successful full scan, its age and the latest attempt.
+Before the first scan, **Run a scan** opens **Operations** if you have an
+account with run permission. Otherwise the link says **View operations**. In watch-only mode,
+Home offers an inventory link and keeps the Watch counts visible.
+
+**Affected findings** and **Needs review** count findings whose asset
 identity and version still match the current inventory. **Assets with unknown
 coverage** counts inventory assets whose latest scan does not establish
-coverage, including assets with no matching scan observation. Each card links
-to its detail page or the scan activity section below.
+coverage, including assets with no matching scan observation. Select that card
+to open **Coverage** filtered to **Coverage unknown**. The first two cards
+open **Findings** with the corresponding filter.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
 source is on. Assets to check is the separate count of
 inventory assets marked for coverage review; it is not part of Assets with
-unknown coverage. Scan-dependent values show **No scan recorded** when there is
-no scan, and show the stored value with a stale-data warning after 24 hours.
+unknown coverage. Scan-dependent counts say **Not known** before the first
+scan. When the result is over 24 hours old, its time is unreliable, or the
+latest attempt failed or is unfinished, one warning at the top says so. Counts
+above zero then still show the last stored result. A zero says **Not known**
+instead. The inventory size and delivery
+history are independent of scan freshness. A zero for affected findings means
+no match was recorded for the current inventory. It cannot prove full coverage.
+Reload Home if the inventory changes while the page loads. Home flags
+incomplete totals if it cannot read a finding's summary.
 
-Below these counts, **Affected findings by severity** shows the current CVSS
+**Recent changes** and **Notification delivery** follow the counts. Scan alerts
+and CVE watch alerts have separate totals by channel and state, failures first.
+A scan failure total links to **Recent scan deliveries** only when the table
+shows every failed delivery for that channel as an individual row. Scan totals
+count individual findings even when a recent row groups several together.
+Watch totals open **Alerts** with **Channel** and **Delivery state** selected.
+Report and withdrawal notices are excluded.
+**Watch deliveries needing attention** counts each waiting, sending, failed,
+abandoned or uncertain delivery once. **Gave up** means retries have stopped.
+Service acceptance does not confirm that a person received the message.
+
+After a scan, **Affected findings by severity** shows the current CVSS
 severity mix for findings marked affected in the current inventory. Its
 horizontal bars and data table show counts for Critical (9 and above), High (7
 and above), Medium (4 and above), Low (above 0), None (0), and Unknown score
@@ -93,9 +114,11 @@ and above), Medium (4 and above), Low (above 0), None (0), and Unknown score
 current findings, not a history or trend. A valid inventory with no affected
 findings says **No affected findings recorded for this inventory.** The chart
 uses the same inventory, scan, and stale-data states as the first three cards;
-it does not show bars or zero counts when the data cannot be checked.
+it does not show bars or zero counts when the data cannot be checked. Bars from
+an old, failed or incomplete scan keep positive counts. Each band that would
+show zero says **Not known** in the chart and its table.
 
-Below it, **Coverage warnings by week** shows the latest scan recorded in each
+Next to it, or below it on small screens, **Coverage warnings by week** shows the latest scan recorded in each
 of the last 12 weeks. Each point is the count of assets whose result was marked
 needs review or coverage unknown. A completed run plots its count, normally 0.
 A failed run with coverage warnings plots its count with a hollow point; when
@@ -107,40 +130,23 @@ run with no coverage warnings is not plotted: the week is a gap and its table
 cells say **Incomplete**, never 0. Weeks without a scan are gaps instead of
 zero. The data table lists every week in the window and marks weeks with no scan
 **No scan**. These are counts, not percentages of the inventory; a change to the
-inventory can change them. With no scan in the window the chart says **No scan
-recorded in the last 12 weeks.** If the state database cannot be read it says
-**Could not check** and shows no points or zeros. With no inventory it uses the
-same state as the other Home inventory cards.
+inventory can change them. If all scans are older than the window, the chart says
+**No scan recorded in the last 12 weeks.** Before the first scan or without
+inventory, Home omits both empty charts. If the inventory or scan database
+cannot be read, the cards and charts say **Could not check**. Readable partial
+web snapshots still count.
 
-When no inventory is configured, the first three cards explain that inventory
-is needed. When no scan is recorded, they say so instead of showing zero. When
-the configured inventory file or a managed inventory entry cannot be read, or
-the Web snapshot folder cannot be listed, all three inventory cards show
-**Could not check** and link to the Inventory page. Counts from a scan older
-than 24 hours remain visible with the scan time, age, and **Stale scan data**
-warning. A zero for affected findings means no affected finding was recorded
-for the current inventory; it does not establish complete coverage.
-Readable partial web snapshots are counted, while an unreadable or incomplete
-inventory source leaves the charts and inventory card counts unknown as
-**Could not check**.
-
-The alerts card counts Watch delivery rows that are queued, sending, failed or
-unsure. It excludes accepted rows and includes “gave up” rows within the failed
-count. This is global Watch activity and is not inventory-specific. Delivery
-state does not confirm that a person received an alert. If Watch is off or has
-no delivery history, the card states that instead of implying that alerts were
-sent.
-
-The **Latest scan** card shows the latest stored run time and result. It shows
-the most recent attempt separately when that attempt differs from the latest
-stored run. Scan activity, recent changes, notification delivery and source
-observations remain below the cards.
+**Source observations** groups the latest scan's source health into one row per
+source and check result, problems first, with the number of assets and the
+oldest and newest check times. Per-asset source observations are shown on the
+asset page.
 
 ## Views and investigation
 
-- **Overview:** five Home KPI cards, a compact row for Assets, Assets to check and CISA/EU KEV CVEs (VulnCheck KEV CVEs is also shown when that source is on), inventory categories, scan activity, recent material changes, notification delivery and source observations. Watch delivery counts are shown as global activity, separate from inventory findings.
-- **Findings:** a summary strip links to the affected, needs-review, coverage-unknown, KEV and not-affected views, and each tile counts only rows that pass all active filters. Filters for asset, vendor, product, version, CVE, applicability, severity and minimum CVSS, plus CISA/EU KEV (VulnCheck KEV is also available when that source is on), sit behind a **Filters** disclosure that starts collapsed at every width and shows the active count. The list is grouped by client and asset, shows 100 findings per page with full filtered totals and page links that keep the filters, and each asset section can be collapsed. Each finding is one row and its evidence opens in a row detail; mixed observation versions keep their own identity and historical warning. A coverage callout counts assets with unresolved coverage and opens a coverage record list with each asset, version, coverage state and reason; the list uses the same 100-row pages and filter-preserving page links. Unknown KEV membership is distinct from a healthy negative result.
-- **Assets:** search the current inventory, including dashboard uploads, and inspect an asset's stored findings. A changed version or removed asset leaves its older observations explicitly labelled as historical.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
+- **Findings** counts matching observations across all pages. The KEV tile counts CISA matches. When a filter would replace another, **Switch to** opens the other view. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
+- **Coverage** lists assets with unresolved coverage. **Clear all** removes every filter and keeps Coverage open.
+- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
@@ -151,6 +157,14 @@ observations remain below the cards.
 ## Operations and background jobs
 
 Operations run as short-lived children of the same `cvebeacon` executable with the same configuration and exit codes. The dashboard request returns immediately; the job page shows `queued`, `running`, `succeeded`, `failed` or `cancelled`, together with the queue and start times, end time, exit code and its documented meaning. A running or queued job page refreshes with a meta refresh, and only a bounded tail of the log is shown.
+
+If a stored finding cannot be read, the scan stops with exit code 2 and keeps
+the earlier findings. Check the monitoring database before scanning again.
+
+A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
+If the score was already unknown, this alone does not trigger a new alert.
+Zero is a valid score. Scan reports use `null` for unknown scores in JSON and
+leave the XLSX cell blank.
 
 **Single flight.** Data-changing operations take a persistent `cvebeacon-run.lock` beside each canonical storage location they write. Inventory scans lock `[state] database`; watch operations lock `[watch] database`. Combined runs take both required locks in sorted canonical path order, release any partial acquisition on failure, and take a shared-directory lock only once. Inventory-only or watch-only runs take only the applicable lock.
 
@@ -269,16 +283,30 @@ file evidence may also show its SHA-256 and byte count. Inferred products name
 the technology they follow and remain out of inventory rows when they have no
 direct evidence.
 
-Each product shows a status. **Monitored** means CVE scans cover it, either
-through the client's inventory or through saved web snapshots when
-`[inventory] web_snapshots = true`. **Ready to add** means detection found a
-usable version but no scan covers it yet. **Needs review** means a person must
-confirm the version first: none was disclosed, several conflict, the version is
-only a label such as `GA4`, or the result is a low-confidence banner or file
-name. **Third-party service** marks hosted services, analytics tags and CDNs
-with no package or CPE identity: they run elsewhere, so there is no installed
-version to add or scan. Confidence badges read the other way round from
-severity: High is green and Low is amber.
+**Monitored** means that the client's managed inventory or an enabled web
+snapshot has a matching entry. Products and the Technology report use the same
+rules:
+
+- **Site.** For a managed entry, enter the site's hostname in **System ID**, or
+  leave it blank to cover all sites of this client. A web snapshot entry belongs
+  to the site where it was detected.
+- **Product.** When both sides have a CPE, the CPE identifies the product.
+  Otherwise a detected package matches its package name and ecosystem first, then
+  the vendor and product of an entry without an ecosystem. An entry with an
+  ecosystem matches only that package.
+- **Version.** The inventory version must equal a detected version or continue it
+  after a dot or dash. A detected `2.4` matches `2.4.62` but not `2.40`. A label
+  such as `v3` is not a version. When a page shows no version, the versions found
+  on other pages for the same product and site count. If there are none, the
+  inventory version counts. A blank inventory version matches only in that last
+  case, and its possible findings show **Needs review**.
+
+**Version change pending** names both versions when no page of the site explains
+the inventory version. If that version belongs to another page, you can add the
+new one separately. When several start pages show the same product and version at
+one site, **Add all** adds one entry. Products names the scanned version next to
+the findings when it differs from the detected one. Both pages use enabled
+sources.
 
 Users with `manage_inventory` can tick products in the **By site** view and
 choose **Add selected to inventory**, typing the version for products that need
@@ -325,9 +353,9 @@ Marks are kept per client in a private file next to the saved detection results
 other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
-The **Known CVEs** column shows the highest severity and the number of current
-findings for monitored products after a scan has checked them, with a link to
-those findings.
+The **Known CVEs** column also counts package advisories that have only an
+advisory ID. **By technology** counts each ID once across sites. Expand a count
+with several contributing assets to open the findings for each asset.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and
@@ -367,7 +395,8 @@ unlisted host and port, the page offers to pre-fill the add-site form; saving
 still requires a fresh authorisation attestation. Reaching the redirect limit
 points to the Maximum redirects field. Request counts include connection
 attempts and redirects. The page never renders response bodies, cookie values
-or arbitrary response fields. Tables show at most 1,000 entries each; complete
+or arbitrary response fields. Tables show at most 1,000 entries each, and
+**Products** counts and adds only the first 1,000 products of a client; complete
 records stay in the private files.
 
 The client's inventory page links to **Web assets** and shows the number of
@@ -406,11 +435,10 @@ remove it. **Keep** leaves it flagged in inventory and prevents automatic
 removal. **Undo keep** clears that decision.
 The flag clears when the product is detected again. Failed, incomplete or
 stopped observations cannot count as misses for the affected site. Only
-complete detections started and finished through CVEBeacon count as misses; a
-standalone detector run is shown for review but does not add one. Removals
-wait for a complete scan. If an older row cannot be tied to an exact endpoint,
-sync waits until it observes that product again. Run detection again after
-upgrading from a detector that did not record verifiable sync evidence.
+complete site results from detections started and finished through CVEBeacon
+count as misses. Automatic removals wait for a complete detection run.
+If an older row cannot be tied to an exact endpoint, sync waits until it
+observes that product again.
 
 Automatic removal is **off by default**. Enable **Automatic removal in Auto
 mode** for a client or set the global `inventory_auto_remove` option, and use
@@ -423,7 +451,9 @@ means that detection's results are recorded but not applied automatically; run
 detection again. When a detected product relies on a saved web snapshot for monitoring,
 automatic removal waits until the snapshot can be read and confirms coverage
 of the detected version. Inventory sync touches only rows added from Web assets
-for this client.
+for this client. That includes rows somebody edited later: **Auto** can replace
+their version or remove them. Use **Review** for a client whose web rows you
+edit by hand.
 
 Opening a Web assets page never applies changes or triggers a retry. The running
 dashboard service checks for confirmed changes that failed to publish and for
@@ -435,6 +465,10 @@ the next check. While the service is stopped, due removals wait for another
 detection or a service restart. Background checks use local files only and
 never run detection or send notifications. They need a configuration file owned
 by the service account or root that no other account can change.
+
+Older confirmations may lack the configuration revision required for Auto.
+If **Changes** asks for a new scan, open **Detection** for that client and
+complete a scan so Auto can apply additions or version changes.
 
 An interrupted inventory transaction is recovered against its audit record at
 startup or by a writer. Pages show data as unavailable while a transaction is
@@ -521,10 +555,10 @@ allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
 Successful and no-data results are cached for 24 hours per address (failed
-addresses are retried on the next run) through the existing bounded HTTP client,
-using `GET https://internetdb.shodan.io/<ip>` with a fixed generic `CVEBeacon`
-User-Agent, no cookies and no extra headers. Request starts are paced to at most
-one per second across addresses and retries. Each request uses the shared HTTP
+addresses are retried on the next run). Each lookup is a
+`GET https://internetdb.shodan.io/<ip>` with a generic `CVEBeacon` User-Agent
+and no cookies. Request starts are paced to at most one per second across
+addresses and retries. Each request uses the shared HTTP
 client's normal connect and read timeouts and is retried at most once; a run has
 no separate deadline. With up to 64 addresses at one request per second, a full
 run usually takes about a minute or more.
@@ -597,26 +631,23 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
-The report uses saved detections and current local scan findings. It opens
-**By site**: one collapsible group per site shows its technology count, CVEs in
-the window and highest severity. Inside a group, each row shows the technology,
-versions, confidence, status, CVEs in the window, highest severity, KEV,
-exploitation and maximum EPSS. **Row details** keeps the total current CVE
-count, maximum CVSS, newest publication date and first-found date. **By
-technology** switches to the flat comparison table with the same filters. A
-technology can appear at multiple sites. Its status shows whether CVE scans
-cover it, and its expanded CVE list shows applicability, severity, dates and
-fixed versions when available. The total current count includes CVEs outside
-the selected window. The headline CVE counts count distinct CVE IDs across the
-selected technologies and sites.
+**Awaiting scan** means the latest scan has no result for the matching inventory
+entry. After updating the inventory, run a scan that includes the new entry.
+A partial scan can leave other entries awaiting results. **Coverage unknown**
+means the scan could not check everything. If another page of the site runs a
+version that is not in the inventory, the group shows **Coverage unknown** and
+keeps the matched findings. A row with findings names the scanned versions they
+belong to.
+Known findings still count toward technology, site and report totals. When
+coverage is incomplete and no findings are known for a count, it appears as a
+dash or a status on screen, blank in XLSX and `null` in JSON. Only a checked
+result can establish zero.
 
-The summary strip shows technologies, sites, CVEs in the window, critical CVEs
-and CISA KEV counts; the supporting line shows high, EU KEV (and VulnCheck KEV
-when enabled), actively exploited, monitored and not-monitored counts. The
-filter bar is sticky on desktop and collapses behind **Filters** on narrow
-screens. Active filters appear as removable chips, and the result line says how
-many technologies are shown. Invalid windows still reset to the last 30 days by
-publication date; the filter parameter names and export arguments are unchanged.
+Report counts labeled CVEs also include package advisories by advisory ID.
+Each site counts each ID once in the selected window, including findings
+beyond the display limit. The headline count counts each ID once across sites.
+**Total current CVEs** includes findings outside the window. The site total
+adds the technology counts, so the same ID can count more than once.
 
 Choose the last 7, 30, 60 or 90 days, any number of days from 1 to 3,650, a date
 range, or all time. Relative windows include today in UTC. A custom range includes
@@ -626,11 +657,10 @@ CVEBeacon first detected the finding or the CVE's modification date. Findings
 without the selected date appear only in **All time**. Invalid windows reset to
 the last 30 days by publication date.
 
-Filter technologies by site, category, confidence or monitoring status. Filter
-their CVEs by minimum severity, membership in either or both known-exploited
-vulnerability (KEV) catalogs, or exploitation evidence. Technologies with no
-matching CVEs stay visible by default. Clear **Show technologies with no CVEs in
-the window** to hide them.
+Clear **Show technologies with no CVEs in the window** to hide checked rows
+with no matches and ordinary unmonitored rows. The report keeps rows marked
+**Version change pending**, **Awaiting scan**, **Coverage unknown** or
+**Unavailable**.
 
 The exploitation column uses watch catalog evidence. SSVC active exploitation
 or an EUVD exploited-since date means **Active**. SSVC proof of concept means
@@ -651,15 +681,14 @@ and filter header and three sheets:
 - **CVEs** keeps the per-CVE rows with the technology identity and the CVE
   fields.
 
-CSV includes the CVE rows and an empty CVE entry for each visible technology with
-zero matching CVEs. JSON nests CVEs under each technology and includes the window
-and filters. The page shows up to 1,000 technologies and 200 CVEs per technology.
-Exports include up to 50,000 CVE entries across all technologies.
+CSV includes a status row with empty CVE fields for each exported technology
+without matching findings. JSON nests CVEs under each technology and includes
+the window and filters. The page shows up to 1,000 technologies and 200 CVEs per
+technology. Exports include up to 50,000 CVE entries across all technologies.
 
-**Printable view** shows the same report with every CVE list expanded, the
-section shell and controls hidden, and a reduced title and client heading. Use
-the browser's Print command and choose **Save as PDF** to keep a copy for the
-client.
+**Printable view** shows a card for each displayed technology and the same
+site totals as the report. Use the browser's Print command and choose **Save
+as PDF** to keep a copy for the client.
 
 ## Native schedule
 
@@ -684,7 +713,10 @@ The **Updates** page shows the installed version, any available version and
 the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
-later.` A check result reports the advertised release; it does not install it.
+later.` To queue the advertised version, choose **Request update**, review the
+version and select **Confirm update request**. **Update request for VERSION is
+waiting** stays on the page until the updater picks it up. See the
+[upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
@@ -707,21 +739,23 @@ change scan or delivery state.
   reported-to-clients count, and initial-mode state.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.
-- **Events:** filter by rule, kind, initial flag, date range, exact CVE, client
-  and pending delivery. The client filter matches CVEs currently affecting that
-  client in the latest successful inventory scan. Results are ordered newest
-  first and limited to 50 per page. Client choices are capped at 1,000 with an
-  explicit notice; select other clients through the paginated Clients page.
+- **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
+  **Channel**, **Delivery state** and **Queued delivery**. The client filter
+  matches CVEs for that client in the latest successful scan. Results are
+  ordered newest first and limited to 50 per page. Client choices are capped at
+  1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
   Each row shows all available CVSS scores with versions and providers, the
   published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
-- **Clients:** every client label in the latest successful inventory scan with
-  its asset count and the CVEs currently affecting it, 50 clients per page. A
-  `review` badge marks findings stored as needs-review; advisory identifiers
-  without a CVE are shown without a CVE link. Client names are internal and
-  never sent to public sources.
+- **Clients** lists 50 scanned clients per page. The first page also shows
+  profiles absent from the latest successful scan. Under **At last successful
+  scan**, **Affected** counts confirmed advisories and **Needs review** counts
+  those awaiting confirmation. Choose **Show findings** for one list or **Show
+  all findings** to expand every list on the current page. Printing includes
+  the identifiers on that page. Advisory identifiers without a CVE have no CVE
+  link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication and first-seen dates, the clients affected in the latest
@@ -730,6 +764,8 @@ change scan or delivery state.
   paginated at 50 entries per page; each event or notice shows at most 20
   channel deliveries and says explicitly when more exist. Links open NVD,
   CVE.org and EUVD. Reference links are rendered only for HTTP and HTTPS URLs.
+  If you open a CVE from a client and Watch has no record for it, use **View
+  stored findings for all clients** to find it after an asset moves.
 - **Reported to clients:** current report marks, 100 per page. The full
   append-only report/unreport trail downloads as CSV or JSON and requires
   `view_audit`; the current list requires `view`. CSV cells beginning with
@@ -741,8 +777,10 @@ change scan or delivery state.
   temporary directory. The generated file is downloaded and not stored by the
   dashboard.
 
-Reporting from the dashboard requires `report` and always uses the logged-in
-account, never a name supplied by the form. The configured identity mode still
+Choose **Mark as reported for all clients**, then **Confirm mark for all
+clients** to save the CVE's report mark. The mark applies to all clients even
+when **Alerts** is filtered by client. Reporting from the dashboard requires
+`report` and uses the signed-in account. The configured identity mode still
 applies: in `open` mode the account username is recorded as the open identity,
 in `registered` mode the enabled account is resolved to its display identity,
 and in `authenticated` mode the existing dashboard session proof is accepted
@@ -765,7 +803,8 @@ inventories appear under their client name. The **No client** row opens its own
 inventory page with the download, restore and remove actions. The configured
 file remains read-only here and is managed through its configuration settings.
 Web asset results are listed as a source and are included in scans when
-`web_snapshots` is enabled.
+`web_snapshots` is enabled. **Saved** shows the last save or file modification
+time when available. **Browse assets** opens the searchable inventory.
 
 Choose **Add inventory** to upload a CSV, Excel (.xlsx), JSON or YAML file up
 to 32 MiB, or paste CSV, JSON or YAML rows up to 100 KB. For Excel, the 32 MiB
@@ -783,21 +822,23 @@ client or enter a new name when you want the whole inventory grouped with that
 client; adding assets never requires a client profile. **Add these assets to
 the current inventory** is selected by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
-inventory** for an assigned list only when the file is complete. Review the
-preview before **Save inventory**. The **No client** detail page lists its saved
-rows and version history; a client's detail page shows its asset count, latest
-findings and version history, but not the row table. On either page you can
+inventory** for an assigned list only when the file is complete. Check the
+replacement totals at the top and beside **Save inventory**. Both show how
+many assets would be added, changed or removed across all pages.
+The **No client** detail page lists its saved rows and version history.
+On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
 inventory. Restoring needs a usable saved version and readable storage; if the
 storage cannot be read, ask an administrator. The no-client inventory lives
 alongside client-assigned files in the private `inventories/` directory.
 
 Clients remains the place to manage client profiles and view their combined
-findings. Each client page shows the asset count, the last inventory change and
-who made it, findings from the latest successful scan, and its assigned
-inventory. Client pages retain their client-specific upload form. The Inventory
-page also lists these managed lists. The **No client** inventory is not shown
-as a client profile.
+findings. Follow the counts on the client page to the relevant findings or
+assets. The summary also shows when the inventory changed, who changed it
+when known, the last successful scan and the scan schedule. **Update inventory**
+opens automatically for a first upload or after an upload error. Contact and
+notes follow it, with removal and deletion at the bottom. **No client** has
+no client profile.
 Assets without a client are still scanned, reported and eligible for alert
 rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
@@ -824,7 +865,7 @@ Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
-should also be able to choose **Run a scan now**. When an inventory is
+should also be able to choose **Run a scan now for all clients**. When an inventory is
 readable, its detail page shows whether the installed native schedule includes
 scans; the Inventory index does not. Changing the schedule requires
 `manage_schedule`. The **Both** command appears only on the **Install or

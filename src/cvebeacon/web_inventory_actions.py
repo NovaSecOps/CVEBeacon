@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import hashlib
 import json
+import re
 import unicodedata
 
 from packageurl import PackageURL
@@ -13,12 +14,15 @@ from .errors import InventoryValidationError
 from .identity import normalize_asset, purl_string
 from .managed_inventory import encode_records, read_inventory
 from .models import Asset
+from .web_inventory import web_product_key
 
 # A row added by hand never reuses the ID of the row a web snapshot would create for the
 # same product. If web snapshots are switched on later, both rows can coexist in one scan
 # instead of stopping it with an asset ID collision.
 MANUAL_SUFFIX = "-m"
 GENERIC_VENDORS = frozenset({"banner", "file-name"})
+# Match the detector's display-only labels, such as GA4, which are not versions.
+DISPLAY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 MAX_PICKS = 2000
 MAX_VERSION = 100
 STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
@@ -27,6 +31,8 @@ STATUS_LABELS = {"monitored": "Monitored", "ready": "Ready to add", "review": "N
 STATUS_BADGES = {"monitored": "success", "ready": "info", "review": "warning", "service": "neutral"}
 # Hosted services, analytics and CDNs run elsewhere: there is no installed version to confirm.
 SERVICE_CATEGORIES = frozenset({"hosted-platform", "analytics", "edge"})
+ID_IN_USE = "An inventory entry already uses this asset ID."
+SERVICE_REASON = "A third-party service has no installed version to scan."
 
 
 class RowRefused(ValueError):
@@ -35,6 +41,10 @@ class RowRefused(ValueError):
 
 def detected_versions(item):
     return [version.strip() for version in item.get("versions", []) if version.strip()]
+
+
+def release_versions(item):
+    return [v for v in detected_versions(item) if not DISPLAY_LABEL.fullmatch(v)]
 
 
 def preferred_version(versions):
@@ -62,7 +72,7 @@ def ready_version(item):
     """
     if _implied_only(item) or not item.get("in_inventory"):
         return None
-    return preferred_version(detected_versions(item)) or None
+    return preferred_version(release_versions(item)) or None
 
 
 def _package_purl(item, version):
@@ -105,15 +115,13 @@ def _row_keys(asset):
 class ManagedIndex:
     """Find which rows of a client's managed inventory already cover a detected product."""
 
-    def __init__(self, assets=(), *, require_same_site=False):
+    def __init__(self, assets=()):
         self.ids = {}
         self.keys = {}
-        self.require_same_site = require_same_site
         for asset in assets:
             self.ids.setdefault(asset.asset_id.casefold(), asset.asset_id)
-            site = asset.system_id.casefold() if require_same_site else ""
             for key in _row_keys(asset):
-                self.keys.setdefault((site, key), []).append(asset.asset_id)
+                self.keys.setdefault(key, []).append(asset.asset_id)
 
     def covering(self, item):
         found = []
@@ -121,11 +129,8 @@ class ManagedIndex:
             manual = self.ids.get((asset_id + MANUAL_SUFFIX).casefold())
             if manual:
                 found.append(manual)
-        site = (item.get("hostname") or "").casefold() if self.require_same_site else ""
-        if self.require_same_site and not site:
-            return found
         for key in _identity_keys(item):
-            found.extend(self.keys.get((site, key), ()))
+            found.extend(self.keys.get(key, ()))
         return found
 
 
@@ -136,13 +141,13 @@ def classify(item, *, snapshots_on, snapshot_ids, managed):
         covered.append(item["asset_id"])
     covered.extend(managed.covering(item))
     covered = list(dict.fromkeys(covered))
-    if covered:
-        return "monitored", covered
+    return ("monitored" if covered else unmonitored_status(item)), covered
+
+
+def unmonitored_status(item):
     if ready_version(item) is not None:
-        return "ready", []
-    if is_service(item):
-        return "service", []
-    return "review", []
+        return "ready"
+    return "service" if is_service(item) else "review"
 
 
 def is_service(item):
@@ -193,8 +198,21 @@ def build_row(item, client, version):
     return asset
 
 
-def plan_rows(products, picks, versions, client, *, snapshots_on, snapshot_ids, managed, everything=False):
-    """Decide what to add. Returns (rows, skipped, unknown) from the saved products only.
+def product_key(item):
+    """The same product on different start pages shares a site and identity."""
+    vendor, product = item.get("vendor", ""), item.get("product") or item.get("name", "")
+    identity = web_product_key(product if vendor in GENERIC_VENDORS else vendor, product,
+                               cpe=item.get("cpe", ""), ecosystem=item.get("ecosystem", ""),
+                               package=item.get("package", ""))
+    return item.get("hostname", "").casefold(), identity
+
+
+def ready_count(items):
+    return len({(product_key(item), ready_version(item)) for item in items if item["status"] == "ready"})
+
+
+def plan_rows(products, picks, versions, client, *, everything=False):
+    """Return (rows, skipped, unknown) from the freshly matched saved products.
 
     ``picks`` are asset IDs and ``versions`` maps an asset ID to the text typed for it.
     Each row is a (product, asset) pair; each skipped entry is (label, reason).
@@ -203,10 +221,10 @@ def plan_rows(products, picks, versions, client, *, snapshots_on, snapshot_ids, 
     for item in products:
         if item.get("asset_id"):
             by_id.setdefault(item["asset_id"], item)
-    wanted = ([asset_id for asset_id, item in by_id.items()
-               if classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids, managed=managed)[0] == "ready"]
+    wanted = ([asset_id for asset_id, item in by_id.items() if item["status"] == "ready"]
               if everything else list(dict.fromkeys(picks)))
     rows, skipped, unknown = [], [], 0
+    seen = set()
     for asset_id in wanted:
         item = by_id.get(asset_id)
         if item is None:
@@ -214,17 +232,22 @@ def plan_rows(products, picks, versions, client, *, snapshots_on, snapshot_ids, 
             continue
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         label = f"{name} on {item.get('hostname') or 'a site not recorded'}"
-        status = "ready" if everything else classify(
-            item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids, managed=managed)[0]
+        status = item["status"]
         if status == "monitored":
             skipped.append((label, "Already monitored."))
             continue
+        if item["inventory_versions"] or item["id_in_use"]:
+            skipped.append((label, ID_IN_USE if item["id_in_use"] else "Check the existing inventory version."))
+            continue
         if status == "service":
-            skipped.append((label, "A third-party service has no installed version to scan."))
+            skipped.append((label, SERVICE_REASON))
             continue
         try:
             version = ready_version(item) if status == "ready" else typed_version(versions.get(asset_id, ""))
-            rows.append((item, build_row(item, client, version)))
+            key = product_key(item), version
+            if key not in seen:
+                rows.append((item, build_row(item, client, version)))
+                seen.add(key)
         except RowRefused as exc:
             skipped.append((label, str(exc)))
     return rows, skipped, unknown

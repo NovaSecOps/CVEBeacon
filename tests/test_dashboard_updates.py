@@ -33,7 +33,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
     assert "0.1.1" in page.text and "&lt;script&gt;" in page.text
     assert "<script>alert" not in page.text and "Update now" not in page.text
     assert "publishing checklist" not in page.text
-    assert submit(client, "/updates/request", version="0.1.1").status_code == 403
+    assert submit(client, "/updates/request", version="0.1.1", confirm="0.1.1").status_code == 403
     assert submit(client, "/updates/check").status_code == 403
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
@@ -67,7 +67,7 @@ def test_every_update_reason_code_has_plain_language_text():
 def test_admin_request_only_queues_version_and_audits(updates):
     config, users, client = updates
     login(client)
-    result = submit(client, "/updates/request", version="0.1.1")
+    result = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
     assert result.status_code == 303
     payload = json.loads((config.watch.database.parent / updater.REQUEST).read_text())
     assert set(payload) == {"version", "user", "time"}
@@ -188,7 +188,7 @@ def test_admin_revocation_after_request_guard_cannot_publish(updates, monkeypatc
         users.edit_user("admin", role="viewer", disabled=False, authorization=proof)
         return original(*args, **kwargs)
     monkeypatch.setattr(dashboard_update, "request_update", revoke_then_request)
-    assert submit(client, "/updates/request", version="0.1.1").status_code == 400
+    assert submit(client, "/updates/request", version="0.1.1", confirm="0.1.1").status_code == 400
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
 
@@ -320,7 +320,7 @@ def test_uncertain_publication_tells_admin_to_check_before_retry(updates, monkey
         raise OSError("/private/path private-user raw error")
 
     monkeypatch.setattr(updater, "atomic_json", fail)
-    response = submit(client, "/updates/request", version="0.1.1")
+    response = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
     assert response.status_code == 400
     assert "could not confirm" in response.text and "queued" in response.text and "before retrying" in response.text
     assert "The release service is not available" not in response.text
@@ -398,3 +398,16 @@ def test_unknown_finalization_still_shows_legacy_warning(updates):
     page = client.get("/updates/").text
     assert "finalization still needs to finish" in page and "update recover" in page and "Free space first." in page
     assert "update apply" not in page and "state migration" in page
+
+
+def test_update_confirms_then_waits(updates):
+    config, _, client = updates
+    login(client)
+    path, status = updater.control_paths(config.config_path)
+    updater.atomic_json(status, {"available": "0.4.0"})
+    preview = submit(client, "/updates/request", version="0.4.0")
+    assert preview.status_code == 200 and "Confirm" in preview.text and "0.4.0" in preview.text
+    assert not path.exists()
+    assert submit(client, "/updates/request", version="0.4.0", confirm="0.4.0").status_code == 303
+    page = client.get("/updates/").text
+    assert "Update request for 0.4.0 is waiting" in page and "Update now" not in page

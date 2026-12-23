@@ -165,6 +165,11 @@ def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tm
     assert called == [("enable", {"config_path": str(config_path), "data_directory": str(tmp_path)})]
 
 
+@pytest.mark.parametrize("flag", ["--v", "--ve", "--ver"])
+def test_verbose_prefixes_remain_unambiguous(flag):
+    assert cli._parser().parse_args([flag, "inventory", "validate"]).verbose
+
+
 def test_cli_package_version_matches_project_version():
     root = Path(__file__).parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))

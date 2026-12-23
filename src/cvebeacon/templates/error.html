@@ -3,7 +3,9 @@
 {% block title %}Error · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('This request could not be completed') }}
-{% if code == 404 %}
+{% if restore_blocked %}
+<p>Changes are paused until the restore finishes.</p>
+{% elif code == 404 %}
 {% call callout('info', 'Page not found') %}<p>The page or record you asked for does not exist. Check the address, or go back and open it from the list again.</p>{% endcall %}
 {% elif code == 403 and request.endpoint == 'bootstrap' %}
 {% call callout('warning', 'Administrator setup is closed') %}<p>This page only creates the first administrator. CVEBeacon closes it once an account exists, and it accepts connections only from the computer running CVEBeacon. To manage accounts, sign in and use the Users page.</p>{% endcall %}

@@ -1,31 +1,152 @@
 # Upgrading CVEBeacon
 
-Configuration files remain valid except for the reserved inventory path and the
-optional `[sources]` values described below; correct those before upgrading. The
-optional `[update]` section defaults to disabled and the optional `[backup]`
-section uses owner-only local defaults. Database migrations run locally and
-preserve existing records. Back up before upgrading with
-`cvebeacon backup create`; see [backup and restore](BACKUP.md). Do not run an
-older executable against newer schemas.
+Configuration files remain valid except for the settings described in each
+section below; correct those before upgrading. The optional `[update]` section
+defaults to disabled and the optional `[backup]` section uses owner-only local
+defaults. Database changes run locally and preserve existing records. If you
+upgrade from 0.2.x, follow both the 0.3.x and 0.2.x sections below. Back up
+before upgrading with `cvebeacon backup create`; see
+[backup and restore](BACKUP.md). Do not run an older executable against newer
+state; each section below states what an older release can and cannot read.
 
-## Backup format version 2
+## Upgrading from 0.3.x to 0.4.0
+
+### Check your settings before stopping CVEBeacon
+
+- If your inventory file, such as `saved.csv`, is inside `inventories/.archive/`,
+  move it out of that folder and update `[inventory].path`. This applies to files
+  in subfolders and paths that reach the archive through a symbolic link. The
+  error includes `inventory.path ... must not be inside the client archive ...`.
+- Write switches as `true` or `false` without quotes. For example, change
+  `shodan_internetdb_enabled = "off"` in `[sources]` to
+  `shodan_internetdb_enabled = false`. Version 0.3.0 ignored this key. Version
+  0.4.0 rejects any non-boolean value, including strings and numbers, with
+  `sources.shodan_internetdb_enabled must be true or false`. Leaving the key out
+  keeps InternetDB off.
+
+With either error, `migrate`, `inventory validate` and `doctor --local-state`
+exit 2 before changing any data. Correct the setting before continuing.
+
+### Before the upgrade
+
+1. **Send waiting alerts first** if you can: run a scan with 0.3.x and check that
+   no delivery is pending or failed. If you later go back to the copies taken
+   here, alerts that were still waiting in them are sent again.
+2. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
+   configuration file and selected secret files. Also copy the configured
+   inventory file, the whole `inventories/` directory including hidden entries
+   and `*.web-sync` files, `web-inventory/`, `web-assets/`, `web-fingerprints/`
+   and any allowlist CA bundle stored outside them. If you use extra notification
+   channels, also copy the Automation ledger. Take all copies at the same point
+   in time with the writers stopped, and keep a verified copy outside the data
+   directory.
+3. **Check space in the Automation ledger** if many alerts are waiting. See
+   [notification extensions](NOTIFICATION_EXTENSIONS.md).
+
+Install the core, extensions and automation packages at the same version. The
+companion packages now require `cvebeacon>=0.4.0,<0.5`, and Automation also
+requires `cvebeacon-extensions>=0.4.0,<0.5`. The native updater installs every
+previously installed package at the release version automatically.
+
+No state or watch database migration is needed: their schemas are unchanged
+from 0.3.0. Opening an existing account database creates an empty
+`cb_exposure_consent` table and keeps existing accounts, roles and audit
+records. `migrate` and `doctor` still check the integrity of the state, watch
+and account databases. With large databases this takes a while and prints
+nothing until it is done.
+
+### After the upgrade
+
+- **Run detection again for each client that uses automatic inventory
+  changes.** Automatic inventory changes need one new detection per client after
+  upgrading. Results saved by 0.3.0 are shown but not applied, because they are
+  not tied to the current settings.
+- **Expect more than one message for alerts that were waiting.** The built-in
+  scan channels can each send up to five messages per run. Possible matches of
+  a product without a version are grouped by client and product. **History**
+  still lists every finding.
+- **Check who can manage inventories.** Accounts with `view` and
+  `manage_inventory` can now archive clients.
+- **Host exposure lookups are off.** They need the setting above and an
+  acknowledgement for each client.
+- **Check scripts that read the technology report.** `coverage` can also be
+  `awaiting_scan`, `coverage_unknown`, `version_change_pending` or `unavailable`.
+  Known findings and positive KEV results still count when coverage is
+  incomplete. Unknown counts and KEV values are `null` in JSON and blank in
+  XLSX. Each technology has an `inventory_versions` field in JSON. For an
+  advisory without a CVE, the CVE ID field contains its advisory ID.
+- **Check statement templates.** Fields for the exploitation lists can now be
+  `Unknown` as well as `yes` and `no`.
+- **CVEDB alerts wait.** If Shodan CVEDB is off, Automation keeps alerts that
+  depend on it until the source is on again.
+- **Excel reports** omit VulnCheck and Shodan CVEDB from the Uncertainty sheet
+  when those sources are off.
+
+### Backup format version 2
 
 New backups include managed inventories, Web assets data and archived clients by
 default, so they hold client data and are larger. Leaving managed data out with
 `backup create --no-managed` or the dashboard checkbox keeps the version 1
 format. Earlier CVEBeacon versions cannot read version 2 backups and may remove them as
 expired, so keep a verified copy elsewhere before going back to an older
-version. A version 2 backup can be verified, listed, downloaded and pruned by
+version. In particular, 0.3.0 can delete **every** expired version 2 backup
+during prune, including the last copy. Use a separate store for each installation.
+A version 2 backup can be verified, listed, downloaded and pruned by
 this version. Restore now replaces included managed folders by default. Use
 `backup restore ID --no-managed` to skip them. Check the private copies in
 `restore-kept/<safety ID>/` before removing them manually. Automatic changes
 wait for a new complete detection. Check that a backup shows managed data `included`;
 format 2 alone does not prove it.
 
-Keep CVEBeacon stopped throughout the update and any rollback, including
-scheduled runs and standalone detectors. Before going back to 0.3.0, move
-`restore-kept/` and old backup stores out of the data directory. The older
-updater can mistake their contents for live databases or refuse linked files.
+### Going back to 0.3.0
+
+If a native update fails after taking its snapshot, the updater attempts to
+restore the previous release and data, including the earlier `*.web-sync`
+files. If recovery is incomplete, see [when an update is
+refused](#when-an-update-is-refused). Use the steps below to go back by hand.
+
+Finish any pending restore with 0.4.0 first, because 0.3.0 does not honor the
+restore marker. Keep CVEBeacon stopped throughout, including scheduled runs and
+standalone detectors. Move `restore-kept/` and old backup stores out of the data
+directory: the older updater can mistake their contents for live databases or
+refuse linked files. Then restore the matching state, watch and account databases, the configuration file, the
+configured inventory file, and the matching `inventories/`, `web-assets/`,
+`web-inventory/`, `web-fingerprints/` and allowlist CA bundle copies from the
+same point in time, together with the Automation ledger if you use it. Move the
+live data folders aside rather than overlaying them, as in the 0.2.x section
+below. Changes made after those copies are lost. Alerts that were waiting in
+the copies are sent again, even if 0.4.0 already delivered them.
+
+A 0.3.0 executable accepts the other data written by 0.4.0:
+
+- `sources.shodan_internetdb_enabled` in `[sources]` is ignored by 0.3.0; it
+  does not reject the key.
+- The extra account table `cb_exposure_consent` and its rows are ignored; 0.3.0
+  account commands and audit verification continue to work.
+- A `web-exposure/` folder and its files are ignored; `doctor`, `migrate`,
+  `inventory validate` and `backup create` succeed and leave the folder intact.
+- A client archive in `inventories/.archive/` is ignored. Archived clients are
+  not visible as live inventory to 0.3.0, and 0.3.0 cannot restore them; use
+  `cvebeacon inventory restore-client ARCHIVE` with 0.4.0 before rolling back if
+  the client should be live.
+- An unfinished inventory change is settled by the next 0.3.0 run that loads
+  the inventory, for example `cvebeacon inventory validate`. It publishes the
+  change if its audit entry was already saved and discards it otherwise. Open
+  the dashboard with 0.4.0 before going back and check that the change is there.
+- Saved results of a detection run by 0.4.0 Extensions are readable by 0.3.0
+  and can be inspected and saved in its older state format.
+
+Web sync state is the exception. 0.4.0 adds a `binding` field to
+`inventories/<client-key>.<web-client-key>.web-sync`, including when it is
+empty; 0.3.0 rejects the whole file with
+`Web inventory sync state could not be read. No sync changes were made.` (the
+`web-detect` command reports the generic
+`Web inventory sync could not finish. Check storage and try again.` and exits
+2). Before running 0.3.0, move the affected `*.web-sync` state files aside or
+restore their pre-upgrade copies. Moving them aside works: 0.3.0 starts from
+empty sync state, reads saved detection results, and writes a state file in its
+own format; keep the moved files if you later upgrade again, because old Keep
+and Ignore decisions and miss counts are lost while they are out of place.
 
 ## Upgrading from 0.2.x to 0.3.0
 
@@ -90,15 +211,16 @@ regard to ASCII case, and rejected:
   `.inventory-pending-sync`
 
 The `inventories/.archive/` directory holds client deletion archives. Managed
-storage ignores it, and it is not part of the managed inventory or its reserved
-file names. Remove an archive folder by hand only after checking that its client
+storage ignores it when loading inventories, and a configured `[inventory].path`
+inside it is rejected. Remove an archive folder by hand only after checking that its client
 does not need restoring.
 
 Before upgrading, check `[inventory].path`. If it points to one of those names
-in the managed folder:
+in the managed folder or resolves inside `inventories/.archive/`:
 
-1. Move or rename the file to an ordinary name in the managed folder, or move
-   it outside managed storage.
+1. Move a file in `.archive/` out of that directory. For a reserved filename,
+   move the file outside managed storage or give it an ordinary name directly
+   inside `inventories/`.
 2. Update `[inventory].path` to the new location.
 3. Run `cvebeacon --config CONFIG inventory validate` and confirm that it
    reports a valid inventory.
@@ -302,7 +424,8 @@ fi
    and the `-u` service account if the checkout or account differ. With a timer,
    also confirm `systemctl is-active cvebeacon.service` reports `inactive`: a
    start already queued by the timer can otherwise begin after this check. Stop
-   the dashboard and other data writers after work finishes.
+   the dashboard and other data writers once work finishes.
+   Keep them stopped throughout the update.
 2. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
    create --include-secrets`) for SQLite's online backup of the core state
    databases, including watch, account, monitoring, dashboard job and other
@@ -311,6 +434,9 @@ fi
    own documented procedure. Keep backups and configuration copies private.
    SQLite files may have live WAL contents: a simple file copy is insufficient.
    Record all paths and ownership.
+
+   **For backups from 0.3.0 or earlier, or with managed data omitted**
+
    A backup contains only the databases, the configuration file and, when
    selected, referenced secret files; it does not contain inventory or Web
    assets data. Also copy by hand the configured inventory file from `[inventory].path`,
@@ -319,10 +445,18 @@ fi
    allowlists and Web assets settings, the `web-fingerprints/`
    directory beside the state database, any Web allowlist CA bundle, and custom
    snapshot files, wherever they are stored, including inside the managed folders.
-   Keep their owner-only permissions and restore the inventory directory with the
-   matching account database. Backups made by a version with format 2 already
-   include the managed folders. Check that a backup shows managed data `included`;
-   format 2 alone does not prove it.
+
+   **For a backup with managed data included**
+
+   The backup already contains the managed folders. Still copy the configured
+   inventory file, local fingerprints, any Web allowlist CA bundle and custom
+   snapshots separately, even if they are inside those folders.
+
+   **For every backup**
+
+   Preserve owner-only permissions and keep the inventory directory with the
+   matching account database. Check the managed data status before relying on
+   the copy. A version 2 backup can record a failed attempt to save those files.
 3. Obtain the release from the configured GitHub repository. Verify
    `SHA256SUMS.sig` with the same trusted `SIGNERS_FILE`, then verify every
    artifact against `SHA256SUMS`. Run this block in the same shell as the
@@ -547,10 +681,12 @@ if wanted. Checking and applying are never scheduled by default.
 
 The dashboard **Updates** page is visible with `view` permission. Only an
 administrator account can check or request an update. Release notes are shown
-as escaped plain text with HTML comments removed. **Update now** writes only a
-small version/user/time request into the data directory and records the request
-in account audit. It never runs pip
-or writes code. Install `cvebeacon-update.path` and its one-shot service, and
+as escaped plain text with HTML comments removed. Choose **Request update**
+and review the version. **Confirm update request** saves the request and
+records it in the account audit. The **Updates** page shows **Update request
+for VERSION is waiting** until the updater picks it up. The dashboard itself
+never installs anything. Install
+`cvebeacon-update.path` and its one-shot service, and
 explicitly enable the path unit to process requests. The privileged process
 ignores the supplied identity and time, consumes the request, checks the version
 again, downloads the release again and verifies every artifact itself. Invalid
@@ -613,6 +749,7 @@ update, the Updates page works again.
 | `release-exists` | This version’s directory exists. Run `cvebeacon update recover`, then inspect it. Remove only a confirmed failed staging directory. |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
+| `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
 | `check-failed` | The release response could not be checked. |
@@ -649,7 +786,7 @@ configured timers, waits for current oneshot services and any newly acquired
 run locks without killing syncs, then stops the dashboard. SQLite's online
 backup captures every database under the data directory, including WAL contents.
 The snapshot also captures the config and recognized managed inventory files,
-including profiles and version history. Rollback verifies and restores those
+including profiles, version history and Web sync files. Rollback verifies and restores those
 files alongside the corresponding account database. Snapshots made before
 managed inventory backup was added contain only the database and config
 copies. Symlinks and linked/non-regular data files are refused. All core
@@ -796,10 +933,10 @@ automatically. A new apply refuses an existing staging release directory;
 recover and inspect it before removing only that failed staging directory.
 For a deliberate later rollback, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
-taken from the same point in time. Do not overlay them: leftover 0.3.0
-inventory journals or No client files can make 0.2.9 reject validation or keep
-unreadable state. Restore the matching state, watch and account databases, the
-configuration file and the configured inventory file from that same point in
-time, then select the matching code release. For a release predating
+taken from the same point in time. Do not overlay them: 0.3.0 cannot read
+`*.web-sync` files written by 0.4.0, and leftover 0.3.0 inventory journals or No
+client files can make 0.2.9 reject validation or keep unreadable state. Restore
+the matching state, watch and account databases, the configuration file and the
+configured inventory file from that same point in time, then select the matching code release. For a release predating
 `run --if-due`, also restore compatible timer and service settings before
 restarting the monitoring timer.

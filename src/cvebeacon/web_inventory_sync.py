@@ -42,8 +42,6 @@ WAITING = "Run detection to check for inventory changes using the current web as
 STALE = "The proposed change is no longer available. Review the latest inventory changes."
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
-# Match the detector's display-only labels, such as GA4, which are not versions.
-_DISPLAY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 
 
 def _now():
@@ -177,11 +175,11 @@ def _empty_entry(site, identity=None):
             "decision": "", "signature": ""}
 
 
-def _read_state(path, client=None, *, legacy=False):
+def _read_state(path, client=None, *, legacy=False, raw=None):
     web_key = web_assets.client_key(client) if client is not None else path.stem.rsplit(".", 1)[-1]
     initial = _initial_state(web_key)
     try:
-        state = decode_json(read_bytes(path), max_items=MAX_CONTRACT_ROWS * 10 + 32)
+        state = decode_json(read_bytes(path) if raw is None else raw, max_items=MAX_CONTRACT_ROWS * 10 + 32)
         if legacy and isinstance(state, dict) and _matches(_DIGEST, state.get("client")):
             if state["client"] != initial["client"]:
                 return None
@@ -248,10 +246,11 @@ def _revoke_binding(path, state):
     web_assets.replace_bytes(path, _encoded(state))
 
 
-def clear_restored_binding(path):
+def clear_restored_binding(path, *, staged=False):
     """Revoke a restored run without needing the original allowlist label."""
+    raw = read_bytes(path) if staged else None
     try:
-        state = _read_state(path)
+        state = _read_state(path, raw=raw)
         if not state or not state["binding"]:
             return
         # A sync session must be able to encode the original state before applying it.
@@ -520,7 +519,7 @@ def _version_update(item, old):
     if len(versions) != 1:
         return None
     version = versions.pop()
-    if version == old.version or _DISPLAY_LABEL.fullmatch(version):
+    if version == old.version or actions.DISPLAY_LABEL.fullmatch(version):
         return None
     try:
         version = actions.typed_version(version)

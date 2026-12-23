@@ -58,7 +58,7 @@ Each table accepts its provider fields above and these optional common fields:
 | `enabled` | `true` | Boolean |
 | `timeout_seconds` | 15 | Integer 1–30 per HTTP request |
 | `max_attempts` | 5 | Integer 1–10 per part |
-| `batch_size` | 64 | Integer 1–256 events prepared and sends attempted per channel/run |
+| `batch_size` | 64 | Integer 1–256 individual alerts, up to the same number of product summaries, and at most this many sends per channel/run |
 | `max_parts` | 8 | Integer 1–16 parts per logical message |
 | `min_interval_seconds` | Telegram 3; others 1 | Integer 1–86400; Telegram requires at least 3 |
 | `retry_base_seconds` | 30 | Integer 1–3600 |
@@ -99,21 +99,51 @@ it does not drain queued vulnerability alerts or older tests. `notify run` reads
 Core database selected by the Core configuration. It does not collect inventory or
 invoke a scan. The complete `run` pipeline dispatches after its Core scan boundary.
 
-The compact alert contains the asset ID, bounded product/version labels, advisory
-ID, material event type, applicability, CVSS score, CISA/EU KEV flags (and VulnCheck KEV when the source is on) and, when
-the latest successful Core scan records matching clients, an affected-clients
-line. Unknown
-fields remain labelled unknown. Payload metadata, evidence, references, reasons,
-source identifiers, collector paths and host credentials are excluded. Control
+Within each batch, Automation saves confirmations first, then summaries with
+known exploited vulnerabilities, other summaries and finally other reviews.
+Messages that were already waiting before an upgrade may arrive before newer
+confirmations.
+
+[Products without a version](USER_GUIDE.md#products-without-a-version)
+get one line per product and client when the version alone requires review.
+Each summary includes the distinct advisory count, the known exploited count
+and up to three examples. The exploited count includes CISA and EU KEV flags
+and, when enabled, VulnCheck and Shodan CVEDB KEV flags.
+Each member keeps its own delivery record and shares
+the outcome of the summary. Status counts can therefore exceed send attempts.
+A channel reads at most 10,000 events per preparation pass in bounded pages.
+A larger backlog can produce another summary for the same product on a later pass.
+If the ledger has room for only part of a group, the counts and examples cover
+only the members saved in that pass. The rest wait for space in the ledger.
+
+When Shodan CVEDB is off, Automation saves each new CVEDB-only alert for its
+destination and continues with later events. In `notify run` and `notify status`,
+each channel's `waiting_for_source` count shows how many of its `pending` rows
+are waiting for CVEDB. These rows do not make the channel unhealthy. After you
+enable CVEDB, the next alert runs release them in batches, even after a restart.
+Version 0.3.0 can open this ledger. It counts these rows as pending with a
+future retry time and never releases them, even with CVEDB enabled.
+
+The individual alert contains the asset ID, bounded product/version labels, advisory
+ID, material event type, applicability, CVSS score and CISA/EU KEV flags.
+An affected-clients line appears when the latest successful Core scan records
+matching clients. Unknown fields remain labelled unknown. Payload metadata,
+evidence, references, reasons, source identifiers, collector paths and host
+credentials are excluded. Control
 characters in labels are flattened. Asset and component labels still describe your
 inventory, so choose a destination suitable for those facts.
 
 Automation reads Core SQLite schema exactly 3 using `mode=ro`, `query_only=ON` and
 `trusted_schema=OFF`. It never opens Core's mutating `StateStore` in production or
-updates Core's Teams delivery rows. Only bounded batches are selected; SQL rejects
-payloads above 64 KiB before Python decodes them. Unknown schemas and unreadable
-databases refuse all alert channels; malformed events refuse the affected channel,
-including its prepared backlog.
+updates Core's Teams delivery rows. Only bounded batches are selected. SQL leaves
+out source evidence and long texts and rejects events that still exceed 64 KiB.
+Unknown schemas and unreadable
+databases stop delivery on all alert channels, including retries. If an event
+is malformed or exceeds a channel's message part limit, that channel reports
+an error and its cursor stays before the event. Automation can still send
+earlier valid events and due messages from the prepared backlog. Later events
+wait until the channel can process the failed event.
+
 All alert channels share one read-only Core snapshot for schema checks and bounded
 event reads. An event key combines the Core run UUID and event ID, so a replaced
 database with the same numeric IDs is distinguished.
@@ -190,6 +220,10 @@ for other channels. Matrix encryption preflight and message PUT share that same
 attempt deadline. The service returns remaining work for later scheduler runs
 instead of starting an indefinite retry loop. The ledger refuses growth beyond
 100,000 prepared parts or a 256 MiB database; there is no automatic pruning.
+If a run reports a full ledger, stop notification writers and back up the
+ledger before archiving old accepted rows. Keep all unsent rows and the keys
+for events still in Core, since removing those keys can cause repeat alerts.
+Resume dispatch after freeing space.
 `unhealthy` is true for enabled channels with retryable, sending, permanent or
 ambiguous parts, or safe preparation/binding errors. `pending` alone describes
 scheduled work. Status includes terminal history for a channel; acknowledge and

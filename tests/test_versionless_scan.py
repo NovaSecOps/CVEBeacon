@@ -217,4 +217,5 @@ def test_state_stores_a_versionless_finding_and_counts_it(tmp_path):
     assert len(events) == 1
     stored = store.latest_findings()[0]
     assert stored["asset"]["version"] == "" and stored["applicability"] == "needs_review"
-    assert store.finding_summary(["php"]) == {"php": (1, None)}
+    row, = store.dashboard_snapshot(asset_id="php", summarize_findings=True)["findings"]
+    assert row["finding"]["vulnerability"]["cvss_score"] is None

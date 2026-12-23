@@ -34,14 +34,14 @@ from .http import HttpClient
 from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
-from .models import Asset, HealthStatus
-from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels
+from .models import Applicability, Asset, HealthStatus
+from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
 from .scheduling import default_command, describe, install, make_plan, remove, status
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import StateStore
+from .state import AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -57,7 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = _ArgumentParser(prog="cvebeacon", description="Conservative vulnerability monitoring for component inventories")
     parser.add_argument("--version", action="version", version=f"cvebeacon {__version__}")
     parser.add_argument("--config", default="cvebeacon.toml", help="path to TOML configuration")
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--verbose", "--v", "--ve", "--ver", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write an on-demand report")
@@ -250,24 +250,27 @@ def _parser() -> argparse.ArgumentParser:
 def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, channel: str) -> int:
     rows = store.pending_events(channel)
     if not rows: return 0
-    items = alert_items(rows, vulncheck=config.vulncheck_active())
-    ids = [item.event_id for item in items]
-    try:
-        if channel == "teams":
-            TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(items)
-        else:
-            GraphMailNotifier(
-                http,
-                tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
-                client_id=config.secret(config.email.client_id_env, required=True) or "",
-                client_secret=config.secret(config.email.client_secret_env, required=True) or "",
-                sender=config.email.sender, recipients=config.email.recipients,
-            ).send(items)
-    except CVEBeaconError as exc:
-        store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
-        raise
-    store.mark_delivery(channel, ids, accepted=True)
-    return len(items)
+    items = alert_items(rows, vulncheck=config.vulncheck_active(), cvedb=config.cvedb_active())
+    delivered = 0
+    for batch in message_batches(items, channel):
+        ids = [identifier for item in batch for identifier in item.event_ids]
+        try:
+            if channel == "teams":
+                TeamsNotifier(http, config.secret(config.teams.webhook_env, required=True) or "").send(batch)
+            else:
+                GraphMailNotifier(
+                    http,
+                    tenant_id=config.secret(config.email.tenant_id_env, required=True) or "",
+                    client_id=config.secret(config.email.client_id_env, required=True) or "",
+                    client_secret=config.secret(config.email.client_secret_env, required=True) or "",
+                    sender=config.email.sender, recipients=config.email.recipients,
+                ).send(batch)
+        except CVEBeaconError as exc:
+            store.mark_delivery(channel, ids, accepted=False, error=str(exc)[:500])
+            raise
+        store.mark_delivery(channel, ids, accepted=True)
+        delivered += len(ids)
+    return delivered
 
 
 def _print_sync_report(report) -> None:
@@ -302,7 +305,15 @@ def _print_evaluation(result) -> None:
 
 
 def _run_users(args, config: AppConfig) -> int:
-    from .passwords import read_new_password, read_password
+    from . import passwords, restore_marker
+
+    def ask(read, *options, **choices):
+        # A restore can start while a person is typing.
+        value = read(*options, **choices)
+        if message := restore_marker.warning(config):
+            raise CVEBeaconError(message)
+        return value
+
     from .watch.users import (
         BOOTSTRAP,
         UserStore,
@@ -316,7 +327,7 @@ def _run_users(args, config: AppConfig) -> int:
     authenticated = config.watch.reporting_identity == "authenticated"
 
     def admin_login(name: str):
-        password = read_password(f"Admin password for {audit_name(name)}: ")
+        password = ask(passwords.read_password, f"Admin password for {audit_name(name)}: ")
         proof = store.authenticate(name, password)
         if proof is None or not proof.user.is_admin:
             raise CVEBeaconError("administrator login required")
@@ -339,7 +350,8 @@ def _run_users(args, config: AppConfig) -> int:
 
     command = args.users_command
     if command == "list":
-        users = store.users()
+        from .restore_marker import present
+        users = store.users(readonly=present(config.database_path.parent))
         if not users:
             print("no CVEBeacon users")
             return 0
@@ -411,7 +423,8 @@ def _run_users(args, config: AppConfig) -> int:
             raise CVEBeaconError("username or email is already registered")
         password = None
         if not args.no_password:
-            password = read_new_password(
+            password = ask(
+                passwords.read_new_password,
                 f"Password for {username} (12–1024 characters): ",
                 forbidden=(username, email),
             )
@@ -433,7 +446,8 @@ def _run_users(args, config: AppConfig) -> int:
             user = store.find(args.username)
             if user is None:
                 raise CVEBeaconError("user not found")
-            current = read_password(
+            current = ask(
+                passwords.read_password,
                 f"Current password for {audit_name(user.username)}: "
             )
             proof = store.authenticate(user.username, current)
@@ -449,7 +463,8 @@ def _run_users(args, config: AppConfig) -> int:
         user = store.find(args.username)
         if user is None:
             raise CVEBeaconError("user not found")
-        password = read_new_password(
+        password = ask(
+            passwords.read_new_password,
             f"New password for {user.username} (12–1024 characters): ",
             forbidden=(user.username, user.email),
         )
@@ -966,8 +981,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
-    store.initialize()
-    with closing(store._connect()) as db:
+    with store.reading() as db:
         row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
@@ -1383,7 +1397,39 @@ def _lock_required(args: argparse.Namespace) -> bool:
     )
 
 
+def _restore_reader(args, config):
+    if args.command == "backup":
+        return args.backup_command in {"list", "verify", "restore"}
+    if args.command == "inventory":
+        if args.inventory_command == "archives":
+            return True
+        if args.inventory_command in {"inspect", "validate"}:
+            from .backup_managed import _pending_change
+            return args.path or not config.managed_inventory or not _pending_change(config.inventory_directory)
+    if args.command == "watch":
+        return args.watch_command in {"status", "rules", "events", "reported"}
+    if args.command == "users":
+        return args.users_command in {"list", "verify"}
+    return args.command in {"doctor", "serve", "history", "source-status"}
+
+
 def run(args: argparse.Namespace) -> int:
+    from . import restore_marker
+
+    # Some administrative commands can also run before a configuration exists.
+    if args.command in {"update", "setup", "schedule"}:
+        path = getattr(args, "setup_config", None) or args.config
+        readonly = (args.command == "schedule" and (args.schedule_command == "status"
+                    or getattr(args, "action", None) == "status")
+                    or args.command == "update" and args.update_command == "guard")
+        if not readonly and Path(path).is_file():
+            try:
+                current = load_config(path, allow_state_only=True)
+            except ConfigurationError:
+                pass
+            else:
+                if message := restore_marker.warning(current):
+                    raise CVEBeaconError(message)
     if args.command == "update":
         from .updater import cli as update_cli
         return update_cli(args)
@@ -1430,14 +1476,19 @@ def run(args: argparse.Namespace) -> int:
     try:
         config = load_config(args.config)
     except ConfigurationError:
-        if not state_only and args.command not in {"doctor", "serve"}:
-            raise
         config = load_config(args.config, allow_state_only=True)
+        if not (state_only or args.command in {"doctor", "serve"} or restore_marker.present(config.database_path.parent)):
+            raise
+    warning = restore_marker.warning(config)
+    if warning and not _restore_reader(args, config):
+        raise CVEBeaconError(warning)
     if args.command in {"doctor", "serve"}:
-        from .backup_restore import warning as restore_warning
-        if warning := restore_warning(config):
+        if warning:
             print(warning, file=sys.stderr)
-        if not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+            if args.command == "doctor":
+                print(json.dumps({"configuration": "ok", "state": "not checked during restore"}))
+                return 0
+        elif not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
@@ -1463,6 +1514,8 @@ def run(args: argparse.Namespace) -> int:
             # so its manager can preserve the original queued wait budget.
             return DASHBOARD_LOCK_CONFLICT_EXIT if dashboard_job_id() is not None else 2
     try:
+        if lock is not None and (message := restore_marker.warning(config)):
+            raise CVEBeaconError(message)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label
@@ -1539,7 +1592,7 @@ def run(args: argparse.Namespace) -> int:
                 if name != "live_sources"
             )
             return 2 if failed_local or failed_live else 0
-        if args.command == "serve" and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+        if args.command == "serve" and not warning and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
             raise CVEBeaconError(
                 "serve requires an inventory or watch mode; add [inventory] path "
                 "or set [watch] enabled = true"
@@ -1696,10 +1749,22 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
             channels = configured_channels(config)
-            run_id, events = store.record_scan(
-                results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings),
-            )
+            observations = list(results)
+            while True:
+                try:
+                    run_id, events = store.record_scan(
+                        observations, channels=channels, attempt_id=attempt_id,
+                        inventory_incomplete=bool(managed_warnings),
+                    )
+                    break
+                except AliasCollision as exc:
+                    # The transaction rolled back. Retain the affected asset's
+                    # baseline and report both claims, then save the other assets.
+                    index = exc.index
+                    results[index] = replace(results[index], coverage=Applicability.COVERAGE_UNKNOWN,
+                                             coverage_reason=str(exc))
+                    observations[index] = replace(results[index], findings=())
+                    LOG.warning("%s for asset %s; previous findings retained", exc, results[index].asset.asset_id)
             failures = []
             with HttpClient(config.http) as http:
                 for channel in channels:

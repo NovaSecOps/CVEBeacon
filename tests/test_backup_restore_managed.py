@@ -1,5 +1,6 @@
 """Restore publication, concurrent dashboard reads and interrupted folder swaps."""
 
+from contextlib import closing
 import errno
 import json
 import os
@@ -12,7 +13,6 @@ import pytest
 
 from cvebeacon import backup, backup_restore, cli, dashboard, inventory_journal, update_state, web_assets, web_inventory_sync
 from cvebeacon.dashboard_jobs import build_command
-from cvebeacon_extensions.contract import output_lock
 from test_backup import _accounts, _login, _submit, _wait, _job_id, seed, values
 from test_backup_create_managed import CLIENT, CURRENT, KEY, expected_sources, populate_managed, write
 from test_backup_managed_safety import _stage_pending_change
@@ -30,7 +30,7 @@ def example(tmp_path):
     saved = backup.create(cfg)
     for role in ROOTS:
         (tmp_path / role / CURRENT).write_bytes(b"live")
-    with sqlite3.connect(cfg.database_path) as db:
+    with closing(sqlite3.connect(cfg.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
     return cfg, saved
 
@@ -78,7 +78,7 @@ def test_all_files_and_preview(tmp_path, surface, capsys, monkeypatch):
         preview = prompts[0]
         detail = capsys.readouterr().out
     assert "Other client" in preview and "Second client" in preview and "2 clients" in preview
-    assert "new detection" in preview and "restore-kept/" in detail and "4 carried over" in detail
+    assert "new detection" in preview and str(tmp_path / "restore-kept") in detail and "4 carried over" in detail
     actual = expected_sources(cfg)
     assert actual.keys() == expected.keys()
     for name, data in actual.items():
@@ -107,10 +107,19 @@ def test_pending_is_preserved(tmp_path, mode):
     assert not current.exists()
 
 
-def test_detector_contention_and_damage(tmp_path, capsys):
+@pytest.mark.parametrize("uppercase", [False, True] if os.name == "nt" else [False])
+def test_detector_contention_and_damage(tmp_path, capsys, uppercase):
+    contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    with output_lock(tmp_path / "web-inventory" / CURRENT):
-        with pytest.raises(backup.BackupError, match="detector"):
+    output = tmp_path / "web-inventory" / CURRENT
+    if uppercase:
+        with contract.output_lock(output):
+            pass
+        lock = output.with_name(CURRENT + ".lock")
+        lock.rename(lock.with_name(lock.name.upper()))
+        assert lock.name.upper() in os.listdir(output.parent)
+    with contract.output_lock(output):
+        with pytest.raises(backup.BackupError, match="Web detector holds an output lock"):
             backup.restore(cfg, saved.id)
         check(cfg, False)
     (saved.path / "m000001.bin").unlink()
@@ -153,12 +162,13 @@ backup.restore(config, sys.argv[2])
             child.kill()
             child.wait(timeout=20)
     assert cli.main(["--config", str(cfg.config_path), "backup", "list"]) == 0
-    assert f"A restore did not finish. Run it again: cvebeacon backup restore {saved.id}" in "".join(capsys.readouterr()[:2])
+    warning = "".join(capsys.readouterr()[:2])
+    assert f"backup restore {saved.id}" in warning and str(cfg.config_path) in warning
     earlier = next((tmp_path / "restore-kept").iterdir())
     result = backup.restore(cfg, saved.id)
     check(cfg, True)
     assert local.read_bytes() == b"private input"
-    assert result["original"] == earlier.name
+    assert result["safety"] != earlier.name and backup.verify(cfg, earlier.name).valid
     assert (tmp_path / result["kept"] / role / CURRENT).read_bytes() == b"live"
     assert not backup_restore.warning(cfg)
 
@@ -171,7 +181,7 @@ def test_absent_and_discovery(tmp_path):
     result = backup.restore(cfg, saved.id)
     assert not live.parent.exists()
     kept = tmp_path / "restore-kept" / result["safety"]
-    with sqlite3.connect(kept / "private.db") as db:
+    with closing(sqlite3.connect(kept / "private.db")) as db, db:
         db.execute("CREATE TABLE t(x)")
     assert kept / "private.db" not in update_state.databases(cfg, tmp_path)
     assert backup.create(cfg).databases == 2
@@ -193,9 +203,9 @@ def test_requests_during_restore(tmp_path, monkeypatch, surface, phase):
         seen.append(phase)
         assert [j["operation"] for j in backup._active_jobs(cfg)] == (["backup-restore"] if surface == "dashboard" else [])
         assert browser.get("/inventory").status_code == 200
-        assert browser.get("/inventory/unassigned/download").status_code == 404
+        assert browser.get("/inventory/unassigned/download").status_code == (409 if phase == "marker" else 404)
         assert browser.post("/web-assets/run", data={
-            "csrf": token, "client": CLIENT, "action": "web-plan"}).status_code == 400
+            "csrf": token, "client": CLIENT, "action": "web-plan"}).status_code == (400 if phase in ("prepare", "finish") else 503)
         assert [j["operation"] for j in backup._active_jobs(cfg)] == (["backup-restore"] if surface == "dashboard" else [])
 
     original = Path.rename
@@ -236,7 +246,7 @@ def test_requests_during_restore(tmp_path, monkeypatch, surface, phase):
     assert seen == [phase]
     check(cfg, True)
     kept = next((tmp_path / "restore-kept").iterdir()) / "inventories"
-    assert (kept / (current.name if phase in ("prepare", "marker") else part.name)).read_bytes() == data
+    assert (kept / (current.name if phase == "prepare" else part.name)).read_bytes() == data
 
 
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, OSError])
@@ -322,11 +332,11 @@ def test_pending_on_updater_restore(tmp_path, capsys):
 
 
 def test_detector_cannot_publish_across_marker(tmp_path):
-    from cvebeacon_extensions.contract import ExtensionError
+    contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    write(tmp_path / ".restore-pending", b"{}")
-    with pytest.raises(ExtensionError, match="restore"):
-        with output_lock(tmp_path / "web-inventory" / CURRENT):
+    web_assets.replace_bytes(tmp_path / ".restore-pending", b"{}")
+    with pytest.raises(contract.ExtensionError, match="restore"):
+        with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
             pytest.fail("extension admitted a publisher")
 
 
@@ -402,10 +412,12 @@ def test_restore_marker_on_status_surfaces_and_prune(tmp_path, monkeypatch, caps
     delay(saved, 30)
     delay(safety, 30)
     backup_restore.Folders(cfg, saved, safety, {"status": "included"}).mark()
-    expected = "A restore did not finish. Run it again: cvebeacon backup restore " + saved.id
+    from html import unescape
+    from cvebeacon.restore_marker import command
+    expected = "A restore did not finish. Run it again: " + command(cfg, "backup", "restore", saved.id)
     browser = dashboard.create_app(cfg).test_client()
     _login(browser, "admin")
-    assert expected in browser.get("/backups/").text
+    assert expected in unescape(browser.get("/backups/").text)
     monkeypatch.setattr(cli, "_schedule_check", lambda: "ok")
     monkeypatch.setattr(dashboard, "serve", lambda *args, **kwargs: None)
     for action in ("list", "doctor", "serve"):
@@ -443,8 +455,6 @@ def test_refuse_failed_core_safety(tmp_path, monkeypatch):
 
 
 def test_failed_kept_parent_cannot_clean_unrelated_tree(tmp_path, monkeypatch):
-    if os.name == "nt":
-        pytest.skip("POSIX symlink")
     cfg, saved = example(tmp_path)
     unrelated = tmp_path / "elsewhere"
     unrelated.mkdir()
@@ -506,7 +516,7 @@ def test_pending_recovery_cannot_straddle_inventory_rename(tmp_path, monkeypatch
 
     def rename(source, target):
         if source == cfg.inventory_directory:
-            with sqlite3.connect(cfg.watch.users_database, timeout=0) as db:
+            with closing(sqlite3.connect(cfg.watch.users_database, timeout=0)) as db, db:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                 except sqlite3.OperationalError as exc:

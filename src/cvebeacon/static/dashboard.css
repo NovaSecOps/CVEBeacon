@@ -426,11 +426,13 @@ legend { font-weight: 650; padding: 0 var(--space-2); }
 }
 a.stat:hover { border-color: var(--accent); }
 .stat-value, .metrics strong { display: block; font-size: 2rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.stat-text .stat-value { font-size: 1.25rem; line-height: 1.4; }
 .stat-label, .metrics span { font-size: .95rem; font-weight: 600; color: var(--text); }
 .stat-help { font-size: .84rem; color: var(--text-muted); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
 .stat-warning { border-left: 4px solid var(--warning-text); }
 .stat-success { border-left: 4px solid var(--success-text); }
+.home-kpis .stat:only-child { grid-column: 1 / -1; }
 .home-kpis .stat-value, .home-kpis .stat-help { overflow-wrap: anywhere; }
 .home-secondary-row {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: var(--space-3);
@@ -441,7 +443,8 @@ a.stat:hover { border-color: var(--accent); }
 .home-secondary-value { font-size: 1.35rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home-secondary-label { font-size: .9rem; font-weight: 650; }
 .home-secondary-help { color: var(--text-muted); font-size: .78rem; overflow-wrap: anywhere; }
-.home-chart-svg { display: block; width: 100%; max-width: 100%; height: auto; }
+.home-charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); }
+.home-chart-svg { display: block; width: 100%; max-width: 560px; height: auto; }
 .home-chart-grid { stroke: var(--border); stroke-width: 1; }
 .home-chart-axis { stroke: var(--text-muted); stroke-width: 1.25; }
 .home-chart-axis-title, .home-chart-axis-label { fill: var(--text); font-size: 14px; font-weight: 600; }
@@ -464,6 +467,8 @@ a.stat:hover { border-color: var(--accent); }
 .home-chart-state, .home-chart-empty { margin: 8px 0; color: var(--text-muted); }
 .home-chart-note { margin: 8px 0 0; color: var(--text-muted); font-size: .88rem; }
 .home-chart-data { margin-top: 12px; }
+.home-charts > .card, .home-chart-data td { min-width: 0; }
+.home-chart-data th { white-space: normal; }
 
 /* Badges: text label always present; colour is reinforcement only. */
 .badge {
@@ -604,6 +609,39 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inventory-summary dl { grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2); }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
 .inventory-preview-title { overflow-wrap: anywhere; }
+.client-detail { overflow-wrap: anywhere; }
+.client-detail .page-actions form { margin: 0; }
+.client-links summary, #upload-inventory summary, #saved-inventory summary {
+  font-weight: 600; padding-block: var(--space-2);
+}
+.client-links .btn { margin-block: var(--space-1); }
+.client-summary dl:first-child {
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2);
+  border-bottom: 1px solid var(--border); padding-bottom: var(--space-2);
+}
+.client-summary dt { font-size: .88rem; color: var(--text-muted); }
+.client-summary dd { margin: 0; }
+.client-summary dd a[href^="#"] { font-size: 1.4rem; font-weight: 650; }
+.client-summary .client-dates {
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: var(--space-1) var(--space-3);
+  font-size: .91rem;
+}
+#client-findings h3, #client-findings p { margin-top: var(--space-3); }
+.inventory-versions { margin: 0; padding: 0; list-style: none; }
+.inventory-versions li, .client-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: var(--space-3); padding-block: var(--space-3);
+}
+.inventory-versions li + li, .client-row + .client-row { border-top: 1px solid var(--border); }
+.inventory-versions form { margin: 0; }
+.inventory-versions time, .inventory-versions button { white-space: nowrap; }
+.client-row {
+  grid-template-columns: 1fr 1.35fr 1fr auto; align-items: start; overflow-wrap: anywhere;
+}
+.client-row h3, .client-row p { margin: 0; }
+.client-row p { grid-column: 1 / -1; }
+.inventory-sources th[scope="row"], #saved-inventory th[scope="row"] { white-space: normal; text-transform: none; }
+.replacement-summary { padding: var(--space-3); background: var(--surface-2); border-radius: var(--radius-sm); }
 dt .help, dd .help { display: block; margin-top: 2px; }
 
 /* Steps: progress through a multi-step flow */
@@ -691,7 +729,8 @@ details.disclosure > summary { font-weight: 600; }
 
 /* Anchor targets below the sticky top bar. */
 .section-block { scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
-[id="reviews"] { scroll-margin-top: 6rem; }
+/* Keep link targets clear of the sticky top bar. */
+:target, [id="reviews"] { scroll-margin-top: 6rem; }
 
 .breadcrumb {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -834,8 +873,7 @@ details.danger-zone .card-danger { box-shadow: none; }
 .filter-panel { margin: 0 0 var(--space-3); }
 .filter-panel > summary { display: none; }
 .filter-panel > summary::-webkit-details-marker { display: none; }
-/* The Findings filter card is a disclosure at every width, including desktop
-   where it keeps the sticky outer panel. */
+/* Findings filters stay in the document flow at every width. */
 .findings-filter-panel > summary {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
   min-height: 44px; padding: var(--space-2) var(--space-4);
@@ -920,7 +958,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .table-dense th, .table-dense td { padding: 10px 12px; }
 .table-dense th { font-size: .75rem; }
 .review-table { table-layout: fixed; }
-.review-table thead th { white-space: normal; overflow-wrap: anywhere; }
+.review-table th { white-space: normal; overflow-wrap: anywhere; }
 .review-table thead th.review-asset-cell { width: 9%; }
 .review-table thead th.review-reason-cell { width: 15%; }
 .review-table thead th.review-detail-cell { width: 31%; }
@@ -948,6 +986,15 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 }
 .sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
+.alert-table th, .alert-table td { padding-inline: var(--space-2); }
+.alert-table th { padding-inline: 5px; }
+.alert-table th:nth-child(6) { width: 12%; }
+.alert-table details { margin: 0; }
+.review-table .badge, .finding-table .badge { white-space: normal; max-width: 100%; }
+.alert-table summary { cursor: pointer; min-height: 44px; }
+.alert-table .cvss-score-list { min-width: 0; padding-left: 1em; }
+.alert-table td > .badge { padding-inline: 5px; }
+
 /* Review entries stack as labelled rows on narrow screens, so the table never
    needs horizontal scrolling. Every cell stays visible, and explicit ARIA roles
    in the markup keep the table structure when the display rules change. */
@@ -956,11 +1003,11 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
   }
-  .review-table, .review-table tbody, .review-table tr, .review-table td { display: block; width: 100%; }
+  .review-table, .review-table tbody, .review-table tr, .review-table tbody :is(th, td) { display: block; width: 100%; }
   .review-table tr { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
   .review-table tr:last-child { border-bottom: 0; }
-  .review-table td { min-width: 0; padding: var(--space-1) 0; border: 0; }
-  .review-table td::before {
+  .review-table tbody :is(th, td) { min-width: 0; padding: var(--space-1) 0; border: 0; text-align: left; }
+  .review-table tbody :is(th, td)::before {
     content: attr(data-label); display: block; text-align: left;
     font-size: .72rem; font-weight: 700; letter-spacing: .04em;
     text-transform: uppercase; color: var(--text-muted);
@@ -997,6 +1044,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (min-width: 901px) {
   .filter-panel { position: sticky; top: var(--topbar-height); z-index: 20; }
+  .findings-filter-panel { position: static; top: auto; z-index: auto; }
 }
 
 /* --------------------------------------------- 5. Legacy classes (still used) */
@@ -1025,7 +1073,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .topbar { padding: var(--space-2) var(--space-3); gap: var(--space-2); flex-wrap: wrap; }
   .brand { width: auto; }
-  [id="reviews"] { scroll-margin-top: 9rem; }
+  :target, [id="reviews"] { scroll-margin-top: 9rem; }
   .js .topbar .nav-toggle { display: inline-flex; }
   .global-search { order: 3; flex: 1 0 100%; max-width: none; }
   .account-name { display: none; }
@@ -1066,6 +1114,12 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (max-width: 640px) {
   h1 { font-size: 1.45rem; }
+  .inventory-versions li, .client-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .client-summary .client-dates { grid-template-columns: 40% minmax(0, 1fr); }
+  .client-summary dl:first-child { grid-template-columns: 1fr 1.4fr 1fr; }
+  .inventory-sources th, .inventory-sources td { min-width: 0; padding: var(--space-2); }
+  .inventory-sources time { display: block; overflow-wrap: normal; }
+  .inventory-sources th[scope="row"] { width: 40%; }
   dl { grid-template-columns: 1fr; gap: var(--space-1); }
   dd { margin-bottom: var(--space-3); }
   .stat-grid, .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1157,11 +1211,20 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .btn, button, .sidebar a, .stat { transition: background-color .12s ease, border-color .12s ease; }
 }
 
+.client-print { display: none; }
 @media print {
+  .client-row details, .client-expand { display: none; }
+  .client-print { display: block; white-space: pre-line; }
+  .client-row { break-inside: avoid; }
   .topbar, .sidebar, .skip-link, footer { display: none; }
   .section-tabs, .client-switcher, .breadcrumb, .filter-panel, .filter-bar, .bulk-bar { display: none; }
   .shell { display: block; background: none; }
   body { background: #ffffff; color: #000000; }
+}
+
+/* During recovery only the restore form and sign-in controls can submit changes. */
+.restore-pending form[method="post" i]:not([action$="/backups/restore"]) :is(button:not([type]), [type="submit"]) {
+  display: none;
 }
 
 /* Watch filter forms */
@@ -1198,4 +1261,4 @@ main:has(.configuration-form, .config-index, .channel-setup) :focus { scroll-mar
 .configuration-form .new-rule summary { font-weight: 600; }
 .configuration-form .field { margin-block: var(--space-3); }
 .configuration-form fieldset, .configuration-form textarea { min-width: 0; max-width: 100%; }
-.cve-summary { align-items: start; }
+.cve-summary { align-items: start; overflow-wrap: anywhere; }
