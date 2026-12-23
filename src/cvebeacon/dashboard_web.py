@@ -497,9 +497,15 @@ def _cve_cell(items, findings):
             label = "The saved detection has no asset ID."
         return {"state": item["coverage"], "label": label}
     states = {item["coverage"] for item in items if item["covered_ids"] or item["has_version"]}
+    sites = {_site_label(item) for item in items}
+    missing = len(sites - {_site_label(item) for item in items if item["covered_ids"]})
     state = states.pop() if len(states) == 1 else "coverage_unknown"
+    if missing and state == "monitored":
+        state = "coverage_unknown"
     assets = sorted(key for key in ids if findings and findings.get(key))
     label = coverage_label({"coverage": state})
+    if missing:
+        label = " · ".join(filter(None, (label, f"Not monitored on {missing} of {len(sites)} sites")))
     scanned = {findings[key].version for key in assets if findings[key].version}
     if scanned and scanned != {v for item in items for v in actions.detected_versions(item)}:
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))

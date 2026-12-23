@@ -1978,6 +1978,23 @@ def test_products_say_when_only_the_first_thousand_are_counted(seeded, count):
         assert ("only the first 1,000 of 1,001 detected products" in text) == (count > 1000)
 
 
+@pytest.mark.parametrize("found", [(), (50,)])
+def test_technology_view_names_the_sites_that_are_not_monitored(seeded, found):
+    config, _ = seeded
+    save_review(config, [dict(PRODUCTS[0], asset_id="a", hostname="a.example"),
+                         dict(PRODUCTS[0], asset_id="b", hostname="b.example", versions=[])])
+    asset = Asset("current", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    text = products_page(seeded, view="tech")
+    assert "Awaiting scan · Not monitored on 1 of 2 sites" in text
+    StateStore(config.database_path).record_scan([scan_result(asset, *found)])
+    text = products_page(seeded, view="tech")
+    assert "Coverage unknown · Not monitored on 1 of 2 sites" in text and "No CVEs found yet" not in text
+    assert ("1 CVE</a>" in text) == bool(found)
+    text = products_page(seeded)
+    assert "Not monitored on" not in text and ("No CVEs found yet" in text) != bool(found)
+
+
 def test_products_ignore_an_impossible_stored_score(seeded):
     config, _ = seeded
     save_review(config, [PRODUCTS[0]])
