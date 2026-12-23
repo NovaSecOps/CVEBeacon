@@ -18,6 +18,7 @@ from cvebeacon.models import (
     Applicability as A, Asset, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, SourceHealth, Vulnerability,
 )
 from cvebeacon.notifications import render_text
+from cvebeacon.private_storage import private_directory
 from cvebeacon.sources.nvd import CPECandidate, NVDResult, NVDSource
 from cvebeacon.sources.osv import OSVResult, OSVSource, validate_record
 from cvebeacon.sources.shodan_cvedb import CVEDBDiscovery, CVEDBRecord
@@ -303,7 +304,7 @@ def test_account_access(watch_only_client, monkeypatch, run, view, manage):
 def test_prefill_only_opens_existing_add_form(watch_only_client, monkeypatch, mode, fields):
     config, _, client = watch_only_client
     monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
-    config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
+    private_directory(config.inventory_directory, owner_only=True)
     part = config.inventory_directory / PARTS["profile"]
     part.write_bytes(b"unfinished")
     part.chmod(0o600)
