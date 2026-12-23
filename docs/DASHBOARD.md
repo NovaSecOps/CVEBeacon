@@ -283,20 +283,30 @@ file evidence may also show its SHA-256 and byte count. Inferred products name
 the technology they follow and remain out of inventory rows when they have no
 direct evidence.
 
-**Monitored** means a matching entry in the client's managed inventory or an
-enabled web snapshot is available for scans. Products and the technology
-report match the client, site and product. An inventory entry without a site
-applies to every site for that client. If both sides have a CPE, it identifies
-the product. Otherwise the match uses the vendor and product, or the package
-and its ecosystem. The inventory version must match a detected version. If
-detection found no version, the confirmed inventory version is used. A blank
-inventory version matches only when detection also found no version. Its
-possible matches show **Needs review**. Both pages use enabled sources.
+**Monitored** means that the client's managed inventory or an enabled web
+snapshot has a matching entry. Products and the Technology report use the same
+rules:
 
-**Version change pending** shows the detected and inventory versions when
-the detection has no match and an inventory version has no matching endpoint
-at the site. If the inventory version belongs to another endpoint, you can
-add the new endpoint separately.
+- **Site.** For a managed entry, enter the site's hostname in **System ID**, or
+  leave it blank to cover all sites of this client. A web snapshot entry belongs
+  to the site where it was detected.
+- **Product.** When both sides have a CPE, the CPE identifies the product.
+  Otherwise a detected package matches its package name and ecosystem first, then
+  the vendor and product of an entry without an ecosystem. An entry with an
+  ecosystem matches only that package.
+- **Version.** The inventory version must equal a detected version or continue it
+  after a dot or dash. A detected `2.4` matches `2.4.62` but not `2.40`. A label
+  such as `v3` is not a version. When a page shows no version, the versions found
+  on other pages for the same product and site count. If there are none, the
+  inventory version counts. A blank inventory version matches only in that last
+  case, and its possible findings show **Needs review**.
+
+**Version change pending** names both versions when no page of the site explains
+the inventory version. If that version belongs to another page, you can add the
+new one separately. When several start pages show the same product and version at
+one site, **Add all** adds one entry. Products names the scanned version next to
+the findings when it differs from the detected one. Both pages use enabled
+sources.
 
 Users with `manage_inventory` can tick products in the **By site** view and
 choose **Add selected to inventory**, typing the version for products that need
@@ -621,9 +631,10 @@ view** as secondary links. An account without `manage_web_assets` gets
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
 A partial scan can leave other entries awaiting results. **Coverage unknown**
-means the scan could not check everything. If another endpoint runs an uncovered
-version, the group shows **Coverage unknown** and keeps the matched findings.
-An endpoint without a detected version alone does not hide a match.
+means the scan could not check everything. If another page of the site runs a
+version that is not in the inventory, the group shows **Coverage unknown** and
+keeps the matched findings. A row with findings names the scanned versions they
+belong to.
 Known findings still count toward technology, site and report totals. When
 coverage is incomplete and no findings are known for a count, it appears as a
 dash or a status on screen, blank in XLSX and `null` in JSON. Only a checked
