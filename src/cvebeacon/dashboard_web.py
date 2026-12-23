@@ -452,7 +452,7 @@ def _check_key(item):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
-def query_product(config):
+def query_product(config, *, asset=None):
     """Resolve a Products link read-only, including on query and inventory prefill POSTs."""
     if "web" not in request.args:
         return None
@@ -467,6 +467,8 @@ def query_product(config):
     except (CVEBeaconError, OSError, ValueError):
         abort(404)
     for item in products:
+        if asset is not None and item.get("asset_id") != asset:
+            continue
         if _check_key(item) == key and (fields := _check_fields(item)):
             mode = "package" if "ecosystem" in fields else "cpe" if "cpe" in fields else "product"
             return dict(client=client, site=item.get("hostname", ""), key=key, mode=mode,
@@ -1109,7 +1111,8 @@ def create_web_blueprint(config):
             for item in visible:
                 item["check_url"] = None
                 if can_check and item["status"] in {"ready", "review"} and _check_fields(item):
-                    item["check_url"] = url_for("query", client=client, web=_check_key(item))
+                    item["check_key"] = _check_key(item)
+                    item["check_url"] = url_for("query", client=client, web=item["check_key"])
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
@@ -1817,6 +1820,19 @@ def create_web_blueprint(config):
                                     sync_page=sync_page if sync_page > 1 else None), code=303)
         return redirect(url_for("web.changes", client=client, sync_result=action,
                                 sync_page=sync_page if sync_page > 1 else None), code=303)
+
+    @blueprint.post("/products/check")
+    @requires(("view", "run"))
+    def check_version():
+        """Carry the version from the matching saved detection into Check."""
+        asset = _text(request.args, "asset", required=True)
+        version = _text(request.form, "v-" + asset, limit=100)
+        if has_control_characters(version):
+            abort(400)
+        product = query_product(config, asset=asset)
+        if not product:
+            abort(400)
+        return redirect(url_for("query", client=product["client"], web=product["key"], version=version or None), code=303)
 
     @blueprint.post("/inventory/preview")
     @requires(MANAGE)

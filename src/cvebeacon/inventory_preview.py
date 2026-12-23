@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import unicodedata
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
@@ -52,6 +53,9 @@ class Preview:
     pages: int
     first_error: tuple[int, int] | None
     missing_columns: tuple[str, ...]
+    clients: tuple[str, ...]
+    unnamed: bool
+    non_text_client: bool
 
 
 UPLOAD_PARSE_MESSAGES = {
@@ -189,6 +193,8 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         }
     else:
         mapping = {field: field if field in headers else "" for field in FIELDS}
+    client_columns = {header for header in columns if header.strip().casefold() == "client"}
+    clients, unnamed, non_text_client = {}, False, False
     if choices is not None:
         for field, choice in choices.items():
             if choice == "":
@@ -205,7 +211,20 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
     missing_columns = {}
     first_error = None
     for index, (number, row) in enumerate(rows):
-        asset, status, message = _row_result(row, mapping, client, seen, number)
+        keys = client_columns.intersection(row) if client_columns and isinstance(row, Mapping) else ()
+        if len(keys) > 1:
+            asset, status, message = None, "Error", "This row has more than one Client field. Keep only one."
+            unnamed = True
+        else:
+            asset, status, message = _row_result(row, mapping, client, seen, number)
+        if client_columns and isinstance(row, Mapping) and any(row.values()):
+            name = row[next(iter(keys))] if len(keys) == 1 else None
+            if isinstance(name, str) and name.strip():
+                clients.setdefault(unicodedata.normalize("NFKC", name).strip().casefold(), _display(name.strip()))
+            else:
+                unnamed = True
+                if name is not None and not isinstance(name, str):
+                    non_text_client = True
         if status == "Mapping":
             missing_columns.update(dict.fromkeys(message))
         if status == "Error" and first_error is None:
@@ -219,4 +238,5 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         if status != "Mapping" and first <= index < first + ROWS_PER_PAGE:
             validation.append((number, status, message))
     return Preview(columns, mapping, sample, validation, assets, errors + len(missing_columns),
-                   warnings, page, pages, first_error, tuple(missing_columns))
+                   warnings, page, pages, first_error, tuple(missing_columns),
+                   tuple(clients.values()), unnamed, non_text_client)

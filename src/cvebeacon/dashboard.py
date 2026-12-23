@@ -115,6 +115,8 @@ def _query_form(web=None):
         mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
     fields = _QUERY_FIELDS[mode]
     initial = web["fields"] if web else dict.fromkeys((*fields, "version"), "")
+    if web and (typed := _text(request.args, "version")):
+        initial = dict(initial, version=typed)
     values = {key: form.get(key, "") for key in initial} if posting else initial
 
     def error(key, message):

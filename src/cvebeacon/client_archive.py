@@ -434,6 +434,15 @@ def blocking_archive(config, key=None):
     return next(_unfinished(config.inventory_directory, config=config, key=key), None)
 
 
+def blocked_client_keys(config, keys):
+    """Inspect only archives that could block a live inventory choice."""
+    budget = _ReadBudget(MAX_LIST_BYTES)
+    for folder in _archive_paths(config.inventory_directory, bounded=True):
+        key = folder.name.partition("-")[0]
+        if key in keys and _entry(folder, config=config, budget=budget).state != "complete":
+            yield key
+
+
 def archive_warning(entry):
     if entry.state == "invalid":
         return f"Inspect the invalid client archive {entry.name} and its manifest before continuing."
