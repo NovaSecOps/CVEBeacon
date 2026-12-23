@@ -120,9 +120,9 @@ protected copies.
 
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths, for example on the same machine and folder layout. If
-the data folder has moved since the backup, use `--no-managed`. The managed
-files can only be restored to the layout they were saved from.
+names those same paths on the original operating system. If only the managed
+folder layout has changed, use `--no-managed` to skip those files. This option
+does not translate database paths between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
 configuration, included password and key files and any included managed data.
 In a dashboard restore, the live account database and job-history database

@@ -6,15 +6,12 @@
 {{ help('Coverage means whether the last scan could check an item. Unknown coverage is not the same as no vulnerabilities.') }}
 {{ help('No version: may be affected; confirm the version to be sure. A product or package row without a version is scanned against every version of the product.') }}
 {{ status(data) }}
-{% if not data.inventory_error %}
 {% call card('Find an asset', 'Search by asset ID, client, vendor, product, version, category, system, ecosystem or package name.') %}
 <form method="get" class="filters">
-<label>Search assets<input name="q" value="{{ query }}" maxlength="256" placeholder="Client or product name"></label>
-<label>Exact client<input name="client" value="{{ client }}" maxlength="256"></label>
-{{ button('Search') }} {% if query %}{{ link_button('Clear search', clear_query, kind='secondary') }}{% endif %}
+<label>Search assets<input name="q" value="{{ query }}" maxlength="256" placeholder="For example a client or product name"></label>
+{{ button('Search') }} {% if query %}{{ link_button('Clear search', url_for('assets'), kind='secondary') }}{% endif %}
 </form>
 {% endcall %}
-{% if client %}<ul class="filter-chips" aria-label="Active filters"><li><a class="filter-chip" href="{{ clear_client }}">Client: {{ client }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li></ul>{% endif %}
 <p class="muted">{% if total_assets %}Showing {{ page_start }}–{{ page_end }} of {{ total_assets }} asset{{ '' if total_assets == 1 else 's' }}{% if query %} matching “{{ query }}”{% endif %}.{% else %}0 assets{% if query %} matching “{{ query }}”{% endif %}.{% endif %}</p>
 {% if rows %}
 {% call card('Inventory assets', 'Each asset links to its findings, coverage, and recorded identities.') %}
@@ -34,11 +31,10 @@
 {% endcall %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'assets') }}{% endif %}
 {% else %}
-{% if query or client %}
+{% if query %}
 {{ empty_state('No assets match this search', 'Try a shorter word or search by another value, such as the client or product name.', url_for('assets'), 'Clear search') }}
 {% else %}
 {{ empty_state('No assets in your inventory yet', 'Assets come from your inventory file or saved web observations. Add the software and systems you run, then run a scan. Missing scan results are not proof that the inventory is clean.') }}
-{% endif %}
 {% endif %}
 {% endif %}
 {% endblock %}

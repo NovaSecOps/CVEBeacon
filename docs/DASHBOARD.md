@@ -810,21 +810,22 @@ rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
 account, action and row count.
 
-**Delete client** moves managed files to a private archive in
-`inventories/.archive/`. Scans skip archives. Web assets and scan history stay.
-To bring a client back, open **Clients → Removed clients**, preview a complete
-archive by date and type the client name. Both actions require a signed-in
-account with `view` and `manage_inventory`.
-
-Restore moves the profile, inventory and saved versions back and uses up that
-archive. It cannot replace a client you created again. The acknowledgement for
-host exposure lookups stays off. Run a scan for current results. Complete and
-confirm a new detection before using Auto.
-
-An interrupted move blocks changes to that client. Check
-`cvebeacon inventory archives` and finish with
-`cvebeacon inventory restore-client ARCHIVE`. Inspect invalid archives first.
-Backups include complete archives by default.
+**Delete client** on a client page moves that client's managed inventory files
+into a private archive under `inventories/.archive/`. The prompt explains that
+web assets data and scan history are kept. The deletion requires the typed client
+name and both `view` and `manage_inventory`, so viewers cannot use it. The page
+then shows the archive name. An administrator can list archives with
+`cvebeacon inventory archives` and move one back with
+`cvebeacon inventory restore-client ARCHIVE`; restore refuses to replace any
+existing file. The archive directory is not read as inventory. An interrupted
+delete or restore blocks further writes for that client until its archive is
+restored with `restore-client ARCHIVE`; restore also records a missing deletion
+audit entry. `cvebeacon inventory archives` shows whether each archive is
+complete, unfinished or invalid. Remove a complete archive by hand only after
+checking that the client does not need restoring; inspect an invalid folder
+before removing it. Backups include the managed `inventories/` directory by
+default; use `backup create --no-managed` or the dashboard checkbox to leave it
+out.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and

@@ -874,7 +874,7 @@ def build_bundle(
             (name.casefold(), name) < (current_name.casefold(), current_name)
         ):
             vulnerability_names[vulnerability_id] = name
-        summary = _text(vulnerability["summary"]) if isinstance(vulnerability.get("summary"), str) else ""
+        summary = _text(vulnerability.get("summary"))
         if summary and (
             vulnerability_id not in summaries
             or (summary.casefold(), summary)

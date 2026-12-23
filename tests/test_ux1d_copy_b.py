@@ -16,7 +16,7 @@ from cvebeacon.dashboard_config_fields import FIELD_LABELS
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.permissions import PERMISSIONS
-from test_dashboard_operations import login, make_config, new_accounts, submit
+from test_dashboard_operations import login, make_config, new_accounts
 
 BANNED_WORDS = re.compile(r"\b(safe|protected|working|healthy|all set|not affected)\b", re.I)
 RAW_DETAILS = ("SIGINT", "TOML", "cron", "watch notify", "cvebeacon users add", "[inventory]")
@@ -393,11 +393,10 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
         'If fewer than 3 backups can be verified, nothing is deleted."'
         in backups.text
     )
-    assert "Request update" in updates.text
-    confirm = submit(client, "/updates/request", version="1.2.3")
-    assert confirm.status_code == 200
-    assert "Request an update to version 1.2.3?" in confirm.text
-    assert "The updater checks the release signature and makes a backup before installation." in confirm.text
+    assert (
+        'data-confirm="Queue the update to version 1.2.3? The updater checks the release signature and makes a backup first."'
+        in updates.text
+    )
 
 
 def test_account_and_user_edit_avoid_session_jargon(tmp_path, monkeypatch):

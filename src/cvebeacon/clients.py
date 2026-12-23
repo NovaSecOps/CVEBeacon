@@ -434,7 +434,7 @@ def _client_page_rows(
 
 def client_page(
     path: str | Path, *, limit: int = 50, offset: int = 0, name: str | None = None,
-    include_cvedb_only: bool = True, scan_status: dict | None = None,
+    include_cvedb_only: bool = True,
 ) -> tuple[ScanInfo | None, tuple[ClientSummary, ...], int]:
     """Return one bounded page of clients with counts and current findings."""
     if limit < 1 or limit > 1000:
@@ -443,20 +443,7 @@ def client_page(
         raise ValueError("client page offset must not be negative")
 
     def read(db: sqlite3.Connection):
-        if scan_status is None:
-            scan = _latest_successful_scan(db)
-        else:
-            # Read the attempt and successful snapshot in the same transaction.
-            row = db.execute(
-                "SELECT s.run_id, s.completed_at, "
-                "(SELECT status FROM runs ORDER BY completed_at DESC LIMIT 1) AS latest, "
-                "(SELECT status FROM scan_attempts ORDER BY started_at DESC LIMIT 1) AS attempt "
-                "FROM (SELECT 1) LEFT JOIN (SELECT run_id, completed_at FROM runs "
-                "WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1) s ON 1"
-            ).fetchone()
-            scan_status.update(failed=row["latest"] == "failed" or row["attempt"] == "failed",
-                               unfinished=row["attempt"] == "running")
-            scan = ScanInfo(row["run_id"], row["completed_at"]) if row["run_id"] else None
+        scan = _latest_successful_scan(db)
         if scan is None:
             return None, (), 0
         condition = "run_id=? AND client_key=? " if name is not None else "run_id=? AND client_key<>'' "

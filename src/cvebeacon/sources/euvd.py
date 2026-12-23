@@ -68,7 +68,7 @@ class EUVDSource:
             identifier, item.get("description"), item.get("datePublished"), item.get("dateUpdated"),
             cvss_score=as_float(item.get("baseScore")), cvss_vector=item.get("baseScoreVector"),
             cvss_version=str(item.get("baseScoreVersion")) if item.get("baseScoreVersion") else None,
-            references=tuple(x for x in refs if isinstance(x, str)) if isinstance(refs, list) else (),
+            references=tuple(str(x) for x in refs),
         )
         products = item.get("enisaIdProduct") or []
         evidence = Evidence(

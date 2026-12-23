@@ -16,6 +16,7 @@ from typing import Iterator
 from . import client_archive, inventory_journal, managed_inventory, web_reported
 from .config import AppConfig
 from .errors import CVEBeaconError
+from .publication import PublicationTimeout, retry_windows
 from .watch.channels import SecretRef
 from .web_inventory import MAX_BYTES
 
@@ -99,6 +100,10 @@ def changed_ns(info: os.stat_result) -> int:
     return info.st_ctime_ns
 
 
+def _in_use(path):
+    return ManagedSourceError(f"{path.name} is in use. Close the program using it and retry")
+
+
 def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None:
     if client_archive._reparse(info) or not (
         stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -124,7 +129,9 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
     elif os.name == "nt":
         from .windows_private import validate_readable_path
         try:
-            validate_readable_path(path)
+            retry_windows(validate_readable_path, path, sharing_only=True)
+        except PublicationTimeout:
+            raise _in_use(path) from None
         except (CVEBeaconError, OSError):
             kind = "folder" if directory else "file"
             raise ManagedSourceError(

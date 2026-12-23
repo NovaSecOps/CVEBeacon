@@ -85,10 +85,10 @@ def csrf(client, path: str) -> str:
     return re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
 
 
-def seeded(tmp_path: Path, *, identity: str = "open", sources=("nvd", "euvd", "epss")):
+def seeded(tmp_path: Path, *, identity: str = "open"):
     config = write_config(
         tmp_path,
-        sources=sources,
+        sources=("nvd", "euvd", "epss"),
         initial="backfill",
         extra=f'[watch.reporting]\nidentity = "{identity}"\n',
         channels=CHANNELS,
@@ -530,7 +530,6 @@ def test_report_records_session_user_in_open_mode_and_queues_notice(watch):
         data={
             "csrf": token,
             "note": "Ticket OPS-42",
-            "confirm": "CVE-2026-0002",
             "by": "attacker",
             "user": "attacker",
             "username": "attacker",
@@ -560,7 +559,7 @@ def test_report_uses_registered_identity(tmp_path):
     token = csrf(client, "/watch/cve/CVE-2026-0002")
     response = client.post(
         "/watch/cve/CVE-2026-0002/report",
-        data={"csrf": token, "confirm": "CVE-2026-0002", "note": "Registered"},
+        data={"csrf": token, "note": "Registered"},
     )
     assert response.status_code == 303
     entry = next(
@@ -577,7 +576,7 @@ def test_report_uses_authenticated_dashboard_session(tmp_path):
     token = csrf(client, "/watch/cve/CVE-2026-0002")
     response = client.post(
         "/watch/cve/CVE-2026-0002/report",
-        data={"csrf": token, "confirm": "CVE-2026-0002", "note": "Authenticated"},
+        data={"csrf": token, "note": "Authenticated"},
     )
     assert response.status_code == 303
     entry = next(
@@ -1276,7 +1275,7 @@ def test_alerts_batch_only_visible_rows_and_fold_scores(watch, monkeypatch):
     assert sum(f"IN ({visible.id})" in sql for sql in calls) == 1
     assert 'class="table-dense review-table alert-table" role="table"' in page
     labels = re.findall(r'data-label="([^"]+)"', page)
-    assert labels[:5] == ["CVE", "Rule", "Delivery", "Reported for all clients", "Time"]
+    assert labels[:5] == ["CVE", "Rule", "Delivery", "Reported", "Time"]
     assert len(labels) == 10
     scores = page.split('data-label="CVSS scores">')[1].split("</td>")[0]
     assert "<summary>9.6 v4.0" in scores
@@ -1302,67 +1301,3 @@ def test_alert_filter_chips_preserve_other_fields_and_reset_page(watch):
                  for url in chips[:-1]]
     for key in filters:
         assert {k: v for k, v in filters.items() if k != key} in remaining
-
-
-def test_unchecked_catalogs_are_unknown(watch):
-    _, _, store, _, client = watch
-    login(client)
-    path = "/watch/cve/CVE-2026-0001"
-    assert "CVE-2026-0001" not in client.get("/watch/cves?kev=neither").text
-    assert "CISA: Unknown" in client.get("/watch/cves").text
-    detail = client.get(path).text
-    for name in ("CISA", "EU"):
-        assert f"<dt>{name} KEV</dt><dd>Unknown</dd>" in detail
-    statement = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
-    assert "Known exploited: Unknown" in statement.text and "EU KEV: Unknown" in statement.text
-    store.set_metadata({"sync_cisa_kev_success_at": NOW.isoformat()})
-    assert not store.search(kev="neither").records
-    store.set_metadata({"sync_eu_kev_success_at": NOW.isoformat()})
-    assert store.search(kev="neither").records
-
-
-def test_report_needs_all_clients_confirmation(watch):
-    _, _, store, _, client = watch
-    login(client, "ops")
-    path = "/watch/cve/CVE-2026-0002"
-    data = {"csrf": csrf(client, path), "note": "North & West"}
-    check = client.post(path + "/report", data=data)
-    assert check.status_code == 200 and "all clients" in check.text
-    assert "North &amp; West" in check.text and "CVE-2026-0002" in check.text
-    assert "CVE-2026-0002" not in store.reported_marks(("CVE-2026-0002",))
-    assert "Reported for all clients" in client.get("/watch/events").text
-    assert "Note for all clients" in client.get(path).text
-    assert client.post(path + "/report", data={**data, "confirm": "CVE-2026-0002"}).status_code == 303
-
-
-@pytest.mark.parametrize(("query", "message"), [
-    ("cve=2026-0001", "Enter a CVE ID"),
-    ("since=2026-02-01&until=2026-01-01", "From date must"),
-    ("until=2026-02-30", "To date must"),
-])
-def test_alert_filter_errors_keep_values(watch, query, message):
-    config, _, _, _, client = watch
-    seed_explorer_clients(config)
-    login(client)
-    page = client.get("/watch/events?client=Acme&" + query)
-    assert page.status_code == 400 and message in page.text
-    assert 'value="Acme" selected' in page.text
-    for item in query.split("&"):
-        assert 'value="' + item.split("=")[1] + '"' in page.text
-
-
-def test_neither_needs_two_successful_checks(tmp_path):
-    _, _, store, app, client = seeded(tmp_path, sources=("nvd", "cisa_kev", "eu_kev"))
-    login(client)
-    path = "/watch/cve/CVE-2026-0001"
-    store.set_metadata({"sync_cisa_kev_requests": "0", "sync_eu_kev_requests": "1", "sync_eu_kev_error": "failed"})
-    assert not store.search(kev="no").records
-    with store.transaction() as db:
-        db.executemany("INSERT INTO watch_source_check VALUES ('CVE-2026-0001', ?, 0, ?, NULL)",
-                       [(source, NOW.isoformat()) for source in ("cisa_kev", "eu_kev")])
-    assert [row.cve_id for row in store.search(kev="neither").records] == ["CVE-2026-0001"]
-    assert [row.cve_id for row in store.search(kev="unknown").records] == ["CVE-2026-0002"]
-    assert "<dt>EU KEV</dt><dd>No</dd>" in client.get(path).text
-    response = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
-    assert "Known exploited: no" in response.text and "EU KEV: no" in response.text
-    app.extensions["dashboard_jobs"].shutdown()

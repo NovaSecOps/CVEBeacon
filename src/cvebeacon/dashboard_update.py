@@ -5,10 +5,7 @@ from flask import Blueprint, abort, current_app, flash, g, redirect, render_temp
 
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
-from .updater import (
-    EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
-    read_status, request_update, status_time, unsupported_reason,
-)
+from .updater import EARLIEST, MAX_NOTES, check, diagnostic_version, read_status, request_update, status_time, unsupported_reason
 
 
 UPDATE_REASON_TEXT = {
@@ -140,14 +137,8 @@ def create_blueprint(config):
     @bp.get("/")
     @requires("view")
     def index():
-        waiting = None
-        if g.accounts and g.user.is_admin and config.update.enabled:
-            try:
-                waiting = read_request(control_paths(config.config_path)[0])
-            except (CVEBeaconError, OSError):
-                pass
         return render_template("updates.html", status=_display_status(config), current=version("cvebeacon"),
-                               enabled=config.update.enabled, notice=unsupported_reason(), waiting=waiting)
+                               enabled=config.update.enabled, notice=unsupported_reason())
 
     @bp.post("/check")
     @requires("admin")
@@ -180,18 +171,11 @@ def create_blueprint(config):
     @requires("admin")
     def queue():
         require_accounts()
-        target = _text(request.form, "version", required=True, limit=96)
-        if unsupported_reason() or not config.update.enabled or not diagnostic_version(target):
+        if unsupported_reason():
             abort(400)
-        if _text(request.form, "confirm") != target:
-            return render_template(
-                "confirm_action.html", title="Confirm update request", target=target,
-                question=f"Request an update to version {target}?",
-                explanation="The updater checks the release signature and makes a backup before installation.",
-                fields={"version": target}, cancel=url_for("updates.index"),
-            )
         try:
-            request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"])
+            request_update(config, _text(request.form, "version", required=True, limit=96), g.entry.proof,
+                           current_app.extensions["dashboard_users"])
         except (CVEBeaconError, OSError):
             return render_template("error.html", code=400, service_error=True, message="Update request refused."), 400
         return redirect(url_for("updates.index"), code=303)

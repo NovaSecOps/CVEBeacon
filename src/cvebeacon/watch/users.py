@@ -1702,20 +1702,16 @@ class UserStore:
             db, action, username, at, account=account, host=host, actor=actor,
         )
 
-    def latest_inventory_upload(self, client_key: str, client: str, revision: str) -> tuple[str, str, bool] | None:
-        """Only attribute a change when its audited content matches the live inventory."""
+    def latest_inventory_upload(self, client_key: str, client: str) -> tuple[str, str] | None:
+        """Read the actor and time of the last inventory change for this client."""
         prefix = 'inventory_saved:{"client":' + json.dumps(client, ensure_ascii=True) + ","
         with closing(self._connect(create=False)) as db:
             row = db.execute(
-                "SELECT actor, at, action FROM cb_user_audit "
+                "SELECT actor, at FROM cb_user_audit "
                 "WHERE substr(action,1,?)=? OR action GLOB ? ORDER BY id DESC LIMIT 1",
                 (len(prefix), prefix, "inventory_saved:" + client_key + ":*"),
             ).fetchone()
-        if row and row["action"].startswith(prefix):
-            detail = json.loads(row["action"].partition(":")[2])
-            if detail.get("revision") == revision:
-                return row["actor"], row["at"], detail.get("mode") == "restore"
-        return None
+        return (row["actor"], row["at"]) if row else None
 
     def audit_entries(self) -> tuple[UserAuditEntry, ...]:
         self.initialize()

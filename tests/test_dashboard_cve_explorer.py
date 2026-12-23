@@ -133,8 +133,7 @@ def test_explorer_preserves_repeated_filters_across_pagination(tmp_path):
     from cvebeacon.watch.records import CVSSEntry
     from test_dashboard_watch import seeded, login, record
 
-    config, _, store, app, client = seeded(tmp_path, sources=("nvd", "euvd", "epss", "cisa_kev", "eu_kev"))
-    store.set_metadata({"sync_cisa_kev_success_at": "2026-11-02", "sync_eu_kev_success_at": "2026-11-02"})
+    config, _, store, app, client = seeded(tmp_path)
     scores = (CVSSEntry("nvd", "nvd", "2.0", 8.5),
               CVSSEntry("cna", "Example", "3.1", 7.0),
               CVSSEntry("nvd", "nvd", "4.0", 9.8, "CVSS:4.0/AV:N"))

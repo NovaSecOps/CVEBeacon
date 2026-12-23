@@ -512,22 +512,21 @@ def test_confidence_badges_read_high_is_good(blank):
 
 # Known CVEs -----------------------------------------------------------------------
 
-def result(asset_id, *scores):
+def record(config, asset_id, *scores):
     asset = Asset(asset_id, vendor="nginx", product="nginx", version="1.25.3", client="Acme")
     findings = tuple(
         Finding(asset, Vulnerability(f"CVE-2026-{1000 + index}", cvss_score=score), A.AFFECTED, "high",
                 "reason", (Evidence("cve_list", "cna", "statement"),))
         for index, score in enumerate(scores))
-    return QueryResult(asset, findings, (SourceHealth("cve_list", H.OK, utc_now(), "ok"),))
+    StateStore(config.database_path).record_scan([QueryResult(
+        asset, findings, (SourceHealth("cve_list", H.OK, utc_now(), "ok"),), None, None)])
 
 
 def test_known_cves_column_for_monitored_unmonitored_and_clear(blank):
     config = blank[0]
     client = seed(blank)
     assert save_inventory(client, preview(client, ["w-nginx", "w-lodash"])).status_code == 303
-    lodash = next(asset for asset in managed_rows(config) if asset.asset_id == "w-lodash-m")
-    StateStore(config.database_path).record_scan([
-        result("w-nginx-m", 9.8, 5.0), QueryResult(lodash, (), ())])
+    record(config, "w-nginx-m", 9.8, 5.0)
     card = products_card(page(client))
     nginx = row(card, "nginx")
     assert 'badge-critical">Critical' in nginx and ">2 CVEs</a>" in nginx
@@ -544,7 +543,8 @@ def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(sna
     save_snapshot(config, "s1", "s2")
     products = [dict(PRODUCTS[0], asset_id="s1"), dict(PRODUCTS[0], asset_id="s2", hostname="c.example")]
     client = seed(snapshots_on, products)
-    StateStore(config.database_path).record_scan([result("s1", 5.0), result("s2", 7.5)])
+    record(config, "s1", 5.0)
+    record(config, "s2", 7.5)
     tech = row(products_card(page(client, view="tech")), "nginx")
     assert 'badge-high">High' in tech and "2 CVEs" in tech
     sites = products_card(page(client))
@@ -554,12 +554,11 @@ def test_known_cves_aggregate_in_the_technology_view_and_one_finding_wording(sna
 def test_known_cves_lookup_failure_shows_unavailable_and_keeps_the_page(snapshots_on, monkeypatch):
     save_snapshot(snapshots_on[0], "w-nginx")
     client = seed(snapshots_on)
-    from cvebeacon import tech_report
     from cvebeacon.errors import StateError
 
-    def broken(*args, **kwargs):
+    def broken(self, asset_ids):
         raise StateError("boom")
-    monkeypatch.setattr(tech_report, "_read_findings", broken)
+    monkeypatch.setattr(StateStore, "finding_summary", broken)
     text = page(client)
     assert "Unavailable" in row(products_card(text), "nginx")
 
@@ -570,7 +569,7 @@ def test_review_prediction_does_not_provide_snapshot_status_or_known_cves(snapsh
     if has_snapshot:
         save_snapshot(config, "w-lodash")
     client = seed(snapshots_on)
-    StateStore(config.database_path).record_scan([result("w-nginx", 9.8)])
+    record(config, "w-nginx", 9.8)
     card = products_card(page(client))
     nginx = row(card, "nginx")
     assert "Ready to add" in nginx and "Not monitored" in nginx

@@ -7,7 +7,7 @@
   'sources': ('Data sources', 'Choose which public vulnerability feeds are used.'),
   'rules': ('Alert rules', 'Decide which changes create an alert and where it is sent.'),
   'channels': ('Alert channels', 'Choose where alert messages go, such as email, chat or a webhook. These are the watch alert channels.'),
-  'reporting': ('Client reporting', 'Choose who can mark a CVE as reported to all clients.'),
+  'reporting': ('Client reporting', 'Choose how reports name the organisation that receives them.'),
   'inventory': ('Inventory', 'Choose where the software list comes from and how its columns are read.'),
   'dashboard': ('Dashboard and sign-in', 'Session length, cookie and sign-in settings for the dashboard.'),
   'http': ('Network requests', 'How long to wait and how often to retry when contacting data sources.'),
@@ -54,12 +54,10 @@
 {{ empty_state('No configuration sections available', 'Your role can view this page but not change any configuration section. Ask an administrator if you need access.') }}
 {% endif %}
 
-{% if visible_sections | length == sections | length %}
 {% call card('Backups and rollback', 'Restore an earlier configuration if a change goes wrong.') %}
 <p><a href="{{ url_for('config_editor.backups') }}">Open backups and rollback</a> to see retained copies and restore one. This requires every configuration edit permission. The current configuration is backed up before a rollback.</p>
 {% endcall %}
 
-{% endif %}
 {% call card('Before you save') %}
 <ul>
   <li>Every save needs a preview first. You see a before-and-after difference, then confirm.</li>
