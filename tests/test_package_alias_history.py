@@ -333,6 +333,34 @@ def test_product_finding_saved_under_another_name_keeps_its_history(tmp_path, na
     assert len(seen) == 2 and seen[Y].startswith("2026-01-01")
 
 
+def test_product_finding_replaces_its_hidden_older_row(tmp_path):
+    # Product, package and product again: an earlier version updated the first name only.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, product, Vulnerability(X), Vulnerability(Y, cvss_score=3.1))
+    with store.transaction() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM current_findings WHERE cve_id=?", (Y,)).fetchone()[0])
+        payload["vulnerability"].update(advisory_id=X, cvss_score=9.8)
+        db.execute("UPDATE current_findings SET payload_json=?,fingerprint=?,first_seen='2026-02-01T00:00:00+00:00' WHERE cve_id=?",
+                   (json.dumps(payload), _payload_fingerprint(payload), X))
+        db.execute("UPDATE current_findings SET first_seen='2026-01-01T00:00:00+00:00' WHERE cve_id=?", (Y,))
+        db.execute("UPDATE advisory_aliases SET primary_id=? WHERE alias=?", (X, Y))
+    assert save(store, product, Vulnerability(Y, cvss_score=9.8)) == 0
+    with store.reading() as db:
+        rows = db.execute("SELECT cve_id,first_seen,json_extract(payload_json,'$.vulnerability.cvss_score') FROM current_findings").fetchall()
+    assert [tuple(row) for row in rows] == [(Y, "2026-01-01T00:00:00+00:00", 9.8)]
+    assert save(store, product, Vulnerability(Y, cvss_score=3.1)) == 1
+
+
+def test_history_finds_a_cve_by_the_names_saved_with_the_scan(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, OLD, Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc", aliases=(X, Y)))
+    save(store, product, Vulnerability(X), Vulnerability(Y))
+    assert [row["cve_id"] for row in store.history(cve_id=Y)] == [Y, "GHSA-aaaa-bbbb-cccc"]
+    assert [row["cve_id"] for row in store.history(cve_id=X)] == [X, "GHSA-aaaa-bbbb-cccc"]
+
+
 def test_product_keeps_its_finding_when_a_source_adds_and_drops_the_cve(tmp_path):
     store = StateStore(tmp_path / "state.db")
     product = Asset("p", "Example", "Suite", "1")

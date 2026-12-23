@@ -224,8 +224,12 @@ def _link_owner(db, asset_id: str, primary: str) -> str | None:
         return cve if len(cves) > 1 else None
     if cve in cves:
         vulnerability["advisory_id"] = cve
-        db.execute("UPDATE OR IGNORE current_findings SET cve_id=?,fingerprint=?,payload_json=? WHERE asset_id=? AND cve_id=?",
-                   (cve, _payload_fingerprint(saved), json.dumps(saved, sort_keys=True, ensure_ascii=False), asset_id, primary))
+        # An older row of this CVE was hidden by the link. Keep only its earlier date.
+        db.execute("UPDATE OR REPLACE current_findings SET cve_id=?,fingerprint=?,payload_json=?,"
+                   "first_seen=(SELECT MIN(first_seen) FROM current_findings WHERE asset_id=? AND cve_id IN (?,?))"
+                   " WHERE asset_id=? AND cve_id=?",
+                   (cve, _payload_fingerprint(saved), json.dumps(saved, sort_keys=True, ensure_ascii=False),
+                    asset_id, primary, cve, asset_id, primary))
         db.execute("UPDATE advisory_aliases SET primary_id=? WHERE asset_id=? AND alias=?", (cve, asset_id, cve))
     return None
 
@@ -964,8 +968,10 @@ class StateStore:
             clauses.append("""(cve_id=? OR EXISTS (
                 SELECT 1 FROM advisory_aliases requested JOIN advisory_aliases historical
                 ON requested.asset_id=historical.asset_id AND requested.primary_id=historical.primary_id
-                WHERE requested.asset_id=events.asset_id AND requested.alias=? AND historical.alias=events.cve_id))""")
-            values.extend((cve_id, cve_id))
+                WHERE requested.asset_id=events.asset_id AND requested.alias=? AND historical.alias=events.cve_id)
+                OR EXISTS (SELECT 1 FROM scan_findings saved WHERE saved.run_id=events.run_id
+                AND saved.asset_id=events.asset_id AND saved.identifier=? AND saved.advisory_id=UPPER(events.cve_id)))""")
+            values.extend((cve_id, cve_id, cve_id))
         if before_event_id is not None:
             if type(before_event_id) is not int or not 1 <= before_event_id <= 2**63 - 1:
                 raise StateError("history cursor must be a positive event ID")
