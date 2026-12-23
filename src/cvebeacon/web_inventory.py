@@ -595,7 +595,7 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
-def append_snapshots(assets, directory: Path, *, require_all=False):
+def append_snapshots(assets, directory: Path, *, require_all=False, warnings=None):
     from .errors import StateError
     try:
         directory.lstat()
@@ -604,9 +604,14 @@ def append_snapshots(assets, directory: Path, *, require_all=False):
     private_directory(directory, owner_only=True, create=False)
     seen = {asset.asset_id.casefold() for asset in assets}
     merged = list(assets)
-    # glob may silently skip a folder it cannot enumerate.
-    paths = (p for p in directory.iterdir() if p.match("*.json")) if require_all else directory.glob("*.json")
-    for path in sorted(paths):
+    # glob would silently skip a folder it cannot enumerate, and its assets would vanish.
+    try:
+        paths = sorted(path for path in directory.iterdir() if path.match("*.json"))
+    except OSError:
+        if require_all:
+            raise
+        raise StateError("The folder with saved web detections could not be read. Check its permissions.") from None
+    for path in paths:
         if path.name.endswith((".manifest.json", ".review.json", ".reported.json")):
             continue
         try:
@@ -615,6 +620,8 @@ def append_snapshots(assets, directory: Path, *, require_all=False):
             if require_all:
                 raise
             LOG.warning("Skipping invalid web snapshot %s; check its snapshot and manifest", path.name)
+            if warnings is not None:
+                warnings.append(f"The saved web detection {path.name} could not be read. Run detection again.")
             continue
         for asset in rows:
             if asset.asset_id.casefold() in seen:

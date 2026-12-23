@@ -32,7 +32,7 @@ a backup. The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped and logged. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
+individual snapshots that fail validation are skipped with a warning, and the scan counts as incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
@@ -676,8 +676,11 @@ The boolean defaults to false and does not require administrator path privileges
 A configured inventory file is optional when it is true: saved snapshots alone
 can supply inventory, even without watch mode. Core checks each web snapshot's
 contract, hash-bound manifest and rows with its public inventory validator,
-accepts partial snapshots with a warning, skips corrupt snapshots with a logged
-warning, and refuses an asset ID collision. An empty web-only inventory fails validation.
+accepts partial snapshots with a warning, skips corrupt snapshots with a warning,
+and refuses an asset ID collision. An empty web-only inventory fails validation.
+A scan that skipped a snapshot is incomplete: it exits with code `4`, counts as
+failed and leaves client pages on the last successful scan. Reports and exports
+wait until every snapshot can be read. Run detection again to repair it.
 Saved snapshots are retained observations with their original timestamps; they
 are not refreshed automatically or removed by an age limit. Review their age and
 rerun detection as needed. Removing one asset retains observations and shows
@@ -1002,7 +1005,10 @@ review in each scan. **No results** counts assets whose searches returned nothin
 An earlier finding followed by an empty search is **Not compared** if the
 asset still has the same version or the product could not be identified. After a
 version or commit change it is **No longer found**. A package stays **Not
-compared**, because its search covers all versions. **Assets with incomplete checks** counts each asset once per client
+compared**, because its search covers all versions. A product missing from the
+latest saved web detection is **Not compared** too, because a site can block a
+request or hide a product. Packages that OSV cannot look up count as incomplete
+checks. **Assets with incomplete checks** counts each asset once per client
 across both scans. A source, version or scan detail may be missing. **Not compared** also covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a
 merge or split. Disabled product lookups do not prevent comparison of

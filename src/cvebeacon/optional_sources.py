@@ -51,7 +51,8 @@ def lookup_failed(results: Iterable[QueryResult]) -> bool:
     """Whether a required source did not answer. This alone decides if a scan succeeded."""
     return any(
         health.status in {HealthStatus.FAILED, HealthStatus.DEGRADED}
-        and health.source not in OPTIONAL_SOURCES and not (result.capped and health.source == "nvd")
+        and health.source not in OPTIONAL_SOURCES
+        and not (health.status == HealthStatus.DEGRADED and result.capped_source == health.source)
         for result in results for health in result.source_health
     )
 

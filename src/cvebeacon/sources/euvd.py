@@ -20,7 +20,6 @@ class EUVDSource:
     @source_payload("euvd")
     def search(self, vendor: str, product: str, *, identifier: str | None = None) -> list[tuple[Vulnerability, Evidence]]:
         page = 0
-        identified = False
         found: list[tuple[Vulnerability, Evidence]] = []
         while True:
             payload = self.http.get_json(
@@ -32,7 +31,14 @@ class EUVDSource:
             for item in items:
                 if not isinstance(item, dict):
                     raise SourceError("euvd", "source returned a non-object search item")
-                identified = identified or "aliases" in item
+                # Check every row, including metadata lookups. A non-CVE alias
+                # is allowed, but another row cannot vouch for a missing field.
+                if "aliases" not in item and not cve_id(item.get("id")):
+                    raise SourceError("euvd", "source returned search items without identifiers")
+                aliases = item.get("aliases")
+                if aliases is not None and not (isinstance(aliases, str) or (
+                        isinstance(aliases, list) and all(isinstance(value, str) for value in aliases))):
+                    raise SourceError("euvd", "source returned invalid search aliases")
                 parsed = self.parse_item(item)
                 if parsed:
                     aliases = item.get("aliases") or []
@@ -51,9 +57,6 @@ class EUVDSource:
             if (page + 1) * 100 >= total:
                 break
             page += 1
-        if total and not identified and identifier is None:
-            # A changed format must not look like a search without results.
-            raise SourceError("euvd", "source returned search items without identifiers")
         return found
 
     @staticmethod

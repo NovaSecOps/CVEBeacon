@@ -1317,6 +1317,28 @@ def _schedule_check() -> str:
     return f"installed ({first})"
 
 
+def _check_companion_versions() -> None:
+    """A Core-only pip upgrade can leave incompatible companions installed."""
+    from importlib import metadata
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    for name in ("cvebeacon-extensions", "cvebeacon-automation"):
+        try:
+            dependencies = metadata.requires(name) or ()
+        except metadata.PackageNotFoundError:
+            continue
+        try:
+            for dependency in dependencies:
+                requirement = Requirement(dependency)
+                if requirement.name.lower() == "cvebeacon" and __version__ not in requirement.specifier:
+                    raise ConfigurationError(
+                        f"{name} requires {requirement}, but Core is {__version__}. "
+                        "Please upgrade all installed CVEBeacon packages together."
+                    )
+        except InvalidRequirement:
+            raise ConfigurationError(f"Cannot read the installed requirements for {name}.") from None
+
+
 def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     directory = _data_directory_check(config.watch.database.parent)
     state_directory = _data_directory_check(config.database_path.parent)
@@ -1460,6 +1482,8 @@ def run(args: argparse.Namespace) -> int:
         return 0
     from .update_transaction import ensure_ready
     ensure_ready(args.command)
+    if args.command == "doctor":
+        _check_companion_versions()
     if args.command == "dashboard":
         from .dashboard_auth import hash_password
         print(hash_password())
@@ -1726,7 +1750,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if warnings:
             print(
-                "Inventory is incomplete. Restore the no-client list from "
+                "Inventory is incomplete. Run detection again if the warning names a "
+                "saved web detection. Restore the no-client list from "
                 "/inventory/unassigned or a client list from its client page, then "
                 "retry. Restoring needs a usable saved version and readable storage; "
                 "if the storage cannot be read or the page is not available, ask an "
@@ -1760,7 +1785,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if managed_warnings and args.command == "export":
             print(
-                "Report unavailable because an inventory is unreadable. Restore the "
+                "Report unavailable because an inventory is unreadable. Run detection "
+                "again if the warning names a saved web detection. Restore the "
                 "no-client list from /inventory/unassigned or a client list from its "
                 "client page. Restoring needs a usable saved version and readable "
                 "storage; if the storage cannot be read or the page is not available, "

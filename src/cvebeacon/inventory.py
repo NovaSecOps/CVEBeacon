@@ -395,7 +395,7 @@ def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None =
         if snapshot_directory is None:
             raise InventoryValidationError([ValidationIssue("web snapshots require the data directory")])
         from .web_inventory import append_snapshots
-        assets = append_snapshots(assets, snapshot_directory, require_all=require_all)
+        assets = append_snapshots(assets, snapshot_directory, require_all=require_all, warnings=managed_warnings)
     if config.managed_directory is not None:
         from .managed_inventory import append_managed_inventory
         if require_all:
