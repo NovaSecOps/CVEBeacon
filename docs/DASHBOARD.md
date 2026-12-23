@@ -305,7 +305,7 @@ category views, the inventory and report-mark actions and the review hints.
 **Changes** holds the inventory sync settings and the proposed additions,
 version changes and missing products. **Report** opens the technology report.
 The client switcher in the section header changes clients without returning to
-the landing page.
+the landing page. On phones the tabs wrap onto multiple lines.
 `/web-assets/detection?client=...` is the Detection page,
 `/web-assets/products?client=...` is the Products page and
 `/web-assets/changes?client=...` is the Changes page.
@@ -379,8 +379,8 @@ sorts each site by category and display name. **Previous** and **Next** keep
 your filters and show up to 500 rows per page. Counts and group totals cover
 all matching products across pages. The By category view groups a
 product once under its primary category, and By technology aggregates the same
-filtered rows into one row per technology. It shows the version when one was
-observed, or **Version not disclosed**, plus plain evidence labels such as
+filtered rows into one row per technology. By site and By category show
+**Version unknown** when no version was observed. Evidence labels include
 response header, page markup, linked file, script file and stylesheet. An
 **Evidence** disclosure shows the source and a short matched excerpt as text;
 file evidence may also show its SHA-256 and byte count. Inferred products name
@@ -429,7 +429,8 @@ If the detection changes, choose **Check** again in **Products** to use the
 current entry. You can also retry the submitted query without a client or site.
 
 Users with `manage_inventory` can tick products in **By site** or **By category** and
-choose **Add selected to inventory**. For a product that needs review, enter a
+choose **Add selected to inventory**. Enter in a version field previews the
+selected products. For a product that needs review, enter a
 version if you know it. When direct evidence identifies the product but gives
 no version, tick **Add without a version** if offered. This selects the
 product too, even without JavaScript. **Clear** resets both choices. Leaving
@@ -573,7 +574,8 @@ Auto can update or remove an unchanged row that it wrote or that you
 explicitly handed over. Replacing or restoring an inventory puts all its
 rows under manual control, even if the contents are identical. Appending
 rows preserves the existing decisions for older rows. Choosing **Update**
-puts future changes under your control. Choosing **Keep**
+puts future changes under your control. Run an inventory scan to check the
+saved version. Choosing **Keep**
 for a version or a missing product puts that row under manual control until
 you hand it over again.
 
@@ -1041,7 +1043,9 @@ The **Client (optional)** list offers clients with a live profile or a saved
 inventory. Choose one or enter a new name to assign the whole list. If you
 leave **No client** selected, the preview can select a client from the file.
 Every row must name the same client from the list. The **Client** heading
-can use any letter case. The column never creates a client.
+can use any letter case. For a single new name, choose **Create client**
+to preview that destination or keep **No client**. Only **Save inventory**
+creates the client. A removed name requires confirmation.
 
 The preview warns you if it ignores names in the file. Check the destination
 beside **Save inventory**. Choose **Use No client instead** to turn off the
@@ -1051,6 +1055,8 @@ by default, so uploads accumulate. Choose
 inventory** for an assigned list only when the file is complete. Check the
 replacement totals at the top and beside **Save inventory**. Both show how
 many assets would be added, changed or removed across all pages.
+Submitting the same preview again cannot save it twice. If the preview or
+session expires, check **Inventory** before previewing the file again.
 The **No client** detail page lists its saved rows and version history.
 On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
@@ -1075,18 +1081,19 @@ finding** before deciding.
 The client summary also shows when the inventory changed, who changed it
 when known, the last successful scan and the scan schedule. **Update inventory**
 opens automatically for a first upload or after an upload error. Contact and
-notes follow it, with removal and deletion at the bottom. **No client** has
+notes follow it, with **Remove inventory** and **Remove client** at the bottom. **No client** has
 no client profile.
 Assets without a client are still scanned, reported and eligible for alert
 rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
 account, action and row count.
 
-**Delete client** moves managed files to a private archive in
+**Remove client** moves managed files to a private archive in
 `inventories/.archive/`. Scans skip archives. Web assets and scan history stay.
 To bring a client back, open **Clients → Removed clients**, preview a complete
 archive by date and type the client name. Both actions require a signed-in
-account with `view` and `manage_inventory`.
+account with `view` and `manage_inventory`. In **Audit**, expand **Details**
+under **Client removed** to see the archive identifier.
 
 Restore moves the profile, inventory and saved versions back and uses up that
 archive. It cannot replace a client you created again. CVEBeacon asks before

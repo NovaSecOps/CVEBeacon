@@ -436,6 +436,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app.jinja_env.globals["has_endpoint"] = lambda name: name in app.view_functions
     # Exact repository commits are assessed without a release version.
     app.jinja_env.globals["is_commit_only"] = _commit_only_identity
+    app.jinja_env.globals["managed_inventory_enabled"] = config.managed_inventory
     # True only in account mode and with the named permission.
     app.jinja_env.globals["can"] = lambda permission: bool(
         getattr(g, "accounts", False)) and permission in (
@@ -511,6 +512,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if g.entry:
                 g.sid = identifier
             if request.endpoint not in {"login", "static", "bootstrap", "update_health"} and g.user is None:
+                if writing and request.endpoint in {"client_inventory.review", "client_inventory.inventory_review"}:
+                    session["interrupted_import"] = True
                 return redirect(url_for("login"), code=303)
         else:
             if auth and request.endpoint not in {"login", "static", "update_health"}:
@@ -598,7 +601,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     account_sessions.logout(g.sid)
                     g.sid, g.entry = identifier, entry
                     g.set_account_cookie = True
+                    interrupted = session.get("interrupted_import")
                     session.clear()
+                    if interrupted:
+                        _, permissions = users.dashboard_identity(proof)
+                        if "view" in permissions:
+                            session["review_import"] = True
+                            if config.managed_inventory and "manage_inventory" in permissions:
+                                return redirect(url_for("client_inventory.inventory_add"), code=303)
+                            return redirect(url_for("client_inventory.index"), code=303)
                     return redirect(url_for("overview"), code=303)
                 failed = True
             return render_template("login.html", failed=failed), 401 if failed else 200
@@ -1561,6 +1572,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             except ConfigurationError as exc:
                 error = str(exc)
         return render_template("roles.html", roles=users.roles(), capabilities=sorted(PERMISSIONS), error=error), 400 if error else 200
+
+    @app.template_filter("removal_summary")
+    def removal_summary(detail):
+        try:
+            data = json.loads(detail)
+            name, count = data["client"], data["files"]
+            if isinstance(name, str) and type(count) is int and count >= 0:
+                return f"{name} · {count} file{'s' if count != 1 else ''}"
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
+        return ""
 
     @app.get("/audit")
     @requires("view_audit")

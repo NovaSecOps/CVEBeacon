@@ -375,6 +375,8 @@ form.stack.web-add-form { max-width: none; }
 }
 .inventory-review .field, .inventory-review fieldset { min-width: 0; }
 label { display: flex; flex-direction: column; gap: var(--space-1); font-size: .92rem; font-weight: 600; }
+/* A checkbox or radio button stays beside its own text. */
+label:has(> input[type="checkbox"], > input[type="radio"]) { display: block; }
 label .optional { font-weight: 400; color: var(--text-muted); }
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--surface);
@@ -530,7 +532,8 @@ summary.break .badge-kev { white-space: normal; }
   border-radius: var(--radius); box-shadow: var(--shadow); margin: 0 0 var(--space-4);
   min-width: 0; max-width: 100%;
 }
-.table-wrap:focus-visible { outline-offset: -3px; }
+.table-wrap:focus-visible { outline-offset: -3px; scroll-margin-top: 9rem; }
+.backups th, .backups details { white-space: normal; overflow-wrap: normal; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .93rem; font-variant-numeric: tabular-nums; }
 th, td { padding: 12px 14px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 th { background: var(--surface-2); font-size: .8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
@@ -573,7 +576,7 @@ main > table { background: var(--surface); border: 1px solid var(--border); }
 .web-quick-actions { margin-bottom: var(--space-2); }
 .web-quick-form { margin: 0; }
 .web-report-note { max-width: 28rem; }
-.web-version-input { width: 100%; max-width: 12rem; }
+.web-version-input { width: 100%; max-width: 12rem; scroll-margin-top: 14rem; }
 .web-select-cell { width: 1%; }
 .web-evidence-cell { width: 28%; }
 .web-product-tags { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-2); }
@@ -1106,20 +1109,9 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .js[data-nav="open"] .sidebar { display: block; }
   .card-grid { grid-template-columns: minmax(0, 1fr); }
   .card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }
-  /* One scrollable row of tabs; the page itself never scrolls sideways. */
-  .section-tabs {
-    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
-    padding: 2px var(--space-6) 0 2px; scrollbar-width: thin;
-  }
-  .section-tabs a { flex: 0 0 auto; white-space: nowrap; }
+  .breadcrumb { display: none; }
+  .section-tabs a { padding-inline: var(--space-2); }
   .section-tabs a:focus-visible { outline-offset: -3px; }
-  /* A fade at the right edge shows that more tabs continue off screen. */
-  .section-tabs-wrap::after {
-    content: ""; position: absolute; top: 0; right: 0; bottom: 0;
-    width: var(--space-6); pointer-events: none;
-    background: linear-gradient(to right, transparent, var(--bg));
-  }
-  .section-tabs-wrap.is-at-end::after { display: none; }
   /* Below the desktop breakpoint the filter card collapses behind a summary. */
   .filter-panel > summary {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);

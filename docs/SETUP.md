@@ -45,7 +45,8 @@ prints `Configuration saved: <path>`, shows the next steps, and exits 0.
    configuration directory. With dashboard setup, this is the first asset
    step. Add an inventory and check the destination beside **Save inventory**.
    If the file selected a client, choose **Use No client instead** to leave
-   the list unassigned.
+   the list unassigned. For a new name, choose **Create client** to preview
+   the assignment before saving.
 3. **Watch sources.** NVD, EUVD, CISA KEV, EU KEV and EPSS are enabled by
    default; NVD cannot be disabled. Disabling EPSS warns that `epss_min` rules
    will be unavailable. Disabling both KEV catalogs or EUVD warns that the

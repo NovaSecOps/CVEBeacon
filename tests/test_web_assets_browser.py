@@ -862,7 +862,9 @@ TAB_VISIBILITY_HARNESS = finish_script("""
                      && currentRect.right <= tabsRect.right + 1,
             right: currentRect.right,
             rightLimit: tabsRect.right - fadeWidth,
-            fade: fadeStyle.display,
+            fade: fadeStyle.content,
+            breadcrumb: document.querySelector('.breadcrumb').getClientRects().length,
+            eyebrow: document.querySelectorAll('.page-header .eyebrow').length,
             scrollLeft: tabs.scrollLeft,
             scrollWidth: tabs.scrollWidth,
             clientWidth: tabs.clientWidth});
@@ -890,11 +892,62 @@ def test_active_section_tab_is_visible_at_380_px(tmp_path, web, path, label):
         width=380, height=800))
     assert result["current"] == "page"
     assert result["label"].startswith(label)
-    assert result["scrollWidth"] > result["clientWidth"]
+    assert result["scrollWidth"] <= result["clientWidth"]
+    assert not result["breadcrumb"] and not result["eyebrow"]
     assert result["visible"] is True
     assert result["right"] <= result["rightLimit"] + 1
     if label == "Report":
         assert result["fade"] == "none"
+
+
+@pytest.mark.parametrize("width", [380, 1400])
+def test_keyboard_focus_starts_at_the_first_asset(tmp_path, setup, width):
+    config, _, client = setup
+    config.inventory.path.write_text("asset_id,vendor,product,version\n" + "".join(
+        f"item-{number:03d},Example,Widget,1\n" for number in range(60)), encoding="utf-8", newline="\n")
+    harness = finish_script("""
+      window.addEventListener('load', function () {
+        var region = document.querySelector('.table-wrap');
+        region.focus();
+        finish({focused: document.activeElement === region,
+                bar: document.querySelector('.topbar').getBoundingClientRect().bottom,
+                header: region.querySelector('th').getBoundingClientRect().top,
+                first: region.querySelector('tbody tr').getBoundingClientRect().bottom,
+                wide: region.scrollWidth > region.clientWidth});
+      });
+    """)
+    url = render_page(tmp_path, client, {"client": ""}, harness, path="/assets")
+    result = report(dump_dom(url, width=width, height=800))
+    assert result["focused"] and (width == 1400 or result["wide"])
+    assert result["bar"] <= result["header"] < result["first"] <= 800
+
+
+@pytest.mark.parametrize("width", [380, 1400])
+def test_backup_details_fit_beside_visible_actions(tmp_path, accounts, width):
+    from cvebeacon import backup
+    from test_dashboard_accounts import login
+
+    config, _, _, client = accounts
+    login(client, "admin")
+    backup.create(config)
+    harness = finish_script("""
+      window.addEventListener('load', function () {
+        var region = document.querySelector('.table-wrap');
+        var details = region.querySelector('details');
+        details.open = true;
+        var word = document.createRange();
+        word.setStart(details.querySelector('strong').firstChild, 0);
+        word.setEnd(details.querySelector('strong').firstChild, 'Database'.length);
+        finish({fits: region.scrollWidth <= region.clientWidth,
+                actions: region.querySelector('td:nth-child(2)').getBoundingClientRect().right
+                         <= region.getBoundingClientRect().right,
+                lines: word.getClientRects().length});
+      });
+    """)
+    url = render_page(tmp_path, client, {}, harness, path="/backups/")
+    result = report(dump_dom(url, width=width, height=800))
+    assert width == 380 or result["fits"]
+    assert result["actions"] and result["lines"] == 1
 
 
 REVIEW_ANCHOR_HARNESS = finish_script("""
