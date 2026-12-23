@@ -1,6 +1,9 @@
 """Client progress uses only dated observations from completed scans."""
 
 from contextlib import closing
+from dataclasses import replace
+from datetime import datetime
+from html import unescape
 import json
 import random
 import re
@@ -10,7 +13,7 @@ import pytest
 
 from cvebeacon import dashboard
 from cvebeacon.clients import client_page
-from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
+from cvebeacon.models import Applicability, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 from cvebeacon.state import StateStore
 from test_dashboard_watch import login, seeded
@@ -42,6 +45,7 @@ def scan(store, stamp, *results, failed=False):
     run, _ = store.record_scan(results, inventory_incomplete=failed)
     with store.transaction() as db:
         db.execute("UPDATE runs SET completed_at=? WHERE run_id=?", (stamp, run))
+        db.execute("UPDATE events SET occurred_at=? WHERE run_id=?", (stamp, run))
         db.execute("UPDATE scan_finding_details SET first_seen=? WHERE run_id=?", (stamp, run))
     return run
 
@@ -133,8 +137,10 @@ def test_reasons_mixed_status_and_private_print(page):
     text = body(browser)
     assert "Printable view" in text and "print=yes" in text
     assert "fixed" not in text.lower()
-    assert "2026-10-01" in plain(text).split("First seen", 1)[1]
-    assert "also needs review" in text.lower()
+    assert "<article" not in text and "First seen" not in text
+    detail = body(browser, client="Alder")
+    assert "2026-10-01" in plain(detail).split("First seen", 1)[1]
+    assert "also needs review" in detail.lower()
     one = body(browser, client="ALDER", print="yes")
     assert "Birch" not in one and "PRIVATE" not in one and "<form" not in one
     for words in ("Version changed", "1 → 2", "Asset removed", "Moved to another client",
@@ -160,7 +166,8 @@ def test_legacy_and_limited_details_and_clients_unit(page):
     assert text.index("2011") < text.index("2012") < text.index("2010")
     assert "HIDDEN" not in text
     summary = client_page(path, include_cvedb_only=False)[1][0]
-    assert overview(text)[0][1:4] == ("1 → 3", "not recorded → 1", "0 → 0")
+    assert "1 → 3" in text and "not recorded → 1" in text and "0 → 0" in text
+    assert "<table" not in text and "Alder" in text
     assert summary.affected == 3 and summary.needs_review == 0
     with store.transaction() as db:
         db.execute("DROP TABLE scan_finding_details")
@@ -180,9 +187,14 @@ def test_totals_and_limits(page):
     scan(store, NOW, result("one", *(f"ID-{n:04}" for n in range(125))),
          *(result(f"asset-{i}", client=f"Name-{i:02}") for i in range(51)))
     text = body(browser)
-    assert "of 125" in text and "ID-0000" in text and "ID-0124" not in text
-    assert len(overview(text)) == 50 and "Name-50" in body(browser, page=2)
-    assert "Name-50" in body(browser, print="yes")
+    detail = body(browser, client="Alder")
+    assert "100 of 125" in detail and "ID-0000" in detail and "ID-0124" not in detail
+    assert "ID-0000" not in text and len(overview(text)) == 51
+    second = body(browser, page=2)
+    assert "Name-50" in second and overview(text)[-1] == overview(second)[-1]
+    assert overview(second)[-1][0:2] == ("All clients", "0 → 125")
+    printed = body(browser, print="yes")
+    assert "Name-50" in printed and "20 of 125" in printed
 
 
 def test_partial_checks_and_absent_clients(page):
@@ -197,9 +209,10 @@ def test_partial_checks_and_absent_clients(page):
         db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,'$.coverage','coverage_unknown') "
                    "WHERE asset_id='c' AND run_id=?", (now,))
     text = body(browser)
+    assert overview(text)[0][-3:] == ("0", "0", "3")
+    text = body(browser, print="yes")
     assert "PRIVATE" not in text and "nvd" in text
     assert "Earlier scan" in text and "Latest scan" in text
-    assert overview(text)[0][-3:] == ("0", "0", "3")
     assert "Not compared" in text and "No longer found · 3" not in text
     assert "No earlier results for this client" in text and "No latest results for this client" in text
     assert all(name in text for name in ["BLIND", "OUTAGE", "UNCERTAIN", "GONE", "NEW"])
@@ -213,7 +226,7 @@ def test_missing_version_and_hidden_review_are_not_evidence_of_a_change(page):
     item = Finding(hidden.asset, Vulnerability("ONLY"), Applicability.NEEDS_REVIEW, "low", CVEDB_ONLY_REASON)
     scan(store, NOW, result("a", version="unknown"), QueryResult(hidden.asset, (item,), ()))
     text = body(browser)
-    assert overview(text)[0][-2] == "0"
+    assert "No longer found 0" in plain(text)
     assert "Version not recorded" in text and "Version changed" not in text
     assert "Not compared · 2" in text
 
@@ -229,7 +242,7 @@ def test_ambiguous_aliases_and_changed_status(page):
     text = body(browser)
     assert "Not compared · 3" in text and "Still open · 1" in text
     assert "Affected → Needs review" in plain(text)
-    assert overview(text)[0][-3:] == ("0", "0", "0")
+    assert "New 0 No longer found 0 Unchecked assets 0" in plain(text)
 
 
 def test_shared_non_cve_alias_does_not_override_conflicting_cves(page):
@@ -273,7 +286,179 @@ def test_mixed_and_missing_metadata_and_unknown_applicability(page):
     assert "Scan history unavailable" in body(browser)
 
 
-def save_snapshot(db, run, stamp, assets):
+def risk(asset="one", name="CVE-2026-1200", score=3.1, cisa=False, eu=False, vc=None, client="Alder"):
+    row = result(asset, name, client=client)
+    vuln = Vulnerability(name, cvss_score=score, cisa_kev=cisa, eu_kev=eu, vulncheck_kev=vc)
+    return replace(row, findings=(replace(row.findings[0], vulnerability=vuln),))
+
+
+def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):
+    path, browser = page
+    store = StateStore(path)
+    first = scan(store, "2026-09-10", risk(score=2.1))
+    changed = scan(store, "2026-09-15", risk(score=7.4, eu=True))
+    earlier = scan(store, THEN, risk(score=7.4, eu=True))
+    later = scan(store, NOW, risk(score=9.9))
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (earlier,)).fetchone()
+        # Neither the event clock nor a later run backdated before the cutoff
+        # determines which risk was available at the earlier scan.
+        db.execute("UPDATE events SET occurred_at='2026-09-01' WHERE run_id=?", (changed,))
+        db.execute("UPDATE events SET occurred_at='2026-09-02' WHERE run_id=?", (later,))
+        db.execute("UPDATE runs SET completed_at='2026-09-18' WHERE run_id=?", (later,))
+    scan(store, NOW, risk(score=6.2), risk("other", client="Birch"))
+    assert overview(body(browser))[0][2] == "1 → 0"
+    text = plain(body(browser, client="Alder"))
+    assert "CVSS 7.4 → 6.2" in text and "Known exploited Yes → No" in text
+    assert "9.9" not in text and "2.1" not in text
+    scan(store, "2026-11-01", result("one"), risk("other", client="Birch"))
+    text = plain(body(browser, client="Alder", date="2026-10-01"))
+    assert "First seen 2026-09-10" in text and "CVSS 7.4" in text
+    with store.transaction() as db:
+        db.execute("INSERT INTO scan_finding_details SELECT ?,asset_id,cve_id,?,?,payload_json "
+                   "FROM events WHERE run_id=?", (earlier, "2026-08-03", THEN, first))
+    text = plain(body(browser, client="Alder", date="2026-10-01"))
+    assert "CVSS 2.1" in text and "First seen 2026-08-03" in text and "7.4" not in text
+
+
+def test_event_cautions_and_missing_history(page):
+    from cvebeacon.client_progress import client_progress
+
+    path, browser = page
+    store = StateStore(path)
+    first = scan(store, "2026-09-29", risk(vc=True, cisa=True))
+    earlier = scan(store, THEN, risk(vc=False, cisa=True))
+    scan(store, NOW, result("one"))
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (earlier,)).fetchone()
+        db.execute("INSERT INTO source_health VALUES (?,'one','cisa_kev','disabled',?,'',NULL)", (earlier, THEN))
+    row = client_progress(path, vulncheck=True)["clients"][0]
+    item = row["sections"][0]["rows"][0]["finding"]
+    assert item.exploited is None and item.score == 3.1
+    with store.transaction() as db:
+        db.execute("DELETE FROM source_health")
+        db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.vulnerability.cisa_kev',json('false'))")
+    item = client_progress(path, vulncheck=True)["clients"][0]["sections"][0]["rows"][0]["finding"]
+    assert item.exploited is None
+    with store.transaction() as db:
+        db.execute("UPDATE events SET cve_id='OLD-KEY' WHERE run_id=?", (first,))
+        db.execute("INSERT INTO scan_findings VALUES (?,'one','OLD-KEY','CVE-2026-1200','affected')", (earlier,))
+    assert "CVSS not recorded" in plain(body(browser))
+    with store.transaction() as db:
+        db.execute("DELETE FROM events")
+    assert "First seen not recorded" in plain(body(browser))
+
+
+def test_invalid_last_event_does_not_revive_previous_risk(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2026-09-01", risk(score=9.5, eu=True))
+    previous = scan(store, THEN, risk(score=5.1))
+    scan(store, NOW, result("one"))
+    assert "CVSS 5.1" in plain(body(browser))
+    with store.transaction() as db:
+        db.execute("UPDATE events SET payload_json='bad' WHERE run_id=?", (previous,))
+    text = plain(body(browser))
+    assert "CVSS not recorded" in text and "9.5" not in text
+
+
+@pytest.mark.parametrize("source", ["cisa_kev", "nvd"])
+def test_retained_risk_is_not_a_fresh_observation(page, source):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2026-09-10", risk(cisa=True))
+    health = SourceHealth(source, HealthStatus.FAILED, datetime.fromisoformat(THEN), "Unavailable")
+    previous = scan(store, THEN, replace(risk(score=8.9 if source == "nvd" else 3.1),
+                                         source_health=(health,)))
+    scan(store, NOW, result("one"))
+    text = plain(body(browser))
+    assert "Earlier scan 2026-09-10" in text and "CVSS 3.1" in text and "Known exploited Yes" in text
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (previous,)).fetchone()
+        # A restored history may label a partial scan as completed.
+        db.execute("UPDATE runs SET status='completed' WHERE run_id=?", (previous,))
+    text = plain(body(browser))
+    assert "Not compared · 1" in text and "Known exploited not recorded" in text
+    assert ("CVSS not recorded" if source == "nvd" else "CVSS 3.1") in text
+
+
+def test_prior_primary_reassignment_breaks_event_continuity(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2026-09-01", risk(score=3.1, cisa=True))
+    merged = scan(store, "2026-09-20", risk(score=3.1, cisa=True))
+    scan(store, THEN, risk(score=3.1, cisa=True))
+    scan(store, NOW, result("one"))
+    # Older stores could record this CVE under a package's other primary.
+    # The current row can subsequently be rekeyed without a change event.
+    with store.transaction() as db:
+        db.execute("UPDATE scan_findings SET advisory_id='CVE-2026-1300' WHERE run_id=?", (merged,))
+    text = plain(body(browser))
+    assert "CVSS not recorded" in text and "Known exploited not recorded" in text
+
+
+def test_unreadable_history_on_a_client_request(page):
+    path, browser = page
+    path.write_bytes(b"not a database")
+    assert "Scan history unavailable" in body(browser, client="Alder")
+
+
+def test_overview_total_and_latest_only_links(page):
+    path, browser = page
+    store = StateStore(path)
+    name = "Alder & Co"
+    a = risk(client=name, cisa=True)
+    b = risk("two", client="Birch", eu=True)
+    scan(store, THEN, a, b, result("old", "REMOVED", client=name))
+    extra = result("other", "adv-123", client=name)
+    scan(store, NOW, a, b, extra)
+    text = body(browser, date="2026-10-02")
+    assert "<article" not in text and "CVE-2026-1200" not in text
+    assert overview(text)[-1] == ("All clients", "3 → 3", "2 (1 not recorded) → 2 (1 not recorded)",
+                                  "0 → 0", "1", "1", "0")
+    link = unescape(re.search(r'<a href="([^"]+)">Alder &amp; Co</a>', text)[1])
+    assert "date=2026-10-02" in link
+    detail = browser.get(link).text
+    assert "<table" not in detail and "Birch" not in detail
+    links = [unescape(url) for url in re.findall(r'href="(/findings\?[^"]+)"', detail)]
+    assert len(links) == 2 and all("client=Alder+%26+Co" in link for link in links)
+    assert any("exact_cve=CVE-2026-1200" in link for link in links)
+    assert any("adv-123" in link.lower() for link in links)
+    for link in links:
+        response = browser.get(link)
+        assert response.status_code == 200 and "Birch" not in response.text
+        assert "1 of 1" in plain(response.text)
+    assert "REMOVED" in detail and "REMOVED" not in " ".join(links)
+    for options in (dict(print="yes"), dict(print="yes", client=name)):
+        printed = body(browser, **options)
+        assert "CVE-2026-1200" in printed and "/findings?" not in printed
+
+
+def test_saved_cve_alias_links_to_the_current_advisory(page):
+    path, browser = page
+    store = StateStore(path)
+    asset = Asset("one", client="Alder", version="1", purl="pkg:pypi/example@1")
+    for stamp, cve in [(THEN, "CVE-2026-1200"), (NOW, None)]:
+        vuln = Vulnerability(cve, advisory_id="adv-123")
+        finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "test")
+        scan(store, stamp, QueryResult(asset, (finding,), ()))
+    # The snapshot retains a CVE alias that the latest payload no longer lists.
+    links = re.findall(r'href="(/findings\?[^"]+)">([^<]+)</a>', body(browser))
+    assert {name for _, name in links} == {"CVE-2026-1200", "ADV-123"}
+    for url, _ in links:
+        assert "1 of 1" in plain(browser.get(unescape(url)).text)
+
+
+def test_print_overrides_dark_palette(page):
+    _, browser = page
+    css = browser.get("/static/client_progress.css").text.split("@media print {", 1)[1]
+    # Chromium uses the root colour scheme for the page margins too.
+    assert re.search(r":root[^{}]*\{[^}]*color-scheme: light", css)
+    for token in ("--kev-bg", "--kev-text", "--border", "--warning-bg", "--warning-text"):
+        assert token in css
+
+
+def save_snapshot(db, run, stamp, assets, risks, previous=None):
     db.execute("INSERT INTO runs VALUES (?,?,?,'completed',?,?,0)",
                (run, stamp, stamp, len(assets), sum(len(row[3]) for row in assets.values())))
     for key, (client, version, failed, findings) in assets.items():
@@ -284,17 +469,24 @@ def save_snapshot(db, run, stamp, assets):
             db.execute("INSERT INTO source_health VALUES (?,?,?,'failed',?,'',NULL)", (run, key, "vulncheck", stamp))
         for number, affected in findings.items():
             cve = f"CVE-2026-{1000 + number}"
-            advisory = f"ADV-{number}" if run == "old" else cve
+            advisory = f"ADV-{number}" if run != "new" or number % 2 else cve
             for name in {advisory, cve}:
                 db.execute("INSERT INTO scan_findings VALUES (?,?,?,?,?)",
                            (run, key, name, advisory, "affected" if affected else "needs_review"))
+            score, cisa, eu = risks[number]
+            payload = {"asset": {"asset_id": key}, "applicability": "affected" if affected else "needs_review",
+                       "vulnerability": {"advisory_id": advisory, "cve_id": cve, "cvss_score": score,
+                                         "eu_kev": eu, "cisa_kev": cisa}}
+            if not previous or previous[number] != risks[number]:
+                db.execute("INSERT INTO events(run_id,occurred_at,asset_id,cve_id,event_type,fingerprint,payload_json)"
+                           " VALUES (?,?,?,?,?,'test',?)", (run, stamp, key, advisory,
+                                                            "changed" if previous else "new", json.dumps(payload)))
             if run == "new":
-                payload = {"vulnerability": {"eu_kev": number % 3 == 0, "cisa_kev": False}}
                 db.execute("INSERT INTO scan_finding_details VALUES (?,?,?,?,?,?)",
                            (run, key, advisory, stamp, stamp, json.dumps(payload)))
 
 
-def expected(client, old, new):
+def expected(client, old, new, past, latest):
     # Compute sets directly from the generated observations, before alias expansion.
     def counts(assets):
         owned = {a for a in assets if assets[a][0] == client}
@@ -320,11 +512,11 @@ def expected(client, old, new):
         return f"{left if before else '—'} → {right if after else '—'}"
 
     row = (client + (" Partial checks" if partial else ""), pair(len(confirmed), len(affected)),
-           pair("not recorded" if confirmed else 0, sum(n % 3 == 0 for n in affected)),
+           pair(sum(any(past[n][1:]) for n in confirmed), sum(any(latest[n][1:]) for n in affected)),
            pair(len(prior - confirmed), len(current - affected)),
            *(str(len(groups[label])) if before and after else "—" for label in ("New", "No longer found")),
            str(len(partial)))
-    return row, groups
+    return row, groups, prior, current
 
 
 def test_random_histories_against_rendered_page(page):
@@ -337,31 +529,49 @@ def test_random_histories_against_rendered_page(page):
                                {n: rng.choice([True, False]) for n in rng.sample(range(10), rng.randrange(5))})
                 for i in range(15) if rng.random() < .85}
 
+    def ratings():
+        return [(rng.randint(0, 100) / 10, rng.random() < .2, rng.random() < .25) for _ in range(10)]
+
     with closing(sqlite3.connect(path)) as db:
         for history in range(320):
             old = snapshot(["Alder", "Birch", "Cedar", "Dismissed"])
             new = snapshot(["Alder", "Birch", "Cedar", "Joined"])
+            initial, latest = ratings(), ratings()
+            past = [rng.choice([a, b]) for a, b in zip(initial, ratings())]
             with db:
-                for table in ("scan_finding_details", "scan_findings", "source_health",
+                for table in ("events", "scan_finding_details", "scan_findings", "source_health",
                               "scan_asset_clients", "scan_assets", "runs"):
                     db.execute(f"DELETE FROM {table}")
-                save_snapshot(db, "old", THEN, old)
-                save_snapshot(db, "new", NOW, new)
+                save_snapshot(db, "initial", "2026-09-10", old, initial)
+                save_snapshot(db, "old", THEN, old, past, initial)
+                save_snapshot(db, "new", NOW, new, latest)
             text = body(browser)
+            assert "<article" not in text
+            printed = body(browser, print="yes")
             names = sorted({row[0] for row in (*old.values(), *new.values())})
-            articles = re.findall(r"<article[^>]*>(.*?)</article>", text, re.S)
-            assert len(articles) == len(names) == len(overview(text))
-            for name, row, detail in zip(names, overview(text), articles):
-                counts, groups = expected(name, old, new)
+            articles = re.findall(r"<article[^>]*>(.*?)</article>", printed, re.S)
+            rows = overview(text)
+            assert len(articles) == len(names) == len(rows) - 1
+            assert rows[-1][0] == "All clients"
+            for index, total in enumerate(rows[-1][1:], start=1):
+                columns = zip(*(row[index].split(" → ") for row in rows[:-1]))
+                sums = [str(sum(int(n) for n in values if n != "—")) if any(n != "—" for n in values)
+                        else "—" for values in columns]
+                assert total == " → ".join(sums), (history, index)
+            for name, row, detail in zip(names, rows, articles):
+                counts, groups, prior, current = expected(name, old, new, past, latest)
                 assert row == counts, history
                 assert name in detail
                 for title, identifiers in groups.items():
                     section = re.search(rf"<h3>{title} · (\d+)</h3>(.*?)(?=<h3>|$)", detail, re.S)
                     actual = re.findall(r"CVE-2026-\d+", section[2]) if section else []
                     assert sorted(actual) == sorted(identifiers), (history, name, title)
-                    if title == "No longer found" and identifiers:
-                        for item in re.findall(r"<li>(.*?)</li>", section[2], re.S):
-                            n = int(re.search(r"CVE-2026-(\d+)", item)[1]) - 1000
+                    for item in re.findall(r"<li>(.*?)</li>", section[2] if section else "", re.S):
+                        n = int(re.search(r"CVE-2026-(\d+)", item)[1]) - 1000
+                        values = [risk[n] for risk, found in [(past, prior), (latest, current)] if n in found]
+                        assert "CVSS " + " → ".join(str(v[0]) for v in values) in plain(item)
+                        assert "Known exploited " + " → ".join("Yes" if any(v[1:]) else "No" for v in values) in plain(item)
+                        if title == "No longer found":
                             assets = sorted(a for a, fields in old.items() if fields[0] == name and n in fields[3])
                             for asset in assets[:3]:
                                 if asset not in new:

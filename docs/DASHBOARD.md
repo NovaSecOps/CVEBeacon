@@ -874,16 +874,23 @@ If the date is too early, choose the oldest available scan.
 
 As on Clients, each primary advisory counts once per client. An affected
 asset takes priority over assets needing review. The lists match advisories
-by their saved identifiers, including unambiguous aliases. Known exploited
-counts affected advisories on the CISA, EU or enabled VulnCheck lists.
-Older scans may lack scores, dates or list membership. **Not recorded**
-means those details are unavailable. First seen is the earliest stored
-observation on the listed finding's assets and can predate a client move.
+by their saved identifiers, including unambiguous aliases. **All clients**
+sums every page, so one advisory can count for several clients. New and no
+longer found count only comparisons with evidence from both scans.
 
-The overview shows 50 clients per page. **Printable view** includes all
-clients, with a page break between them. Lists show up to 20 entries per
-section or 100 when you open or print one client. Each finding shows up to
-three assets. Counts include entries beyond these limits.
+Select a client name for details. A single client opens directly. Follow
+an identifier seen in the latest scan to open Findings for that client.
+Known exploited counts affected advisories on the CISA, EU or enabled
+VulnCheck lists. Saved scan details take priority. Where earlier details
+are absent, the report uses the last matching event through that run for
+CVSS and CISA or EU membership. It cannot infer VulnCheck from events.
+**Not recorded** marks unavailable or uncertain values. First seen can
+predate a client move.
+
+The overview shows 50 clients per page. **Printable view · all clients**
+includes each client's lists on a separate page, with up to 20 entries per
+section. Opening or printing one client shows up to 100. Each finding shows
+up to three assets. Counts include entries beyond these limits.
 
 ### Inventory and clients
 

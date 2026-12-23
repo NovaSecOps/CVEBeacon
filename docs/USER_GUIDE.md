@@ -143,9 +143,13 @@ value directly. Aliases and merge keys are refused.
 From **Home** or **Clients**, open **Client progress**. Check both scan times.
 The default looks back 30 days from the latest successful scan. Choose **7
 days**, **90 days** or a date to use the last earlier successful scan on or
-before that day in UTC. Select a client name to jump to its findings.
+before that day in UTC. Select a client name to open its lists. A single
+client opens directly. Select a current identifier to see its findings
+for that client.
 
-One advisory counts once per client. **New** and **Still open** include
+One advisory counts once per client, so **All clients** can count the
+same advisory several times. Read paired values from earlier to latest,
+including severity scores and known exploitation. **New** and **Still open** include
 findings that need review. **No longer found** can mean a version changed,
 an asset left the client or the scan stopped reporting the finding. It
 does not confirm a repair. Check **Unchecked assets** and **Not compared**
