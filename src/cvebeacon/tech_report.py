@@ -24,8 +24,8 @@ from .sources.common import cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
 from .watch.store import WatchStore
 from .web_assets import read_allowlist, read_paths
-from .web_inventory import (decode_json, read_bytes, read_web_snapshot, row_key,
-                            web_cpe_fields, web_decision, web_product_key, web_system_id)
+from .web_inventory import (decode_json, plain_keys, read_bytes, read_web_snapshot, row_key,
+                            technology_key, web_cpe_fields, web_decision, web_product_key, web_system_id)
 
 PRESETS = ("7", "30", "60", "90")
 FIELDS = {
@@ -145,16 +145,6 @@ def read_filters(args, sites, categories, *, vulncheck=False):
     }
 
 
-def _technology_key(item):
-    # The detector can record a technology once per endpoint. Group repeated
-    # observations on the same hostname while preserving distinct package/CPE identities.
-    return (
-        _site_label(item).casefold(), item.get("vendor", "").casefold(),
-        (item.get("product") or item.get("name", "")).casefold(),
-        item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""),
-    )
-
-
 def _identities(vendor, product, cpe, ecosystem):
     if ecosystem:
         yield ecosystem, product
@@ -170,10 +160,12 @@ def match_products(client, products, snapshots, managed_assets):
     index = defaultdict(list)
     managed_ids = {asset.asset_id.casefold() for asset in managed_assets}
     enabled = (a for a in snapshots.values() if a.asset_id.casefold() not in managed_ids)
-    sites = {web_system_id(client, host): host.casefold()
-             for host in {item.get("hostname", "") for item in products} if host and snapshots}
+    sites = {}
+    if snapshots:
+        sites = {web_system_id(client, host): host.casefold()
+                 for host in {item.get("hostname") for item in products} if host}
     for asset in (*managed_assets, *enabled):
-        if asset.commit or identity_conflict(asset):
+        if asset.commit or identity_conflict(asset) or (asset.purl and ("?" in asset.purl or "#" in asset.purl)):
             continue
         site = asset.system_id.casefold()
         if asset.asset_id in snapshots and asset.asset_id.casefold() not in managed_ids:
@@ -181,15 +173,23 @@ def match_products(client, products, snapshots, managed_assets):
         for identity in _identities(asset.vendor, asset.product, asset.cpe, asset.ecosystem):
             index[site, identity].append(asset)
 
+    def at_site(site, identity):
+        if site:
+            yield from index.get((site, identity), ())
+        yield from index.get(("", identity), ())
+
     def candidates(item, site):
         vendor, product = actions.inventory_vendor(item), item.get("product", "")
         for identity in _identities(vendor, item.get("package") or product, item.get("cpe"), item.get("ecosystem")):
-            for location in {site, ""}:
-                for asset in index.get((location, identity), ()):
-                    if asset.purl and ("?" in asset.purl or "#" in asset.purl):
-                        continue
-                    if identity[0] == "cpe" or not (asset.cpe and item.get("cpe")):
-                        yield asset
+            for asset in at_site(site, identity):
+                if identity[0] == "cpe" or not (asset.cpe and item.get("cpe")):
+                    yield asset
+
+    def plain_match(item, site, version):
+        for key, _ in plain_keys(item, version):
+            for asset in at_site(site, key):
+                if not asset.cpe and asset.version == version:
+                    return asset.asset_id
 
     targets, unmatched, explained = {}, [], set()
     for item in products:
@@ -206,20 +206,15 @@ def match_products(client, products, snapshots, managed_assets):
             elif asset.version:
                 other.append(asset)
         item["covered_ids"], item["inventory_versions"] = covered, []
+        item["plain_match"] = None
         item["id_in_use"] = (item.get("asset_id", "") + actions.MANUAL_SUFFIX).casefold() in managed_ids
         if covered:
             item["status"] = "monitored"
         else:
             item["status"] = "service" if decision.service else "review"
             if actions.ready_version(item, decision) and not item["id_in_use"]:
-                item["status"] = "ready"
-                if item.get("package"):
-                    for name in (item["product"], item["package"]):
-                        key = web_product_key(item.get("vendor", ""), name)
-                        for location in {site, ""}:
-                            for asset in index.get((location, key), ()):
-                                if not asset.cpe and asset.version == decision.version:
-                                    item["status"], item["plain_match"] = "review", asset.asset_id
+                item["plain_match"] = plain_match(item, site, decision.version)
+                item["status"] = "review" if item["plain_match"] else "ready"
             unmatched.append((item, site, other))
     # A different version can belong to another endpoint at this site.
     for item, site, other in unmatched:
@@ -232,7 +227,7 @@ def match_products(client, products, snapshots, managed_assets):
 def _group_products(products):
     groups = {}
     for item in products:
-        key = _technology_key(item)
+        key = _site_label(item).casefold(), technology_key(item)
         site = _site_label(item)
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         row = groups.setdefault(key, {
@@ -458,6 +453,7 @@ def read_results(config, rows, targets, *, vulncheck=False):
             coverage = "coverage_unknown"
         else:
             coverage = "monitored"
+        row["possible"] = any(not targets[key].version for key in ids)
         row["coverage"] = coverage
     return by_asset, capped
 
@@ -466,6 +462,8 @@ def coverage_label(row, *, pending="Version change pending"):
     if row["coverage"] == "version_change_pending":
         return (f"{pending} (detected {', '.join(row.get('shown_versions') or row['versions'])}, "
                 f"inventory {', '.join(row['inventory_versions'])})")
+    if row["coverage"] == "coverage_unknown" and row.get("possible"):
+        return "Coverage unknown · Possible matches need review"
     return {"awaiting_scan": "Awaiting scan", "coverage_unknown": "Coverage unknown",
             "unavailable": "Unavailable"}.get(row["coverage"])
 

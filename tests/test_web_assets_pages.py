@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import tech_report, web_assets
+from cvebeacon import web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.state import StateStore

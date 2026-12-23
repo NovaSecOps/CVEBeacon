@@ -272,19 +272,21 @@ direct evidence.
 Each product shows a status. **Monitored** means CVE scans cover it, either
 through the client's inventory or through saved web snapshots when
 `[inventory] web_snapshots = true`. **Ready to add** means detection found a
-usable version but no scan covers it yet. **Needs review** means a person must
-confirm the version first: none was disclosed, several conflict, the version is
-only a label such as `GA4`, or the result is a low-confidence banner or file
-name. **Third-party service** marks hosted services, analytics tags and CDNs
+usable version but no scan covers it yet. **Needs review** asks you to check the
+evidence. The version may be missing, conflicted or only a label such as `GA4`,
+or the result may come from a low-confidence banner or file name.
+**Third-party service** marks hosted services, analytics tags and CDNs
 with no package or CPE identity: they run elsewhere, so there is no installed
 version to add or scan. Confidence badges read the other way round from
 severity: High is green and Low is amber.
 
 Users with `manage_inventory` can tick products in the **By site** view and
-choose **Add selected to inventory**, typing the version for products that need
-review, or choose **Add all ready products**. A confirmation page lists the rows
-before anything is saved. Rows are rebuilt from the saved detection results, so
-only the selection and typed versions come from the form. Saving adds the rows
+choose **Add selected to inventory**. For a product that needs review, enter a
+version if you know it. When direct evidence identifies the product but gives
+no version, you can tick **Add without a version** on that row. Leaving the
+field empty alone skips the row. **Add all ready products** skips these rows too.
+The confirmation page lists the proposed rows and flags possible matches for
+review. Saving rebuilds the rows from the saved detection results and adds them
 to the client's managed inventory through the same validated, journaled and
 audited path as the Inventory page, and creates the client and its inventory
 when none exists yet. Added rows use their own asset IDs, so turning on web
@@ -325,12 +327,18 @@ Marks are kept per client in a private file next to the saved detection results
 other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
-The **Known CVEs** column counts each CVE once and links to the inventory rows
-that supplied the results. A matching version elsewhere in the client can show
-**Monitored**, but each site shows only its own results. A blank version can be
-monitored. Its possible matches need review and do not count as confirmed CVEs.
-When detection supplies a version for a blank row, **Version change pending**
-appears until inventory matches the detection.
+The **Known CVEs** column links to the inventory rows behind each count. Each
+site uses matching products from its own inventory and any rows the client
+saved without a site. A version must match one of the versions seen on that
+endpoint. If detection found no version, any inventory version can match.
+An inventory row with a blank version matches only an endpoint with no
+detected version. Its findings count as possible matches marked **Needs review**.
+
+Each CVE counts once per group. Package advisories without a CVE count under
+their own IDs. Groups keep known results beside **Coverage unknown** when a
+detected version remains uncovered. An unknown count appears as a dash or a
+status label. **Version change pending** means no row matches and another
+inventory version at the site is unexplained by its other endpoints.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and
@@ -400,9 +408,9 @@ applies as the table below describes.
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
 | Auto | Adds ready products after a complete detection and shows the last automatic changes. |
 
-Auto updates or removes only unchanged rows it wrote, including older rows
-that exactly match what detection would have saved for their version.
-For manual or edited rows, including additions from **Products**, use
+Auto updates or removes a row only when it has a record of writing that row
+and the row is unchanged. For older rows without that record, edited rows,
+imports and manual additions from **Products**, use
 **Update**, **Keep** or **Remove** on **Changes**.
 
 In every mode, a web-added product missing from two consecutive complete

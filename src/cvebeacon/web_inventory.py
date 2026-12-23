@@ -242,19 +242,10 @@ def observation_key(item, version):
     return (identity, version) if identity else None
 
 
-def technology_key(item, decision):
-    """Keep distinct identities, versions and conflicting observations apart."""
-    version = decision.version or decision.manual_version
-    key = observation_key(item, version or "")
-    if not key:
-        key = (item.get("name", "").casefold(), item.get("asset_id"))
-    return key, decision.version, decision.conflict, decision.service
-
-
-def result_key(item):
-    """Only combine detections with the same inventory and scan coverage."""
-    return (technology_key(item, item["decision"]), item["status"], item["coverage"],
-            tuple(item["inventory_versions"]))
+def technology_key(item):
+    """Group endpoints of a technology while keeping package and CPE identities distinct."""
+    return (item.get("vendor", "").casefold(), (item.get("product") or item.get("name", "")).casefold(),
+            item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""))
 
 
 def row_key(asset):
@@ -282,6 +273,13 @@ def web_associated(item, asset):
     key = row_key(asset)
     return bool(key and asset.system_id == item.get("hostname")
                 and key == observation_key(item, key[1]))
+
+
+def plain_keys(item, version):
+    """A plain row can be a duplicate, but cannot supply package findings."""
+    if item.get("package") and version:
+        for name in (item.get("product", ""), item["package"]):
+            yield web_product_key(item.get("vendor", ""), name), version
 
 
 class WebCoverage:
@@ -317,7 +315,7 @@ class WebCoverage:
             return row
         return None
 
-    def covering(self, item, decision, *, local=False):
+    def covering(self, item, decision):
         if decision.manual_version:
             row = self.rows.get(item.get("asset_id", "") + MANUAL_SUFFIX)
             if (row and row.asset_id.casefold() in self.ids and row.system_id
@@ -328,7 +326,7 @@ class WebCoverage:
         if key is None:
             return []
         host = item.get("hostname", "")
-        local = local or self.require_same_site or not key[1]
+        local = self.require_same_site or not key[1]
         if local and not host:
             return []
         found = self.keys.get((host.casefold() if local else "", key), [])
@@ -341,16 +339,9 @@ class WebCoverage:
     def occupied(self, item):
         return (item.get("asset_id", "") + MANUAL_SUFFIX).casefold() in self.ids
 
-    @staticmethod
-    def _plain_keys(item, version):
-        if item.get("package") and version:
-            for name in (item.get("product", ""), item["package"]):
-                yield web_product_key(item.get("vendor", ""), name), version
-
     def plain_match(self, item, version):
-        # A plain row can be a duplicate, but cannot supply package findings.
         site = item.get("hostname", "").casefold()
-        for key in self._plain_keys(item, version):
+        for key in plain_keys(item, version):
             for asset_id in self.keys.get((site if self.require_same_site else "", key), ()):
                 if not self.rows[asset_id].cpe:
                     return asset_id
@@ -373,15 +364,15 @@ class WebCoverage:
             return self.package_names[site, key]
         self.reserved[site, key] = asset
         self.ids.add(asset.asset_id.casefold())
-        for alias in self._plain_keys(item, asset.version):
+        for alias in plain_keys(item, asset.version):
             self.package_names[site, alias] = asset.asset_id
         return None
 
-    def classify(self, item, decision=None, *, local=False):
+    def classify(self, item, decision=None):
         decision = decision or web_decision(item)
         if decision.conflict:
             return "review", []
-        covered = self.covering(item, decision, local=local)
+        covered = self.covering(item, decision)
         if covered:
             return "monitored", covered
         if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision.version):

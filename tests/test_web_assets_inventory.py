@@ -43,6 +43,10 @@ PRODUCTS = [
 
 def build(tmp_path, *, snapshots=False):
     pytest.importorskip("cvebeacon_extensions")
+    yield from _dashboard(tmp_path, snapshots=snapshots)
+
+
+def _dashboard(tmp_path, *, snapshots=False):
     config = write_config(tmp_path, inventory=False)
     config.config_path.chmod(0o644)
     if snapshots:
@@ -72,13 +76,26 @@ def snapshots_on(tmp_path):
     yield from build(tmp_path, snapshots=True)
 
 
+@pytest.fixture
+def saved_web(tmp_path):
+    """Reading saved products and adding them to inventory only requires Core."""
+    for config, _, _, client in _dashboard(tmp_path):
+        allowlist, _ = paths(config, "Acme")
+        web_assets.save_allowlist(allowlist, {"client": "Acme", "assets": []})
+        yield config, client
+
+
 def seed(env, products=PRODUCTS):
     config, _, _, client = env
     assert save(client).status_code == 303
+    save_products(config, products)
+    return client
+
+
+def save_products(config, products):
     _, output = paths(config, "Acme")
     detail = {"client": "Acme", "products": [dict(item) for item in products], "reviews": []}
     web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
-    return client
 
 
 def save_snapshot(config, *asset_ids, client="Acme"):
@@ -155,8 +172,9 @@ def test_web_coverage_requires_the_observed_version_site_and_scope(blank):
     write_managed(blank[0], [npm])
     client = seed(blank, [item])
     assert "Monitored" in row(page(client), "Lodash")
+    write_managed(blank[0], [replace(npm, purl="pkg:npm/lodash", version="4.17.21")])
+    assert "Monitored" in row(page(client), "Lodash")
     for other in (replace(npm, system_id="b.example"), replace(npm, client="Elsewhere"),
-                  replace(npm, purl="pkg:npm/lodash", version="4.17.21"),
                   replace(npm, purl="pkg:npm/lodash?repository_url=other"),
                   replace(npm, purl="pkg:npm/lodash#lib"),
                   replace(npm, product="@other/lodash", purl="pkg:npm/%40other/lodash")):
@@ -177,8 +195,10 @@ def test_web_coverage_checks_saved_snapshot_owner_host_scope_and_digest(snapshot
                       replace(exact, cpe="cpe:2.3:o:nginx:nginx:*:*:*:*:*:*:*:*"), exact):
         snapshot(output.parent, name=output.stem, rows=[candidate.to_dict()])
         web_assets.replace_bytes(review, saved)
-        assert ("Monitored" in row(page(client), "nginx")) == (candidate == exact)
-        assert ("Already monitored" in preview(client, ["w-nginx"]).text) == (candidate == exact)
+        # A CPE on just one side falls back to vendor and product.
+        matched = candidate == exact or bool(candidate.cpe)
+        assert ("Monitored" in row(page(client), "nginx")) == matched
+        assert ("Already monitored" in preview(client, ["w-nginx"]).text) == matched
     web_assets.replace_bytes(output, output.read_bytes() + b" ")
     assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
 
@@ -190,9 +210,9 @@ def test_web_coverage_exact_plain_cpe_compatibility_and_blank_separation(blank):
     base = Asset("existing", "nginx", "nginx", system_id="a.example", client="Acme")
     write_managed(blank[0], [replace(base, cpe=cpe), replace(base, asset_id="other", version="1.25.3")])
     card = products_card(page(client))
-    assert "Needs review" in card.split('id="product-empty"', 1)[1].split("</tr>", 1)[0]
+    assert "Monitored" in card.split('id="product-empty"', 1)[1].split("</tr>", 1)[0]
     assert "Monitored" in card.split('id="product-explicit"', 1)[1].split("</tr>", 1)[0]
-    assert products_card(page(client, view="tech")).count("<strong>nginx</strong>") == 3
+    assert products_card(page(client, view="tech")).count("<strong>nginx</strong>") == 2
     write_managed(blank[0], [replace(base, cpe=cpe.replace(":*:", ":1.25.3:", 1))])
     assert "Already monitored" in preview(client, ["w-nginx"]).text
 
@@ -203,13 +223,15 @@ def test_web_coverage_preserves_exact_additions_and_explicit_scope(blank):
     client = seed(blank, [item, PRODUCTS[1]])
     asset = Asset("other", "nginx", "nginx", "1.25.3", system_id="a.example", client="Acme")
     for other in (replace(asset, cpe=cpe, version=""), replace(asset, cpe=cpe.replace("windows", "linux")),
-                  replace(asset, cpe=cpe.replace(":a:", ":o:")), asset,
+                  replace(asset, cpe=cpe.replace(":a:", ":o:")),
                   replace(asset, repository="https://example.com/repo", commit="a" * 40)):
         write_managed(blank[0], [other, Asset("npm", product="lodash", version="4.17.21",
                                               purl="pkg:npm/lodash", client="Acme")])
         assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
+    write_managed(blank[0], [asset])
+    assert "Already monitored" in preview(client, ["w-nginx"]).text
     write_managed(blank[0], [replace(asset, system_id="b.example", cpe=cpe.replace(":*:", ":1.25.3:", 1))])
-    assert "Monitored" in row(page(client), "nginx")
+    assert "Ready to add" in row(page(client), "nginx")
 
 
 @pytest.mark.parametrize("source", ["snapshot", "manual"])
@@ -439,7 +461,8 @@ def test_review_rows_need_a_typed_version_and_use_it(blank):
         refused = preview(client, ["w-wp"], {"w-wp": bad})
         assert "/web-assets/inventory/save" not in refused.text and refused.status_code == 200
     page_text = page(client)
-    assert "Needs review" in row(products_card(page_text), "WordPress")
+    assert "Monitored" in row(products_card(page_text), "WordPress")
+    assert "Monitored" in row(products_card(page_text), "jQuery")
 
 
 
@@ -822,7 +845,7 @@ def test_plain_package_needs_review_before_bulk_add(blank):
     assert confirmation(preview(client, action="all"))["pick"] == ["w-nginx"]
 
 
-def test_generic_matches_only_manual_host_and_exact_product(blank):
+def test_generic_matches_only_confirmed_site_product_and_version(blank):
     from cvebeacon.web_inventory import WebCoverage
 
     config = blank[0]
@@ -834,21 +857,26 @@ def test_generic_matches_only_manual_host_and_exact_product(blank):
     finding = Finding(saved, Vulnerability("CVE-2026-1234", cvss_score=9.9), A.AFFECTED, "high", "saved")
     StateStore(config.database_path).record_scan([QueryResult(saved, (finding,), ())])
     assert "Critical" in row(page(client), "Swiperish")
-    for other in (replace(saved, system_id="other.example"), replace(saved, vendor="different"),
-                  replace(saved, version="8.4.6"), replace(saved, asset_id="unrelated")):
+    for other in (replace(saved, system_id="other.example"), replace(saved, vendor="different")):
         write_managed(config, [other])
         assert "Needs review" in row(page(client), "Swiperish")
+    write_managed(config, [replace(saved, version="8.4.6")])
+    assert "Version change pending" in row(page(client), "Swiperish")
+    write_managed(config, [replace(saved, asset_id="unrelated")])
+    text = row(page(client), "Swiperish")
+    assert "Monitored" in text and "Awaiting scan" in text and "Critical" not in text
     collision = WebCoverage("Acme", [replace(saved, client="Other")], {saved.asset_id: saved})
     assert collision.classify(item) == ("review", [])
 
 
-def test_groups_separate_versions_packages_and_show_embedded_version(blank):
+def test_groups_combine_versions_separate_packages_and_show_embedded_version(blank):
     items = [PRODUCTS[0], dict(PRODUCTS[0], asset_id="new", versions=["1.25.4"]),
              dict(PRODUCTS[0], asset_id="npm", ecosystem="npm", package="nginx"),
              dict(PRODUCTS[2], cpe="cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*")]
     client = seed(blank, items)
     text = products_card(page(client, view="tech", version="with"))
-    assert text.count("<strong>nginx</strong>") == 3
+    assert text.count("<strong>nginx</strong>") == 2
+    assert "1.25.3" in row(text, "nginx") and "1.25.4" in row(text, "nginx")
     assert "6.7.2" in row(text, "WordPress")
     assert "6.7.2" in row(page(client, version="with"), "WordPress")
 
@@ -944,10 +972,10 @@ def test_site_results_and_group_links_count_distinct_local_cves(snapshots_on):
         assert "Medium" in local and "1 CVE" in local and "Critical" not in local
         assert "Medium" in repeated and "exact_asset=row" in repeated and "row-two" not in repeated
         assert "Critical" in other and "exact_asset=row-two" in other and "1 CVE" in other
-        assert "Monitored" in fallback and "No results for this site" in fallback
+        assert "Ready to add" in fallback and "Not monitored" in fallback
         assert "exact_asset" not in fallback and "Critical" not in fallback
     tech = products_card(page(client, view="tech"))
-    assert tech.count("<strong>nginx</strong>") == 2
+    assert tech.count("<strong>nginx</strong>") == 1 and "Coverage unknown" in tech
     group = row(tech, "nginx").split("</tr>")[0]
     assert "2 CVEs" in group and "Critical" in group
     links = [html.unescape(url) for url in re.findall(r'href="([^"]*exact_asset=[^"]*)"', group)]
@@ -974,3 +1002,50 @@ def test_product_link_keeps_equivalent_package_and_excludes_unrelated_findings(b
     response = client.get(url)
     assert response.status_code == 200 and "CVE-2026-1101" in response.text
     assert "CVE-2026-1100" not in response.text and "CVE-2026-1102" not in response.text
+
+
+@pytest.mark.parametrize("item", [PRODUCTS[2], dict(PRODUCTS[1], versions=[], inventory=False),
+                                  dict(PRODUCTS[0], versions=[], cpe="cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*")])
+def test_add_without_version_needs_an_explicit_choice_and_links_only_possible_matches(saved_web, item):
+    config, client = saved_web
+    save_products(config, [item])
+    key = item["asset_id"]
+    assert 'name="without_version"' in row(page(client), item["name"])
+    assert "/inventory/save" not in preview(client, [key]).text
+    assert "/inventory/save" not in preview(client, action="all", without_version=key).text
+    assert "/inventory/save" not in preview(client, [key], {key: "1.2"}, without_version=key).text
+    proposal = preview(client, [key], without_version=key)
+    assert "Possible matches need review" in proposal.text
+    assert confirmation(proposal)["without_version"] == [key]
+    assert save_inventory(client, proposal, without_version=[]).status_code == 409
+    assert save_inventory(client, proposal).status_code == 303
+    saved, = managed_rows(config)
+    assert saved.version == "" and saved.system_id == item["hostname"] and saved.asset_id == key + "-m"
+    assert saved.cpe == item.get("cpe", "")
+    assert saved.purl == ("pkg:npm/lodash" if item.get("package") else "")
+    finding = Finding(saved, Vulnerability("CVE-2026-1200"), A.AFFECTED, "high", "Saved")
+    StateStore(config.database_path).record_scan([QueryResult(saved, (finding,), ())])
+    text = row(page(client), item["name"])
+    assert "Needs review" in text and "Possible matches need review" in text
+    link = html.unescape(re.search(r'href="([^"]+)">1 CVE</a>', text)[1])
+    details = client.get(link)
+    assert details.status_code == 200 and "CVE-2026-1200" in details.text
+    entry = next(part for part in details.text.split("<tr") if "CVE-2026-1200" in part)
+    assert "Needs review" in entry and ">Affected<" not in entry
+
+
+def test_without_version_cannot_override_a_new_detection_or_ineligible_evidence(saved_web):
+    config, client = saved_web
+    item = PRODUCTS[2]
+    items = [item, PRODUCTS[0], PRODUCTS[3]]
+    for key, fields in (("implied", {"evidence_types": ["implied"]}), ("link", {"evidence_types": ["url"]}),
+                        ("generic", {"vendor": "banner"}), ("service", {"category": "analytics"}),
+                        ("embedded", {"cpe": "cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*"})):
+        items.append(dict(item, asset_id=key, **fields))
+    save_products(config, items)
+    ids = [p["asset_id"] for p in items]
+    proposal = preview(client, ids, without_version=ids)
+    assert confirmation(proposal)["pick"] == ["w-wp"]
+    save_products(config, [dict(item, versions=["6.7.2"])])
+    assert save_inventory(client, proposal).status_code == 409
+    assert not config.inventory_directory.exists()

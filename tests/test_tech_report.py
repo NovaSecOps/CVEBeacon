@@ -1510,8 +1510,14 @@ def test_mixed_versions_keep_known_results_without_claiming_full_coverage(seeded
     assert [cve["cve_id"] for cve in row["cves"]] == [id_for(50)]
     tech = products_page(seeded, view="tech")
     assert "Coverage unknown" in tech and "Critical" in tech and "1 CVE</a>" in tech
-    if not managed:
-        second = products_page(seeded).split('id="product-second"')[1].split("</tr>")[0]
+    endpoints = products_page(seeded)
+    first = endpoints.split('id="product-first"')[1].split("</tr>")[0]
+    second = endpoints.split('id="product-second"')[1].split("</tr>")[0]
+    assert "1 CVE</a>" in first and "Critical" in first
+    assert "1 CVE</a>" not in second and "Critical" not in second
+    if managed:
+        assert "Awaiting scan" in second
+    else:
         assert "Ready to add" in second and "Version change pending" not in second
 
 
@@ -1665,13 +1671,15 @@ def test_package_advisory_without_cve_has_its_own_link_and_count(seeded):
 @pytest.mark.parametrize("sites", [1, 2])
 @pytest.mark.parametrize("scan", ["complete", "off", "failed", "waiting"])
 def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
-    """Each scan covers the same 7 inventory cases x 4 detection cases in every output."""
+    """Each scan covers the same 8 inventory cases x 4 detection cases in every output."""
+    from cvebeacon import web_inventory_actions as actions
+    from cvebeacon.web_inventory import WebCoverage
     from cvebeacon.config import InventoryConfig
 
     config = replace(write_config(tmp_path, inventory=False), inventory=InventoryConfig(path=None, web_snapshots=True))
     products, managed, snapshots, results, expected = [], [], [], [], {}
     detections = {"one": ["1.4"], "two": ["1.0", "1.4"], "none": [], "endpoints": ["1.4"]}
-    for kind in ("same", "other", "blank", "global", "package", "cpe", "snapshot"):
+    for kind in ("same", "other", "blank", "global", "package", "cpe", "snapshot", "added"):
         for detection, versions in detections.items():
             name = f"{kind}-{detection}"
             number = 100 + len(expected)
@@ -1681,6 +1689,15 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                                versions=versions, inventory=len(versions) == 1)
                 version = {"other": "2.6", "blank": ""}.get(kind, "1.4")
                 asset = Asset(key, "nginx", name, version, system_id=site, client=CLIENT)
+                if kind == "added":
+                    # Add with the version undisclosed, then replay each later detection.
+                    initial = dict(product, versions=[], inventory=False)
+                    tech_report.match_products(CLIENT, [initial], {}, [])
+                    pairs, skipped, unknown = actions.plan_rows(
+                        [initial], [key], {}, CLIENT, coverage=WebCoverage(CLIENT), without_version={key})
+                    assert not skipped and not unknown
+                    (_, asset), = pairs
+                    assert asset.version == "" and asset.asset_id == key + "-m" and asset.system_id == site
                 if kind == "package":
                     product.update(ecosystem="npm", package=name)
                     asset = replace(asset, ecosystem="npm", purl=f"pkg:npm/{name}@1.4")
@@ -1692,11 +1709,12 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 label = {"complete": "Monitored", "off": "Coverage unknown",
                          "failed": "Coverage unknown", "waiting": "Awaiting scan"}[scan]
                 found = scan in {"complete", "off"}
-                if kind in {"blank", "other"} and versions:
+                if kind in {"blank", "other", "added"} and versions:
                     found = False
                     label = ("Version change pending" if kind == "other" else
-                             "Needs review" if detection == "two" else "Ready to add")
-                elif detection == "endpoints" or (kind == "blank" and scan != "waiting"):
+                             "Needs review" if detection == "two" or (kind == "added" and detection == "one")
+                             else "Ready to add")
+                elif detection == "endpoints" or (kind in {"blank", "added"} and scan != "waiting"):
                     label = "Coverage unknown"
                 expected[site, name] = (label, 1 if found else None, id_for(number) if found else "")
                 if kind == "global":
@@ -1726,7 +1744,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
         book = load_workbook(BytesIO(export(browser, "xlsx").data))
         try:
             sheet = list(book["Technologies"].iter_rows(min_row=8, values_only=True))
-            details = {(r[0], r[1]): r[5] for r in book["CVEs"].iter_rows(min_row=8, values_only=True)}
+            details = {(r[0], r[1]): r for r in book["CVEs"].iter_rows(min_row=8, values_only=True)}
         finally:
             book.close()
         screen = re.findall(r'<tr>\s*<th scope="row" class="tech-report-name".*?</tr>', page(browser).text, re.S)
@@ -1734,7 +1752,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
         tech = {match[1]: row for row in products_page(browser, view="tech").split("</tr>")
                 if (match := re.search(r"<strong>([a-z-]+)</strong>", row))}
         assert len(data) == len(rows) == len(sheet) == len(screen) == len(cards) == len(expected)
-        assert len(tech) == 28
+        assert len(tech) == 32
         labels = {"coverage_unknown": "Coverage unknown", "version_change_pending": "Version change pending",
                   "awaiting_scan": "Awaiting scan", "monitored": "Monitored", "ready": "Ready to add",
                   "review": "Needs review"}
@@ -1750,7 +1768,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 "CSV": (line["Site"], line["Technology"]) == key and label in line["Status"]
                        and line["CVE ID"] == identifier,
                 "XLSX": cells[:2] == key and label in cells[4] and cells[5:7] == (count, count)
-                        and details.get(key, "") == identifier,
+                        and (details[key][5] if key in details else "") == identifier,
                 "Products": label in product and ("1 CVE" in product) == bool(count)
                             and ("Critical" in product) == bool(count) and "No CVEs" not in product,
             }
@@ -1758,8 +1776,11 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 checks[view] = (key[1] in html and label in html and
                                 ("CVEs (1)" in html and identifier in html if count
                                  else "CVE-" not in html and ("Unavailable" in html or "Awaiting scan" in html)))
-            if row["cves"] and key[1] == "blank-none":
-                checks["review"] = row["cves"][0]["applicability"] == line["Applicability"] == "needs_review"
+            if row["cves"] and key[1] in {"blank-none", "added-none"}:
+                checks["review"] = (row["cves"][0]["applicability"] == line["Applicability"]
+                                    == details[key][8] == "needs_review"
+                                    and all("Needs review" in view for view in (table, card, product))
+                                    and "Possible matches need review" in product)
             errors.extend((key, view, label, count) for view, ok in checks.items() if not ok)
         assert not errors, errors
     finally:
@@ -1831,8 +1852,8 @@ def test_compare_cpes_when_both_are_present(seeded, detected, inventory, matched
 def test_web_coverage_report_splits_blanks_and_rejects_stale_findings(seeded):
     config, _ = seeded
     exact = Asset("exact", "nginx", "nginx", "1.25.3", client=CLIENT, system_id="a.example")
-    blank = Asset("blank", "nginx", "nginx", "", client=CLIENT, system_id="a.example")
-    save_review(config, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="unknown", versions=[])])
+    blank = Asset("blank", "nginx", "nginx", "", client=CLIENT, system_id="b.example")
+    save_review(config, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="unknown", hostname="b.example", versions=[])])
     write_managed(config, [exact, blank], CLIENT)
     state = StateStore(config.database_path)
     state.record_scan([QueryResult(asset, (Finding(asset, Vulnerability(id_for(number), cvss_score=score),
@@ -1867,18 +1888,22 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(seeded):
     blank = Asset("blank-m", "nginx", "nginx", client=CLIENT, system_id="a.example")
     exact = Asset("w-nginx-m", "nginx", "nginx", "+1.25.3", client=CLIENT, system_id="a.example")
     write_managed(config, [blank, exact], CLIENT)
-    rows = {tuple(r["versions"]): r for r in export(seeded).json["technologies"]}
-    assert rows[("+1.25.3",)]["severity"] == "critical"
-    assert rows[("1.25.5",)]["status"] == "ready" and not rows[("1.25.5",)]["cves"]
-    assert rows[()]["coverage"] == "awaiting_scan"
-    assert rows[("1", "2")]["status"] == "review" and not rows[("1", "2")]["covered_ids"]
-    assert rows[("6.7.2",)]["technology"] == "WordPress"
+    nginx, wordpress = export(seeded).json["technologies"]
+    assert nginx["versions"] == ["+1.25.3", "1", "1.25.5", "2"]
+    assert nginx["coverage"] == "coverage_unknown" and nginx["severity"] == "critical"
+    assert nginx["covered_ids"] == ["blank-m", "w-nginx-m"]
+    assert wordpress["versions"] == ["6.7.2"] and wordpress["technology"] == "WordPress"
+    products = products_page(seeded)
+    new = products.split('id="product-new"')[1].split("</tr>")[0]
+    conflict = products.split('id="product-conflict"')[1].split("</tr>")[0]
+    assert "Ready to add" in new and "Critical" not in new
+    assert "Needs review" in conflict and "Critical" not in conflict
     csv_rows = list(csv.DictReader(StringIO(export(seeded, "csv").text)))
-    assert [r["CVE ID"] for r in csv_rows if r["Versions"] == "1.25.5"] == [""]
+    assert {r["CVE ID"] for r in csv_rows if "1.25.5" in r["Versions"]} == {id_for(i) for i in (1, 2, 3)}
     write_managed(config, [exact, Asset("new-m", "nginx", "nginx", "1.25.5",
                                         client=CLIENT, system_id="a.example")], CLIENT)
-    assert next(r for r in export(seeded).json["technologies"]
-                if r["versions"] == ["1.25.5"])["coverage"] == "awaiting_scan"
+    new = products_page(seeded).split('id="product-new"')[1].split("</tr>")[0]
+    assert "Awaiting scan" in new and "Critical" not in new
 
 
 @pytest.mark.parametrize("table", ["scan_assets", "current_findings"])
@@ -1918,26 +1943,26 @@ def test_blank_version_results_are_only_possible_matches(seeded):
     StateStore(config.database_path).record_scan([scan_result(blank, 50)])
     checked, other = export(seeded).json["technologies"]
     assert checked["status"] == "monitored" and checked["coverage"] == "coverage_unknown"
-    assert checked["current_count"] is checked["window_count"] is None
+    assert checked["current_count"] == checked["window_count"] == 1
     assert checked["cves"][0]["applicability"] == "needs_review"
     assert not other["cves"] and other["status"] == "review"
     for text in (page(seeded).text, page(seeded, print="1").text, export(seeded, "csv").text,
                  products_page(seeded), products_page(seeded, view="tech")):
         assert "Possible matches need review" in text
-        assert "1 CVE in window" not in text and "No CVEs found yet" not in text
+        assert "No CVEs found yet" not in text
     tech = products_page(seeded, view="tech")
-    assert tech.count("<strong>nginx</strong>") == 2 and "Critical" in tech and "Needs review" in tech
+    assert tech.count("<strong>nginx</strong>") == 1 and "Critical" in tech and "Needs review" in tech
     book = load_workbook(BytesIO(export(seeded, "xlsx").data))
     try:
         assert "Possible matches need review" in book["Technologies"]["E8"].value
         assert book["CVEs"]["I8"].value == "needs_review"
-        assert book["By site"]["G8"].value is None
+        assert book["By site"]["G8"].value == 1
     finally:
         book.close()
 
 
 @pytest.mark.parametrize("snapshot", [False, True])
-def test_blank_inventory_and_detected_version_are_pending(snapshots_on, snapshot):
+def test_blank_inventory_cannot_explain_or_block_a_detected_version(snapshots_on, snapshot):
     from cvebeacon_extensions.contract import write_snapshot
 
     config, _, _, client = snapshots_on
@@ -1949,9 +1974,10 @@ def test_blank_inventory_and_detected_version_are_pending(snapshots_on, snapshot
     else:
         write_managed(config, [asset], CLIENT)
     StateStore(config.database_path).record_scan([scan_result(asset, 50)])
-    row = assert_unchecked((config, client), "version_change_pending", "Version change pending",
-                           versions=("1.25.3", "Version not disclosed"))
-    assert row["inventory_versions"] == [""] and not row["covered_ids"]
+    data = config, client
+    row = assert_unchecked(data, "unmonitored", "Ready to add")
+    assert not row["inventory_versions"] and not row["covered_ids"]
+    assert "Version change pending" not in products_page(data)
 
 
 def test_manual_versions_and_coverage_stay_separate(seeded):
@@ -1962,14 +1988,17 @@ def test_manual_versions_and_coverage_stay_separate(seeded):
     asset = Asset("one-m", "swiperish", "swiperish", "1.2", system_id="a.example", client=CLIENT)
     write_managed(config, [asset], CLIENT)
     StateStore(config.database_path).record_scan([scan_result(asset, 50)])
-    rows = {tuple(r["asset_ids"]): r for r in export(seeded).json["technologies"]}
-    assert set(rows) == {("one",), ("two",), ("three",)}
-    assert rows["one",]["current_count"] == 1
-    assert rows["two",]["status"] == rows["three",]["status"] == "review"
-    assert rows["two",]["coverage"] == rows["three",]["coverage"] == "unmonitored"
-    assert rows["two",]["versions"] == ["1.2"] and rows["three",]["versions"] == ["2.3"]
-    assert products_page(seeded, view="tech").count("<strong>Swiperish</strong>") == 3
-    assert len(list(csv.DictReader(StringIO(export(seeded, "csv").text)))) == 3
+    row, = export(seeded).json["technologies"]
+    assert row["asset_ids"] == ["one", "three", "two"] and row["versions"] == ["1.2", "2.3"]
+    assert row["coverage"] == "coverage_unknown" and row["current_count"] == 1
+    assert products_page(seeded, view="tech").count("<strong>Swiperish</strong>") == 1
+    text = products_page(seeded)
+    for key in ("one", "two", "three"):
+        endpoint = text.split(f'id="product-{key}"')[1].split("</tr>")[0]
+        assert ("Critical" in endpoint) == (key != "three")
+        assert ("Needs review" in endpoint) == (key == "three")
+    line, = csv.DictReader(StringIO(export(seeded, "csv").text))
+    assert line["CVE ID"] == id_for(50) and line["Status"] == "Coverage unknown"
 
 
 @pytest.mark.parametrize("field", ["asset_id", "system_id"])
@@ -2010,7 +2039,7 @@ def test_saved_expanded_label_keeps_web_pages_readable(seeded):
             assert "nginx" in response.text and "Managed inventory coverage is unavailable" in response.text
 
 
-def test_snapshot_paths_keep_separate_scan_coverage(snapshots_on):
+def test_snapshot_paths_keep_known_results_and_warn_about_missing_scans(snapshots_on):
     config, _, _, client = snapshots_on
     save_snapshot(config, "one", "two", "three", client=CLIENT)
     save_review(config, [dict(PRODUCTS[0], asset_id=key) for key in ("one", "two", "three")])
@@ -2019,13 +2048,12 @@ def test_snapshot_paths_keep_separate_scan_coverage(snapshots_on):
                                                  scan_result(replace(asset, asset_id="two"), 50)])
     data = config, client
     rows = export(data).json["technologies"]
-    assert len(rows) == 2
-    known, waiting = rows
-    assert known["asset_ids"] == ["one", "two"] and known["window_count"] == 1
-    assert waiting["coverage"] == "awaiting_scan" and waiting["asset_ids"] == ["three"]
+    known, = rows
+    assert known["asset_ids"] == known["covered_ids"] == ["one", "three", "two"]
+    assert known["window_count"] == 1 and known["coverage"] == "coverage_unknown"
     tech = products_page(data, view="tech")
-    assert tech.count("<strong>nginx</strong>") == 2 and "Awaiting scan" in tech and "Critical" in tech
-    assert "CVE counts unavailable" in page(data, print="1").text
+    assert tech.count("<strong>nginx</strong>") == 1 and "Coverage unknown" in tech and "Critical" in tech
+    assert "1 CVE in window" in page(data, print="1").text
 
 
 def test_disabled_source_cannot_charge_the_limit_or_raise_severity(seeded, monkeypatch):

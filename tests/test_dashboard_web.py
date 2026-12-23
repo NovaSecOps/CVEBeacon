@@ -405,7 +405,7 @@ def test_reason_labels_and_hidden_version_hint(web):
         assert label in page.text
     for reason in reasons:
         assert f'<span class="muted">{reason}</span>' in page.text
-    assert "Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory." in page.text
+    assert "Many sites hide version numbers. For products marked Needs review, enter a version or choose Add without a version when available. Possible matches need review." in page.text
 
 
 def test_redirect_detail_prefills_add_site_form_without_saving(web):
@@ -809,7 +809,7 @@ def test_detected_product_table_groups_sorts_and_uses_product_tags(web):
         assert label in table
     assert "Read 4 script and style files from the sites (2 skipped)." in client.get(
         "/web-assets/detection?client=Acme").text
-    assert "Many sites hide version numbers. Products without a version are marked Needs review. Enter the version yourself to add one to the inventory." in client.get(
+    assert "Many sites hide version numbers. For products marked Needs review, enter a version or choose Add without a version when available. Possible matches need review." in client.get(
         "/web-assets/detection?client=Acme").text
 
 

@@ -63,9 +63,15 @@ def typed_version(text):
     return value
 
 
+def can_add_without_version(item):
+    """Only direct product evidence with no disclosed or embedded version qualifies."""
+    return bool(item.get("hostname") and not any(v.strip() for v in item.get("versions", ()))
+                and web_decision(item).version == "")
+
+
 def build_row(item, client, version):
     """Build one validated inventory row from a saved detection, never from form data."""
-    if not version:
+    if not version and (version != "" or not can_add_without_version(item)):
         raise RowRefused("Enter a version for this product.")
     try:
         if item.get("cpe") and item.get("package"):
@@ -90,7 +96,7 @@ def build_row(item, client, version):
     return asset
 
 
-def plan_rows(products, picks, versions, client, *, coverage, everything=False):
+def plan_rows(products, picks, versions, client, *, coverage, everything=False, without_version=()):
     """Decide what to add. Returns (rows, skipped, unknown) from the saved products only.
 
     ``picks`` are asset IDs and ``versions`` maps an asset ID to the text typed for it.
@@ -124,7 +130,13 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False):
             skipped.append((label, "A third-party service has no installed version to scan."))
             continue
         try:
-            version = ready_version(item) if status == "ready" else typed_version(versions.get(asset_id, ""))
+            typed = versions.get(asset_id, "")
+            if asset_id in without_version:
+                if typed.strip() or status != "review":
+                    raise RowRefused("Choose either a version or Add without a version.")
+                version = ""
+            else:
+                version = ready_version(item) if status == "ready" else typed_version(typed)
             asset = build_row(item, client, version)
             if coverage.reserve(item, asset):
                 raise RowRefused("This version is already in inventory or selected for this site.")

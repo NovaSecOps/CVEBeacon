@@ -35,7 +35,7 @@ from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
 from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot,
-                            valid_npm_name, valid_web_text, web_decision)
+                            technology_key, valid_npm_name, valid_web_text)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -415,8 +415,7 @@ def _decorate_product(item):
     """Display fields derived from one saved product; shared by the page and the add actions."""
     item["display_name"] = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
     item["site_label"] = _site_label(item)
-    item["decision"] = web_decision(item)
-    versions = item["shown_versions"] = actions.shown_versions(item, item["decision"])
+    versions = item["shown_versions"]
     item["has_version"] = bool(versions)
     item["display_version"] = ", ".join(versions) or "Version not disclosed"
     confidence = item.get("confidence", "").casefold()
@@ -438,7 +437,7 @@ def _technology_rows(rows, findings):
     """One row per technology, in one pass over the already filtered product rows."""
     groups = {}
     for item in rows:
-        group = groups.setdefault(item["display_name"].casefold(), {
+        group = groups.setdefault(technology_key(item), {
             "name": item["display_name"], "sites": {}, "versions": {}, "categories": [],
             "rank": 0, "label": "Unknown", "class": "neutral", "items": [],
         })
@@ -490,12 +489,13 @@ def _cve_cell(items, findings):
     if not ids:
         item = next((item for item in items if item["inventory_versions"]), items[0])
         return {"state": item["coverage"], "label": coverage_label(item, pending="Unavailable")}
-    states = {item["coverage"] for item in items if item["covered_ids"] or item["has_version"]}
+    states = {item["coverage"] for item in items if item["covered_ids"] or item["shown_versions"]}
     state = states.pop() if len(states) == 1 else "coverage_unknown"
     assets = sorted(key for key in ids if findings and findings.get(key))
     rows = [row for key in assets for row in findings[key]]
     top = max((row["cvss_score"] for row in rows if row["cvss_score"] is not None), default=None)
-    return {"state": state, "label": coverage_label({"coverage": state}), "assets": assets,
+    label = coverage_label({"coverage": state, "possible": any(item["possible"] for item in items)})
+    return {"state": state, "label": label, "assets": assets,
             "count": len({row["cve_id"] for row in rows}), "level": _severity_level(top),
             "review": any(row["applicability"] == "needs_review" for row in rows)}
 
@@ -936,7 +936,6 @@ def create_web_blueprint(config):
             "style": "stylesheet", "manifest": "manifest", "robots": "robots.txt",
         }
         for item in products:
-            _decorate_product(item)
             labels = [evidence_words[kind] for kind in item.get("evidence_types", [])
                       if kind in evidence_words]
             labels.extend(f"Inferred from {source}" for source in item.get("implied_by", []))
@@ -971,11 +970,13 @@ def create_web_blueprint(config):
                 for item in products:
                     item["cve"] = _cve_cell([item], findings)
         for item in products:
+            _decorate_product(item)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
             if item.get("plain_match"):
                 item["status_label"] += f" · Existing inventory row {item['plain_match']}"
             item["pickable"] = (bool(item.get("asset_id")) and item["status"] in {"ready", "review"}
                                 and not item["inventory_versions"] and not item["id_in_use"])
+            item["allow_blank"] = item["pickable"] and actions.can_add_without_version(item)
             distinct = list(dict.fromkeys(item["shown_versions"]))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
             item["rep"] = _report_state(item, marks)
@@ -991,7 +992,7 @@ def create_web_blueprint(config):
         matched, technologies, chip_sites = [], set(), set()
         for item in products:
             chip_sites.add(_site_label(item))
-            technologies.add(item["display_name"].casefold())
+            technologies.add(technology_key(item))
             if item["confidence_class"] in chips:
                 chips[item["confidence_class"]] += 1
             chips["with_version" if item["has_version"] else "without_version"] += 1
@@ -1688,6 +1689,7 @@ def create_web_blueprint(config):
         if mode == "selected" and not picks:
             raise ConfigurationError("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
+        without_version = set(request.form.getlist("without_version")) if mode == "selected" else set()
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
         match_products(client, products, snapshots, assets)
@@ -1698,7 +1700,8 @@ def create_web_blueprint(config):
             if not picks:
                 raise ConfigurationError("No ready products match those filters.")
         rows, skipped, unknown = actions.plan_rows(
-            products, picks, versions, profile["name"], coverage=coverage, everything=mode == "all")
+            products, picks, versions, profile["name"], coverage=coverage, everything=mode == "all",
+            without_version=without_version)
         return profile, data, assets, rows, skipped, unknown, description
 
     def form_client():

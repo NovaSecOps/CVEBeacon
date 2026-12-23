@@ -486,31 +486,6 @@ def _web_rows(assets):
             and _matches(WEB_ASSET_ID, base := row.asset_id[:-len(actions.MANUAL_SUFFIX)])}
 
 
-def _row_digest(row, entry, item, first_run):
-    """Only an unclassified legacy row can acquire ownership without an Auto write."""
-    if not row:
-        return ""
-    if entry is not None and "digest" in entry:
-        saved = entry["digest"]
-        return saved if saved and saved == actions.digest([row]) else ""
-    if entry is None and not first_run:
-        return ""
-    # Without a detection only a plain row can be reconstructed from its verified ID.
-    if item is None:
-        item = dict(asset_id=row.asset_id[:-len(actions.MANUAL_SUFFIX)], hostname=row.system_id,
-                    vendor=row.vendor, product=row.product)
-    elif not item["inventory"] or item["vendor"] in GENERIC_VENDORS:
-        return ""
-    try:
-        if item.get("cpe") and split_cpe23(item["cpe"])[3] not in ("*", "-"):
-            item = dict(item, cpe=exact_cpe_version(item["cpe"], row.version))
-        if actions.build_row(item, row.client, row.version) == row:
-            return actions.digest([row])
-    except (ValueError, IndexError):
-        pass
-    return ""
-
-
 def _advance(state, observation, client, web_rows, applied_at):
     repeated = observation.id == state["run"]
     endpoints = {}
@@ -523,7 +498,10 @@ def _advance(state, observation, client, web_rows, applied_at):
         entry = entries.get(identity)
         item = observation.products.get(identity)
         row = web_rows.get(identity)
-        digest = _row_digest(row, entry, item, not state["run"])
+        # Only an unchanged Auto write carries authority into another detection.
+        digest = entry.get("digest", "") if entry and row else ""
+        if digest and digest != actions.digest([row]):
+            digest = ""
         if item is not None:
             site = item["site_id"]
             if row is not None and not web_associated(item, row):

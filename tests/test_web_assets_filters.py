@@ -83,18 +83,17 @@ def test_unknown_and_oversized_parameters_are_ignored_and_escaped(web):
 def test_by_technology_view(web):
     client = seed(web, SAMPLE)
     table = results(client, view="tech")
-    assert names(table) == ["Alpha", "Alpha", "Beta", "Delta", "Gamma"]
-    assert table.count("<details class=\"product-group web-tech-group\">") == 5
+    assert names(table) == ["Alpha", "Beta", "Delta", "Gamma"]
+    assert table.count("<details class=\"product-group web-tech-group\">") == 4
     assert 'class="table-wrap web-tech-table-wrap"' in table
     assert "web-tech-detail" in table
     alpha = table.split("<tr>")[2]
-    assert '<td class="num" data-label="Sites">2</td>' in alpha
+    assert '<td class="num" data-label="Sites">3</td>' in alpha
     assert 'web-version-badge">1.0</span> <span class="muted">x2</span>' in alpha
-    assert 'web-version-badge">2.0</span>' not in alpha
-    assert 'web-version-badge">2.0</span> <span class="muted">x1</span>' in table.split("<tr>")[3]
+    assert 'web-version-badge">2.0</span> <span class="muted">x1</span>' in alpha
     assert 'badge-conf-high">High</span>' in alpha
-    assert "Sites (2)" in alpha
-    beta = table.split("<tr>")[4]
+    assert "Sites (3)" in alpha
+    beta = table.split("<tr>")[3]
     assert "version not disclosed x1" in beta and "badge-conf-medium" in beta
     assert "Sites (1)" in beta
     assert len(names(results(client, view="tech", conf="low"))) == 3
@@ -164,12 +163,12 @@ def test_explicit_inventory_status_and_older_files(web):
     assert "Needs review" in results(client, view="tech", inv="review")
 
 
-def test_versions_of_one_technology_have_separate_rows(web):
+def test_versions_of_one_technology_group_into_a_single_row(web):
     client = seed(web, [
         product("a.example", "Swiper", versions=["8.4.5"], confidence="low", inventory=False),
         product("b.example", "Swiper", versions=["8.4.6"], confidence="low", inventory=False),
     ])
     table = results(client, view="tech")
-    assert names(table) == ["Swiper", "Swiper"]
+    assert names(table) == ["Swiper"]
     assert 'web-version-badge">8.4.5</span>' in table and 'web-version-badge">8.4.6</span>' in table
-    assert table.count('<td class="num" data-label="Sites">1</td>') == 2
+    assert '<td class="num" data-label="Sites">2</td>' in table
