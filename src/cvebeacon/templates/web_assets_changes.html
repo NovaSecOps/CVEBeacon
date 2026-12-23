@@ -88,14 +88,18 @@
 <form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
 <input type="hidden" name="manual_page" value="{{ manual_page }}"><input type="hidden" name="handover_token" value="{{ handover_token }}">
-<label><input type="checkbox" name="all_manual"> Select all on this page</label>
-<div class="table-wrap"><table class="table-dense"><thead><tr><th scope="col">Select</th><th scope="col">Client</th><th scope="col">Site</th><th scope="col">Product</th><th scope="col">Version</th></tr></thead><tbody>
-{% for key, row in manual[(manual_page - 1) * 100:manual_page * 100] %}
-<tr><td><input type="checkbox" name="manual" value="{{ key }}" aria-label="Select {{ row.product }} on {{ row.system_id }}"></td>
-<td>{{ row.client }}</td><td>{{ row.system_id or 'Site not recorded' }}</td><td>{{ row.product }}</td><td>{{ row.version or 'Version not disclosed' }}</td></tr>
+{% set eligible = manual_items|rejectattr(2)|list %}
+{% if eligible %}<label><input type="checkbox" name="all_manual"> Select all on this page ({{ eligible|length }} eligible)</label>{% endif %}
+<div class="table-wrap"><table class="table-dense web-sync-table" role="table"><thead role="rowgroup"><tr role="row">
+{% for heading in ('Select', 'Client', 'Site', 'Product', 'Version') %}<th scope="col" role="columnheader">{{ heading }}</th>{% endfor %}
+</tr></thead><tbody role="rowgroup">
+{% for key, row, issue in manual_items %}
+<tr role="row"><td role="cell" data-label="Select">{% if issue %}{{ issue }}{% else %}<input type="checkbox" name="manual" value="{{ key }}" aria-label="Select {{ row.product }} {{ row.version or 'Version not disclosed' }} on {{ row.system_id }}, row {{ loop.index }}">{% endif %}</td>
+<td role="cell" data-label="Client">{{ row.client }}</td><td role="cell" data-label="Site">{{ row.system_id or 'Site not recorded' }}</td>
+<td role="cell" data-label="Product">{{ row.product }}</td><td role="cell" data-label="Version">{{ row.version or 'Version not disclosed' }}</td></tr>
 {% endfor %}
 </tbody></table></div>
-<button type="submit" class="btn" name="action" value="handover">Let Auto manage the selected rows</button>
+{% if eligible %}<button type="submit" class="btn" name="action" value="handover">Let Auto manage the selected rows</button>{% endif %}
 </form>
 <nav class="pagination" aria-label="Rows outside Auto">
 {% if manual_page > 1 %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page-1) }}">Previous</a>{% endif %}

@@ -261,15 +261,17 @@ writes one `web_asset_add` audit entry per site, plus a `web_asset_import`
 summary entry, in the same transaction that rechecks your permission.
 
 The Detected products list on **Products** groups results by site by default and
-sorts each site by category and display name. The By category view groups a
+sorts each site by category and display name. **Previous** and **Next** keep
+your filters and show up to 500 rows per page. Counts and group totals cover
+all matching products across pages. The By category view groups a
 product once under its primary category, and By technology aggregates the same
 filtered rows into one row per technology. It shows the version when one was
 observed, or **Version not disclosed**, plus plain evidence labels such as
 response header, page markup, linked file, script file and stylesheet. An
 **Evidence** disclosure shows the source and a short matched excerpt as text;
 file evidence may also show its SHA-256 and byte count. Inferred products name
-the technology they follow and remain out of inventory rows when they have no
-direct evidence.
+the technology they follow. Inference alone never offers **Add**. A matching
+inventory row still counts as monitored and shows its findings.
 
 **Monitored** means this client's managed inventory or an enabled web snapshot
 has a matching row. A scan may still be due. For a managed row, enter the
@@ -329,6 +331,9 @@ its count and is hidden when there is nothing to add. All of them open the same
 confirmation page, which names the filter that produced the list, for example
 "Ready products with High or Medium confidence". **Add all N ready products**
 still ignores the filters.
+For more than 2,000 ready products, check and save one batch at a time.
+The preview and the confirmation after saving show the batch size and the
+remaining count. Repeat the same action to add the next batch.
 
 ### Reported marks
 
@@ -397,15 +402,17 @@ was saved, the callout says the reason counts are unavailable.
 When versions are hidden, the page explains where to review those products.
 When resource counts are present, it also says how many script and style files
 were read from the sites and how many were skipped. Products without a version
-are listed for review and are not added to the inventory automatically.
+are listed for review and stay out of automatic managed inventory additions.
+If you turn on `web_snapshots`, scans also include saved snapshot rows with
+a validated CPE and no version, without a separate selection on Products.
 Entries to review translate reason codes into plain wording and retain the raw
 code in muted text. Redirect details explain why the hop was blocked. For an
 unlisted host and port, the page offers to pre-fill the add-site form; saving
 still requires a fresh authorisation attestation. Reaching the redirect limit
 points to the Maximum redirects field. Request counts include connection
 attempts and redirects. The page never renders response bodies, cookie values
-or arbitrary response fields. Tables show at most 1,000 entries each; complete
-records stay in the private files.
+or arbitrary response fields. The Detection review table shows up to 1,000
+entries. Complete records stay in the private files.
 
 The client's inventory page links to **Web assets** and shows the number of
 authorised sites saved for that client. Web asset filenames remain keyed by the
@@ -438,18 +445,21 @@ Auto can update or remove an unchanged row that it wrote or that you
 explicitly handed over. Replacing or restoring an inventory puts all its
 rows under manual control, even if the contents are identical. Appending
 rows preserves the existing decisions for older rows. Choosing **Update**
-for a manual row leaves future changes under your control.
+for a manual row leaves future changes under your control. Choosing **Keep**
+for a version or a missing product puts that row under manual control until
+you hand it over again.
 
 To give Auto permission, run a complete detection. Open **Changes** in Review
 or Auto mode. Users with `manage_inventory` can see **Rows outside Auto**,
 including older rows whose last writer is unknown. Check the client, site,
 product and version. Select individual rows or **Select all on this page**
-(up to 100), choose **Let Auto manage the selected rows**, check the count
+(up to 100 eligible rows), choose **Let Auto manage the selected rows**, check the count
 and confirm. Repeat for the remaining rows you want to hand over.
 
 The latest complete detection must still show each selected product at its
-original site. The version can differ. If a row or the detection has changed
-since you opened the list, reload it and select again. A rejected selection
+original site. The version can differ. If the inventory is saved again, even
+with identical contents, or the detection, mode, removal setting or grace
+period changes, reload the list and select again. A rejected selection
 leaves the entire batch unchanged. Confirmation records permission in the
 audit log. It leaves the inventory and sync mode unchanged. On the next
 complete detection in Auto mode, Auto can update versions and, if automatic
@@ -461,7 +471,8 @@ detections of its site gets a **Not detected since YYYY-MM-DD** badge: in
 on Overview for Off. It stays in the inventory and is still included
 in CVE scans. With automatic removal off, someone must click **Remove** to
 remove it. **Keep** leaves it flagged in inventory and prevents automatic
-removal. **Undo keep** clears that decision.
+removal. **Undo keep** clears that decision. The row stays under manual
+control.
 The flag clears when the product is detected again. Failed, incomplete or
 stopped observations cannot count as misses for the affected site. Only
 complete detections started and finished through CVEBeacon count as misses; a

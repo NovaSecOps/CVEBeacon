@@ -286,7 +286,10 @@ def test_web_coverage_cpe_version_and_contradictions(blank):
                           dict(PRODUCTS[1], cpe=cpe)])
     result = preview(client, action="all")
     assert confirmation(result)["pick"] == ["w-nginx"]
-    assert confirmation(result)["v-w-nginx"] == ["1.25.3"]
+    assert "<td>1.25.3</td>" in result.text and "v-w-nginx" not in confirmation(result)
+    assert save_inventory(client, result).status_code == 303
+    saved, = managed_rows(blank[0])
+    assert (saved.version, saved.cpe) == ("1.25.3", cpe)
     assert "/web-assets/inventory/save" not in preview(client, ["w-lodash"], {"w-lodash": "4.17.21"}).text
 
 
@@ -447,6 +450,98 @@ def test_add_all_ready_ignores_filters_and_skips_the_rest(blank):
     assert sorted(confirmation(response)["pick"]) == ["w-lodash", "w-nginx"]
     assert save_inventory(client, response).status_code == 303
     assert sorted(asset.asset_id for asset in managed_rows(config)) == ["w-lodash-m", "w-nginx-m"]
+
+
+def test_all_sites_contribute_to_counts_actions_and_findings(blank):
+    from test_tech_report import export, scan_result
+    from test_web_assets_reported import mark
+    from test_web_inventory_sync import complete, page as changes, post, product
+
+    config, _, _, client = blank
+    sites = {("https", f"h{h:02d}.example", 443, "/"): True for h in range(15)}
+    web_assets.save_allowlist(paths(config, "Acme")[0],
+                              {"client": "Acme", "assets": [{"hostname": s[1]} for s in sites]})
+    items = [dict(product(f"tech{i:03d}", "1.2", site=site), name=f"Tech{i:03d}",
+                  category="framework", confidence=("high", "medium", "low")[i % 3])
+             for site in sites for i in range(100)]
+    assert post(client, "mode", mode="review").status_code == 303
+    complete(config, 1, items, sites=sites)
+    for number in (1, 2, 3):
+        text = changes(client, sync_page=number)
+        assert f"Page {number} of 3" in text and text.count('value="sync-add"') == 500
+    assert post(client, "mode", mode="off").status_code == 303
+    for path in ("", "/sites", "/products", "/detection", "/report"):
+        text = client.get(f"/web-assets{path}?client=Acme").text
+        assert 'Products <span class="badge badge-info">1500</span>' in text
+        if not path:
+            assert "Add 1500 products to inventory" in text
+        if path == "/detection":
+            assert "Showing the first 1,000" not in text
+    text = page(client, conf="high")
+    assert "Showing 510 of 1500 products." in text and "Add all 510 ready products shown" in text
+    assert "Add all except Low confidence (1005)" in text and "Add all 1500 ready products" in text
+    assert len(confirmation(preview(client, action="filtered", conf="high"))["pick"]) == 510
+    assert len(confirmation(preview(client, action="filtered", conf=["high", "medium"]))["pick"]) == 1005
+    assert len(confirmation(preview(client, action="filtered", tech="Tech099"))["pick"]) == 15
+    last = items[-1]["asset_id"]
+    assert last in page(client, page=3)
+    assert confirmation(preview(client, [last]))["pick"] == [last]
+    assert mark(client, [last]).status_code == 303
+    assert last in page(client, rep="reported")
+    all_ready = preview(client, action="all")
+    assert len(confirmation(all_ready)["pick"]) == 1500
+    assert save_inventory(client, all_ready).status_code == 303
+    rows = managed_rows(config)
+    assert len(rows) == 1500
+    assert "ready products</button>" not in page(client)
+    assert "No outstanding work" in client.get("/web-assets?client=Acme").text
+    StateStore(config.database_path).record_scan([scan_result(a, 50) if a.asset_id == last + "-m"
+                                                  else scan_result(a) for a in rows if a.product == "tech099"])
+    group = row(page(client, view="tech", tech="Tech099"), "Tech099")
+    assert "Sites (15)" in group and "1 CVE</a>" in group and last + "-m" in group
+    assert "1 CVE</a>" in page(client, page=3)
+    report = export((config, client), client="Acme", window="all").json
+    assert len(report["technologies"]) == 1500
+    assert sum(r["current_count"] or 0 for r in report["technologies"]) == 1
+
+
+@pytest.mark.parametrize("action", ["all", "filtered"])
+def test_add_batches_distinct_ready_rows_across_pages(blank, action):
+    from test_web_assets_filters import product
+
+    version = "1" if action == "all" else "1.2+" + "é" * 48
+    items = [product("a.example", f"Tech{i}", versions=[version]) for i in range(actions.MAX_PICKS + 3)]
+    items.insert(1, dict(items[0], asset_id="second-path"))
+    items.append(product("a.example", "Other", versions=["1"]))
+    client = seed(blank, items)
+    remaining = 3 if action == "filtered" else 4
+    batch = preview(client, action=action, tech="Tech")
+    assert len(confirmation(batch)["pick"]) == actions.MAX_PICKS
+    assert f"{actions.MAX_PICKS} in this batch" in batch.text and f"{remaining} remaining" in batch.text
+    saved = save_inventory(client, batch)
+    assert saved.status_code == 303 and len(managed_rows(blank[0])) == actions.MAX_PICKS
+    text = client.get(saved.location).text
+    assert f"Added {actions.MAX_PICKS} products" in text and f"{remaining} remaining" in text
+    last = preview(client, action=action, tech="Tech")
+    assert len(confirmation(last)["pick"]) == remaining
+    assert save_inventory(client, last).status_code == 303
+    assert len(managed_rows(blank[0])) == actions.MAX_PICKS + remaining
+
+
+@pytest.mark.parametrize("action", ["selected", "all", "filtered"])
+def test_preview_matches_sibling_releases_before_filtering_or_paging(blank, action):
+    from test_web_assets_filters import product
+
+    item = product("a.example", "Widget", versions=["2.0"])
+    other = dict(item, versions=["1.0"], asset_id="other-path")
+    middle = [product("b.example", f"Tech{i}", versions=["1.0"]) for i in range(1000)]
+    client = seed(blank, [item, *middle, other])
+    write_managed(blank[0], [Asset("old", "widget", "widget", "1.0", system_id="a.example", client="Acme")])
+    response = preview(client, [item["asset_id"]], action=action, tech="Widget")
+    picks = confirmation(response)["pick"]
+    assert item["asset_id"] in picks and len(picks) == (1001 if action == "all" else 1)
+    assert save_inventory(client, response).status_code == 303
+    assert {a.version for a in managed_rows(blank[0]) if a.product == "widget"} == {"1.0", "2.0"}
 
 
 def test_other_site_does_not_block_adding_a_ready_endpoint(blank):
@@ -834,7 +929,8 @@ def test_coverage_exclusions_and_snapshot_collision():
     item = dict(PRODUCTS[0], asset_id="x", versions=["1.2"])
     exact = Asset("x", "nginx", "nginx", "1.2", system_id="a.example", client="Acme")
     managed = WebCoverage("Acme", [exact])
-    assert managed.classify(dict(item, evidence_types=["implied"])) == ("review", [])
+    assert managed.classify(dict(item, evidence_types=["implied"])) == ("monitored", ["x"])
+    assert WebCoverage("Acme").classify(dict(item, evidence_types=["implied"])) == ("review", [])
     commit = replace(exact, repository="https://example.com/repo", commit="a" * 40)
     assert WebCoverage("Acme", [commit]).classify(item) == ("ready", [])
     blank = replace(exact, asset_id="X", version="")
@@ -957,7 +1053,7 @@ def test_plain_and_package_spelling_in_one_selection(reverse):
     items = [npm, plain] if reverse else [plain, npm]
     from cvebeacon.tech_report import match_products
     match_products("Acme", items, {}, [])
-    rows, skipped, _ = actions.plan_rows(items, [], {}, "Acme", coverage=WebCoverage("Acme"), everything=True)
+    rows, skipped, _ = actions.plan_rows(items, actions.ready_picks(items), {}, "Acme", coverage=WebCoverage("Acme"))
     assert len(rows) == len(skipped) == 1
     assert rows[0][0] == items[0]
 
@@ -1082,6 +1178,14 @@ def test_blank_option_alone_selects_the_named_site_without_script(saved_web):
 def test_snapshot_requires_verified_owner_even_for_legacy_source():
     asset = Asset("x", "widget", "widget", client="Acme")
     assert actions.snapshot_index("Ａcme", [asset], {"source_id": "legacy"}) == {}
+
+
+def test_plain_package_keys_are_distinct_after_normalization():
+    from cvebeacon.web_inventory import plain_keys
+
+    for product in ("lodash", "Lodash"):
+        assert len(list(plain_keys(dict(PRODUCTS[1], product=product), "4.17.21"))) == 1
+    assert len(list(plain_keys(dict(PRODUCTS[1], product="other"), "4.17.21"))) == 2
 
 
 def test_plain_package_reservations_consult_only_this_site_and_client_wide_rows():

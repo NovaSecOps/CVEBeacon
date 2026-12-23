@@ -3,7 +3,9 @@
 {% block title %}Confirm Auto management · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Let Auto manage ' ~ picks|length ~ (' row' if picks|length == 1 else ' rows') ~ ' for ' ~ client ~ '?') }}
-<p>Auto may update each version and, if automatic removal is enabled, remove missing rows after the grace period.</p>
+<p>The sync mode stays {{ settings.mode|title }}. Starting with the next complete detection in Auto mode, CVEBeacon can update the selected versions automatically.</p>
+{% set removal = web.inventory_auto_remove if settings.removal_override == 'default' else settings.removal_override == 'on' %}
+<p>Automatic removal is {{ 'on' if removal else 'off' }} in Auto mode. When enabled, Auto can remove a row after two consecutive complete detections miss the product at its site and the grace period of {{ web.removal_grace_days }} {{ 'day' if web.removal_grace_days == 1 else 'days' }} has passed since the second miss.</p>
 <form method="post" action="{{ url_for('web.inventory_sync') }}" class="form-actions">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
 <input type="hidden" name="manual_page" value="{{ page }}"><input type="hidden" name="handover_token" value="{{ token }}">

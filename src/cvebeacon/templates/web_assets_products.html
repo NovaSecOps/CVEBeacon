@@ -61,7 +61,7 @@
 
 {% macro product_group(group, selectable, can_add, can_report, view) %}
 <details class="product-group"{% if group['open'] %} open{% endif %}>
-<summary><span class="group-title">{{ group['title'] }}</span><span class="group-meta">{{ group['count'] }} product{{ '' if group['count'] == 1 else 's' }}</span>{% for badge in group['badges'] %}<span class="badge badge-{{ badge['tone'] }}">{{ badge['label'] }}</span>{% endfor %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+<summary><span class="group-title">{{ group['title'] }}</span><span class="group-meta">{{ group['count'] }} product{{ '' if group['count'] == 1 else 's' }}</span>{% if group['items']|length < group['count'] %}<span class="group-meta">{{ group['items']|length }} on this page</span>{% endif %}{% for badge in group['badges'] %}<span class="badge badge-{{ badge['tone'] }}">{{ badge['label'] }}</span>{% endfor %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <div class="group-body">{{ product_table(group, selectable, can_add, can_report, view) }}</div>
 </details>
 {% endmacro %}
@@ -103,7 +103,14 @@
 </form>
 </details>
 
-<p class="summary-line">Showing {{ matched_count }} of {{ total_products }} products.{% if product_groups %} {{ group_count }} {{ groups_label }} group{{ '' if group_count == 1 else 's' }}{% if groups_collapsed %}, all collapsed{% endif %}.{% endif %}{% if list_total > row_limit %} Showing the first {{ row_limit }}; refine the filters.{% endif %}{% if flt['active'] %} <a href="{{ clear_filters_url }}">Clear filters</a>{% endif %}</p>
+<p class="summary-line">Showing {{ matched_count }} of {{ total_products }} products.{% if product_groups %} {{ group_count }} {{ groups_label }} group{{ '' if group_count == 1 else 's' }}{% if groups_collapsed %}, all collapsed{% endif %}.{% endif %}{% if flt['active'] %} <a href="{{ clear_filters_url }}">Clear filters</a>{% endif %}</p>
+{% if product_pages > 1 %}
+<nav class="pagination" aria-label="Product pages">
+{% if product_page > 1 %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page-1) }}">Previous</a>{% endif %}
+<span>Page {{ product_page }} of {{ product_pages }} · {{ row_limit }} rows per page</span>
+{% if product_page < product_pages %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
 <p class="summary-line">{% for item in reported_counts %}{% if not loop.first %} · {% endif %}<a href="{{ item['url'] }}">{{ item['label'] }}: {{ item['count'] }}</a>{% endfor %}</p>
 
 {% if filter_chips %}

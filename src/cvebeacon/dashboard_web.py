@@ -35,7 +35,7 @@ from . import web_reported
 from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
-from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot,
+from .web_inventory import (WebCoverage, decode_json, inferred_only, read_bytes, read_web_snapshot,
                             technology_key, valid_npm_name, valid_web_text)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
@@ -89,9 +89,19 @@ def _sync_page_number(values, name="sync_page"):
     return max(1, int(value))
 
 
+def _file_revision(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _handover_token(current, page, selection=None):
     data = [g.sid, current.client, page, _revision(current.previous), _revision(current.before),
-            current.evidence and current.evidence.revision, current.settings.mode, selection]
+            _file_revision(current.path), current.evidence and current.evidence.revision,
+            current.settings.mode, current.settings.removal_override, current.config.web.inventory_auto_remove,
+            current.config.web.removal_grace_days, selection]
     return hmac.digest(current_app.secret_key, json.dumps(data).encode(), "sha256").hex()
 
 
@@ -109,8 +119,7 @@ def section_tab_counts(config, client, *, output=None, document=None, ready_coun
 
     Callers pass the output path and validated allowlist document they already
     resolved, so a page render never validates or creates paths a second time.
-    Missing pieces are read from the same capped sources (1,000 review rows) so
-    Sites and Report cannot drift from Overview, Detection and Products.
+    Only the Detection review table is capped at 1,000 entries.
     """
     counts = {"sites": 0, "detection": 0, "products": 0}
     if not client or output is None or not document:
@@ -160,8 +169,8 @@ def _ready_product_count(config, client, output, products):
             managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
             pass
-    match_products(client, products, snapshots, managed_assets, limit=actions.PRODUCT_LIMIT)
-    return actions.ready_count(products[:actions.PRODUCT_LIMIT])
+    match_products(client, products, snapshots, managed_assets)
+    return actions.ready_count(products)
 
 
 def _passthrough_query(values):
@@ -279,11 +288,11 @@ _SYNC_MESSAGES = {
     "mode": "Inventory sync setting saved.",
     "confirm-handover": "Auto can manage the selected rows after the next complete detection.",
     "ignore": "Product ignored until it changes.",
-    "keep-version": "Kept the inventory version.",
+    "keep-version": "Kept the inventory version. Auto can no longer change this row.",
     "update": "Updated the inventory version.",
     "remove": "Removed the product from the inventory.",
-    "keep-removal": "Kept the product in the inventory.",
-    "reconsider": "The product is eligible for removal again after complete detection.",
+    "keep-removal": "Kept the product in the inventory. Auto can no longer change this row.",
+    "reconsider": "The product is eligible for removal again after complete detection. It stays under manual control.",
 }
 
 
@@ -319,28 +328,12 @@ def _filter_args(args, categories, sites):
     }
 
 
-def _filters_active(flt):
-    return (flt["conf"] != set(_CONFIDENCE_CHOICES) or flt["version"] != "any" or flt["inv"] != "any"
-            or flt["rep"] != "any" or bool(flt["category"] or flt["site"] or flt["tech"]))
-
-
 def _filter_params(flt):
     """The active product filters as GET parameters; defaults are omitted."""
-    params = {}
+    params = {name: flt[name] for name in ("category", "site", "tech") if flt[name]}
+    params.update((name, flt[name]) for name in ("version", "inv", "rep") if flt[name] != "any")
     if flt["conf"] != set(_CONFIDENCE_CHOICES):
         params["conf"] = [level for level in _CONFIDENCE_CHOICES if level in flt["conf"]]
-    if flt["version"] != "any":
-        params["version"] = flt["version"]
-    if flt["inv"] != "any":
-        params["inv"] = flt["inv"]
-    if flt["rep"] != "any":
-        params["rep"] = flt["rep"]
-    if flt["category"]:
-        params["category"] = flt["category"]
-    if flt["site"]:
-        params["site"] = flt["site"]
-    if flt["tech"]:
-        params["tech"] = flt["tech"]
     return params
 
 
@@ -430,6 +423,27 @@ def _decorate_product(item):
     item["confidence_label"] = confidence.title() if confidence in _CONFIDENCE_NAMES else "Unknown"
     item["confidence_class"] = confidence if confidence in _CONFIDENCE_NAMES else "neutral"
     item["category_labels"] = item.get("categories", [item.get("category") or "Category not recorded"])
+
+
+def _product_row(item, number):
+    """Prepare the controls and evidence for a visible product."""
+    words = {"header": "header", "cookie": "cookie", "meta": "meta", "html": "markup", "url": "link",
+             "script": "script", "style": "stylesheet", "manifest": "manifest", "robots": "robots.txt"}
+    kinds = item.get("evidence_types", [])
+    labels = [words[kind] for kind in kinds if kind in words]
+    labels.extend(f"Inferred from {source}" for source in item.get("implied_by", []))
+    if not labels and "implied" in kinds:
+        labels.append("Inferred")
+    item["evidence_labels"] = list(dict.fromkeys(labels))
+    item["row_no"] = number
+    item["status_label"] = actions.STATUS_LABELS[item["status"]]
+    if item["plain_match"]:
+        item["status_label"] += f" · Existing inventory row {item['plain_match']}"
+    item["pickable"] = (bool(item.get("asset_id")) and item["status"] in {"ready", "review"}
+                        and not inferred_only(item) and not item["inventory_versions"] and not item["id_in_use"])
+    item["allow_blank"] = item["pickable"] and actions.can_add_without_version(item)
+    distinct = list(dict.fromkeys(item["shown_versions"] or item.get("versions", ())))
+    item["prefill"] = distinct[0] if len(distinct) == 1 else ""
 
 
 def _report_state(item, marks):
@@ -785,15 +799,8 @@ def create_web_blueprint(config):
     def storage_revision():
         # Directory changes catch a complete journal cycle. Check the selected
         # client's inputs too, including edits in place, without listing other files.
-        revision = []
         try:
-            for path in g.web_inputs:
-                try:
-                    info = path.lstat()
-                except FileNotFoundError:
-                    revision.append(None)
-                else:
-                    revision.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            revision = [_file_revision(path) for path in g.web_inputs]
             if not pending_exists(config.inventory_directory):
                 return revision
         except OSError:
@@ -910,7 +917,7 @@ def create_web_blueprint(config):
                 if review_path.exists() or review_path.is_symlink():
                     detail = decode_json(read_bytes(review_path))
                     products, reviews, run = _review_metadata(detail, client)
-                    truncated = len(products) > actions.PRODUCT_LIMIT or len(reviews) > 1000
+                    truncated = len(reviews) > 1000
                     versions_hidden = any(item.get("reason") == "version-unknown" for item in reviews)
                     for item in reviews:
                         display, target_url = _redirect_target_urls(item.get("redirect_target"))
@@ -947,18 +954,6 @@ def create_web_blueprint(config):
             history_unavailable = True
         except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
             error = error or "Web asset storage could not be read; review the local files"
-        evidence_words = {
-            "header": "header", "cookie": "cookie", "meta": "meta",
-            "html": "markup", "url": "link", "script": "script",
-            "style": "stylesheet", "manifest": "manifest", "robots": "robots.txt",
-        }
-        for item in products[:actions.PRODUCT_LIMIT]:
-            labels = [evidence_words[kind] for kind in item.get("evidence_types", [])
-                      if kind in evidence_words]
-            labels.extend(f"Inferred from {source}" for source in item.get("implied_by", []))
-            if not labels and "implied" in item.get("evidence_types", []):
-                labels.append("Inferred")
-            item["evidence_labels"] = list(dict.fromkeys(labels))
         marks, reported_warning = {}, None
         if client and products:
             try:
@@ -980,18 +975,9 @@ def create_web_blueprint(config):
         if products:
             from .tech_report import match_products
 
-            targets = match_products(client, products, snapshots, managed_assets, limit=actions.PRODUCT_LIMIT)
-            products = products[:actions.PRODUCT_LIMIT]
+            targets = match_products(client, products, snapshots, managed_assets)
         for item in products:
             _decorate_product(item)
-            item["status_label"] = actions.STATUS_LABELS[item["status"]]
-            if item.get("plain_match"):
-                item["status_label"] += f" · Existing inventory row {item['plain_match']}"
-            item["pickable"] = (bool(item.get("asset_id")) and item["status"] in {"ready", "review"}
-                                and not item["inventory_versions"] and not item["id_in_use"])
-            item["allow_blank"] = item["pickable"] and actions.can_add_without_version(item)
-            distinct = list(dict.fromkeys(item["shown_versions"] or item.get("versions", ())))
-            item["prefill"] = distinct[0] if len(distinct) == 1 else ""
             item["rep"] = _report_state(item, marks)
         products.sort(key=lambda item: (
             item.get("hostname", "").casefold(), item.get("category", "").casefold(),
@@ -1000,90 +986,72 @@ def create_web_blueprint(config):
         categories = sorted({c for item in products for c in item["category_labels"]}, key=str.casefold)
         site_names = sorted({_site_label(item) for item in products}, key=str.casefold)
         flt = _filter_args(request.args, set(categories), set(site_names))
-        chips = dict(high=0, medium=0, low=0, with_version=0, without_version=0,
-                     monitored=0, ready=0, review=0, service=0, reported=0, changed=0, **{"not": 0})
-        matched, technologies, chip_sites = [], set(), set()
+        chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
+        matched = []
         for item in products:
-            chip_sites.add(_site_label(item))
-            technologies.add(technology_key(item))
-            if item["confidence_class"] in chips:
-                chips[item["confidence_class"]] += 1
-            chips["with_version" if item["has_version"] else "without_version"] += 1
+            chips["with_version"] += item["has_version"]
             chips[item["status"]] += 1
             chips[item["rep"]] += 1
             if _matches(item, flt):
                 matched.append(item)
-        chips.update(technologies=len(technologies), sites=len(chip_sites))
-        flt["active"] = _filters_active(flt)
+        active_filters = _filter_params(flt)
+        flt["active"] = bool(active_filters)
         can_add = bool(g.accounts and config.managed_inventory and {"view", "manage_inventory"} <= g.permissions)
         can_report = bool(g.accounts and "report" in g.permissions)
         ready_total = chips["ready"] = actions.ready_count(products)
-        ready_shown = actions.ready_count(matched)
+        ready_shown = actions.ready_count(matched) if active_filters else ready_total
         quick = []
-        for key, levels, label in (
-                ("high", ("high",), "Add all High confidence ready products"),
-                ("not-low", ("high", "medium"), "Add all except Low confidence")):
+        for levels, label in (
+                (("high",), "Add all High confidence ready products"),
+                (("high", "medium"), "Add all except Low confidence")):
             count = actions.ready_count(item for item in products if item["confidence_class"] in levels)
             if count:
-                quick.append({"key": key, "levels": levels, "label": label, "count": count})
-        tech_rows, site_groups, product_groups = [], [], []
+                quick.append({"levels": levels, "label": label, "count": count})
+        tech_rows, product_groups, visible = [], [], []
         group_count = 0
-        groups_collapsed = False
-        if page == "products" and flt["view"] == "tech":
-            tech_rows = _technology_rows(matched)
-            list_total = len(tech_rows)
-            tech_rows = tech_rows[:_ROW_LIMIT]
-        else:
-            list_total = len(matched)
-            for number, item in enumerate(matched[:_ROW_LIMIT], 1):
-                item["row_no"] = number
-                if not site_groups or site_groups[-1][0] != _site_label(item):
-                    site_groups.append((_site_label(item), []))
-                site_groups[-1][1].append(item)
-            if flt["view"] == "category":
-                buckets = {}
-                for item in matched[:_ROW_LIMIT]:
-                    buckets.setdefault(_primary_category(item), []).append(item)
-                ordered = sorted(buckets.items(), key=lambda pair: _category_sort_key(pair[0]))
-                open_category = ""
-                if flt["category"] and flt["category"] in buckets:
-                    open_category = flt["category"]
-                else:
-                    for name, items in ordered:
-                        if any(item["status"] == "review" for item in items):
-                            open_category = name
-                            break
-                    if not open_category:
-                        for name, items in ordered:
-                            if any(item["status"] == "ready" for item in items):
-                                open_category = name
-                                break
-                    if not open_category and ordered:
-                        open_category = ordered[0][0]
-                for name, items in ordered:
-                    items.sort(key=lambda item: (item["display_name"].casefold(),
-                                                 _site_label(item).casefold()))
-                    product_groups.append({
-                        "title": name, "primary": name, "items": items, "count": len(items),
-                        "badges": _status_badges(items), "open": name == open_category,
-                    })
-            else:
-                for hostname, items in site_groups:
-                    product_groups.append({
-                        "title": hostname, "primary": "", "items": items, "count": len(items),
-                        "badges": _status_badges(items),
-                        "open": bool(flt["site"]) and hostname == flt["site"],
-                    })
-            group_count = len(product_groups)
-            groups_collapsed = bool(product_groups) and not any(group["open"] for group in product_groups)
+        product_page = product_pages = 1
         if page == "products" and matched:
             from .tech_report import read_results
 
-            visible = ([item for group in tech_rows for item in group["items"]]
-                       if tech_rows else matched[:_ROW_LIMIT])
+            by_category = flt["view"] == "category"
+            by_tech = flt["view"] == "tech"
+            rows = _technology_rows(matched) if by_tech else matched
+            product_pages = math.ceil(len(rows) / _ROW_LIMIT)
+            product_page = min(_sync_page_number(request.args, "page"), product_pages)
+            start = (product_page - 1) * _ROW_LIMIT
+            if by_tech:
+                tech_rows = rows[start:start + _ROW_LIMIT]
+                visible = [item for group in tech_rows for item in group["items"]]
+            else:
+                buckets = {}
+                for item in matched:
+                    key = _primary_category(item) if by_category else _site_label(item)
+                    buckets.setdefault(key, []).append(item)
+                group_count = len(buckets)
+                offset = 0
+                for name in sorted(buckets, key=_category_sort_key) if by_category else buckets:
+                    items = buckets[name]
+                    first = max(0, start - offset)
+                    last = start + _ROW_LIMIT - offset
+                    offset += len(items)
+                    if first >= len(items) or last <= 0:
+                        continue
+                    if by_category:
+                        items.sort(key=lambda i: (i["display_name"].casefold(), i["site_label"].casefold()))
+                    page_items = items[first:last]
+                    product_groups.append(dict(title=name, primary=name if by_category else "",
+                                               items=page_items, count=len(items), badges=_status_badges(items),
+                                               open=name == flt["category" if by_category else "site"]))
+                    visible.extend(page_items)
+                if by_category and not any(group["open"] for group in product_groups):
+                    first = next((group for status in ("review", "ready") for group in product_groups
+                                  if any(i["status"] == status for i in group["items"])), product_groups[0])
+                    first["open"] = True
+                for number, item in enumerate(visible, start + 1):
+                    _product_row(item, number)
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
-                row["cve"] = _cve_cell(row["items"] if tech_rows else [row], findings)
+                row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
         filter_chips = []
         if flt["conf"] != set(_CONFIDENCE_CHOICES):
             for level in _CONFIDENCE_CHOICES:
@@ -1094,44 +1062,18 @@ def create_web_blueprint(config):
                         "label": f"{_CONFIDENCE_NAMES[level]} confidence",
                         "url": _product_url(client, flt, conf=remaining),
                     })
-        if flt["version"] != "any":
-            filter_chips.append({
-                "label": "With version" if flt["version"] == "with" else "Without version",
-                "url": _product_url(client, flt, version=None),
-            })
-        if flt["inv"] != "any":
-            filter_chips.append({
-                "label": f"Status: {actions.STATUS_LABELS[flt['inv']]}",
-                "url": _product_url(client, flt, inv=None),
-            })
-        if flt["rep"] != "any":
-            filter_chips.append({
-                "label": _REPORTED_LABELS[flt["rep"]],
-                "url": _product_url(client, flt, rep=None),
-            })
-        if flt["category"]:
-            filter_chips.append({
-                "label": f"Category: {flt['category']}",
-                "url": _product_url(client, flt, category=None),
-            })
-        if flt["site"]:
-            filter_chips.append({
-                "label": f"Site: {flt['site']}",
-                "url": _product_url(client, flt, site=None),
-            })
-        if flt["tech"]:
-            filter_chips.append({
-                "label": f"Technology: {flt['tech']}",
-                "url": _product_url(client, flt, tech=None),
-            })
-        active_filter_count = (0 if flt["conf"] == set(_CONFIDENCE_CHOICES) else 1)
-        active_filter_count += sum(bool(flt[name]) for name in ("version", "inv", "rep", "category", "site", "tech")
-                                   if flt[name] != "any" and flt[name])
-        product_urls = {
-            "site": _product_url(client, flt, view="site"),
-            "category": _product_url(client, flt, view="category"),
-            "tech": _product_url(client, flt, view="tech"),
+        labels = {
+            "version": "With version" if flt["version"] == "with" else "Without version",
+            "inv": "Status: " + actions.STATUS_LABELS.get(flt["inv"], ""),
+            "rep": _REPORTED_LABELS.get(flt["rep"]),
+            "category": "Category: " + flt["category"],
+            "site": "Site: " + flt["site"],
+            "tech": "Technology: " + flt["tech"],
         }
+        for name, label in labels.items():
+            if name in active_filters:
+                filter_chips.append({"label": label, "url": _product_url(client, flt, **{name: None})})
+        product_urls = {view: _product_url(client, flt, view=view) for view in _PRODUCT_VIEWS}
         clear_filters_url = url_for("web.products", client=client, view=flt["view"])
         reported_counts = [
             {"label": "Reported", "count": chips["reported"],
@@ -1143,10 +1085,12 @@ def create_web_blueprint(config):
             reported_counts.append({
                 "label": "Changed since reported", "count": chips["changed"],
                 "url": _product_url(client, flt, rep="changed")})
-        add_selected = can_add and any(item["pickable"] for item in matched[:_ROW_LIMIT])
-        selectable_any = add_selected or (can_report and any(item.get("asset_id") for item in matched))
+        add_selected = can_add and not tech_rows and any(item["pickable"] for item in visible)
+        selectable_any = add_selected or (can_report and any(item.get("asset_id") for item in visible))
         manual = sync_view.manual_rows if page == "changes" and sync_view else []
         manual_page = min(_sync_page_number(request.args, "manual_page"), max(1, math.ceil(len(manual) / 100)))
+        manual_items = [(key, row, sync_view.handover_issue(key, row))
+                        for key, row in manual[(manual_page - 1) * 100:manual_page * 100]]
         sync_changes = [] if sync_view is None else sorted(
             ((identity, change) for identity, change in sync_view.proposals.items()
              if sync_settings.mode == "review" or change.kind == "remove" or change.manual),
@@ -1295,22 +1239,23 @@ def create_web_blueprint(config):
                                versions_hidden=versions_hidden, reason_labels=_REASON_LABELS,
                                prefill_entry=prefill_entry, prefill_url=prefill_url, flt=flt, chips=chips,
                                categories=categories, site_names=site_names, matched_count=len(matched),
-                               total_products=len(products), tech_rows=tech_rows, site_groups=site_groups,
-                               row_limit=_ROW_LIMIT, list_total=list_total, confidence_choices=_CONFIDENCE_CHOICES,
+                               total_products=len(products), tech_rows=tech_rows, row_limit=_ROW_LIMIT,
+                               product_page=product_page, product_pages=product_pages, product_url=_product_url,
+                               confidence_choices=_CONFIDENCE_CHOICES,
                                can_add=can_add, can_report=can_report, ready_shown=ready_shown,
                                quick_actions=quick, reported_warning=reported_warning,
                                product_groups=product_groups, group_count=group_count,
                                groups_label="site" if flt["view"] == "site" else "category",
-                               groups_collapsed=groups_collapsed, product_urls=product_urls,
-                               filter_chips=filter_chips, active_filter_count=active_filter_count,
+                               groups_collapsed=not any(group["open"] for group in product_groups), product_urls=product_urls,
+                               filter_chips=filter_chips, active_filter_count=len(active_filters),
                                clear_filters_url=clear_filters_url, reported_counts=reported_counts,
                                selectable_any=selectable_any, add_selected=add_selected,
                                marked=marked, withdrawn=withdrawn, managed_enabled=config.managed_inventory,
                                ready_total=ready_total, managed_warning=managed_warning,
                                sync_settings=sync_settings, sync_view=sync_view,
-                               manual=manual, manual_page=manual_page,
+                               manual=manual, manual_page=manual_page, manual_items=manual_items,
                                handover_token=_handover_token(sync_view, manual_page) if can_add and manual else "",
-                               sync_changes=sync_changes[sync_start:sync_start + _ROW_LIMIT],
+                               sync_changes=sync_page_items,
                                sync_groups=sync_groups, sync_total=len(sync_changes),
                                sync_page=sync_page, sync_pages=sync_pages,
                                sync_warning=sync_warning, sync_choices=sync.MODE_CHOICES,
@@ -1689,10 +1634,7 @@ def create_web_blueprint(config):
         categories = {c for item in products for c in item["category_labels"]}
         sites = {_site_label(item) for item in products}
         flt = _filter_args(request.form, categories, sites)
-        picks = list(dict.fromkeys(
-            item["asset_id"] for item in products
-            if item.get("asset_id") and item["status"] == "ready" and _matches(item, flt)))
-        return picks, _filter_text(flt)
+        return actions.ready_picks(item for item in products if _matches(item, flt)), flt
 
     def plan(client):
         """Rebuild everything to add from saved data plus the asset IDs and versions typed."""
@@ -1713,18 +1655,19 @@ def create_web_blueprint(config):
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
-        match_products(client, products, snapshots, assets, limit=actions.PRODUCT_LIMIT)
-        products = products[:actions.PRODUCT_LIMIT]
-        coverage = WebCoverage(client, assets)
-        description = ""
+        match_products(client, products, snapshots, assets)
+        flt = None
         if mode == "filtered":
-            picks, description = filtered_picks(client, products)
+            picks, flt = filtered_picks(client, products)
             if not picks:
                 raise ConfigurationError("No ready products match those filters.")
+        elif mode == "all":
+            picks = actions.ready_picks(products)
+        batch = picks[:actions.MAX_PICKS]
         rows, skipped, unknown = actions.plan_rows(
-            products, picks, versions, profile["name"], coverage=coverage, everything=mode == "all",
+            products, batch, versions, profile["name"], coverage=WebCoverage(client, assets),
             without_version=set(blank_picks))
-        return profile, data, assets, rows, skipped, unknown, description
+        return profile, data, assets, rows, skipped, unknown, flt, len(picks) - len(batch)
 
     def form_client():
         _changes_allowed(config)
@@ -1771,7 +1714,8 @@ def create_web_blueprint(config):
                 active_mode = current.settings.mode
                 if action in {"handover", "confirm-handover"}:
                     page = _sync_page_number(request.form, "manual_page")
-                    rows = dict(current.manual_rows[(page - 1) * 100:page * 100])
+                    rows = {key: row for key, row in current.manual_rows[(page - 1) * 100:page * 100]
+                            if not current.handover_issue(key, row)}
                     picks = request.form.getlist("manual")
                     confirm = action == "confirm-handover"
                     if not confirm and "all_manual" in request.form:
@@ -1779,10 +1723,12 @@ def create_web_blueprint(config):
                     token = _text(request.form, "handover_token", required=True, limit=64)
                     expected = _handover_token(current, page, picks if confirm else None)
                     if (not picks or len(picks) > 100 or len(set(picks)) != len(picks)
-                            or not set(picks).issubset(rows) or not hmac.compare_digest(token.encode(), expected.encode())):
+                            or not set(picks).issubset(rows) or not hmac.compare_digest(token.encode(), expected.encode())
+                            or not sync.settled_revision(config)):
                         raise ConfigurationError(sync.STALE)
                     if not confirm:
                         return render_template("web_handover.html", client=client, picks=picks, page=page,
+                                               settings=current.settings, web=config.web,
                                                token=_handover_token(current, page, picks))
                     current.handover({key: rows[key] for key in picks})
                 else:
@@ -1816,9 +1762,9 @@ def create_web_blueprint(config):
                 current, identity, proposal, token = sync_add_plan(client)
                 profile, data = current.profile, current.previous
                 rows = [(current.evidence.products[identity], proposal.new)]
-                skipped, unknown, description = [], 0, ""
+                skipped, unknown, flt, remaining = [], 0, None, 0
             else:
-                profile, data, _, rows, skipped, unknown, description = plan(client)
+                profile, data, _, rows, skipped, unknown, flt, remaining = plan(client)
         except (ConfigurationError, ValueError, OSError, StateError, InventoryValidationError) as exc:
             return render(client, error=str(exc) if isinstance(exc, ConfigurationError)
                           else "The products could not be checked. Check storage and retry.", status=400)
@@ -1829,7 +1775,8 @@ def create_web_blueprint(config):
         return render_template(
             "web_inventory_preview.html", client=client, rows=rows, skipped=skipped, unknown=unknown,
             revision=_revision(data), digest=actions.digest(new_assets),
-            new_inventory=data is None, label=profile["name"], description=description,
+            new_inventory=data is None, label=profile["name"], description=_filter_text(flt) if flt else "",
+            remaining=remaining, filters=_filter_params(flt) if flt else {},
             sync_token=token, sync_page=sync_page), 200
 
     @blueprint.post("/inventory/save")
@@ -1851,7 +1798,7 @@ def create_web_blueprint(config):
                 sync_page = _sync_page_number(request.args)
                 return redirect(url_for("web.changes", client=client, added=1,
                                         sync_page=sync_page if sync_page > 1 else None), code=303)
-            profile, data, assets, rows, _, _, _ = plan(client)
+            profile, data, assets, rows, *_ = plan(client)
             new_assets = [asset for _, asset in rows]
             if _revision(data) != revision or actions.digest(new_assets) != digest or not new_assets:
                 raise ConfigurationError(
@@ -1870,7 +1817,8 @@ def create_web_blueprint(config):
             return render(client, error="The inventory could not be saved. Check storage and retry.", status=503)
         finally:
             lock.release()
-        return redirect(url_for("web.products", client=client, added=len(new_assets)), code=303)
+        return redirect(url_for("web.products", client=client, added=len(new_assets),
+                                **_legacy_product_params(request.args)), code=303)
 
     @blueprint.post("/reported")
     @requires("report")
@@ -1898,7 +1846,7 @@ def create_web_blueprint(config):
             return render(client, error=str(RunInProgress(lock.holder)), status=409)
         try:
             products, _ = saved_products(client)
-            known = {item["asset_id"]: item for item in products[:actions.PRODUCT_LIMIT]
+            known = {item["asset_id"]: item for item in products
                      if web_reported.ASSET_ID.fullmatch(item.get("asset_id") or "")}
             chosen = [asset_id for asset_id in dict.fromkeys(picks) if asset_id in known]
             path, output = paths(config, client)

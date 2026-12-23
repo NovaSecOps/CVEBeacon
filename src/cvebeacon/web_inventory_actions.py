@@ -13,9 +13,8 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import (MANUAL_SUFFIX, inventory_vendor, npm_purl, product_key, ready_version, web_decision)
+from .web_inventory import MANUAL_SUFFIX, inferred_only, inventory_vendor, npm_purl, ready_version, web_decision
 
-PRODUCT_LIMIT = 1000
 MAX_PICKS = 2000
 MAX_VERSION = 100
 STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
@@ -66,6 +65,8 @@ def can_add_without_version(item):
 
 def build_row(item, client, version):
     """Build one validated inventory row from a saved detection, never from form data."""
+    if inferred_only(item):
+        raise RowRefused("An inferred product needs independent inventory evidence.")
     if not version and (version != "" or not can_add_without_version(item)):
         raise RowRefused("Enter a version for this product.")
     try:
@@ -93,11 +94,20 @@ def build_row(item, client, version):
     return asset
 
 
+def ready_picks(items):
+    """Keep the first eligible endpoint for each site, product and release."""
+    picks = {}
+    for item in items:
+        if item["status"] == "ready":
+            picks.setdefault(item["ready_key"], item["asset_id"])
+    return list(picks.values())
+
+
 def ready_count(items):
-    return len({(product_key(item), ready_version(item)) for item in items if item["status"] == "ready"})
+    return len(ready_picks(items))
 
 
-def plan_rows(products, picks, versions, client, *, coverage, everything=False, without_version=()):
+def plan_rows(products, picks, versions, client, *, coverage, without_version=()):
     """Decide what to add. Returns (rows, skipped, unknown) from the saved products only.
 
     ``picks`` are asset IDs and ``versions`` maps an asset ID to the text typed for it.
@@ -107,10 +117,8 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False, 
     for item in products:
         if item.get("asset_id"):
             by_id.setdefault(item["asset_id"], item)
-    wanted = ([asset_id for asset_id, item in by_id.items() if item["status"] == "ready"]
-              if everything else list(dict.fromkeys(picks)))
     rows, skipped, unknown = [], [], 0
-    for asset_id in wanted:
+    for asset_id in dict.fromkeys(picks):
         item = by_id.get(asset_id)
         if item is None:
             unknown += 1

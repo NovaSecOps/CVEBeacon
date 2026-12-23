@@ -747,14 +747,18 @@ class Session:
         return [(key, row) for key, row in _web_rows(self.assets).items()
                 if not (digest := entries.get(key, {}).get("digest")) or digest != actions.digest([row])]
 
+    def handover_issue(self, key, row):
+        if not self.evidence or not self.evidence.complete:
+            return "Run a complete detection first."
+        item = self.evidence.products.get(key)
+        if not item or not web_associated(item, row):
+            return "Not detected at the original site with this product identity."
+
     def handover(self, rows):
-        if not self.evidence or not self.evidence.complete or not rows:
-            raise ConfigurationError("Run a complete detection and select matching inventory rows.")
+        if not rows or any(self.handover_issue(key, row) for key, row in rows.items()):
+            raise ConfigurationError(STALE)
         for key, row in rows.items():
-            item = self.evidence.products.get(key)
-            if not item or not web_associated(item, row):
-                raise ConfigurationError("Each selected product must still be detected at its original site.")
-            self.state["entries"][key]["digest"] = actions.digest([row])
+            self.state["entries"][key].update(digest=actions.digest([row]), decision="", signature="", since=None)
         self.state["binding"] = ""  # Wait for the next detection before any automatic change.
         self._save_decision("handover", asset_ids=list(rows))
 
@@ -929,6 +933,8 @@ class Session:
             identity, _empty_entry(proposal.site_id, _association_inputs(item) if item else None))
         entry.update(decision="" if action == "reconsider" else action,
                      signature=proposal.signature if action in {"ignore", "keep-version"} else "")
+        if action in {"keep-version", "keep-removal"}:
+            entry["digest"] = ""
         self._refresh_binding()
         self._save_decision(action, asset_id=identity)
 

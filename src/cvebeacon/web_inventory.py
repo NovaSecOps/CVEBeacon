@@ -66,10 +66,14 @@ def assignable_versions(versions):
     return [v for v in versions if known_version(v) and not _DISPLAY_LABEL.fullmatch(v)]
 
 
+def inferred_only(item):
+    kinds = set(item.get("evidence_types", ()))
+    return kinds == {"implied"} or (not kinds and bool(item.get("implied_by")))
+
+
 def web_decision(item):
     """Interpret one detection independently of whether its row was published."""
-    kinds = set(item.get("evidence_types", ()))
-    if kinds == {"implied"} or (item.get("implied_by") and not kinds):
+    if inferred_only(item):
         return WebDecision(None)
     try:
         versions = [normalize_version(v) for v in item.get("versions", ())]
@@ -92,7 +96,7 @@ def web_decision(item):
         return WebDecision(version)
     service = (item.get("category") in SERVICE_CATEGORIES and not item.get("package")
                and not item.get("cpe"))
-    direct = kinds - {"implied", "url"}
+    direct = set(item.get("evidence_types", ())) - {"implied", "url"}
     return WebDecision("" if direct and not service else None, version is None, service)
 
 
@@ -328,8 +332,8 @@ def matches_version(version, detected):
 def plain_keys(item, version):
     """Also reserve the package spelling when the display name is different."""
     if item.get("package") and version:
-        for name in (item.get("product", ""), item["package"]):
-            yield web_product_key(item.get("vendor", ""), name), version
+        names = item.get("product", ""), item["package"]
+        yield from dict.fromkeys((web_product_key(item.get("vendor", ""), name), version) for name in names)
 
 
 class WebCoverage:
@@ -442,13 +446,12 @@ class WebCoverage:
         item["id_in_use"] = self.occupied(item)
         item["plain_match"] = None
         covered = self.covering(item, decision)
-        if set(item.get("evidence_types", ())) == {"implied"}:
-            return "review", []
         if covered:
             return "monitored", covered
         if item["inventory_versions"] or item["id_in_use"] or not item.get("asset_id"):
             return "review", []
         if ready_version(item, decision):
+            item["ready_key"] = product_key(item), decision.version
             item["plain_match"] = self.plain_match(item, decision.version)
             return ("review" if item["plain_match"] else "ready"), []
         return ("service" if decision.service else "review"), []

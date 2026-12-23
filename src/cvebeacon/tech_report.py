@@ -145,11 +145,11 @@ def read_filters(args, sites, categories, *, vulncheck=False):
     }
 
 
-def match_products(client, products, snapshots, managed_assets, *, limit=None):
+def match_products(client, products, snapshots, managed_assets):
     """Match the whole review before filtering endpoints or looking up current findings."""
     coverage = WebCoverage(client, managed_assets, snapshots, products=products)
     targets = {}
-    for item in products[:limit]:
+    for item in products:
         item["status"], item["covered_ids"] = coverage.classify(item)
         for key in item["covered_ids"]:
             targets[key] = coverage.rows[key]
@@ -219,7 +219,7 @@ def _read_technologies(config, client, notices, output):
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
     targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
-    ready = actions.ready_count(products[:actions.PRODUCT_LIMIT])
+    ready = actions.ready_count(products)
     return _group_products(products), targets, ready, reviews
 
 

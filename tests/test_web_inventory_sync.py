@@ -644,6 +644,8 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     page(client)
     assert {asset.product for asset in managed_rows(config)} == {"kept", "fresh", "changed"}
     maintenance.tick()
+    assert {asset.product for asset in managed_rows(config)} == {"kept", "fresh", "changed"}
+    assert post(client, "remove", **selection(page(client), kept)).status_code == 303
     assert {asset.product for asset in managed_rows(config)} == {"fresh", "changed"}
     assert not users.verify_audit()
 
@@ -1194,6 +1196,8 @@ def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_f
     assert post(client, "reconsider", **selection(page(client), item)).status_code == 303
     page(client)
     clock_for(blank).tick()
+    assert managed_rows(config) == [old]
+    assert post(client, "remove", **selection(page(client), item)).status_code == 303
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     update_state.restore(config, data, snapshot)
     update_state.verify_restore(config, data, snapshot)
@@ -2632,8 +2636,11 @@ def test_confirmed_removal_rechecks_streak_grace_keep_and_inventory(blank, monke
         fields = selection(page(client), product("kept", "1"))
         assert post(client, "reconsider", **fields).status_code == 303
         reconcile(config)
+        assert managed_rows(config) == [kept, row("new", "1")]
+        assert post(client, "remove", **selection(page(client), product("kept", "1"))).status_code == 303
         assert managed_rows(config) == [row("new", "1")]
-        assert len(auto_events(users)) == count + 2
+        assert len(auto_events(users)) == count + 1
+        audit(users, '"mode":"web-sync-remove"')
 
 
 def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
@@ -3487,7 +3494,71 @@ def test_keep_and_ignore_wait_for_a_different_usable_proposal(blank, evidence):
     complete(config, 3, items)
     assert managed_rows(config) == [row("kept", "1")]
     complete(config, 4, [dict(item, versions=["4"]) for item in items])
-    assert managed_rows(config) == [row("kept", "4"), row("ignored", "4")]
+    assert managed_rows(config) == [row("kept", "1"), row("ignored", "4")]
+    assert sync.inspect(config, "Acme").proposals[items[0]["asset_id"]].manual
+
+
+@pytest.mark.parametrize("decision", ["keep-version", "keep-removal"])
+def test_keep_requires_new_handover_for_updates_and_removal(blank, decision, monkeypatch):
+    from test_web_product_results import handover_form
+
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    original, changed = product("widget", "1"), product("widget", "2")
+    complete(config, 1, [original])
+    assert post(client, "mode", mode="review").status_code == 303
+    for number in (2, 3):
+        complete(config, number, [changed] if decision == "keep-version" else [])
+    assert post(client, decision, **selection(page(client), original)).status_code == 303
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    complete(config, 4, [product("widget", "3")])
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 5)
+    complete(config, 6)
+    assert sync.inspect(config, "Acme").proposals[original["asset_id"]].manual
+    now += timedelta(days=config.web.removal_grace_days + 1)
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 7, [changed])
+    selected = post(client, "handover", **handover_form(page(client)))
+    assert post(client, "confirm-handover", **handover_form(selected.text)).status_code == 303
+    assert not json.loads(sync.state_path(config, "Acme").read_bytes())["binding"]
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 8, [changed])
+    assert managed_rows(config) == [row("widget", "2")]
+
+
+@pytest.mark.parametrize("decision", ["keep-version", "keep-removal"])
+def test_fresh_handover_supersedes_a_keep(blank, decision):
+    from test_web_product_results import handover_form
+
+    config, _, _, client = blank
+    web_assets.save_allowlist(web_assets.paths(config, "Acme")[0],
+                              {"client": "Acme", "assets": [{"hostname": HOST}]})
+    assert post(client, "mode", mode="auto").status_code == 303
+    original, changed = product("widget", "1"), product("widget", "2")
+    complete(config, 1, [original])
+    assert post(client, "mode", mode="review").status_code == 303
+    complete(config, 2, [changed] if decision == "keep-version" else [])
+    complete(config, 3, [changed] if decision == "keep-version" else [])
+    assert post(client, decision, **selection(page(client), original)).status_code == 303
+    complete(config, 4, [changed if decision == "keep-version" else original])
+    text = page(client)
+    assert "web-sync-table" in text.split("Rows outside Auto", 1)[1] and 'data-label="Version"' in text
+    check = post(client, "handover", **handover_form(text))
+    assert post(client, "confirm-handover", **handover_form(check.text)).status_code == 303
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    assert managed_rows(config) == [row("widget", "1")]
+    if decision == "keep-version":
+        complete(config, 5, [changed])
+        assert managed_rows(config) == [row("widget", "2")]
+    else:
+        complete(config, 5)
+        complete(config, 6)
+        proposal = sync.inspect(config, "Acme").proposals[original["asset_id"]]
+        assert proposal.can_remove and not proposal.kept and not proposal.manual
 
 
 def test_auto_reserves_each_version_at_a_site(blank, monkeypatch):

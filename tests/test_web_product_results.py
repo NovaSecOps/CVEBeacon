@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import timedelta
 from io import BytesIO, StringIO
 import json
+import os
 import re
 from types import SimpleNamespace
 
@@ -193,6 +194,36 @@ def test_hidden_login_version_cannot_explain_old_inventory(site):
     assert products_page(env, "Acme").count("Version change pending") == 2
 
 
+def test_inferred_php_needs_an_independent_inventory_row(site):
+    env, detect = site
+    config, browser = env
+    items = detect({"/": ("", '<meta name="generator" content="WordPress 6.5">')})
+    php = next(p for p in items if p["product"] == "php")
+    key = php["asset_id"]
+    assert php["evidence_types"] == ["implied"]
+    assert key not in confirmation(preview(browser, action="all"))["pick"]
+    assert 'name="v-' not in row(products_page(env, "Acme"), "PHP")
+    assert "/inventory/save" not in preview(browser, [key], {key: "8.3"}).text
+    inventory(browser, f"runtime,php,php,8.2,{HOST},\n", paste=True)
+    scan(config)
+    assert "Already monitored" in preview(browser, [key], {key: "8.3"}).text
+    for view in ("site", "category", "tech"):
+        text = row(products_page(env, "Acme", view), "PHP")
+        assert "Monitored" in text and "1 CVE</a>" in text and "Scanned 8.2" in text
+    query = dict(client="Acme", window="all")
+    report = next(r for r in export(env, **query).json["technologies"] if r["technology"] == "PHP")
+    assert report["coverage"] == "monitored" and report["versions"] == ["8.2"]
+    assert report["current_count"] == report["window_count"] == 1
+    for printed in ("0", "1"):
+        assert id_for(50) in page(env, **query, print=printed).text
+    assert id_for(50) in export(env, "csv", **query).text
+    book = load_workbook(BytesIO(export(env, "xlsx", **query).data))
+    try:
+        assert [r[5] for r in book["CVEs"].iter_rows(min_row=8, values_only=True)] == [id_for(50)]
+    finally:
+        book.close()
+
+
 @pytest.mark.parametrize("cpe", ["", "cpe:2.3:a:jquery:jquery:3.4.1:*:*:*:*:*:*:*"])
 def test_detected_package_matches_ordinary_csv_row(site, cpe):
     env, detect = site
@@ -316,10 +347,14 @@ def test_handover_is_explicit_and_scoped_to_the_site_and_client(site, monkeypatc
     form["manual"] = [key]
     confirm = post(browser, "handover", **form)
     assert confirm.status_code == 200 and "1 row" in confirm.text and "grace" in confirm.text
+    assert "next complete detection" in confirm.text and "mode stays Auto" in confirm.text
+    assert "two consecutive" in confirm.text and f"{config.web.removal_grace_days} days" in confirm.text
+    assert "Automatic removal is on" in confirm.text
     assert len(sync.inspect(config, "Acme").manual_rows) == 2
     selected = handover_form(confirm.text)
     assert post(browser, "confirm-handover", **dict(selected, manual=[items[0]["asset_id"], items[1]["asset_id"]])).status_code == 409
     assert post(browser, "confirm-handover", **selected).status_code == 303
+    assert not json.loads(sync.state_path(config, "Acme").read_bytes())["binding"]
     assert post(browser, "confirm-handover", **selected).status_code == 409
     assert managed_rows(config) == old
     detect(later, run=2)
@@ -403,6 +438,88 @@ def test_handover_paging_authority_and_atomic_publication(site, monkeypatch):
     assert json.loads(audit[0].action.split(":", 1)[1])["asset_ids"] == selected["manual"]
 
 
+@pytest.mark.parametrize("change", ["session", "detection", "mode", "removal", "grace", "restored", "replace"])
+def test_both_handover_steps_require_the_original_publication_and_settings(site, change):
+    from test_dashboard_accounts import login
+
+    (config, browser), detect = site
+    mode = "auto" if change == "removal" else "review"
+    assert post(browser, "mode", mode=mode, auto_remove="off").status_code == 303
+    pages = {"/": ("nginx/1.0", "")}
+    detect(pages)
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    detect(pages, run=1)
+    path = config.inventory_directory / f"{dashboard_inventory.client_key('Acme')}.json"
+    original = path.read_bytes()
+    form = handover_form(changes(browser))
+    selected = handover_form(post(browser, "handover", **form).text)
+    other = browser.application.test_client()
+    login(other, "admin")
+    if change == "session":
+        browser = other
+    elif change == "detection":
+        # A standalone detection can replace the review without touching sync state.
+        detect({"/": ("nginx/1.1", "")})
+    elif change in {"mode", "removal"}:
+        assert post(other, "mode", mode="auto", auto_remove="on" if change == "removal" else "off").status_code == 303
+    elif change == "grace":
+        text = config.config_path.read_text(encoding="utf-8")
+        config.config_path.write_text(text + "\n[web]\nremoval_grace_days = 7\n", encoding="utf-8", newline="\n")
+    elif change == "restored":
+        path.write_bytes(original.replace(b"1.0", b"2.0"))
+        path.write_bytes(original)
+        os.utime(path, (1700000000, 1700000000))
+    else:
+        assert post(browser, "confirm-handover", **selected).status_code == 303
+        assert post(browser, "confirm-handover", **selected).status_code == 409
+        asset, = managed_rows(config)
+        text = ("asset_id,vendor,product,version,system_id,category\n"
+                f"{asset.asset_id},nginx,nginx,1.0,{HOST},{asset.category}\n")
+        pasted = general_paste(other, text, new_client="Acme")
+        assert general_submit(other, pasted, mode="replace", system_id="4", category="5").status_code == 303
+    assert path.read_bytes() == original
+    assert post(browser, "handover", **form).status_code == 409
+    assert post(browser, "confirm-handover", **selected).status_code == 409
+    assert len(sync.inspect(config, "Acme").manual_rows) == 1
+    if change == "grace":
+        from cvebeacon import dashboard
+        from cvebeacon.config import load_config
+
+        app = dashboard.create_app(load_config(config.config_path), session_app=browser.application)
+        try:
+            browser.application = app
+            assert post(browser, "handover", **form).status_code == 409
+            assert post(browser, "confirm-handover", **selected).status_code == 409
+            fresh = post(browser, "handover", **handover_form(changes(browser)))
+            assert "7 days" in fresh.text
+        finally:
+            app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_handover_describes_only_eligible_versions(site):
+    (_, browser), detect = site
+    assert post(browser, "mode", mode="review", auto_remove="off").status_code == 303
+    pages = {"/": ("nginx/1.0", ""), "/other": ("nginx/2.0", ""), "/old": ("nginx/3.0", "")}
+    items = detect(pages)
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    pages["/old"] = ("", "")
+    detect(pages, run=1)
+    text = changes(browser)
+    table = text.split("Rows outside Auto", 1)[1].split("</table>", 1)[0]
+    assert "web-sync-table" in table and 'data-label="Version"' in table
+    for version in ("1.0", "2.0"):
+        assert f'aria-label="Select nginx {version} on {HOST}' in text
+    assert "Not detected at the original site" in text
+    form = handover_form(text)
+    assert len(form["manual"]) == 2
+    confirm = post(browser, "handover", **dict(form, all_manual="on"))
+    assert confirm.status_code == 200 and "mode stays Review" in confirm.text
+    assert "Automatic removal is off" in confirm.text
+    assert handover_form(confirm.text)["manual"] == form["manual"]
+    forged = dict(form, manual=[p["asset_id"] for p in items])
+    assert post(browser, "handover", **forged).status_code == 409
+
+
 @pytest.mark.parametrize("change", ["row", "run", "missing", "incomplete", "product", "site"])
 def test_handover_rejects_stale_or_unconfirmed_rows(site, change):
     (config, browser), detect = site
@@ -410,10 +527,12 @@ def test_handover_rejects_stale_or_unconfirmed_rows(site, change):
     detect(pages)
     assert save_inventory(browser, preview(browser, action="all")).status_code == 303
     old = managed_rows(config)
-    if change == "missing":
-        pages = {"/": ("nginx/1.4", "")}
     detect(pages, run=1)
     assert sync.inspect(config, "Acme").evidence.complete
+    form = handover_form(changes(browser))
+    selected = handover_form(post(browser, "handover", **form).text)
+    if change == "missing":
+        detect({"/": ("nginx/1.4", "")}, run=2)
     if change in {"product", "site"}:
         fields = {"product": "other", "purl": "", "ecosystem": ""} if change == "product" else {"system_id": "elsewhere.example"}
         write_managed(config, [old[0], replace(old[1], **fields)])
@@ -423,8 +542,11 @@ def test_handover_rejects_stale_or_unconfirmed_rows(site, change):
         data = json.loads(review.read_bytes())
         next(iter(data["run"]["inventory_sync"]["sites"].values()))[-1] = False
         web_assets.replace_bytes(review, json.dumps(data).encode())
-    form = handover_form(changes(browser))
-    selected = handover_form(post(browser, "handover", **form).text)
+    if change in {"missing", "incomplete", "product", "site"}:
+        form = handover_form(changes(browser))
+        assert len(form["manual"]) == (0 if change == "incomplete" else 1)
+        form["manual"] = [a.asset_id[:-2] for a in old]
+        assert post(browser, "handover", **form).status_code == 409
     if change == "row":
         write_managed(config, [old[0], replace(old[1], category="private")])
     if change == "run":
@@ -612,8 +734,8 @@ def test_foreign_product_ids_cannot_drive_sync(site, monkeypatch, scoped):
     assert managed_rows(config) == imported
 
 
-def test_hidden_version_uses_releases_outside_the_products_limit(site, monkeypatch):
-    from cvebeacon import web_inventory_actions as actions
+def test_hidden_version_uses_releases_outside_the_page(site, monkeypatch):
+    from cvebeacon import dashboard_web
 
     env, detect = site
     config, browser = env
@@ -621,7 +743,7 @@ def test_hidden_version_uses_releases_outside_the_products_limit(site, monkeypat
     assert [p["versions"] for p in items] == [[], ["1.5"]]
     inventory(browser, f"server,nginx,nginx,1.4,{HOST},\n")
     scan(config)
-    monkeypatch.setattr(actions, "PRODUCT_LIMIT", 1)
+    monkeypatch.setattr(dashboard_web, "_ROW_LIMIT", 1)
     text = products_page(env, "Acme")
     assert text.count("Version change pending") == 1 and "Critical" not in text
     assert "detected 1.5, inventory 1.4" in text
