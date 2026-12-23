@@ -789,7 +789,7 @@ def test_disk_full_phase_and_transaction_outcome(transaction, monkeypatch, phase
 
     def fail_once(*args, **kwargs):
         result = original(*args, **kwargs) if method in {"command", "switch"} else None
-        if not raised and (method != "command" or args[1] == phase) and (
+        if not raised and (method != "command" or (args[1] == phase and args[0].name == "0.1.1")) and (
             method != "probe" or args[0] == "0.1.1"
         ) and (phase != "finalize-timers" or args[0][0].endswith(".timer")):
             raised.append(True)

@@ -19,6 +19,7 @@ UPDATE_REASON_TEXT = {
     "preflight-managed-crontab": "A managed schedule must be removed before the updater can continue.",
     "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with cvebeacon inventory restore-client before updating.",
     "preflight-invalid-client-archive": "Ask an administrator to inspect client archive storage before updating.",
+    "preflight-doctor": "The installed version did not pass its health check. Run cvebeacon doctor, repair what it reports and retry.",
     "preflight-failed": "The updater could not complete its access checks.",
     "check-network": "The updater could not reach the release service.",
     "check-failed": "The release check could not be completed.",
