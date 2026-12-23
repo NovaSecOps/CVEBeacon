@@ -169,9 +169,8 @@ An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. **No results** means the searches returned nothing. An earlier
 finding followed by an empty answer goes under **Not compared**, unless the
-product has a new version or commit. If only EUVD found the advisory, a new
-version still needs a nonempty EUVD product search to confirm the change.
-OSV searches all versions of a package. After an upgrade, a missing advisory
+product has a new version or commit.
+OSV searches all versions of a package. An advisory missing from its answer
 stays under **Not compared** even if other advisories return. A returned
 withdrawal needs review. The scan must rule out the advisory for the installed
 version to count it as **No longer found**.

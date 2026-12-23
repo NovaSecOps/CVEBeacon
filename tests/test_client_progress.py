@@ -447,7 +447,10 @@ def test_disabled_enrichment_only_blocks_product_comparison(page):
     store = StateStore(path)
     off = dict(nvd="disabled", euvd="disabled", cve_list="disabled")
     scan(store, THEN, package(risk(), **off), health(result("product", "OTHER"), **off))
-    scan(store, NOW, package(result("one"), **off), health(result("product"), **off))
+    # A package answer covers all versions, so only an explicit exclusion counts.
+    excluded = risk()
+    excluded = replace(excluded, findings=(replace(excluded.findings[0], applicability=Applicability.NOT_AFFECTED),))
+    scan(store, NOW, package(excluded, **off), health(result("product"), **off))
     text = plain(body(browser))
     assert "No longer found 1 Assets with incomplete checks 1" in text and "CVSS 3.1" in text
     assert "Not compared · 1" in text and "product · Earlier scan" in text

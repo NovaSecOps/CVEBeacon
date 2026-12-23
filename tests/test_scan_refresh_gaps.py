@@ -340,6 +340,28 @@ def test_one_missing_package_advisory_after_upgrade(replies):
     assert row["gone"] == 1 and row["now"][2] == 1
 
 
+@pytest.mark.parametrize("entry", ["purl", "spelling", "rollback"])
+def test_missing_package_advisory_after_a_changed_entry(replies, entry):
+    config, store, rows, _, _, _ = replies
+    inventory(config, [ROWS[4]])
+    rows.append(record(id="OTHER-2026-1", aliases=[PRODUCT]))
+    assert cli._run_scan(config) == 0
+    if entry == "rollback":  # Version 2.1 is excluded, so the last scan starts a new search.
+        inventory(config, [",example,2.1,PyPI"])
+        assert cli._run_scan(config) == 0
+        inventory(config, [ROWS[4]])
+    del rows[0]
+    if entry == "purl":
+        config.inventory.path.write_text("asset_id,purl,client\nitem-0,pkg:pypi/example@1,Client-0\n",
+                                         encoding="utf-8", newline="\n")
+    elif entry == "spelling":
+        inventory(config, [ROWS[4].replace("example", "Example")])
+    cli._run_scan(config)
+    assert states(store)[0] == "completed"
+    row, = client_progress(config.database_path, oldest=True)["clients"]
+    assert (row["gone"], row["held"]) == (0, 1)
+
+
 @pytest.mark.parametrize("command", ["doctor", "scan"])
 @pytest.mark.parametrize("operation", ["stat", "iterdir"])
 def test_cannot_access_client_lists(tmp_path, monkeypatch, capsys, command, operation):

@@ -1020,7 +1020,7 @@ review in each scan. **No results** counts assets whose searches returned nothin
 An earlier finding followed by an empty search is **Not compared** if the
 asset still has the same version or the product could not be identified. After a
 version or commit change it can be **No longer found**. OSV searches all versions
-of a package. After an upgrade, an earlier advisory stays **Not compared** if
+of a package. An earlier advisory stays **Not compared** if
 the search omits it, even when other advisories return. A returned withdrawal
 needs review. An explicit exclusion can count as **No longer found**.
 If an automatically included product disappears from the latest web detection,
