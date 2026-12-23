@@ -37,9 +37,9 @@
 <p>{{ report_mark(mark_entry) }}</p>
 {% endcall %}
 
-{% call card('Affected clients', 'Clients with an asset that matched this CVE in the latest successful inventory scan.' if affected_clients else '') %}
+{% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '') %}
 {% if affected_clients %}
-<ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
+<ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} matching asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
 {% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
@@ -76,13 +76,13 @@
 {% endcall %}
 
 {% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.') %}
-<p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “No” means no entry was found in that list; it is not proof that the flaw is not exploited.</p>
+<p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “Not listed” means the list has no entry. This is not proof that the flaw is not exploited.</p>
 <dl>
-  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'No' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
   <dt>CISA due date</dt><dd>{{ value(view.cisa_kev_due, 'Not applicable') }}</dd>
   <dt>CISA required action</dt><dd>{{ value(view.cisa_required_action, 'Not applicable') }}</dd>
   <dt>CISA ransomware use</dt><dd>{{ value(view.cisa_ransomware, 'Not applicable') }}</dd>
-  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}{{ 'No' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}{{ 'Not listed' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
   <dt>EUVD</dt><dd>{% if view.euvd_id %}{{ view.euvd_id }}{% if view.euvd_exploited_since %} · exploited since {{ view.euvd_exploited_since }}{% endif %}{% else %}Not linked{% endif %}</dd>
 </dl>
 {% endcall %}

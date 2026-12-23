@@ -8,6 +8,7 @@ asset_id = "asset_id"
 vendor = "vendor"
 product = "product"
 version = "version"
+client = "client"
 
 [state]
 database = "../.cvebeacon/state.db"

@@ -11,6 +11,7 @@
 .progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
 .progress-table td:first-child { font-weight: 600; }
 #content .progress-table th { overflow-wrap: normal; }
+.progress-table td.num { overflow-wrap: normal; }
 .progress-table.review-table { table-layout: auto; }
 .progress-table thead th:first-child, .progress-table thead th:nth-child(5) { width: 17%; }
 .progress-pair { display: inline-block; }
@@ -62,7 +63,7 @@
   #content .progress-table :is(th, td) { padding: 5pt 3pt; }
   .progress-table tbody td { font-size: 9pt; }
   .progress-table thead th { font-size: 8pt; text-transform: none; letter-spacing: normal; }
-  .progress-table .muted { font-size: 8pt; white-space: nowrap; }
+  .progress-table .muted { font-size: 8pt; }
   .progress-table tr { break-inside: avoid; }
   #content .progress-screen { display: none; }
   #content :is(.badge, .callout) { print-color-adjust: exact; }
@@ -76,12 +77,15 @@
   }
   .progress-running { display: table-header-group; break-inside: avoid; }
   .progress-running h2 { margin-top: 0; }
+  .progress-client, .progress-client li { line-height: 1.25; }
+  .progress-heading, .progress-times, .progress-terms ul { margin-block: 4pt; }
+  .progress-numbers { padding-block: 4pt; }
   .progress-overview + .progress-client, .progress-client + .progress-client { break-before: page; }
   .progress-client h2, .progress-client h3 { break-after: avoid; }
-  .progress-client h3 { margin: 12pt 0 4pt; }
-  .progress-numbers { grid-template-columns: repeat(3, 1fr); gap: 5pt; margin-block: 8pt; }
+  .progress-client h3 { margin: 8pt 0 3pt; }
+  .progress-numbers { grid-template-columns: repeat(4, 1fr); gap: 5pt; margin-block: 8pt; }
   .progress-list li, .progress-numbers, .progress-terms { break-inside: avoid; }
-  .progress-list li { font-size: 9pt; padding-block: 4pt; }
+  .progress-list li { font-size: 9pt; padding-block: 3pt; }
   .progress-terms, .progress-numbers dt { font-size: 9pt; }
   .progress-terms::details-content { content-visibility: visible; }
   .progress-terms summary { color: inherit; font-weight: 600; list-style: none; }

@@ -177,7 +177,7 @@ def test_coverage_uses_asset_filters_and_returns_to_original_findings(ready):
     for page in [coverage, client.get(link_for(coverage, "Next")).text]:
         assert "Coverage is by asset" in page and "Client: Example" in page
         assert "Coverage: Unknown" in page
-        for label in ("Confirmed in latest scan", "Open work", "CISA KEV: No", "Applies to: Affected"):
+        for label in ("Confirmed in latest scan", "Open work", "CISA KEV: Not listed", "Applies to: Affected"):
             assert label not in page
         back = link_for(page, "Back to findings")
         assert parse_qs(urlsplit(back).query) == {k: [v] for k, v in query.items()}
@@ -245,9 +245,9 @@ def test_home_kev_distinguishes_affected_assets_and_names_recent_clients(setup):
         rows.append(replace(row, findings=(replace(row.findings[0], vulnerability=vuln),)))
     store.record_scan(rows)
     page = client.get("/").text
-    assert "CISA KEV CVE</span>" in page and "confirmed · 0 unknown. 2 affected assets." in page
+    assert "CISA KEV CVE</span>" in page and "listed · 0 unknown. 2 affected assets." in page
     recent = page.split("Recent changes", 1)[1].split("</ul>", 1)[0]
-    assert recent.count("Example") == 3 and recent.count("Known exploited") == 3
+    assert recent.count("Example") == 3 and recent.count("CISA / EU KEV") == 3
 
 
 def test_failed_checks_and_old_negative_are_never_shown_as_resolved(setup, scan_clock):
@@ -584,3 +584,16 @@ def test_client_progress_counts_advisories_even_when_dismissed(ready, scan_clock
     assert "Advisories needing review</dt><dd>0 → 0" in page
     assert "Assets with incomplete checks" in page and "Still found · 1" in page
     assert "open findings" not in page and "Still open" not in page
+
+
+def test_home_separates_kev_from_retained_observations(setup, scan_clock):
+    from test_dashboard import result
+
+    _, store, client = setup
+    store.record_scan([result()])
+    scan_clock.instant += timedelta(hours=1)
+    store.record_scan([result(health=HealthStatus.FAILED)])
+    text = client.get("/").text
+    assert "Assets needing coverage review" in text
+    assert "listed · 0 unknown. 1 affected asset." in text
+    assert "Affected findings · 1 retained." in text

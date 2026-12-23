@@ -26,9 +26,11 @@
 {% call callout('info', 'No scan results recorded') %}<p>Coverage is unknown. <a href="{{ url_for('operations.index') }}">{{ 'Run a scan' if accounts and 'run' in permissions else 'View operations' }}</a>.</p>{% endcall %}
 {% else %}
 {% set attempt = data.attempt or data.latest %}
+{% set same_minute = data.successful and attempt and data.successful.run_id != attempt.run_id
+    and watch_stamp(data.successful.completed_at) == watch_stamp(attempt.started_at) %}
 {% call callout('warning' if data.stale or data.failed or data.inventory_incomplete else 'info') %}
-<p><strong>Last successful full scan</strong> {% if data.successful %}{{ watch_stamp(data.successful.completed_at) }} ({{ home.success_age ~ ' old' if home.success_age else 'age not known' }}){% else %}None recorded{% endif %}
-{% if attempt %} · <a href="#scan-activity">Latest attempt</a> {{ run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at) }}{% endif %}</p>
+<p><strong>Last successful full scan</strong> {% if data.successful %}{{ watch_stamp(data.successful.completed_at, seconds=same_minute) }} ({{ home.success_age ~ ' old' if home.success_age else 'age not known' }}){% else %}None recorded{% endif %}
+{% if attempt %} · <a href="#scan-activity">Latest attempt</a> {{ run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at, seconds=same_minute) }}{% endif %}</p>
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
 <p>{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
 {{ scan_warning(data) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</p>
@@ -64,8 +66,9 @@
 </section>
 {% endif %}
 {% if data.latest or home.scan_error or data.events %}
+{% set event_times = scan_stamps(data.events|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('Known exploited') }}{% endif %}{% endif %} · {{ watch_stamp(row.occurred_at) }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}{% endif %} · {{ event_times[row.occurred_at] }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}

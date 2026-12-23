@@ -27,6 +27,7 @@
 
 {% macro severity_badge(level) %}{% set key = (level or 'unknown') | lower %}<span class="badge badge-{{ key if key in ['critical', 'high', 'medium', 'low'] else 'neutral' }}">{{ key | capitalize }}</span>{% endmacro %}
 
+{% macro conf_badge(klass, label) %}<span class="badge badge-{{ 'conf-' ~ klass if klass in ['high', 'medium', 'low'] else 'neutral' }}">{{ label }}</span>{% endmacro %}
 {% macro kev_badge(label='Known exploited (KEV)') %}<span class="badge badge-kev">{{ label }}</span>{% endmacro %}
 
 {% macro exploited_badge(label='Actively exploited') %}<span class="badge badge-exploited">{{ label }}</span>{% endmacro %}
@@ -67,7 +68,7 @@
 {% macro help(text) %}<p class="help">{{ text }}</p>{% endmacro %}
 
 {#- Buttons. kind: primary, secondary, danger. confirm adds a data-confirm prompt (needs script, optional). -#}
-{% macro button(label, kind='primary', confirm=none, type='submit', name=none, value=none, disabled=false) %}<button type="{{ type }}" class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}{% if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if disabled %} disabled{% endif %}>{{ label }}</button>{% endmacro %}
+{% macro button(label, kind='primary', confirm=none, type='submit', name=none, value=none, disabled=false, formaction=none) %}<button type="{{ type }}"{% if formaction %} formaction="{{ formaction }}"{% endif %} class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}{% if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if disabled %} disabled{% endif %}>{{ label }}</button>{% endmacro %}
 
 {% macro link_button(label, url, kind='primary') %}<a class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}" href="{{ url }}">{{ label }}</a>{% endmacro %}
 

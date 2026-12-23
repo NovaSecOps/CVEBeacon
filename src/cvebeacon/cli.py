@@ -17,7 +17,6 @@ import warnings
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
-from enum import IntEnum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,7 +42,7 @@ from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
 from .optional_sources import lookup_failed
-from .state import ASSET_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -942,7 +941,7 @@ def _run_query(config: AppConfig, assets: list[Asset], *, known_findings=()):
     LOG.info("querying %d asset record(s)", len(assets))
     with QueryEngine(config) as engine:
         results = engine.scan(assets, known_findings=known_findings)
-    LOG.info("query complete: %d finding(s), %d coverage warning(s)", sum(len(x.findings) for x in results), sum(x.coverage is not None for x in results))
+    LOG.info("query complete: %d finding(s), %d asset(s) without a conclusive result", sum(len(x.findings) for x in results), sum(x.coverage is not None for x in results))
     return results
 
 
@@ -1359,9 +1358,13 @@ def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     return checks
 
 
-class _ScanExit(IntEnum):
-    # Keep the public code while distinguishing it from source or inventory failure.
-    ASSET_WARNINGS = 4
+class _ScanWarning(int):
+    """Keep exit 4 while passing a completed scan's message through a combined run."""
+
+    def __new__(cls, message: str):
+        code = super().__new__(cls, 4)
+        code.message = message
+        return code
 
 
 def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
@@ -1376,7 +1379,7 @@ def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
         except CVEBeaconError:
             LOG.error("scan completion status could not be recorded")
         raise
-    store.finish_scan(attempt_id, successful=code == 0 or code is _ScanExit.ASSET_WARNINGS)
+    store.finish_scan(attempt_id, successful=code == 0 or isinstance(code, _ScanWarning))
     return code
 
 
@@ -1844,8 +1847,15 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                     )
                     print(path)
             warnings = sum(result.coverage is not None for result in results)
-            degraded = any(health.status in {HealthStatus.DEGRADED, HealthStatus.FAILED} for result in results for health in result.source_health)
-            print(f"run {run_id}: {len(assets)} assets, {sum(len(x.findings) for x in results)} findings, {len(events)} material changes, {warnings} coverage warnings")
+            failed = {h.source for result in results for h in result.source_health if h.status == HealthStatus.FAILED}
+            partial = {h.source for result in results for h in result.source_health if h.status == HealthStatus.DEGRADED}
+            summary = (f"run {run_id}: {len(assets)} assets, {sum(len(x.findings) for x in results)} findings, "
+                       f"{len(events)} material changes, {warnings} asset{'s' if warnings != 1 else ''} without a conclusive result")
+            if failed:
+                summary += ", failed sources: " + ", ".join(sorted(failed))
+            if partial - failed:
+                summary += ", incomplete sources: " + ", ".join(sorted(partial - failed))
+            print(summary)
             if stored_warning:
                 print(f"warning: {STORED_FINDING_ERROR}", file=sys.stderr)
             if failures:
@@ -1853,7 +1863,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 return 3
             if incomplete or lookup_failed(results):
                 return 4
-            return _ScanExit.ASSET_WARNINGS if warnings or degraded else 0
+            if warnings:
+                return _ScanWarning(ASSET_WARNINGS)
+            return _ScanWarning(OPTIONAL_WARNINGS) if failed or partial else 0
         results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
@@ -1997,8 +2009,8 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         code = run(args)
-        if code is _ScanExit.ASSET_WARNINGS and dashboard_job_id() is not None:
-            print(ASSET_WARNINGS)
+        if isinstance(code, _ScanWarning) and dashboard_job_id() is not None:
+            print(code.message)
         return int(code)
     except CVEBeaconError as exc:
         print(f"error: {exc}", file=sys.stderr); return 2

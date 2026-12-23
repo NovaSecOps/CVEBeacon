@@ -1223,3 +1223,17 @@ def test_timer_confirmation_keeps_a_start_admitted_after_review(ops, monkeypatch
     schedule = scheduling.load_timer_schedule(config.database_path.parent)
     assert schedule.every_hours == 5
     assert schedule.last_start == now
+
+
+def test_scan_job_times_distinguish_only_same_minute_scans(ops, monkeypatch):
+    _, _, app, client = ops
+    login(client, "viewer")
+    store = app.extensions["dashboard_jobs"].store
+    job = store.create("scan", "admin", ["scan"])
+    rows = [replace(job, id=index, operation=kind, created_at=f"2026-10-01T12:{time}+00:00")
+            for index, (kind, time) in enumerate([("scan", "15:31"), ("run", "15:03"),
+                                                  ("scan", "14:31"), ("watch-sync", "14:30")], 1)]
+    monkeypatch.setattr(store, "recent", lambda limit: rows)
+    text = client.get("/operations/jobs").text
+    assert "12:15:31 UTC" in text and "12:15:03 UTC" in text
+    assert text.count("12:14 UTC") == 2

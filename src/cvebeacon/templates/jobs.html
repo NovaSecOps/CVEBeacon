@@ -15,13 +15,24 @@
 {% call table_wrap('Recent jobs') %}<table>
 <thead><tr><th>Job ID</th><th>Task</th><th>Status</th><th>Started by</th><th>Timing</th><th>Result</th><th>Detail</th></tr></thead>
 <tbody>
+{% set scans = jobs|selectattr('operation', 'in', ['scan', 'run'])|list %}
+{% set queued = scan_stamps(scans|map(attribute='created_at')) %}
+{% set started = scan_stamps(scans|map(attribute='started_at')) %}
+{% set ended = scan_stamps(scans|map(attribute='ended_at')) %}
 {% for job in jobs %}<tr>
+{% set is_scan = job.operation in ['scan', 'run'] %}
 <td class="num"><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
 <td>{{ job.label }}</td>
 <td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if show_output(job) and job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
 <td>{{ job.started_by }}</td>
-<td><span class="muted">Queued</span> <span class="nowrap">{{ stamp(job.created_at) }}</span><br><span class="muted">Started</span> <span class="nowrap">{{ stamp(job.started_at) if job.started_at else 'Not started' }}</span><br><span class="muted">Ended</span> <span class="nowrap">{{ stamp(job.ended_at) if job.ended_at else 'Not finished' }}</span></td>
-<td>{% if job.exit_code is not none %}{{ job.exit_meaning }}{% call explain('Technical details') %}<p>Result code: <code class="num">{{ job.exit_code }}</code></p>{% endcall %}{% endif %}</td>
+<td>
+{% for label, value, times, fallback in [('Queued', job.created_at, queued, 'Not recorded'),
+                                        ('Started', job.started_at, started, 'Not started'),
+                                        ('Ended', job.ended_at, ended, 'Not finished')] %}
+<span class="muted">{{ label }}</span> <span class="nowrap">{{ (times[value] if is_scan else stamp(value)) if value else fallback }}</span>{% if not loop.last %}<br>{% endif %}
+{% endfor %}
+</td>
+<td class="job-result">{% if job.exit_code is not none %}{{ job.exit_meaning }}{% call explain('Technical details') %}<p>Result code: <code class="num">{{ job.exit_code }}</code></p>{% endcall %}{% endif %}</td>
 <td class="break">{{ (job.message or '') if show_output(job) else 'Administrator only' }}</td>
 </tr>{% endfor %}
 </tbody></table>{% endcall %}

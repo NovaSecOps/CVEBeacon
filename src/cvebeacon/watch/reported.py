@@ -208,14 +208,14 @@ def validate_note(value: object | None) -> str | None:
     return text
 
 
-def format_timestamp(value: str | None) -> str:
+def format_timestamp(value: str | None, *, seconds: bool = False) -> str:
     try:
         parsed = datetime.fromisoformat(str(value))
     except (TypeError, ValueError):
         return str(value or "")
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC" if seconds else "%Y-%m-%d %H:%M UTC")
 
 
 def format_reported(

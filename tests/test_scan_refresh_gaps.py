@@ -1,5 +1,6 @@
 """An absent record is different from an unavailable inventory or record service."""
 
+from contextlib import closing
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -242,3 +243,138 @@ def test_reports_recheck_web_only_inputs_when_a_manifest_changes(tmp_path):
         assert "Generate and download" in browser.get("/reports").text
     finally:
         app.extensions["dashboard_jobs"].shutdown()
+
+
+@pytest.fixture
+def scored_euvd(replies, monkeypatch):
+    from cvebeacon.sources.euvd import EUVDSource
+
+    listed = replies[3]
+    build = cli.QueryEngine
+    catalog = {}
+
+    def engine(config):
+        def search(vendor, product, **kw):
+            return [EUVDSource.parse_item(dict(id="EUVD-2026-1111", aliases=[name], baseScore=9.9,
+                                               baseScoreVersion="3.1"))
+                    for name in listed if kw.get("identifier", name) == name]
+
+        built = build(config)
+        built.euvd.search = search
+        built._catalog = lambda source: catalog if source == "cisa_kev" else {}
+        return built
+
+    monkeypatch.setattr(cli, "QueryEngine", engine)
+    return catalog
+
+
+def test_missing_euvd_cannot_mask_another_alias_score(replies, scored_euvd, monkeypatch):
+    config, store, rows, listed, missing, _ = replies
+    inventory(config, [ROWS[4]])
+    rows[:] = [record(aliases=[PRODUCT, PACKAGE])]
+    missing[PRODUCT] = 404
+    assert cli._run_scan(config) == 4
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 9.9
+    listed.clear()
+    for score, version in ((5.0, "3.1"), (8.0, "4.0")):
+        monkeypatch.setattr(package_query, "best_cvss", lambda *args: (score, None, version))
+        assert cli._run_scan(config) == 4
+        saved = store.latest_findings()[0]["vulnerability"]
+        assert (saved["cvss_score"], saved["cvss_version"]) == (score, version)
+    assert len(store.history()) == 3
+
+
+def test_missing_euvd_allows_withdrawal_upgrade_and_reinstatement(replies, scored_euvd):
+    config, store, rows, listed, missing, _ = replies
+    inventory(config, [ROWS[4]])
+    listed[:] = [PACKAGE]
+    missing[PACKAGE] = 404
+    assert cli._run_scan(config) == 4
+    listed.clear()
+    for version, withdrawn in (("1", True), ("1.1", True), ("1.1", False)):
+        inventory(config, [f",example,{version},PyPI"])
+        changes = {"withdrawn": "2026-01-01T00:00:00Z"} if withdrawn else {}
+        rows[:] = [record(aliases=[PACKAGE], **changes)]
+        assert cli._run_scan(config) == 4
+        saved, = store.latest_findings()
+        assert saved["asset"]["version"] == version
+        assert saved["vulnerability"]["rejected"] == withdrawn
+        assert saved["applicability"] == ("needs_review" if withdrawn else "affected")
+    assert len(store.history()) == 3
+
+
+def test_unpublished_product_upgrade_is_current(replies, scored_euvd):
+    config, store, _, _, missing, _ = replies
+    inventory(config, [ROWS[0]])
+    assert cli._run_scan(config) == 0
+    missing[PRODUCT] = 404
+    assert cli._run_scan(config) == 4
+    inventory(config, ["Acme,widget,2,"])
+    assert cli._run_scan(config) == 4
+    saved, = store.latest_findings()
+    assert saved["asset"]["version"] == "2" and saved["applicability"] == "needs_review"
+
+
+def test_one_missing_package_advisory_after_upgrade(replies):
+    config, store, rows, _, missing, _ = replies
+    inventory(config, [ROWS[4]])
+    rows.append(record(id="OTHER-2026-1", aliases=[PRODUCT]))
+    assert cli._run_scan(config) == 0
+    first = rows.pop(0)
+    missing[first["id"]] = 404
+    inventory(config, [",example,1.1,PyPI"])
+    assert cli._run_scan(config) == 0
+    row, = client_progress(config.database_path, oldest=True)["clients"]
+    assert (row["gone"], row["held"]) == (0, 1)
+    rows.append(first)
+    missing.clear()
+    assert cli._run_scan(config) == 0
+    assert len(store.history()) == 2
+    inventory(config, [",example,2.1,PyPI"])
+    assert cli._run_scan(config) == 0
+    row, = client_progress(config.database_path, oldest=True)["clients"]
+    assert (row["gone"], row["held"]) == (2, 0)
+    first["withdrawn"] = "2026-10-01T00:00:00Z"
+    assert cli._run_scan(config) == 4
+    row, = client_progress(config.database_path, oldest=True)["clients"]
+    assert row["gone"] == 1 and row["now"][2] == 1
+
+
+@pytest.mark.parametrize("entry", ["purl", "spelling", "rollback"])
+def test_missing_package_advisory_after_a_changed_entry(replies, entry):
+    config, store, rows, _, _, _ = replies
+    inventory(config, [ROWS[4]])
+    rows.append(record(id="OTHER-2026-1", aliases=[PRODUCT]))
+    assert cli._run_scan(config) == 0
+    if entry == "rollback":  # Version 2.1 is excluded, so the last scan starts a new search.
+        inventory(config, [",example,2.1,PyPI"])
+        assert cli._run_scan(config) == 0
+        inventory(config, [ROWS[4]])
+    del rows[0]
+    if entry == "purl":
+        config.inventory.path.write_text("asset_id,purl,client\nitem-0,pkg:pypi/example@1,Client-0\n",
+                                         encoding="utf-8", newline="\n")
+    elif entry == "spelling":
+        inventory(config, [ROWS[4].replace("example", "Example")])
+    cli._run_scan(config)
+    assert states(store)[0] == "completed"
+    row, = client_progress(config.database_path, oldest=True)["clients"]
+    assert (row["gone"], row["held"]) == (0, 1)
+
+
+@pytest.mark.parametrize("command", ["doctor", "scan"])
+@pytest.mark.parametrize("operation", ["stat", "iterdir"])
+def test_cannot_access_client_lists(tmp_path, monkeypatch, capsys, command, operation):
+    config = config_file(tmp_path)
+    write_managed(config.inventory_directory, "Other", "other")
+    original = getattr(Path, operation)
+
+    def deny(path, *args, **kwargs):
+        if (path.parent if operation == "stat" else path) == config.inventory_directory:
+            raise PermissionError("private detail")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, deny)
+    assert cli.main(["--config", str(config.config_path), command]) == 2
+    error = capsys.readouterr().err
+    assert "client lists" in error and "permissions" in error and "private detail" not in error

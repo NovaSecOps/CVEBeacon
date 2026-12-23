@@ -44,7 +44,10 @@ cp cvebeacon.example.toml cvebeacon.toml
 .venv/bin/cvebeacon scan --report xlsx
 ```
 
-Edit `cvebeacon.toml` before the first scan. The included example uses a CSV inventory; equivalent XLSX, JSON, and YAML examples are under `examples/`.
+Edit `cvebeacon.toml` before your first scan. The CSV, XLSX, JSON and YAML
+examples in `examples/` all use **Example Client**.
+After a successful scan, run `cvebeacon serve` and open **Client progress**.
+Choose **Print this client** to save a PDF. A second successful scan lets you compare results.
 
 Common commands:
 

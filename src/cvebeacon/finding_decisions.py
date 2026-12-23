@@ -62,7 +62,7 @@ def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     vuln = finding["vulnerability"]
     before = previous["vulnerability"] if previous else {}
     if any(vuln.get(name) and not before.get(name) for name in FLAGS):
-        return "The advisory is listed as exploited."
+        return "A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal."
     if vuln.get("rejected") and not before.get("rejected"):
         return "The advisory was rejected or withdrawn."
     if any(not str(c).startswith("CVSS claims differ;") and (not previous or c not in previous["conflicts"])

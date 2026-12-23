@@ -392,10 +392,10 @@ def test_odd_metadata_preserves_raw_scan_comparisons_and_pages(results, monkeypa
     assert max(r["finding"]["vulnerability"]["cvss_score"] or 0 for r in summaries) == 9.5
     for index in (0, 1, 4, 5):
         event = client.get(f"/event/{ids[index]}")
-        assert event.status_code == 200 and "Unknown · Version unknown · No vector" in event.text
+        assert event.status_code == 200 and "Unknown · CVSS version unknown · No vector" in event.text
     monkeypatch.setattr(cli, "_run_query", lambda config, assets: [observation])
     query = post(client, "/query", vendor="Acme", product="Widget", version="1")
-    assert query.text.count("Unknown · Version unknown · No vector") == len(ids)
+    assert query.text.count("Unknown · CVSS version unknown · No vector") == len(ids)
     assert saved() == before
     # A real change to the same raw field must still produce a material event.
     first = observation.findings[0]
