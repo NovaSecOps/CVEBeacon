@@ -31,7 +31,7 @@ def test_three_host_lifecycle_persists_unknown_coverage_without_host_or_network(
     assert summary == json.loads((output / "summary.json").read_bytes())
     assert summary["sources"] == ["linux-a", "linux-b", "windows-a"]
     assert [run["assets"] for run in summary["runs"]] == [10, 10, 10]
-    assert all(run["core_run_status"] == "failed" and run["coverage_unknown"] == 10 for run in summary["runs"])
+    assert all(run["core_run_status"] == "completed" and run["coverage_unknown"] == 10 for run in summary["runs"])
     assert {key: len(values) for key, values in summary["changes"].items()} == {
         "upgraded": 1, "removed": 1, "added": 1, "unchanged": 8,
     }
@@ -44,7 +44,7 @@ def test_three_host_lifecycle_persists_unknown_coverage_without_host_or_network(
         assert db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 3
         assert db.execute("SELECT COUNT(*) FROM scan_assets").fetchone()[0] == 30
         assert db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
-        assert db.execute("SELECT COUNT(*) FROM scan_attempts WHERE status='failed'").fetchone()[0] == 3
+        assert db.execute("SELECT COUNT(*) FROM scan_attempts WHERE status='completed'").fetchone()[0] == 3
     # A second new destination produces the same scenario summary/asset IDs.
     assert demo.run_demo(tmp_path / "second") == summary
 

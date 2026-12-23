@@ -234,6 +234,7 @@ def test_cli_detection_requires_deliberate_reuse_of_removed_name(blank, monkeypa
     assert cli.main(args) == 1 and not calls
     error = capsys.readouterr().err
     assert "removed client" in error and f"--reuse-archive {archive}" in error and "restore-client" in error
+    assert ".web-sync" in error and "blocks a later restore" in error
     assert cli.main([*args, "--plan"]) == 0
     assert cli.main([*args, "--reuse-archive", archive]) == 0
     assert cli.main(args) == 0  # A scheduled detection is asked only once.

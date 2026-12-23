@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from importlib.metadata import version as package_version
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -233,9 +234,9 @@ def _unreadable_snapshot_directory(path: Path) -> bool:
     return False
 
 
-def _page_number(values) -> int:
+def _page_number(values, name="page") -> int:
     """Parse a bounded one-based page number the way the watch pages do."""
-    raw = _text(values, "page") or "1"
+    raw = _text(values, name) or "1"
     if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= _FINDINGS_MAX_PAGE:
         abort(400)
     return int(raw)
@@ -260,10 +261,8 @@ _OBSERVATIONS = {"latest": "Confirmed in latest scan", "retained": "Retained obs
                  "incomplete": "Check incomplete"}
 
 
-def _mark_observations(rows, data, db):
+def _observation_check(data, db, *, bulk):
     """A matching clock alone cannot prove that a scan observed this advisory."""
-    if not rows or "observation" in rows[0]:
-        return
     latest = data["latest"]
     run = latest and latest["run_id"]
     attempt = data["attempt"]
@@ -273,34 +272,46 @@ def _mark_observations(rows, data, db):
                              "ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
     lost = (attempt and attempt["status"] == "failed" and not attempt["run_id"]
             and latest and attempt["completed_at"] >= latest["completed_at"])
-    checks = {item["asset"]["asset_id"]: item for item in data["assets"]}
     keys = None
-    if len(rows) > _FINDINGS_PAGE_SIZE:
-        cursor = db.execute("SELECT asset_id, advisory_id FROM scan_findings WHERE run_id=?", (run,))
-        cursor.row_factory = None
-        keys = set(cursor)
-    for row in rows:
-        key = row["key"][0], row["key"][1].strip().upper()
-        check = checks.get(key[0])
-        coverage = check and check.get("coverage")
+    if bulk:
+        keys = {asset: set(json.loads(ids)) for asset, ids in db.execute(
+            "SELECT asset_id, json_group_array(advisory_id) FROM scan_findings WHERE run_id=? GROUP BY asset_id", (run,))}
+
+    def classify(row, check):
+        asset, advisory = row["key"]
+        advisory = advisory.strip().upper()
         observed = (latest and row["last_seen"] == latest["completed_at"] and not row.get("retained")
-                    and not row.get("scan_run") and (key in keys if keys is not None else db.execute(
+                    and not row.get("scan_run") and (advisory in keys.get(asset, ()) if keys is not None else db.execute(
                         "SELECT 1 FROM scan_findings WHERE run_id=? AND asset_id=? AND advisory_id=?",
-                        (run, *key)).fetchone()))
+                        (run, asset, advisory)).fetchone()))
         if not observed:
-            row["observation"] = "retained"
+            return "retained"
+        if (not check or check.get("coverage") or lost or row["finding"]["applicability"] == "coverage_unknown"
+                or check["asset"] != row["finding"]["asset"]):
+            return "incomplete"
+        return "latest"
+
+    return classify, lost
+
+
+def _mark_observations(rows, data, db):
+    if not rows or "observation" in rows[0]:
+        return
+    classify, lost = _observation_check(data, db, bulk=len(rows) > _FINDINGS_PAGE_SIZE)
+    checks = {item["asset"]["asset_id"]: item for item in data["assets"]}
+    for row in rows:
+        check = checks.get(row["key"][0])
+        coverage = check and check.get("coverage")
+        row["observation"] = classify(row, check)
+        if row["observation"] == "retained":
             row["observation_reason"] = (
                 "A later scan recorded a different result." if row.get("superseded") else
                 "No matching scan for this inventory entry." if not row["current_inventory"] else
                 "The latest check was incomplete. Current status is unknown." if coverage or lost else
                 "The latest scan did not confirm this finding.")
-        elif (not check or coverage or lost or row["finding"]["applicability"] == "coverage_unknown"
-              or check["asset"] != row["finding"]["asset"]):
-            row["observation"] = "incomplete"
+        elif row["observation"] == "incomplete":
             row["observation_reason"] = ("Coverage needs review." if coverage == "needs_review" and not lost else
                                          "Current coverage is unknown.")
-        else:
-            row["observation"] = "latest"
         if check and row["current_inventory"] and check.get("coverage_reason"):
             row["coverage_reason"] = check["coverage_reason"]
         row["observation_label"] = _OBSERVATIONS[row["observation"]]
@@ -425,6 +436,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     app.jinja_env.globals["has_endpoint"] = lambda name: name in app.view_functions
     # Exact repository commits are assessed without a release version.
     app.jinja_env.globals["is_commit_only"] = _commit_only_identity
+    app.jinja_env.globals["managed_inventory_enabled"] = config.managed_inventory
     # True only in account mode and with the named permission.
     app.jinja_env.globals["can"] = lambda permission: bool(
         getattr(g, "accounts", False)) and permission in (
@@ -500,6 +512,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if g.entry:
                 g.sid = identifier
             if request.endpoint not in {"login", "static", "bootstrap", "update_health"} and g.user is None:
+                if writing and request.endpoint in {"client_inventory.review", "client_inventory.inventory_review"}:
+                    session["interrupted_import"] = True
                 return redirect(url_for("login"), code=303)
         else:
             if auth and request.endpoint not in {"login", "static", "update_health"}:
@@ -587,7 +601,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     account_sessions.logout(g.sid)
                     g.sid, g.entry = identifier, entry
                     g.set_account_cookie = True
+                    interrupted = session.get("interrupted_import")
                     session.clear()
+                    if interrupted:
+                        _, permissions = users.dashboard_identity(proof)
+                        if "view" in permissions:
+                            session["review_import"] = True
+                            if config.managed_inventory and "manage_inventory" in permissions:
+                                return redirect(url_for("client_inventory.inventory_add"), code=303)
+                            return redirect(url_for("client_inventory.index"), code=303)
                     return redirect(url_for("overview"), code=303)
                 failed = True
             return render_template("login.html", failed=failed), 401 if failed else 200
@@ -666,7 +688,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         now = now or datetime.now(timezone.utc)
         if "findings" in parts and (prior or (not home and "dismiss_findings" in g.permissions)):
             parts = parts | {"reviews"}
-        if not home and "findings" in parts:
+        if "findings" in parts:
             parts = parts | {"observations"}
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
@@ -750,7 +772,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["coverage"] = coverage
 
         affected = needs_review = 0
+        if home:
+            classify, _ = _observation_check(data, db, bulk=True)
+            data["observations"] = {"affected": Counter(), "needs_review": Counter()}
         affected_severity = Counter()
+        kev_assets = {"cisa": set(), "eu": set(), "vulncheck": set()}
         cisa_kev = set()
         eu_kev = set()
         vulncheck_kev = set()
@@ -788,6 +814,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
                 row["display_client"] = owner
             elif current:
+                status = finding["applicability"]
+                if status in data["observations"]:
+                    data["observations"][status][classify(row, observed)] += 1
                 if finding["applicability"] == "affected":
                     affected += 1
                     affected_severity[_cvss_severity(finding["vulnerability"].get("cvss_score"))] += 1
@@ -799,14 +828,20 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     cve_id = cve_id.strip()
                     if vulnerability.get("cisa_kev") is True:
                         cisa_kev.add(cve_id)
+                        if status == "affected":
+                            kev_assets["cisa"].add(identifier)
                     elif vulnerability.get("cisa_kev") is None:
                         unknown_cisa.add(cve_id)
                     if vulnerability.get("eu_kev") is True:
                         eu_kev.add(cve_id)
+                        if status == "affected":
+                            kev_assets["eu"].add(identifier)
                     elif vulnerability.get("eu_kev") is None:
                         unknown_eu.add(cve_id)
                     if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
                         vulncheck_kev.add(cve_id)
+                        if status == "affected":
+                            kev_assets["vulncheck"].add(identifier)
                     elif vulncheck_on and vulnerability.get("vulncheck_kev") is None:
                         unknown_vulncheck.add(cve_id)
         for row in data["health"] if not home else ():
@@ -819,6 +854,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "CISA KEV CVEs": len(cisa_kev),
             "EU KEV CVEs": len(eu_kev)}
         data["affected_severity"] = dict(affected_severity)
+        data["kev_assets"] = {name: len(ids) for name, ids in kev_assets.items()}
         data["kev_unknown"] = {
             "CISA KEV CVEs": len(unknown_cisa - cisa_kev),
             "EU KEV CVEs": len(unknown_eu - eu_kev),
@@ -877,7 +913,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         links = {
             "findings": url_for("findings", applicability="affected", current="yes"),
             "review": url_for("findings", applicability="needs_review", current="yes"),
-            "coverage": url_for("findings", view="coverage", applicability="coverage_unknown"),
+            "coverage": url_for("findings", view="coverage", coverage="coverage_unknown"),
             "inventory": url_for("client_inventory.index"),
             "alerts": url_for("watch.events", state="attention"),
         }
@@ -983,6 +1019,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         if view not in {"", "coverage"} or (filters["current"] not in {"", "yes"} and not web_asset):
             abort(400)
         page = _page_number(request.args)
+        coverage = _text(request.args, "coverage")
+        if coverage not in {"", "all", "needs_review", "coverage_unknown"}:
+            abort(400)
+        findings_page = _page_number(request.args, "findings_page") if "findings_page" in request.args else None
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
             abort(400)
         if filters["severity"] not in {"", "critical", "high", "medium", "low", "none", "unknown"}:
@@ -998,13 +1038,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 raise ValueError
         except ValueError:
             abort(400)
-        field_keys = ("asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl", "advisory", "cve")
+        asset_keys = ("asset", "vendor", "product", "version", "category", "system_id", "ecosystem", "purl")
+        field_keys = (*asset_keys, "advisory", "cve")
 
         def kev_label(value):
             return "unknown" if value is None else "yes" if value else "no"
 
         wanted = {key: filters[key].casefold() for key in field_keys if filters[key]}
         query = filters["q"].casefold()
+        advisory_query = re.match(r"(cve|euvd|ghsa)-", query)
 
         client = filters["client"].casefold()
         search = wanted or query or client or filters["exact_asset"] or filters["exact_advisory"] or filters["exact_cve"]
@@ -1014,17 +1056,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if filters["exact_asset"] and filters["exact_asset"] != asset["asset_id"]:
                 return False
-            if filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
+            if vuln and filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
                 return False
             identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
-            if filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
+            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
                 return False
             if not (wanted or query):
                 return True
             fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
-            return (all(value in str(fields[key]).casefold() for key, value in wanted.items())
-                    and query in " ".join(str(value) for value in fields.values()).casefold())
+            return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
+                        if vuln or key in asset_keys)
+                    and (not vuln and advisory_query
+                         or query in " ".join(str(value) for value in fields.values()).casefold()))
 
         active_kev = [(filters[key], field) for key, field in kev_filters if filters[key]]
 
@@ -1112,16 +1156,20 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             mark_findings(page_rows, data, now, db)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
+        # Older Coverage links use applicability. Keep the finding filter separate on round trips.
+        scope = coverage if view == "coverage" else ""
+        if view == "coverage" and not scope and filters["applicability"] in {"coverage_unknown", "needs_review"}:
+            scope = filters["applicability"]
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
             (not filters["scan_client"] or row["asset"]["client"].casefold() == filters["scan_client"].casefold()) and
             (review_key is None or version_product(row["asset"]) == review_key) and
-            filters["applicability"] in {"", row["coverage"]} and not filters["cve"] and not filters["advisory"] and not filters["cvss"] and
-            filters["severity"] in {"", "unknown"} and
-            all(filters[key] in {"", "unknown"} for key, _ in kev_filters) and
+            scope in {"", "all", row["coverage"]} and
             (not search or text_matches(row["asset"], {}, row["asset"]["client"]))]
 
         def findings_url(**changes):
             values = {key: value for key, value in filters.items() if value}
+            if changes.get("view") == "coverage" and view == "coverage":
+                values.update(coverage=coverage or None, findings_page=findings_page)
             for key, value in changes.items():
                 if value:
                     values[key] = value
@@ -1170,6 +1218,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                          "low": "Low", "none": "None", "unknown": "Unknown"},
         }
         filter_chips = []
+        if view == "coverage":
+            filter_keys = ["client", "scan_client", "review_event", "exact_asset", *([] if advisory_query else ["q"]), *asset_keys]
+            filter_labels["scan_client"] = "Client"
+            if scope in {"coverage_unknown", "needs_review"}:
+                filter_chips.append({"label": "Coverage: Unknown" if scope == "coverage_unknown" else "Coverage: Needs review",
+                                     "url": findings_url(view="coverage", coverage="all")})
         for key in filter_keys:
             value = filters[key]
             if not value:
@@ -1208,7 +1262,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 next_url=findings_url(view="coverage", page=str(page + 1)) if page < coverage_pages else None,
                 filter_chips=filter_chips, active_filter_count=len(filter_chips),
                 clear_filters_url=url_for("findings", view="coverage"),
-                back_url=findings_url(),
+                back_url=findings_url(page=findings_page),
             )
         page = min(page, total_pages)
         groups = _finding_groups(page_rows, data["inventory"])
@@ -1232,8 +1286,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             page_end=start + len(page_rows), previous_url=previous_url, next_url=next_url,
             coverage_total=coverage_total, coverage_unknown=coverage_unknown,
             coverage_review=coverage_review,
-            coverage_url_unknown=findings_url(applicability="coverage_unknown", view="coverage"),
-            coverage_url_review=findings_url(applicability="needs_review", view="coverage"),
+            coverage_url_unknown=findings_url(coverage="coverage_unknown", view="coverage",
+                                               findings_page=page if "page" in request.args else None),
+            coverage_url_review=findings_url(coverage="needs_review", view="coverage",
+                                              findings_page=page if "page" in request.args else None),
         )
 
     @app.get("/history")
@@ -1518,6 +1574,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             except ConfigurationError as exc:
                 error = str(exc)
         return render_template("roles.html", roles=users.roles(), capabilities=sorted(PERMISSIONS), error=error), 400 if error else 200
+
+    @app.template_filter("removal_summary")
+    def removal_summary(detail):
+        try:
+            data = json.loads(detail)
+            name, count = data["client"], data["files"]
+            if isinstance(name, str) and type(count) is int and count >= 0:
+                return f"{name} · {count} file{'s' if count != 1 else ''}"
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
+        return ""
 
     @app.get("/audit")
     @requires("view_audit")

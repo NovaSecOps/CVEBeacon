@@ -73,7 +73,8 @@ def smoke(directory: Path, executable: Path | None) -> None:
     assert book["Summary"]["H2"].value == "coverage_unknown"
     book.close()
     with closing(sqlite3.connect(directory / ".cvebeacon/state.db")) as db:
-        assert db.execute("SELECT status FROM runs").fetchone()[0] == "failed"
+        assert db.execute("SELECT status,coverage_unknown_count FROM runs").fetchone() == ("completed", len(payload))
+        assert db.execute("SELECT status FROM scan_attempts").fetchone()[0] == "completed"
         assert db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] == 0
     serve_smoke(directory, prefix, common, env)
     password = "Synthetic package smoke password"

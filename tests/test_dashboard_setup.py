@@ -166,6 +166,7 @@ def test_sources_step_reports_watch_off():
 def test_sources_step_reports_no_download_yet():
     item = step(steps_for(unit_config()), "sources")
     assert item.state == "todo"
+    assert item.title == "Download the first Watch data"
     assert item.detail == "Watch mode is on, but no data has been downloaded yet."
     assert item.action_label == "Run the first sync"
     assert item.action_url == "/operations.index"
@@ -175,6 +176,7 @@ def test_sources_step_reports_no_download_yet():
 def test_sources_step_reports_initial_sync_pending():
     item = step(steps_for(unit_config(), meta={"initial_mode": "baseline"}), "sources")
     assert item.state == "todo"
+    assert item.title == "Finish the first Watch download"
     assert item.detail == "The first sync has not finished. Run it again if it stopped."
     assert item.action_label == "Open Operations"
     assert item.action_url == "/operations.index"
@@ -238,6 +240,7 @@ def test_sources_step_reports_unreadable_data(meta):
 def test_sources_step_without_sources_asks_to_choose_sources():
     item = step(steps_for(unit_config(sources=())), "sources")
     assert item.state == "todo"
+    assert item.title == "Choose Watch sources"
     assert item.detail == "Watch mode is on, but no data source is selected."
     assert item.action_label == "Choose sources"
     assert item.action_url == "/config_editor.watch"
@@ -758,7 +761,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     assert "0 of 6 steps done" in page.text
     assert 'id="getting-started" open' in page.text
     for title in (
-        "Turn on watching and get the first data",
+        "Download the first Watch data",
         "Set up and test a way to receive alerts",
         "Choose what should trigger an alert",
         "Add inventory",

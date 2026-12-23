@@ -11,9 +11,9 @@
 .progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
 .progress-table td:first-child { font-weight: 600; }
 #content .progress-table th { overflow-wrap: normal; }
-.progress-table thead th:first-child { width: 18%; }
-.progress-table thead th:nth-child(3) { width: 20%; }
-.progress-table thead th:nth-child(5) { width: 8%; }
+.progress-table.review-table { table-layout: auto; }
+.progress-table thead th:first-child, .progress-table thead th:nth-child(5) { width: 17%; }
+.progress-pair { display: inline-block; }
 .progress-terms { color: var(--text-muted); font-size: .9rem; }
 .progress-numbers {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
@@ -43,6 +43,10 @@
   .progress-numbers dd { font-size: .9rem; }
 }
 @media print {
+  @page {
+    margin: 15mm;
+    @bottom-center { content: "Page " counter(page) " of " counter(pages); font: 9pt sans-serif; }
+  }
   /* The root scheme also controls the colour of the paper margins. */
   html:root, html:root[data-theme] { color-scheme: light; }
   #content {
@@ -57,7 +61,8 @@
   #content .table-wrap { box-shadow: none; overflow: visible; }
   #content .progress-table :is(th, td) { padding: 5pt 3pt; }
   .progress-table tbody td { font-size: 9pt; }
-  .progress-table thead th { font-size: 8pt; }
+  .progress-table thead th { font-size: 8pt; text-transform: none; letter-spacing: normal; }
+  .progress-table .muted { font-size: 8pt; white-space: nowrap; }
   .progress-table tr { break-inside: avoid; }
   #content .progress-screen { display: none; }
   #content :is(.badge, .callout) { print-color-adjust: exact; }
@@ -65,9 +70,12 @@
   div.progress-paper, h2.progress-paper { display: block; }
   .main-col { display: block; min-height: 0; }
   main#content { padding: 0; }
+  .progress-overview, article.progress-client { display: table; width: 100%; table-layout: fixed; font-size: 10pt; }
   article.progress-client {
     background: none; border: 0; box-shadow: none; padding: 0; margin: 0; font-size: 10pt;
   }
+  .progress-running { display: table-header-group; break-inside: avoid; }
+  .progress-running h2 { margin-top: 0; }
   .progress-overview + .progress-client, .progress-client + .progress-client { break-before: page; }
   .progress-client h2, .progress-client h3 { break-after: avoid; }
   .progress-client h3 { margin: 12pt 0 4pt; }

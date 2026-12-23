@@ -714,29 +714,23 @@ def test_coverage_chart_plots_a_failed_run_with_warnings_as_incomplete(tmp_path)
 
 
 @pytest.mark.parametrize("coverage", [A.COVERAGE_UNKNOWN, A.NEEDS_REVIEW])
-def test_coverage_chart_plots_a_real_warning_scan_as_an_incomplete_run(tmp_path, coverage):
+def test_coverage_chart_plots_warnings_independently_of_scan_status(tmp_path, coverage):
     config, client = make_home(tmp_path)
     asset = Asset("a", "Acme", "Widget", "1")
-    StateStore(config.database_path).record_scan([
-        QueryResult(
-            asset,
-            (),
-            (),
-            coverage=coverage,
-            coverage_reason="synthetic coverage warning",
-        )
-    ])
+    result = QueryResult(asset, (), (), coverage=coverage, coverage_reason="synthetic coverage warning")
+    for failed in (False, True):
+        StateStore(config.database_path).record_scan([result], inventory_incomplete=failed)
+        chart = coverage_chart_fragment(client.get("/").text)
+        parser = CoverageChartMarkup()
+        parser.feed(chart)
 
-    chart = coverage_chart_fragment(client.get("/").text)
-    parser = CoverageChartMarkup()
-    parser.feed(chart)
-
-    assert parser.point_values == ["1 (incomplete run)"]
-    assert parser.point_count == 1
-    assert any("home-chart-point-incomplete" in classes for classes in parser.point_classes)
-    rows = [row for row in parser.tables[0] if row[1] != "No scan"]
-    assert len(rows) == 1
-    assert rows[0][1:] == ["Incomplete", "1 (incomplete run)"]
+        value = "1 (incomplete run)" if failed else "1"
+        assert parser.point_values == [value]
+        assert parser.point_count == 1
+        assert any("home-chart-point-incomplete" in classes for classes in parser.point_classes) == failed
+        rows = [row for row in parser.tables[0] if row[1] != "No scan"]
+        assert len(rows) == 1
+        assert rows[0][1:] == ["Incomplete" if failed else "Finished", value]
 
 
 def test_coverage_chart_marks_a_real_failed_scan_without_warnings_incomplete(tmp_path):
@@ -1002,7 +996,7 @@ def test_coverage_chart_svg_ids_table_and_no_inline_markup(tmp_path):
     assert 0 < len(parser.week_labels) < 12
     assert "Each point is the latest scan recorded in that week; the count includes " \
         "assets marked needs review or coverage unknown. A completed run plots its " \
-        "count, normally 0. A failed run with coverage warnings plots the count with a " \
+        "count with a solid marker. A failed run with coverage warnings plots the count with a " \
         "hollow marker, and a key says Count from an incomplete run; a failed run with " \
         "no warnings is labelled Incomplete and is not plotted. Only the latest plotted " \
         "week shows its count on the chart. Every point names its week and value on " \

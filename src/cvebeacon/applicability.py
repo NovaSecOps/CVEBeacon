@@ -33,6 +33,7 @@ def known_version(value: str) -> bool:
     return bool(value.strip()) and not any(char in value for char in "*?<>=") and value.strip().casefold() not in {"-", "unknown", "n/a", "na", "latest", "all"}
 
 
+UNIDENTIFIED_REASON = "product identity could not be resolved unambiguously"
 VERSION_UNKNOWN_REASON = "version unknown: may be affected depending on the version"
 
 

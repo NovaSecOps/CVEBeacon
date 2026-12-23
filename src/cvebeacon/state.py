@@ -71,6 +71,7 @@ def material_fingerprint(finding: Finding) -> str:
 
 SNAPSHOT_PARTS = frozenset({"findings", "assets", "health", "events", "deliveries"})
 STORED_FINDING_ERROR = "Could not read a stored finding. Other findings were scanned. Check the monitoring database."
+ASSET_WARNINGS = "Scan completed with asset coverage warnings."
 # When extending Asset, accept the preceding field set here as well as the new one.
 _ASSET_FIELDS = frozenset(Asset.__dataclass_fields__)
 _LEGACY_ASSET_FIELDS = {"asset_id", "vendor", "product", "version"}
@@ -164,8 +165,8 @@ def _display_finding(encoded: str, review=None) -> dict | None:
     return display_finding(finding)
 
 
-def _list_finding(encoded, asset):
-    if asset is None or not (values := _decode(encoded)):
+def _list_finding(encoded, asset, decode=_decode):
+    if asset is None or not (values := decode(encoded)):
         return None
     vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values[3:]) if v is not None or k == "cve_id"}
     finding = {"applicability": values[0], "reason": values[1], "conflicts": values[2] or (),
@@ -415,6 +416,9 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
         vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        priority = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
+        if "event_type" in item:
+            item.update(client=(asset.get("client") or "").strip(), exploited=priority[0])
         key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
         if key is not None:
             key = (item["run_id"], item.get("channel"), item.get("state"), item.get("attempts"), key)
@@ -422,7 +426,7 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
                 groups[key] = (item, VersionSummary.from_asset(asset))
             groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
         elif applicability == "affected":
-            confirmed.append((risk(vuln, vulncheck=vulncheck, cvedb=cvedb), item))
+            confirmed.append((priority, item))
         elif len(other) < 20:
             other.append(item)
     confirmed.sort(key=lambda pair: pair[0], reverse=True)
@@ -671,7 +675,8 @@ class StateStore:
                     for result in results for health in result.source_health
                     if health.source not in OPTIONAL_SOURCES
                 )
-                status = "failed" if inventory_incomplete or coverage_warnings or degraded else "completed"
+                # Asset-level uncertainty is counted even when every lookup finished.
+                status = "failed" if inventory_incomplete or degraded else "completed"
                 scan_assets_rows: list[tuple] = []
                 scan_asset_client_rows: list[tuple] = []
                 source_health_rows: list[tuple] = []
@@ -749,10 +754,12 @@ class StateStore:
                     package = result.asset.identity_path in {"purl", "ecosystem", "commit"}
                     unavailable = {source for source, status in health.items()
                                    if status in {HealthStatus.FAILED, HealthStatus.DEGRADED} and source not in OPTIONAL_SOURCES}
-                    scores_incomplete = bool(unavailable & {"nvd", "cve_list", "euvd"})
+                    # Empty discovery cannot overwrite stronger evidence or trigger recovery alerts.
+                    scores_incomplete = result.discovery_inconclusive or bool(unavailable & {"nvd", "cve_list", "euvd"})
                     core_incomplete = "osv" in unavailable if package else scores_incomplete
                     core = {"osv"} if package else {"nvd", "cve_list", "euvd"}
-                    uncertain = any(source in core and status != HealthStatus.OK for source, status in health.items())
+                    uncertain = result.discovery_inconclusive or any(
+                        source in core and status != HealthStatus.OK for source, status in health.items())
                     # Save the check with the asset so lists need no source-health lookup.
                     coverage = result.coverage or (Applicability.COVERAGE_UNKNOWN if uncertain else None)
                     scan_assets_rows.append((
@@ -846,6 +853,13 @@ class StateStore:
                             or ((core_incomplete or scores_incomplete) and old["vulnerability"]["rejected"])
                         )
                         if retain:
+                            # The run snapshot must describe this answer, even when the
+                            # alert baseline keeps an older assessment or a higher score.
+                            if status == "completed":
+                                scan_finding_detail_rows.append((
+                                    run_id, finding.asset.asset_id, primary, previous["first_seen"], completed,
+                                    _stored_json(payload_dict),
+                                ))
                             if not _refresh_risk(old, payload_dict, health):
                                 # Membership and time alone cannot distinguish a retained row on a tied clock.
                                 if previous["last_seen"] == completed:
@@ -908,9 +922,10 @@ class StateStore:
                                  last_seen=excluded.last_seen, fingerprint=excluded.fingerprint, payload_json=excluded.payload_json""",
                             (finding.asset.asset_id, primary, first_seen, completed, fingerprint, stored),
                         )
-                        scan_finding_detail_rows.append((
-                            run_id, finding.asset.asset_id, primary, first_seen, completed, payload,
-                        ))
+                        if not retain:
+                            scan_finding_detail_rows.append((
+                                run_id, finding.asset.asset_id, primary, first_seen, completed, payload,
+                            ))
                         if event_type:
                             cursor = db.execute(
                                 "INSERT INTO events(run_id,occurred_at,asset_id,cve_id,event_type,fingerprint,payload_json) VALUES (?,?,?,?,?,?,?)",
@@ -1056,6 +1071,8 @@ class StateStore:
             retained = None
             if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
+            # The same advisory summary often occurs on many assets in one snapshot.
+            decode_summary = lru_cache(maxsize=256)(_decode)
             findings = []
             incomplete = False
             for row in read("findings", findings_sql, asset_values):
@@ -1072,7 +1089,7 @@ class StateStore:
                     elif finding := _list_finding(row["payload"], list_asset(row["asset"])):
                         finding["invalid_details"] = True
                 else:
-                    finding = _list_finding(row["payload"], list_asset(row["asset"]))
+                    finding = _list_finding(row["payload"], list_asset(row["asset"]), decode_summary)
                 if finding is None:
                     incomplete = True
                     continue

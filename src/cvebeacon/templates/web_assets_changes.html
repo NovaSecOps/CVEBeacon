@@ -61,7 +61,7 @@
 {% elif sync_settings.mode == 'auto' and not sync_view.bound %}
 {{ empty_state('Run detection to check for automatic changes', 'The saved results cannot be applied automatically.', url_for('web.detection', client=client), 'Open Detection') }}
 {% elif not pending %}
-{{ empty_state('No inventory changes to review', 'Detection found no additions, version changes or missing products for this client. A complete scan is not proof of what is installed.', url_for('web.detection', client=client), 'Open Detection') }}
+{{ empty_state('No changes are waiting for review', 'A complete detection is not proof of what is installed.', url_for('web.detection', client=client), 'Open Detection') }}
 {% endif %}
 {% elif sync_changes %}
 {% call stat_grid() %}

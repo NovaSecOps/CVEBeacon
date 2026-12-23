@@ -8,7 +8,7 @@
 {% if item.note %}<br>{{ item.note }}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}
-{% if row.blocked and not row.dismissed and not row.waiting %}<p>Cannot dismiss. {{ row.blocked }}</p>{% endif %}
+{% if row.blocked and not row.dismissed and not row.waiting and row.blocked not in (row.why or '') %}<p>Cannot dismiss. {{ row.blocked }}</p>{% endif %}
 {% if not can('dismiss_findings') %}
 <p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>
 {% elif row.token %}

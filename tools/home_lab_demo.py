@@ -128,14 +128,14 @@ def _scan(root, inventory, phase):
              "offline execution must retain unknown coverage")
     _require(not any(result.findings for result in results), "offline demonstration invented findings")
     run_id, events = store.record_scan(results, channels=(), attempt_id=attempt)
-    store.finish_scan(attempt, successful=False)  # Same incomplete-coverage meaning as the CLI.
+    store.finish_scan(attempt, successful=True)
     _require(not events, "inventory changes must not fabricate vulnerability events")
     write_json(results, config.output_dir / f"{phase}.json")
     if phase == "repeat":
         write_xlsx(results, config.output_dir / "repeat.xlsx")
     return run_id, {"phase": phase, "assets": len(assets), "findings": 0,
                     "material_events": len(events), "coverage_unknown": len(results),
-                    "core_run_status": "failed", "reason": "offline sources disabled"}
+                    "core_run_status": "completed", "reason": "offline sources disabled"}
 
 
 def _run(root):
@@ -196,8 +196,8 @@ def _run(root):
     # Read-only SQL verifies per-run history. Only StateStore above writes state.
     database = root / "state" / "demo.db"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-        runs = db.execute("SELECT run_id,status,asset_count,finding_count FROM runs").fetchall()
-        _require(len(runs) == 3 and all(row[1:] == ("failed", 10, 0) for row in runs),
+        runs = db.execute("SELECT run_id,status,asset_count,finding_count,coverage_unknown_count FROM runs").fetchall()
+        _require(len(runs) == 3 and all(row[1:] == ("completed", 10, 0, 10) for row in runs),
                  "three persisted incomplete-coverage scans, no scans after failure gates")
         historic = {}
         for run in (first_run, second_run, repeated_run):

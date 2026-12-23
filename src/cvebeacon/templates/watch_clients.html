@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'watch_macros.html' import stamp %}
-{% from 'macros.html' import client_warning, current_assets, review_assets %}
+{% from 'macros.html' import client_warning, current_assets, review_assets, inconclusive_assets %}
 {% from 'ui.html' import page_header, card, callout, empty_state, link_button, pagination %}
 {% block title %}Clients · CVEBeacon{% endblock %}
 {% block content %}
@@ -37,7 +37,7 @@
 
 {{ client_warning(scan_status) }}
 {% if can_add and notice.deleted %}
-{% call callout('success', 'Client deleted') %}
+{% call callout('success', 'Client removed') %}
 <p>Web assets and scan history were kept. Open <a href="{{ url_for('client_inventory.removed') }}">Removed clients</a> to restore this archive.</p>
 <code>{{ notice.deleted }}</code>
 {% endcall %}
@@ -71,6 +71,7 @@
   <div>
     <h3>{% if detail %}<a href="{{ detail }}">{{ client.name }}</a>{% else %}No client{% endif %}</h3>
     <span class="muted">{{ client.assets }} asset{{ '' if client.assets == 1 else 's' }} scanned</span>
+    <br>{{ inconclusive_assets(client.inconclusive) }}
     {% if detail %}<br>{{ current_assets(client.name, current_counts[client.name.casefold()] if current_counts is not none else none) }}{% endif %}
   </div>
   {% for status, label, anchor, count in [('affected', 'Affected advisories', 'affected', client.affected), ('needs_review', 'Advisories needing review', 'needs-review', client.needs_review)] %}

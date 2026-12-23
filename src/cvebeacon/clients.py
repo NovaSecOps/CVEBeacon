@@ -91,6 +91,7 @@ class ClientSummary:
     omitted_findings: int = 0
     affected: int = 0
     review_assets: int = 0
+    inconclusive: int = 0
 
     @property
     def needs_review(self) -> int:
@@ -156,7 +157,7 @@ def latest_successful_scan(path: str | Path) -> ScanInfo | None:
 def latest_recorded_scan(path: str | Path) -> sqlite3.Row | None:
     """Include saved observations with incomplete coverage on the job page."""
     return _read(path, lambda db: db.execute(
-        "SELECT completed_at, status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        "SELECT completed_at, status, coverage_unknown_count FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1"
     ).fetchone(), None)
 
 
@@ -479,8 +480,10 @@ def client_page(
             ).fetchone()[0]
         )
         rows = db.execute(
-            "SELECT client_key, MIN(client) AS client, COUNT(*) AS assets "
-            "FROM scan_asset_clients WHERE " + condition +
+            "SELECT client_key, MIN(client) AS client, COUNT(*) AS assets, "
+            "SUM(CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.coverage') IS NOT 'null' "
+            "ELSE 1 END) AS inconclusive FROM scan_asset_clients "
+            "LEFT JOIN scan_assets USING(run_id,asset_id) WHERE " + condition +
             "GROUP BY client_key ORDER BY client_key LIMIT ? OFFSET ?",
             (*parameters, limit, offset),
         ).fetchall()
@@ -520,6 +523,7 @@ def client_page(
                     max(0, totals.get(key, len(items)) - len(items)),
                     int(values[0]["affected"]) if values else 0,
                     int(values[0]["review_assets"]) if values else 0,
+                    int(row["inconclusive"]),
                 )
             )
         return scan, tuple(clients), total

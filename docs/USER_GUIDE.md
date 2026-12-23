@@ -166,7 +166,9 @@ advisory is new again with its original first seen date. **No longer found**
 means the later scan stopped reporting it as affected or needing review.
 An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
-lower count. Expand **How to read this page** for the column definitions.
+lower count. **No results** means the searches returned nothing. An earlier
+finding followed by an empty answer on the same asset goes under **Not
+compared**. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
@@ -181,6 +183,12 @@ counts as affected. Select **Assets needing review** to see every version
 check still recorded for that client, including the second asset. Each asset
 counts once, even if several findings need review. Counts include dismissed
 findings. Profiles absent from that scan appear separately.
+
+A successful scan read the whole inventory and got answers from every
+enabled required source it queried. It can still exit `4`. Check the number
+of assets without a conclusive result alongside each client's findings.
+It includes unknown coverage and coverage needing review, even when there
+are no findings.
 
 Select a client to see findings, saved assets and version history. The summary
 links each count to its list and shows the last inventory change, last
@@ -209,7 +217,9 @@ contact is for reference and receives no automatic notifications.
    letter case. The selected client, if any, is assigned to every row.
    If you selected none, the preview checks the **Client** column. It selects
    a client from the list if every row names that client. Check **Rows will be
-   saved under** beside **Save inventory**. Other names in that column are not
+   saved under** beside **Save inventory**. If every row names one new client,
+   choose **Create client** to review that destination before saving, or keep
+   **No client**. You can switch without uploading again. Other names are not
    used, and the preview says so. Upload one file per client to keep several
    clients apart.
 4. **Add these assets to the current inventory** is selected by default and
@@ -255,11 +265,11 @@ no-client list from `/inventory/unassigned`, or a client list from that
 client's page. Restoring needs a usable saved version and readable storage; if
 the storage cannot be read or the page is not available, ask an administrator.
 
-On the client page, choose **Delete client** and type the name. The managed
+On the client page, choose **Remove client** and type the name. The managed
 files move to a private archive. Web assets and scan history stay.
-Deleting a client also turns off its host exposure lookups; turn them on
+Removing a client also turns off its host exposure lookups. Turn them on
 again from the client's exposure page if needed.
-Deleting and restoring require an account with
+Removing and restoring require an account with
 `view` and `manage_inventory` and storage that supports hard links.
 
 Open **Clients → Removed clients**. Choose a complete archive by date,
@@ -279,7 +289,8 @@ Ask an administrator to inspect invalid archives.
 ### Restoring a backup
 
 On **Backups**, check the date, included keys and list of clients that will
-become inactive, then type the backup identifier to confirm. Like
+become inactive, then type the backup identifier to confirm. Restore reopens
+all dismissed findings. Scan again before dismissing. Like
 `cvebeacon backup restore ID`, this replaces included managed folders. Select
 **Skip managed files** or use `--no-managed` to restore only databases,
 configuration and included keys. Dashboard restores preserve accounts and job
@@ -400,6 +411,8 @@ Exit code `0` means the query ran. Check coverage and source status even if
 the list is empty. A manual query saves no scan or history and never reads
 or changes dismissals. A missing answer from an enabled exploitation list
 leaves the status unknown unless another answer confirms a listing.
+To save the product in the dashboard, choose **Add to inventory**, select a
+client or keep **No client**, then preview the row.
 
 Query a current inventory asset by ID:
 
@@ -496,9 +509,9 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
-After an old, unfinished, incomplete or failed scan, Home shows a warning and
-the last known counts. A scan count that would be zero says **Not known**,
-including in the severity breakdown.
+If the scan is old or the latest attempt failed or is unfinished, Home shows
+a warning and the last known counts. A zero says **Not known**, including
+in the severity breakdown. Asset coverage warnings alone do not hide zeros.
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,

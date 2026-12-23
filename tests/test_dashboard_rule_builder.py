@@ -484,7 +484,11 @@ def test_noop_save_keeps_every_rule_and_the_document_equal(tmp_path):
     response = client.post("/config/rules", data=data)
     assert response.status_code == 200, response.text
     assert "No differences to show." in response.text
-    assert confirm(client, response).status_code == 303
+    saved = confirm(client, response)
+    assert saved.status_code == 303
+    notice = client.get(saved.location).text
+    assert notice.count("Saved. Rules apply on the next run.") == 1
+    assert "Saved</" not in notice.split('class="callout', 1)[-1].split("</p>", 1)[0]
     assert config.config_path.read_bytes() == before_bytes
     after = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
     assert after == before

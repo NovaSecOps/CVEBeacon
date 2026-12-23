@@ -64,6 +64,7 @@ class PendingUpload:
     pasted: bool = False
     new_client: str = ""
     file_client: str = ""
+    proposed: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +280,8 @@ def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
 
     pending_uploads = PendingPreviews()
+    saving = set()
+    saved_results = OrderedDict()
     pending_restores = PendingPreviews()
     directory = config.inventory_directory
 
@@ -653,14 +656,19 @@ def create_blueprint(config):
         return key, name, profile
 
     def file_target(preview):
-        """The existing client that every row of the file names, if there is one."""
+        """Only select existing clients. A new name needs a separate choice."""
         if len(preview.clients) != 1 or preview.unnamed:
-            return None
+            return None, ""
         try:
-            target = resolve_inventory_target(preview.clients[0], "")
-        except (ConfigurationError, ValueError):
-            return None
-        return target if active_path(target[0]) is not None else None
+            name = normalized_client(preview.clients[0])
+            key = client_key(name)
+            if active_path(key) is not None:
+                if not client_file_names(directory, key) and not any(blocked_client_keys(config, {key})):
+                    return None, name
+                return resolve_inventory_target(name, ""), ""
+        except (CVEBeaconError, OSError, ValueError):
+            pass
+        return None, ""
 
     def read_target(key, client, profile, *, existing=False):
         """Read the current list, keeping the label of one saved before profiles existed."""
@@ -801,7 +809,7 @@ def create_blueprint(config):
             typed = None
         if typed != profile["name"]:
             return render_detail(
-                key, profile, error="Type the client name exactly to delete it.", status=400,
+                key, profile, error="Type the client name exactly to remove it.", status=400,
             )
         try:
             shodan_internetdb.set_enabled(
@@ -811,7 +819,7 @@ def create_blueprint(config):
         except (CVEBeaconError, OSError, ValueError):
             return render_detail(
                 key, profile,
-                error="The client could not be deleted. Check storage and retry.",
+                error="The client could not be removed. Check storage and retry.",
                 status=503,
             )
         try:
@@ -825,7 +833,7 @@ def create_blueprint(config):
         except (OSError, StateError):
             return render_detail(
                 key, profile,
-                error="The client could not be deleted. Check storage and retry.",
+                error="The client could not be removed. Check storage and retry.",
                 status=503,
             )
         session["client_notice"] = {"deleted": archived}
@@ -856,6 +864,7 @@ def create_blueprint(config):
         _changes_allowed(config)
         try:
             entry = archive_detail(config, archive)
+            occupied = client_file_names(directory, entry.key) if entry.state == "complete" else ()
         except (ArchiveConflict, FileNotFoundError):
             return archive_error("This archive is no longer available. Check the list again.", 409)
         except ConfigurationError:
@@ -863,9 +872,10 @@ def create_blueprint(config):
         except (CVEBeaconError, OSError):
             return archive_error("Archive storage is unavailable. Check storage and try again.", 503)
         token = None
-        if entry.state == "complete" and not g.restore_warning:
+        if entry.state == "complete" and not occupied and not g.restore_warning:
             token = pending_restores.add(PendingRestore(g.sid, entry, monotonic() + PREVIEW_TTL))
-        return render_template("removed_clients.html", entry=entry, token=token)
+        live = any(name in occupied for name in (f"{entry.key}.client", f"{entry.key}.json"))
+        return render_template("removed_clients.html", entry=entry, token=token, occupied=occupied, live=live)
 
     @bp.post("/watch/clients/removed/restore")
     @requires(MANAGE)
@@ -954,6 +964,7 @@ def create_blueprint(config):
             review_url=review_url, general=general, is_unassigned=unassigned,
             token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
             pasted=pending and pending.pasted, conflict=status == 409,
+            proposed=pending.proposed if pending else "",
             file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
 
@@ -976,7 +987,7 @@ def create_blueprint(config):
             data, suffix, keep_pasted_text, paste_format = read_upload_payload()
             client, profile, previous_data, revision = read_target(key, client, profile, existing=bool(selected_client))
             preview = _preview(data, suffix, client)
-            found = file_target(preview) if key == UNASSIGNED_KEY else None
+            found, proposed = file_target(preview) if key == UNASSIGNED_KEY else (None, "")
             if found:
                 key = found[0]
                 client, profile, previous_data, revision = read_target(*found, existing=True)
@@ -984,7 +995,7 @@ def create_blueprint(config):
             token = pending_uploads.add(PendingUpload(
                 g.sid, key, data, suffix, _revision(previous_data), monotonic() + PREVIEW_TTL,
                 client=client, profile=profile, profile_revision=revision, mapping=tuple(preview.mapping.items()),
-                pasted=bool(keep_pasted_text), new_client=new_client, file_client=client if found else "",
+                pasted=bool(keep_pasted_text), new_client=new_client, file_client=client if found else "", proposed=proposed,
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=key == UNASSIGNED_KEY,
@@ -1031,18 +1042,14 @@ def create_blueprint(config):
         return handle_upload(key, client, profile, general=True,
                              selected_client=selected, new_client=typed_name)
 
-    def review_flow(key, profile, client, token, *, general=False):
+    def review_flow(key, profile, token, action, *, general=False):
         unassigned = key == UNASSIGNED_KEY
         path = active_path(key)
         if path is None:
             abort(409)
         pending = pending_uploads.get(token, key)
         if pending is None:
-            message = "This preview has expired. Upload the file again."
-            if general:
-                return render_inventory_add(error=message, status=409)
-            return render_detail(key, profile, error=message, status=409)
-        action = _text(request.form, "action", required=True)
+            return render_template("inventory.html", save_notice="This preview has expired."), 409
         if action == "edit" and pending.pasted:
             pending_uploads.remove(token)
             paste = dict(pasted_text=pending.data.decode("utf-8"), paste_format=pending.suffix[1:])
@@ -1052,7 +1059,7 @@ def create_blueprint(config):
             return render_detail(key, profile, **paste)
         mode = _text(request.form, "mode", required=True)
         if mode not in {"replace", "add"} or action not in {
-                "preview", "previous", "next", "jump", "save", *(("switch",) if general else ())}:
+                "preview", "previous", "next", "jump", "save", *(("switch", "create") if general else ())}:
             abort(400)
         page_text = _text(request.form, "jump_page" if action == "jump" else "page", limit=6)
         if not page_text.isascii() or not page_text.isdecimal():
@@ -1115,41 +1122,87 @@ def create_blueprint(config):
             return preview_page(key, profile, pending.client, preview, token, mode, error=str(exc), status=400,
                                 general=general, unassigned=unassigned)
         except (OSError, ValueError, StateError, InventoryValidationError):
-            return render_detail(key, profile, error="The inventory could not be saved. Check storage and retry.",
-                                 status=503, unassigned=unassigned)
+            if preview is None:  # Nothing was published, so the draft can be tried again.
+                return render_template("inventory.html", save_notice="The file could not be checked. Nothing was saved."), 503
+            pending_uploads.remove(token)
+            return render_template("inventory.html", save_notice="The save could not be confirmed."), 503
 
+    def saved_revision(key):
+        try:
+            return _revision(_current(active_path(key)))
+        except (OSError, StateError):
+            return None
+
+    @bp.post("/inventory/review", endpoint="inventory_review")
     @bp.post("/watch/clients/<key>/review")
     @requires(MANAGE)
-    def review(key):
+    def review(key=None):
         _changes_allowed(config)
-        profile = profile_for(key)
         token = _text(request.form, "token", required=True, limit=64)
-        return review_flow(key, profile, profile["name"], token)
+        action = _text(request.form, "action", required=True)
+        if action != "save":
+            return review_upload(key, token, action)
 
-    @bp.post("/inventory/review")
-    @requires(MANAGE)
-    def inventory_review():
-        _changes_allowed(config)
-        token = _text(request.form, "token", required=True, limit=64)
+        # Claim before validation. Keep the redirect, choices and list revision after a
+        # successful publish, independently of draft expiry, so a second tab can recover
+        # the same result. Other choices or a list changed since then are not that result.
+        identity = (g.sid, token)
+        choices = {name: values for name, values in request.form.lists()
+                   if name not in {"csrf", "page", "jump_page"}}
+        pending = pending_uploads.get(token)
+        with pending_uploads.lock:
+            saved = saved_results.get(identity)
+            busy = identity in saving
+            if not busy and not saved:
+                saving.add(identity)
+        if saved:
+            location, target, submitted, revision = saved
+            if submitted == choices and revision and saved_revision(target) == revision:
+                return redirect(location, code=303)
+            return render_template("inventory.html", save_notice="This preview was already saved."), 409
+        if busy:
+            return render_template("inventory.html", save_notice="A save is in progress."), 409
+        try:
+            result = review_upload(key, token, action)
+            if getattr(result, "status_code", None) == 303:
+                saved = result.location, pending.key, choices, saved_revision(pending.key)
+                with pending_uploads.lock:
+                    saved_results[identity] = saved
+                    if len(saved_results) > 32:
+                        saved_results.popitem(last=False)
+            return result
+        finally:
+            with pending_uploads.lock:
+                saving.remove(identity)
+
+    def review_upload(key, token, action):
+        if key is not None:
+            return review_flow(key, profile_for(key), token, action)
         pending = pending_uploads.get(token)
         if pending is None:
-            return render_inventory_add(error="This preview has expired. Upload the file again.", status=409)
-        if request.form.get("action") == "switch":
-            if not pending.file_client:
+            return render_template("inventory.html", save_notice="This preview has expired."), 409
+        if action in {"switch", "create"}:
+            create = action == "create"
+            if not (pending.file_client or pending.proposed):
+                abort(400)
+            if create != (pending.key == UNASSIGNED_KEY and bool(pending.proposed)):
                 abort(400)
             try:
-                target = (resolve_inventory_target(pending.file_client, "") if pending.key == UNASSIGNED_KEY
-                          else (UNASSIGNED_KEY, "", None))
-                client, profile, previous_data, revision = read_target(*target, existing=target[0] != UNASSIGNED_KEY)
+                target = (resolve_inventory_target(pending.file_client, pending.proposed)
+                          if pending.key == UNASSIGNED_KEY else (UNASSIGNED_KEY, "", None))
+                client, profile, previous_data, revision = read_target(
+                    *target, existing=not create and target[0] != UNASSIGNED_KEY)
+                if create and (previous_data is not None or revision != "empty"):
+                    raise ConfigurationError("That client now exists. Choose it on Add inventory and preview again.")
             except ConfigurationError as exc:
                 return render_inventory_add(error=str(exc), status=409)
             except (OSError, StateError):
                 return render_inventory_add(error="The upload could not be read. Check storage and retry.", status=503)
-            pending = replace(pending, key=target[0], client=client, profile=profile,
+            pending = replace(pending, key=target[0], client=client, profile=profile, new_client=client if create else "",
                               previous=_revision(previous_data), profile_revision=revision, expires=monotonic() + PREVIEW_TTL)
             token = pending_uploads.add(pending)
         profile = pending.profile or {"name": "No client", "notes": "", "contact": ""}
-        return review_flow(pending.key, profile, pending.client, token, general=True)
+        return review_flow(pending.key, profile, token, action, general=True)
 
     def download_inventory(key, profile=None, *, unassigned=False):
         path = active_path(key)

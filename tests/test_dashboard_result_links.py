@@ -135,7 +135,7 @@ def test_home_totals_exclude_historical_rows_before_filtering(results):
     path, _, client = results
     change(path, "a1,Acme,Widget,1", "a1,Acme,Widget,2")
     change(path, "b1,Beta,Server,2,ClientB", "new,Beta,Server,2,ClientB")
-    links = re.findall(r'href="([^"]+)"', unescape(home_kpis(client.get("/").text)))
+    links = re.findall(r'href="([^"]+)"><span class="stat-value"', unescape(home_kpis(client.get("/").text)))
     for url, cve in zip(links[:2], ["CVE-2026-0004", "CVE-2026-0006"], strict=True):
         page = client.get(url).text
         assert _finding_cves(page) == [cve]
@@ -625,6 +625,21 @@ def test_asset_page_isolates_truncated_rows(results, asset, expected):
     assert _finding_cves(page.text) == expected
     assert "No findings recorded" not in page.text
     assert "Totals are incomplete" not in client.get("/asset?asset_id=a2").text
+
+
+@pytest.mark.parametrize("operation", ["scan", "run"])
+def test_offline_inventory_job_finishes_with_coverage_warnings(results, operation):
+    _, store, client = results
+    app = client.application
+    app.extensions["dashboard_users"].add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    login(client)
+    response = client.post("/operations/run", data={"csrf": csrf(client, "/account"), "operation": operation})
+    assert response.status_code == 303
+    job = app.extensions["dashboard_jobs"].wait(int(response.location.rsplit("/", 1)[1]))
+    assert (job.status, job.exit_code) == ("succeeded", 4)
+    assert store.dashboard_snapshot()["attempt"]["status"] == "completed"
+    detail = client.get(response.location).text
+    assert "Coverage is incomplete" in detail and "assets without a conclusive result" in detail
 
 
 @pytest.mark.parametrize("payload", ["'{'", "json_set(payload_json,'$.asset.version',NULL)"])
