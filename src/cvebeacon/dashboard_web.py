@@ -26,7 +26,6 @@ from .managed_inventory import (
 )
 from .private_storage import private_directory
 from .publication import PublicationTimeout
-from .state import StateStore
 from . import shodan_internetdb
 from . import web_assets
 from . import web_inventory_actions as actions
@@ -490,28 +489,34 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(item, summary, unavailable):
+def _cve_cell(item, findings, capped):
     """What the Known CVEs column shows for one product."""
-    if item["status"] != "monitored":
-        return {"state": "unmonitored"}
-    if unavailable:
-        return {"state": "unavailable"}
-    found = [(asset_id, *summary[asset_id]) for asset_id in item["covered_ids"] if asset_id in summary]
+    from .tech_report import coverage_label
+
+    if item["coverage"] != "monitored":
+        return {"state": item["coverage"], "label": coverage_label(item, pending="Unavailable")}
+    if capped:
+        return {"state": "unavailable", "label": "Unavailable"}
+    found = {cve["cve_id"]: key for key in item["covered_ids"] for cve in findings[key]}
     if not found:
         return {"state": "clear"}
-    scores = [score for _, _, score in found if score is not None]
-    top = max(scores) if scores else None
-    return {"state": "found", "count": sum(count for _, count, _ in found), "score": top,
-            "level": _severity_level(top), "asset": found[0][0]}
+    top = max((cve["cvss_score"] for key in item["covered_ids"] for cve in findings[key]
+               if cve["cvss_score"] is not None), default=None)
+    return {"state": "found", "count": len(found), "score": top,
+            "level": _severity_level(top), "asset": next(iter(found.values()))}
 
 
 def _merge_cve(cells):
     """The highest severity across the sites of one technology."""
-    cells = [cell for cell in cells if cell["state"] != "unmonitored"]
-    if not cells:
+    cells = list(cells)
+    if all(cell["state"] == "unmonitored" for cell in cells):
         return {"state": "unmonitored"}
-    if any(cell["state"] == "unavailable" for cell in cells):
-        return {"state": "unavailable"}
+    for cell in cells:
+        if cell["state"] == "version_change_pending":
+            return cell
+    for cell in cells:
+        if cell["state"] not in {"found", "clear"}:
+            return cell if cell.get("label") else {"state": "unavailable", "label": "Unavailable"}
     found = [cell for cell in cells if cell["state"] == "found"]
     if not found:
         return {"state": "clear"}
@@ -543,7 +548,10 @@ def _read_managed(config, client, *, preserve_client=False):
         if directory.is_symlink():
             raise ValueError("inventory storage is a symbolic link")
         data = _current(directory / f"{inventory_client_key(client)}.json")
-        return data, ([] if data is None else read_inventory(data, preserve_client=preserve_client))
+        assets = [] if data is None else read_inventory(data, preserve_client=preserve_client)
+        if preserve_client and assets and web_assets.client_key(assets[0].client) != web_assets.client_key(client):
+            raise ValueError("Managed inventory owner differs from the web client.")
+        return data, assets
     except (OSError, ValueError, CVEBeaconError):
         raise ConfigurationError(_INVENTORY_UNREADABLE) from None
 
@@ -979,28 +987,26 @@ def create_web_blueprint(config):
         managed_assets = []
         if client and products and config.managed_inventory:
             try:
-                managed_assets = _read_managed(config, client)[1]
+                managed_assets = _read_managed(config, client, preserve_client=True)[1]
             except ConfigurationError:
                 managed_warning = ("The inventory saved for this client could not be read, so none of "
                                    "these products are shown as monitored. Check it on the client's Inventory page.")
+        if page == "products" and products:
+            from .tech_report import match_products, read_results
+
+            targets = match_products(products, snapshot_rows, snapshot_inventory_ids, snapshots_on, managed_assets)
+            findings, capped = read_results(config, client, products, targets)
+            for item in products:
+                item["cve"] = _cve_cell(item, findings, capped)
+        # Keep the inventory filters and selections in step with the add action.
+        # A duplicate inventory ID can block an addition without proving coverage.
         managed = actions.ManagedIndex(managed_assets)
         for item in products:
-            item["status"], item["covered_ids"] = actions.classify(
+            item["status"], _ = actions.classify(
                 item, snapshots_on=snapshots_on, snapshot_ids=snapshot_inventory_ids, managed=managed)
-            item["status_label"] = actions.STATUS_LABELS[item["status"]]
-            item["status_badge"] = actions.STATUS_BADGES[item["status"]]
             item["pickable"] = bool(item.get("asset_id")) and item["status"] not in {"monitored", "service"}
             distinct = list(dict.fromkeys(actions.detected_versions(item)))
             item["prefill"] = distinct[0] if len(distinct) == 1 else ""
-        covered = sorted({asset_id for item in products for asset_id in item["covered_ids"]})
-        findings, findings_unavailable = {}, False
-        if covered:
-            try:
-                findings = StateStore(config.database_path).finding_summary(covered)
-            except (StateError, OSError):
-                findings_unavailable = True
-        for item in products:
-            item["cve"] = _cve_cell(item, findings, findings_unavailable)
             item["rep"] = _report_state(item, marks)
         products.sort(key=lambda item: (
             item.get("hostname", "").casefold(), item.get("category", "").casefold(),
@@ -1041,7 +1047,7 @@ def create_web_blueprint(config):
         tech_rows, site_groups, product_groups = [], [], []
         group_count = 0
         groups_collapsed = False
-        if flt["view"] == "tech":
+        if page == "products" and flt["view"] == "tech":
             tech_rows = _technology_rows(matched)
             list_total = len(tech_rows)
             tech_rows = tech_rows[:_ROW_LIMIT]

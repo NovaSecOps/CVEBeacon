@@ -13,7 +13,7 @@ from .config import AppConfig
 from .errors import SourceError
 from .http import HttpClient
 from .identity import identity_conflict, normalize_asset
-from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability
+from .models import Applicability, Asset, Evidence, HealthStatus, QueryResult, SourceHealth, Vulnerability, score_or_none
 from .reconcile import CVSS_CONFLICT, merge_vulnerabilities, reconcile
 from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import cvss_metrics, now_health
@@ -261,11 +261,19 @@ class QueryEngine:
             if not version_known:
                 finding = replace(finding, applicability=Applicability.NEEDS_REVIEW,
                                   confidence="limited", reason=VERSION_UNKNOWN_REASON)
-            severities = {(value.cvss_score, value.cvss_vector, value.cvss_version) for value in claims[identifier] if value.cvss_score is not None}
-            if len(severities) > 1:
+            severities = ((value.cvss_score, value.cvss_vector, value.cvss_version)
+                          for value in claims[identifier] if value.cvss_score is not None)
+            first = next(severities, None)
+            if any(claim != first for claim in severities):
                 finding = replace(finding, conflicts=finding.conflicts + (CVSS_CONFLICT,))
             findings.append(finding)
-        findings.sort(key=lambda item: (not item.vulnerability.cisa_kev, not item.vulnerability.eu_kev, -(item.vulnerability.cvss_score or -1), item.vulnerability.cve_id))
+
+        def priority(item):
+            vuln = item.vulnerability
+            score = score_or_none(vuln.cvss_score)
+            return (vuln.cisa_kev is not True, vuln.eu_kev is not True, 1 if score is None else -score, vuln.cve_id)
+
+        findings.sort(key=priority)
         any_failed = any(item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} or (item.source in {"nvd", "cve_list", "euvd"} and item.status == HealthStatus.DISABLED) for item in health)
         if not cpe:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "product identity could not be resolved unambiguously"

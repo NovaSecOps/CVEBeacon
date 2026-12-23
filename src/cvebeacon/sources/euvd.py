@@ -68,7 +68,7 @@ class EUVDSource:
         vuln = Vulnerability(
             identifier, item.get("description"), item.get("datePublished"), item.get("dateUpdated"),
             cvss_score=score, cvss_vector=vector, cvss_version=version,
-            references=tuple(str(x) for x in refs),
+            references=tuple(x for x in refs if isinstance(x, str)) if isinstance(refs, list) else (),
         )
         products = item.get("enisaIdProduct") or []
         evidence = Evidence(

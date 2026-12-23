@@ -44,12 +44,19 @@
 {% macro percentage(value) %}{% if value is not none %}{{ '%.2f%%' | format(value * 100) }}{% else %}—{% endif %}{% endmacro %}
 {% macro day(value) %}{% if value %}<time datetime="{{ value }}">{{ value[:10] }}</time>{% else %}—{% endif %}{% endmacro %}
 
+{% macro status_badge(row) %}
+{% set label = coverage_label(row) %}
+{% if label %}<span class="muted">{{ label }}</span>{% else %}{{ badge(status_labels[row.status], status_badges[row.status]) }}{% endif %}
+{% endmacro %}
+
 {% macro cve_details(row) %}
-{% if row['coverage'] == 'unavailable' %}
+{% if row['coverage'] == 'awaiting_scan' %}
+Awaiting scan
+{% elif row['window_count'] is none and not row.cves %}
 Unavailable
-{% elif row['window_count'] %}
+{% elif row['window_count'] or row.cves %}
 <details class="tech-report-cves"{% if printable %} open{% endif %}>
-  <summary>CVEs ({{ row['window_count'] }})</summary>
+  <summary>{% if row.window_count is none %}Known CVEs{% else %}CVEs ({{ row['window_count'] }}){% endif %}</summary>
   <ul>
     {% for cve in row['cves'] %}
     <li>
@@ -77,7 +84,7 @@ Unavailable
 <details class="tech-report-row-details"{% if printable %} open{% endif %}>
   <summary>Row details</summary>
   <dl class="tech-report-row-facts">
-    <div><dt>Total current CVEs</dt><dd>{{ row['current_count'] if row['current_count'] is not none else 'Unavailable' }}</dd></div>
+    <div><dt>Total current CVEs</dt><dd>{{ row['current_count'] if row['current_count'] is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</dd></div>
     <div><dt>Max CVSS</dt><dd>{{ score(row['max_cvss']) }}</dd></div>
     <div><dt>Newest published</dt><dd>{{ day(row['newest_published']) }}</dd></div>
     <div><dt>First found</dt><dd>{{ day(row['first_found']) }}</dd></div>
@@ -108,7 +115,7 @@ Unavailable
       <th scope="row" class="tech-report-name" data-label="Technology"><strong>{{ row['technology'] }}</strong>{{ row_details(row) }}</th>
       <td class="tech-report-versions" data-label="Versions">{{ row['versions'] | join(', ') or 'Version not disclosed' }}</td>
       <td class="tech-report-confidence-col" data-label="Confidence">{{ badge(row['confidence'] | capitalize, row['confidence'] if row['confidence'] != 'unknown' else 'neutral') }}</td>
-      <td class="tech-report-status" data-label="Status">{{ badge(status_labels[row['status']], status_badges[row['status']]) }}</td>
+      <td class="tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
       <td class="tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
       <td class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row['severity']) }}</td>
       <td class="tech-report-kev" data-label="KEV">{{ kev(row['cisa_kev'], row['eu_kev'], row['vulncheck_kev']) if vulncheck_on else kev(row['cisa_kev'], row['eu_kev']) }}</td>
@@ -128,13 +135,13 @@ Unavailable
   <article class="report-tech-card">
     <div class="report-tech-card-head"><strong>{{ row['technology'] }}</strong> {{ severity_badge(row['severity']) }}</div>
     <p class="report-tech-meta">{{ row['versions'] | join(', ') or 'Version not disclosed' }}</p>
-    <p class="report-tech-badges">{{ badge(row['confidence'] | capitalize, row['confidence'] if row['confidence'] != 'unknown' else 'neutral') }} {{ badge(status_labels[row['status']], status_badges[row['status']]) }}</p>
+    <p class="report-tech-badges">{{ badge(row['confidence'] | capitalize, row['confidence'] if row['confidence'] != 'unknown' else 'neutral') }} {{ status_badge(row) }}</p>
     <dl class="tech-report-row-facts">
-      <div><dt>CVEs in window</dt><dd>{{ row['window_count'] if row['window_count'] is not none else 'Unavailable' }}</dd></div>
+      <div><dt>CVEs in window</dt><dd>{{ row['window_count'] if row['window_count'] is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</dd></div>
       <div><dt>KEV</dt><dd>{{ kev(row['cisa_kev'], row['eu_kev'], row['vulncheck_kev']) if vulncheck_on else kev(row['cisa_kev'], row['eu_kev']) }}</dd></div>
       <div><dt>Exploitation</dt><dd>{{ exploit(row['exploitation']) }}</dd></div>
       <div><dt>Max EPSS</dt><dd>{{ percentage(row['max_epss']) }}</dd></div>
-      <div><dt>Total current CVEs</dt><dd>{{ row['current_count'] if row['current_count'] is not none else 'Unavailable' }}</dd></div>
+      <div><dt>Total current CVEs</dt><dd>{{ row['current_count'] if row['current_count'] is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</dd></div>
       <div><dt>Max CVSS</dt><dd>{{ score(row['max_cvss']) }}</dd></div>
       <div><dt>Newest published</dt><dd>{{ day(row['newest_published']) }}</dd></div>
       <div><dt>First found</dt><dd>{{ day(row['first_found']) }}</dd></div>
@@ -173,9 +180,9 @@ Unavailable
       <th scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
       <td class="tech-report-versions" data-label="Versions">{{ row.versions | join(', ') or 'Version not disclosed' }}</td>
       <td class="tech-report-confidence-col" data-label="Confidence">{{ badge(row.confidence | capitalize, row.confidence if row.confidence != 'unknown' else 'neutral') }}</td>
-      <td class="tech-report-status" data-label="Status">{{ badge(status_labels[row.status], status_badges[row.status]) }}</td>
+      <td class="tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
       <td class="tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
-      <td class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Unavailable' }}</td>
+      <td class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</td>
       <td class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row.severity) }}</td>
       <td class="tech-report-cvss" data-label="Max CVSS">{{ score(row.max_cvss) }}</td>
       <td class="tech-report-kev" data-label="KEV">{{ kev(row.cisa_kev, row.eu_kev, row.vulncheck_kev) if vulncheck_on else kev(row.cisa_kev, row.eu_kev) }}</td>
@@ -322,7 +329,7 @@ Unavailable
 {% endif %}
 
 {% if report.technologies %}
-{% if view == 'tech' %}
+{% if view == 'tech' and not printable %}
 {{ flat_table() }}
 {% else %}
 {% for group in site_groups %}

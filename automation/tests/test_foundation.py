@@ -64,6 +64,24 @@ def test_required_failure_preserves_previous_inventory(tmp_path):
     assert config.inventory_path.read_bytes() == before
 
 
+def test_unfinished_core_restore_stops_pipeline_and_notifications(tmp_path, monkeypatch, capsys):
+    from cvebeacon_automation import cli, config as configuration
+    from cvebeacon_automation.notifications import service
+
+    config, _ = setup(tmp_path)
+    assert run_pipeline(config, scanner=lambda c: 0) == 0
+    before = config.inventory_path.read_bytes()
+    (tmp_path / ".restore-pending").write_text("{", encoding="utf-8")
+    monkeypatch.setattr(service, "dispatch", lambda *_: pytest.fail("an alert was sent"))
+    monkeypatch.setattr(configuration, "load_config", lambda _: config)
+    assert run_pipeline(config, scanner=lambda c: pytest.fail("scanned")) == 2
+    assert config.inventory_path.read_bytes() == before
+    assert "core_restore_unfinished" in json.dumps(status(config.state_dir))
+    assert cli.main(["notify", "run"]) != 0
+    output = capsys.readouterr()
+    assert "core_restore_unfinished" in output.out + output.err
+
+
 def test_optional_failure_is_degraded_and_manifest_partial(tmp_path):
     config, source = setup(tmp_path)
     config = replace(config, sources=(*config.sources, Source("optional", required=False, snapshot=tmp_path / "missing.json")))
