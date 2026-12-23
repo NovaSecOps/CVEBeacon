@@ -159,18 +159,20 @@ def _identities(vendor, product, cpe, package):
 def match_products(client, products, snapshots, managed_assets):
     """Match the client's inventory by site and product before resolving version changes."""
     index = defaultdict(list)
+    owner = client.strip().casefold()
+    managed_assets = [asset for asset in managed_assets if asset.client.strip().casefold() == owner]
     managed_ids = {asset.asset_id.casefold() for asset in managed_assets}
     enabled = (a for a in snapshots.values() if a.asset_id.casefold() not in managed_ids)
-    sites = {}
-    if snapshots:
-        sites = {web_system_id(client, host): host.casefold()
-                 for host in {item.get("hostname") for item in products} if host}
+    sites = {item["asset_id"]: item.get("hostname") for item in products if item.get("asset_id")} if snapshots else {}
     for asset in (*managed_assets, *enabled):
         if asset.commit or identity_conflict(asset):
             continue
         site = asset.system_id.casefold()
         if asset.asset_id in snapshots and asset.asset_id.casefold() not in managed_ids:
-            site = sites.get(site, site)
+            host = sites.get(asset.asset_id)
+            if not host or site not in (host.casefold(), web_system_id(client, host)):
+                continue
+            site = host.casefold()
         package = ""
         if asset.purl or asset.ecosystem:
             key = row_key(asset)
@@ -188,7 +190,9 @@ def match_products(client, products, snapshots, managed_assets):
     def candidates(item, site):
         vendor, product = actions.inventory_vendor(item), item.get("product", "")
         package = npm_purl(item["package"], "") if item.get("package") else ""
-        for identity in _identities(vendor, product, item.get("cpe"), package):
+        if package:
+            yield from at_site(site, ("package", package))
+        for identity in _identities(vendor, product, item.get("cpe"), ""):
             for asset in at_site(site, identity):
                 if identity[0] == "cpe" or not (asset.cpe and item.get("cpe")):
                     yield asset
@@ -199,36 +203,42 @@ def match_products(client, products, snapshots, managed_assets):
                 if not asset.cpe and asset.version == version:
                     return asset.asset_id
 
-    targets, unmatched, explained = {}, [], set()
+    def matches(version, detected):
+        return not detected or any(version == v or version.startswith((v + ".", v + "-")) for v in detected)
+
+    releases = defaultdict(set)
     for item in products:
+        item["shown_versions"] = actions.shown_versions(item)
+        releases[actions.product_key(item)].update(item["shown_versions"])
+
+    targets = {}
+    for item in products:
+        key = actions.product_key(item)
+        site = key[0]
         decision = web_decision(item)
-        item["shown_versions"] = actions.shown_versions(item, decision)
-        site = item.get("hostname", "").casefold()
-        versions = set(item["shown_versions"])
-        covered, other = [], []
+        seen = releases[key]
+        if not item["shown_versions"]:
+            item["shown_versions"] = sorted(seen)
+        covered, pending = [], set()
         for asset in candidates(item, site):
-            if not versions or asset.version in versions:
+            if matches(asset.version, item["shown_versions"]):
                 covered.append(asset.asset_id)
                 targets[asset.asset_id] = asset
-                explained.add((site, asset.asset_id))
-            elif asset.version:
-                other.append(asset)
-        item["covered_ids"], item["inventory_versions"] = covered, []
+            elif asset.version and not matches(asset.version, seen):
+                pending.add(asset.version)
         item["plain_match"] = None
+        item["covered_ids"] = covered
+        item["inventory_versions"] = [] if covered else sorted(pending)
         item["id_in_use"] = (item.get("asset_id", "") + actions.MANUAL_SUFFIX).casefold() in managed_ids
         if covered:
             item["status"] = "monitored"
+        elif pending or item["id_in_use"] or not item.get("asset_id"):
+            item["status"] = "review"
         else:
             item["status"] = "service" if decision.service else "review"
             if actions.ready_version(item, decision) and not item["id_in_use"]:
                 item["plain_match"] = plain_match(item, site, decision.version)
                 item["status"] = "review" if item["plain_match"] else "ready"
-            unmatched.append((item, site, other))
-    # A different version can belong to another endpoint at this site.
-    for item, site, other in unmatched:
-        item["inventory_versions"] = sorted({a.version for a in other if (site, a.asset_id) not in explained})
-        if item["inventory_versions"]:
-            item["status"] = "review"
     return targets
 
 
@@ -295,7 +305,7 @@ def _read_technologies(config, client, notices, output):
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
     targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
-    ready = sum(item["status"] == "ready" for item in products[:1000])
+    ready = actions.ready_count(products[:1000])
     return _group_products(products), targets, ready, reviews
 
 
@@ -345,15 +355,17 @@ def _finding(record, *, vulncheck=False):
 
 
 class _ObservedFindings(list):
-    """Keep actual findings even if the scan could not establish complete coverage."""
+    """Findings, or just their IDs and highest score for Products."""
 
     def __init__(self, checked, asset):
         super().__init__()
+        self.version = asset.version or UNDISCLOSED
+        self.top = None
         self.review = unknown_release(asset)
         self.checked = checked and not self.review
 
 
-def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
+def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summary=False):
     """Read bounded, client-scoped findings in one read-only transaction."""
     by_asset = {}
     if not targets or not path.exists():
@@ -376,6 +388,7 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
                 return False
 
         db.create_function("report_matches", 2, matches)
+        db.create_function("report_cve", 1, cve_id)
         # A disabled optional source contributes no visible current finding, so
         # exclude its provenance before the result cap is charged.
         cvedb_clause = ""
@@ -386,6 +399,13 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
                 "AND json_extract(f.payload_json, '$.applicability') = ?) "
             )
             cvedb_values = (CVEDB_ONLY_REASON, Applicability.NEEDS_REVIEW.value)
+        fields = (
+            "json_extract(f.payload_json, '$.vulnerability.cve_id') AS identifier, "
+            "CASE WHEN json_type(f.payload_json, '$.vulnerability.cvss_score') IN ('real','integer') "
+            "THEN json_extract(f.payload_json, '$.vulnerability.cvss_score') END AS score"
+            if summary else
+            "f.first_seen, f.last_seen, json_extract(f.payload_json, '$.vulnerability') AS vulnerability"
+        )
         remaining = FINDINGS_CAP
         for start in range(0, len(asset_ids), 500):
             chunk = asset_ids[start:start + 500]
@@ -406,9 +426,8 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
                 continue
             placeholders = ",".join("?" for _ in observed)
             statement = (
-                "SELECT f.asset_id, f.cve_id, f.first_seen, f.last_seen, "
-                "json_extract(f.payload_json, '$.applicability') AS applicability, "
-                "json_extract(f.payload_json, '$.vulnerability') AS vulnerability "
+                f"SELECT f.asset_id, f.cve_id, {fields}, "
+                "json_extract(f.payload_json, '$.applicability') AS applicability "
                 f"FROM current_findings f WHERE f.asset_id IN ({placeholders}) "
                 "AND report_matches(f.asset_id, json_extract(f.payload_json, '$.asset')) "
                 "AND COALESCE(json_extract(f.payload_json, '$.applicability'), '') != 'not_affected' "
@@ -416,29 +435,39 @@ def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None):
                 "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY f.asset_id, f.cve_id LIMIT ?"
             )
-            for record in db.execute(
-                statement, (*observed, *cvedb_values, remaining),
-            ):
-                finding = (
-                    _finding(record, vulncheck=True) if vulncheck else _finding(record)
+            if summary:
+                # Apply the cap before aggregation. Keep IDs to deduplicate across sites.
+                statement = (
+                    "SELECT asset_id, json_group_array(COALESCE(report_cve(identifier), cve_id)) AS ids, "
+                    "MAX(CASE WHEN score BETWEEN 0 AND 10 THEN score END) AS top, "
+                    "MAX(applicability = 'needs_review') AS review "
+                    f"FROM ({statement}) GROUP BY asset_id"
                 )
-                observed_findings = by_asset[record["asset_id"]]
-                if observed_findings.review:
-                    finding["applicability"] = "needs_review"
-                finding["versions"] = [targets[record["asset_id"]].version or UNDISCLOSED]
-                observed_findings.append(finding)
-                remaining -= 1
+            for record in db.execute(statement, (*observed, *cvedb_values, remaining)):
+                found = by_asset[record["asset_id"]]
+                if summary:
+                    found.extend(json.loads(record["ids"]))
+                    found.top = record["top"]
+                    found.review = found.review or record["review"]
+                    remaining -= len(found)
+                else:
+                    finding = _finding(record, vulncheck=True) if vulncheck else _finding(record)
+                    if found.review:
+                        finding["applicability"] = "needs_review"
+                    finding["versions"] = [found.version]
+                    found.append(finding)
+                    remaining -= 1
                 if not remaining:
                     return by_asset, True
     return by_asset, False
 
 
-def read_results(config, rows, targets, *, vulncheck=False):
+def read_results(config, rows, targets, *, vulncheck=False, summary=False):
     """Apply the same saved observations, source selection and coverage to both views."""
     selected = {key: targets[key] for row in rows for key in row["covered_ids"]}
     try:
         by_asset, capped = _read_findings(config.database_path, selected, vulncheck=vulncheck,
-                                         cvedb=config.cvedb_active())
+                                         cvedb=config.cvedb_active(), summary=summary)
     except (CVEBeaconError, sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         by_asset, capped = None, False
     for row in rows:
@@ -625,6 +654,10 @@ def build_report(config, client, args, *, export=False, now=None):
         for row in selected:
             coverage = row["coverage"]
             current = _current_cves(row, by_asset) if coverage in {"monitored", "coverage_unknown"} else ()
+            if current:
+                # Only put the scanned releases beside findings, even in a mixed group.
+                row["versions"] = sorted({by_asset[key].version for key in row["covered_ids"]
+                                          if by_asset.get(key) and by_asset[key].version})
             cves = list(_matching_cves(current, window, filters, exploitation))
             if not cves and not filters["show_empty"] and coverage in {"monitored", "unmonitored"}:
                 continue

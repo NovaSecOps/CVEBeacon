@@ -21,6 +21,7 @@ from cvebeacon.locking import OperationLock, RunInProgress, operation_lock_paths
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import client_key, paths, read_allowlist, save_allowlist, validate_allowlist
+from cvebeacon.web_inventory import web_asset_id
 from cvebeacon.watch.permissions import PERMISSIONS
 from test_dashboard import setup
 from test_dashboard_accounts import accounts, login, csrf, PASSWORD
@@ -298,7 +299,8 @@ def test_results_render_only_metadata(web):
     config, _, _, client = web
     assert save(client).status_code == 303
     _, output = paths(config, "Acme")
-    generated = snapshot(output.parent, name=output.stem, partial=True)
+    key = web_asset_id("Acme", "https", "example.invalid", 443, "/", "nginx", "nginx")
+    generated = snapshot(output.parent, name=output.stem, asset_id=key, partial=True)
     assert generated == output
     secret = "PRIVATE_RESPONSE_BODY_OR_COOKIE"
     saved_time = "2026-11-05T12:00:00+00:00"
@@ -309,7 +311,7 @@ def test_results_render_only_metadata(web):
                     asset_count=2, fetched_count=1, products_recognized=1,
                     products_with_version=1, saved_snapshot_generated_at=saved_time,
                     snapshot_updated=False),
-        "products": [dict(hostname="example.invalid", vendor="nginx", product="nginx", versions=["1.26.2"],
+        "products": [dict(asset_id=key, hostname="example.invalid", vendor="nginx", product="nginx", versions=["1.26.2"],
                           evidence_types=["header"], category="server", confidence="high", body=secret)],
         "reviews": [dict(asset_id="web-acme", reason=reason, detail="fixed safe detail", body=secret) for reason in
                     ("unreachable", "blocked", "version-unknown", "version-conflict")],
@@ -762,7 +764,7 @@ def test_detected_product_table_groups_sorts_and_uses_product_tags(web):
             {"hostname": "b.example", "vendor": "npm", "product": "package", "name": "Package",
              "category": "js-library", "confidence": "high", "versions": ["1.2.3"],
              "evidence_types": ["style"]},
-            {"hostname": "a.example", "vendor": "angular", "product": "angular", "name": "React",
+            {"hostname": "a.example", "vendor": "facebook", "product": "react", "name": "React",
              "category": "framework", "confidence": "high", "versions": [],
              "evidence_types": ["header", "cookie", "html", "url", "script"],
              "ecosystem": "npm", "package": "react", "implied_by": ["Next.js"],
@@ -780,6 +782,9 @@ def test_detected_product_table_groups_sorts_and_uses_product_tags(web):
         "reviews": [{"reason": "version-unknown"}],
         "run": {"status": "success", "resources_fetched": 4, "resources_skipped": 2},
     }
+    for product in detail["products"]:
+        product["asset_id"] = web_asset_id("Acme", "https", product["hostname"], 443, "/",
+                                           product["vendor"], product["product"])
     web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
     page = client.get("/web-assets/products?client=Acme")
     assert page.status_code == 200

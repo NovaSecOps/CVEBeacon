@@ -128,6 +128,13 @@ def _stored_finding(encoded: str) -> dict:
             or not isinstance(finding.get("confidence"), str) or not _strings(finding.get("conflicts"))
             or not isinstance(finding.get("evidence"), list)):
         raise StateError(STORED_FINDING_ERROR)
+    if "package_groups" in finding:
+        groups = finding["package_groups"]
+        vuln = finding["vulnerability"]
+        names = {vuln["cve_id"], *vuln.get("aliases", ()), *vuln.get("source_ids", ())}
+        if (not isinstance(groups, list) or not all(_strings(group) for group in groups)
+                or {name for group in groups for name in group} != names - {None}):
+            raise StateError(STORED_FINDING_ERROR)
     for item in finding["evidence"]:
         if (not isinstance(item, dict) or not isinstance(item.get("details"), dict)
                 or not all(isinstance(item.get(k), str) for k in ("source", "role", "statement", "retrieved_at"))):
@@ -234,6 +241,12 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
         item["summary"] = summary.text(at_least=truncated)
         result.append(item)
     return (result + other)[:20]
+
+
+class AliasCollision(StateError):
+    def __init__(self, index: int) -> None:
+        super().__init__("unreconciled advisory alias collision in scan")
+        self.index = index
 
 
 class StateStore:
@@ -501,7 +514,7 @@ class StateStore:
                     "INSERT INTO runs VALUES (?,?,?,?,?,?,?)",
                     (run_id, started, completed, status, len(results), len(findings), coverage_warnings),
                 )
-                for result in results:
+                for index, result in enumerate(results):
                     try:
                         validate_client_name(result.asset.client)
                     except ValueError as exc:
@@ -544,7 +557,7 @@ class StateStore:
                         primary = previous["cve_id"] if previous else finding.vulnerability.primary_id
                         identity = (finding.asset.asset_id, primary)
                         if identity in observed or any((finding.asset.asset_id, candidate) in observed for candidate in candidates):
-                            raise StateError("unreconciled advisory alias collision in scan")
+                            raise AliasCollision(index)
                         observed.add(identity)
                         finding = replace(finding, vulnerability=replace(finding.vulnerability, advisory_id=primary))
                         primary_id = primary.strip().upper()
@@ -924,11 +937,23 @@ class StateStore:
         """A scan needs every current finding. Never supply a partial baseline."""
         self.initialize()
         with closing(self._connect()) as db:
-            return [_stored_finding(row[0]) for row in db.execute(
-                "SELECT payload_json FROM current_findings f WHERE NOT EXISTS "
+            rows = db.execute(
+                "SELECT payload_json, (SELECT json_group_array(alias) FROM advisory_aliases a "
+                "WHERE a.asset_id=f.asset_id AND a.primary_id=f.cve_id) "
+                "FROM current_findings f WHERE NOT EXISTS "
                 "(SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY asset_id,cve_id"
-            )]
+            )
+            # The index outlives individual observations. Keep its links separate
+            # from the source IDs and CVEs eligible for refresh on this target.
+            findings = []
+            for payload, aliases in rows:
+                finding = _stored_finding(payload)
+                names = json.loads(aliases)
+                if len(names) > 1:
+                    finding["stored_aliases"] = names
+                findings.append(finding)
+            return findings
 
     def history_event(self, event_id: int) -> dict | None:
         with self.reading() as db:

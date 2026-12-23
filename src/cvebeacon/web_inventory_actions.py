@@ -13,7 +13,8 @@ from .inventory import normalize_version
 from .managed_inventory import encode_records, normalized_client, read_inventory
 from .models import Asset
 from .web_assets import client_key
-from .web_inventory import MANUAL_SUFFIX, assignable_versions, inventory_vendor, npm_purl, ready_version, web_decision
+from .web_inventory import (GENERIC_VENDORS, MANUAL_SUFFIX, assignable_versions, inventory_vendor, npm_purl,
+                            ready_version, web_decision, web_product_key)
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
@@ -21,6 +22,8 @@ STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
 STATUS_LABELS = {"monitored": "Monitored", "ready": "Ready to add", "review": "Needs review",
                  "service": "Third-party service"}
 STATUS_BADGES = {"monitored": "success", "ready": "info", "review": "warning", "service": "neutral"}
+ID_IN_USE = "An inventory entry already uses this asset ID."
+SERVICE_REASON = "A third-party service has no installed version to scan."
 
 
 class RowRefused(ValueError):
@@ -98,6 +101,19 @@ def build_row(item, client, version):
     return asset
 
 
+def product_key(item):
+    """The same product on different start pages shares a site and identity."""
+    vendor, product = item.get("vendor", ""), item.get("product") or item.get("name", "")
+    identity = web_product_key(product if vendor in GENERIC_VENDORS else vendor, product,
+                               cpe=item.get("cpe", ""), ecosystem=item.get("ecosystem", ""),
+                               package=item.get("package", ""))
+    return item.get("hostname", "").casefold(), identity
+
+
+def ready_count(items):
+    return len({(product_key(item), ready_version(item)) for item in items if item["status"] == "ready"})
+
+
 def plan_rows(products, picks, versions, client, *, coverage, everything=False, without_version=()):
     """Decide what to add. Returns (rows, skipped, unknown) from the saved products only.
 
@@ -122,14 +138,11 @@ def plan_rows(products, picks, versions, client, *, coverage, everything=False, 
         if status == "monitored":
             skipped.append((label, "Already monitored."))
             continue
-        if item["id_in_use"]:
-            skipped.append((label, "This inventory ID is already in use. Review the existing row."))
-            continue
-        if item["inventory_versions"]:
-            skipped.append((label, "Check the existing inventory entry before adding this product."))
+        if item["inventory_versions"] or item["id_in_use"]:
+            skipped.append((label, ID_IN_USE if item["id_in_use"] else "Check the existing inventory version."))
             continue
         if status == "service":
-            skipped.append((label, "A third-party service has no installed version to scan."))
+            skipped.append((label, SERVICE_REASON))
             continue
         try:
             typed = versions.get(asset_id, "")

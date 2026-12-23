@@ -451,6 +451,12 @@ def test_source_metadata_can_be_merged_with_a_known_identifier():
         assert merged == replace(known, summary=42, modified=42)
 
 
+def test_invalid_high_score_cannot_displace_a_valid_claim():
+    valid = Vulnerability("CVE-2026-4001", cvss_score=7.5, cvss_version="3.1")
+    invalid = replace(valid, cvss_score=12, cvss_version="4.0")
+    assert merge_vulnerabilities([invalid, valid]) == merge_vulnerabilities([valid, invalid]) == valid
+
+
 @pytest.mark.parametrize("fields", [
     {"cvss_score": -1}, {"cvss_version": "3.1"}, {"cvss_version": ""},
     {"cvss_score": -1, "cvss_version": "", "cvss_vector": "CVSS:3.1"},

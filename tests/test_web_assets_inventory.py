@@ -98,15 +98,18 @@ def save_products(config, products):
     web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
 
 
+def snapshot_system_id(client, site):
+    return "web-" + hashlib.sha256(f"{client}\0{site}".encode()).hexdigest()[:16]
+
+
 def save_snapshot(config, *asset_ids, client="Acme"):
     _, output = paths(config, client)
-    rows = []
-    for asset_id in asset_ids:
-        item = PRODUCTS[1] if asset_id == "w-lodash" else PRODUCTS[0]
-        rows.append(dict(asset_id=asset_id, vendor=item["vendor"], product=item["product"],
-                         version=item["versions"][0], ecosystem=item.get("ecosystem", ""), client=client,
-                         system_id="c.example" if asset_id == "s2" else item["hostname"]))
-    snapshot(output.parent, name=output.stem, client=client, rows=rows)
+    rows = [dict(asset_id=asset_id, vendor="lodash", product="lodash", version="4.17.21",
+                 ecosystem="npm", purl="pkg:npm/lodash@4.17.21", client=client) if asset_id == "w-lodash"
+            else dict(asset_id=asset_id, vendor="nginx", product="nginx", version="1.25.3", client=client)
+            for asset_id in asset_ids]
+    snapshot(output.parent, name=output.stem, client=client,
+             rows=[dict(row, system_id=snapshot_system_id(client, "c.example" if row["asset_id"] == "s2" else "a.example")) for row in rows])
 
 
 def page(client, **query):
@@ -333,6 +336,32 @@ def test_managed_rows_match_by_identity_and_not_manual_id_alone(blank):
     assert "not covered by CVE scans yet" not in page(client)
 
 
+@pytest.mark.parametrize("change", [{"product": "other"}, {"system_id": "b.example"}, {"version": ""}])
+def test_used_manual_id_prevents_offering_and_saving_a_duplicate(blank, change):
+    client = seed(blank, [PRODUCTS[0]])
+    asset = Asset("W-NGINX-M", "nginx", "nginx", "1.25.3", system_id="a.example", client="Acme")
+    write_managed(blank[0], [replace(asset, **change)])
+    for view in ("site", "tech"):
+        card = products_card(page(client, view=view))
+        assert "Needs review" in card and "Ready to add" not in card
+        assert "An inventory entry already uses this asset ID." in card
+        assert 'name="v-w-nginx"' not in card and "Add all 1 ready" not in card
+    response = preview(client, ["w-nginx"], {"w-nginx": "1.25.3"})
+    assert "An inventory entry already uses this asset ID." in response.text
+    assert "/web-assets/inventory/save" not in response.text
+    assert "/web-assets/inventory/save" not in preview(client, action="all").text
+
+
+def test_missing_detection_id_explains_why_the_product_cannot_be_added(blank):
+    item = dict(PRODUCTS[0])
+    del item["asset_id"]
+    client = seed(blank, [item])
+    for view in ("site", "tech"):
+        card = products_card(page(client, view=view))
+        assert "The saved detection has no asset ID." in card
+        assert "Ready to add" not in card and "Add selected to inventory" not in card
+
+
 def test_older_review_files_without_inventory_flag_keep_working(blank):
     old = [{key: value for key, value in item.items() if key != "inventory"} for item in PRODUCTS]
     client = seed(blank, old)
@@ -483,6 +512,7 @@ def test_label_and_generic_versions_need_review_and_generic_rows_name_no_vendor(
         assert f'value="{version}" placeholder="Enter version"' in row(card, name)
     service = row(card, "Google Analytics")
     assert "Third-party service" in service and 'name="v-w-ga"' not in service and "Enter version" not in service
+    assert "A third-party service has no installed version to scan." in service
     assert "Not covered by CVE scans yet" not in page(client)
     assert "Google Analytics" in products_card(page(client, inv="service"))
     assert "Swiper" not in products_card(page(client, inv="service"))

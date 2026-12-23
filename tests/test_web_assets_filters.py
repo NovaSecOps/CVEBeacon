@@ -7,6 +7,7 @@ import pytest
 
 from cvebeacon import web_assets
 from cvebeacon.web_assets import paths
+from cvebeacon.web_inventory import web_asset_id
 
 from test_dashboard import setup  # noqa: F401
 from test_dashboard_accounts import accounts  # noqa: F401
@@ -14,7 +15,9 @@ from test_dashboard_web import save, web  # noqa: F401
 
 
 def product(host, name, *, versions=(), confidence="high", category="framework", **extra):
-    return {"hostname": host, "vendor": name.lower(), "product": name.lower(), "name": name,
+    vendor = extra.get("vendor", name.lower())
+    return {"asset_id": web_asset_id("Acme", "https", host, 443, "/", vendor, name.lower()),
+            "hostname": host, "vendor": vendor, "product": name.lower(), "name": name,
             "category": category, "confidence": confidence, "versions": list(versions),
             "evidence_types": ["header"], **extra}
 
@@ -152,7 +155,7 @@ def test_explicit_inventory_status_and_older_files(web):
         product("a.example", "Legacy", versions=["3.0"]),
     ])
     table = results(client)
-    rows = {name: next(row for row in table.split("<tr>") if f"<strong>{name}</strong>" in row)
+    rows = {name: next(row for row in table.split("</tr>") if f"<strong>{name}</strong>" in row)
             for name in ("Swiper", "Widget", "Legacy")}
     assert "Needs review" in rows["Swiper"] and "Ready to add" not in rows["Swiper"]
     assert 'web-version-badge">8.4.5</span>' in rows["Swiper"]
