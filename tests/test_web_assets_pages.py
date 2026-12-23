@@ -189,9 +189,14 @@ def test_section_tab_counts_match_on_every_page(web):
     for path in pages:
         page = client.get(path)
         assert page.status_code == 200, page.text
+        if path in (pages[0], pages[3]):
+            assert 'stat-label">Detected products</span>' in page.text
+            assert 'stat-label">Monitored</span>' in page.text
+            assert "Covered by scans" not in page.text
         tabs.append(re.sub(r' aria-current="page"', "", tab_markup(page.text)))
     assert len(set(tabs)) == 1
     assert re.findall(r'badge-(?:neutral|warning|info)">(\d+)', tabs[0]) == ["1", "1", "1"]
+    assert "1 ready to add</span>" in tabs[0] and "1 to review</span>" in tabs[0]
 
     assert client.post("/web-assets/inventory/sync", data={
         "csrf": csrf(client), "client": "Acme", "action": "mode", "mode": "off",
@@ -216,7 +221,7 @@ def test_sites_and_report_count_ready_products_like_products(web, saved):
     web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps({
         "client": "Acme", "products": [ready], "reviews": [],
     }).encode("utf-8"))
-    products_badge = re.compile(r'Products <span class="badge badge-info">1</span>')
+    products_badge = re.compile(r'Products <span class="badge badge-info">1 ready to add</span>')
     for path in ("/web-assets/products", "/web-assets/sites", "/web-assets/report"):
         page = client.get(path, query_string={"client": "Acme"})
         assert page.status_code == 200, page.text
@@ -715,7 +720,7 @@ def test_status_tiles_keep_the_current_view(web):
     tiles = dict((label, href.replace("&amp;", "&")) for href, label in re.findall(
         r'<a class="stat[^"]*" href="([^"]+)">.*?<span class="stat-label">([^<]+)</span>', page, re.S))
     for label, status in (("Monitored", "monitored"), ("Ready to add", "ready"),
-                          ("Needs review", "review"), ("Third-party services", "service")):
+                          ("Products needing review", "review"), ("Third-party services", "service")):
         query = parse_qs(urlsplit(tiles[label]).query)
         assert query["inv"] == [status], label
         assert query["view"] == ["tech"], label
@@ -874,7 +879,7 @@ def test_overview_keeps_only_the_next_step_when_a_client_has_no_sites(web):
     assert page.status_code == 200, page.text
     assert "No authorised sites yet." in page.text
     assert "Next steps" in page.text and "Add the first authorised site" in page.text
-    for absent in ("Covered by scans", "Latest detection", "Technology report",
+    for absent in ("Monitored", "Detected products", "Latest detection", "Technology report",
                    "Turn on inventory sync"):
         assert absent not in page.text
 

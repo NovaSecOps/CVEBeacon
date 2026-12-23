@@ -90,6 +90,7 @@ class ClientSummary:
     findings: tuple[ClientFinding, ...]
     omitted_findings: int = 0
     affected: int = 0
+    review_assets: int = 0
 
     @property
     def needs_review(self) -> int:
@@ -414,26 +415,29 @@ def _client_page_rows(
         )
         visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
-        "WITH grouped AS ("
-        " SELECT sac.client_key AS client_key, MIN(sac.client) AS client,"
-        " sf.advisory_id AS advisory_id,"
-        " MIN(CASE WHEN sf.identifier LIKE 'CVE-%' THEN sf.identifier END) AS cve,"
-        " COUNT(DISTINCT sf.asset_id) AS assets,"
-        " MIN(CASE sf.applicability WHEN 'affected' THEN 1 ELSE 2 END) AS rank"
+        "WITH visible AS ("
+        " SELECT sac.client_key, sf.asset_id, sf.advisory_id, sf.identifier, sf.applicability"
         " FROM scan_findings sf JOIN scan_asset_clients sac"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
         " WHERE sf.run_id = ? AND sf.applicability IN ('affected','needs_review')"
         " AND sac.client_key IN (" + marks + ")" + visibility +
-        " GROUP BY sac.client_key, sf.advisory_id"
+        "), reviews AS ("
+        " SELECT client_key, COUNT(DISTINCT asset_id) AS review_assets FROM visible"
+        " WHERE applicability='needs_review' GROUP BY client_key"
+        "), grouped AS ("
+        " SELECT client_key, advisory_id,"
+        " MIN(CASE WHEN identifier LIKE 'CVE-%' THEN identifier END) AS cve,"
+        " MIN(CASE applicability WHEN 'affected' THEN 1 ELSE 2 END) AS rank"
+        " FROM visible GROUP BY client_key, advisory_id"
         ")"
-        " SELECT client_key, client, COALESCE(cve, advisory_id) AS display_id,"
-        " assets, rank, total, affected, rn FROM ("
+        " SELECT client_key, COALESCE(cve, advisory_id) AS display_id,"
+        " COALESCE(review_assets,0) AS review_assets, rank, total, affected, rn FROM ("
         " SELECT grouped.*, COUNT(*) OVER (PARTITION BY client_key) AS total,"
         " SUM(rank=1) OVER (PARTITION BY client_key) AS affected,"
         " ROW_NUMBER() OVER ("
         "PARTITION BY client_key ORDER BY COALESCE(cve, advisory_id)"
         ") AS rn FROM grouped"
-        ") WHERE rn <= ? ORDER BY client_key, rn",
+        ") LEFT JOIN reviews USING (client_key) WHERE rn <= ? ORDER BY client_key, rn",
         (run_id, *names, *visibility_parameters, MAX_CLIENT_FINDINGS),
     )
     return _fetch(cursor, len(names) * MAX_CLIENT_FINDINGS)
@@ -456,8 +460,8 @@ def client_page(
             # Read the attempt and successful snapshot in the same transaction.
             row = db.execute(
                 "SELECT s.run_id, s.completed_at, "
-                "(SELECT status FROM runs ORDER BY completed_at DESC LIMIT 1) AS latest, "
-                "(SELECT status FROM scan_attempts ORDER BY started_at DESC LIMIT 1) AS attempt "
+                "(SELECT status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) AS latest, "
+                "(SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1) AS attempt "
                 "FROM (SELECT 1) LEFT JOIN (SELECT run_id, completed_at FROM runs "
                 "WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1) s ON 1"
             ).fetchone()
@@ -484,7 +488,15 @@ def client_page(
         findings: dict[str, list[sqlite3.Row]] = defaultdict(list)
         totals: dict[str, int] = {}
         if keys:
-            for row in _client_page_rows(db, scan.run_id, keys, include_cvedb_only=include_cvedb_only):
+            try:
+                details = _client_page_rows(db, scan.run_id, keys, include_cvedb_only=include_cvedb_only)
+            except sqlite3.Error:
+                # Unreadable details cannot establish which findings are visible.
+                if scan_status is None:
+                    raise
+                scan_status["incomplete"] = True
+                return scan, (), total
+            for row in details:
                 findings[str(row["client_key"])].append(row)
                 totals[str(row["client_key"])] = int(row["total"])
         clients = []
@@ -507,6 +519,7 @@ def client_page(
                     items,
                     max(0, totals.get(key, len(items)) - len(items)),
                     int(values[0]["affected"]) if values else 0,
+                    int(values[0]["review_assets"]) if values else 0,
                 )
             )
         return scan, tuple(clients), total
@@ -561,22 +574,22 @@ def client_names(path: str | Path) -> tuple[str, ...]:
     return client_options(path)[0]
 
 
+def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | None:
+    """Use the same spelling as the Clients list, even for an empty selection."""
+    return db.execute(
+        "SELECT MIN(client) FROM scan_asset_clients WHERE run_id=? AND client_key=?",
+        (run_id, name.strip().casefold()),
+    ).fetchone()[0]
+
+
 def client_name(path: str | Path, name: str) -> str | None:
     """Resolve a selected client by exact indexed membership, beyond the choices."""
-    wanted = name.strip().casefold()
-    if not wanted:
+    if not name.strip():
         return None
 
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
-        if scan is None:
-            return None
-        row = db.execute(
-            "SELECT MIN(client) FROM scan_asset_clients "
-            "WHERE run_id=? AND client_key=?",
-            (scan.run_id, wanted),
-        ).fetchone()
-        return str(row[0]) if row[0] is not None else None
+        return scan_client_name(db, scan.run_id, name) if scan else None
 
     return _read(path, read, None)
 

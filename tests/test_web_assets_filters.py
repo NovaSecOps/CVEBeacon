@@ -111,7 +111,7 @@ def test_summary_tiles_active_filters_and_clear(web):
     tiles = dict((label, value) for value, label in re.findall(
         r'<span class="stat-value">([^<]*)</span><span class="stat-label">([^<]*)</span>', text))
     assert tiles == {"Detected products": "6", "Monitored": "0", "Ready to add": "4",
-                     "Needs review": "2", "Third-party services": "0"}
+                     "Products needing review": "2", "Third-party services": "0"}
     assert "High confidence" in text and "(1 active)" in text
     combined = client.get("/web-assets/products", query_string={
         "client": "Acme", "conf": ["high", "medium"]}).text

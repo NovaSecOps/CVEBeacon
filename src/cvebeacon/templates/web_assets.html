@@ -33,8 +33,8 @@
 {% set site_help = (site_summary.soon ~ ' expires within 30 days') if site_summary.soon == 1 else ((site_summary.soon ~ ' expire within 30 days') if site_summary.soon else ((site_summary.expired ~ ' expired') if site_summary.expired == 1 else ((site_summary.expired ~ ' expired') if site_summary.expired else 'No expiries within 30 days'))) %}
 {% call stat_grid() %}
 {{ stat(site_count, 'Sites', site_help, href=url_for('web.sites', client=client)) }}
-{{ stat(total_products, 'Products', chips['with_version'] ~ ' with a version', href=url_for('web.products', client=client)) }}
-{{ stat(chips['monitored'], 'Covered by scans', chips['ready'] ~ ' ready to add, ' ~ chips['review'] ~ ' need review', href=url_for('web.products', client=client, inv='monitored')) }}
+{{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version', href=url_for('web.products', client=client)) }}
+{{ stat(chips['monitored'], 'Monitored', chips['ready'] ~ ' ready to add, ' ~ chips['review'] ~ ' to review', href=url_for('web.products', client=client, inv='monitored')) }}
 {{ stat(last_run_short or 'Not run yet', 'Last detection', last_run_help, tone=run_tone or none, href=url_for('web.detection', client=client)) }}
 {% if show_changes and not sync_warning %}{{ stat(sync_total, 'Open changes', change_counts['add'] ~ ' new, ' ~ change_counts['update'] ~ ' updated, ' ~ change_counts['remove'] ~ ' missing', href=url_for('web.changes', client=client)) }}{% endif %}
 {% endcall %}

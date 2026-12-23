@@ -362,14 +362,14 @@ def _reason(asset, old, new):
         return "Moved to another client" if current.client else "Client assignment removed"
     if previous.version and current.version and previous.version != current.version:
         return f"Version changed · {previous.version} → {current.version}"
-    return "Scan no longer reports it as open"
+    return "Scan no longer reports it as affected or needing review"
 
 
 def _compare(db, key, old, new, gaps, limit, cvedb, lists):
     before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True)
     after, hidden_now = _observations(db, new, key, cvedb, lists)
     then, now = key in old.names, key in new.names
-    groups = {"New": [], "Still open": [], "No longer found": [], "Not compared": []}
+    groups = {"New": [], "Still found": [], "No longer found": [], "Not compared": []}
     added = gone = held = 0
     for prior, current, ambiguous in _matches(before, after):
         missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
@@ -385,7 +385,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             title = "Not compared"
             held += then and now
         else:
-            title = "Still open" if prior and current else "New" if current else "No longer found"
+            title = "Still found" if prior and current else "New" if current else "No longer found"
             added += not prior
             gone += not current
         if limit:
@@ -449,7 +449,7 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
         failed = db.execute(
             "SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1"
         ).fetchone()[0] == "failed"
-        attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC LIMIT 1").fetchone()
+        attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
         old, new = _inventory(db, earlier), _inventory(db, latest)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
         if not old.lists and not new.lists:

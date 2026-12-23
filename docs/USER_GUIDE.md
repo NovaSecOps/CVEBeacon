@@ -161,11 +161,11 @@ VulnCheck if enabled now. A list checked in just one scan can leave the
 other scan's answer **not recorded**. A dash replaces the count if no
 lists apply.
 
-**New** and **Still open** include findings awaiting review. A finding
-that returns is new again with its original first seen date. **No longer
-found** can mean a version changed, an asset was removed or moved, or
-the scan stopped reporting the finding. It does not confirm a repair.
-Check **Unchecked assets** and **Not compared** before interpreting a
+**New** and **Still found** include advisories awaiting review. A returning
+advisory is new again with its original first seen date. **No longer found**
+means the later scan stopped reporting it as affected or needing review.
+An asset may have moved or been removed. This does not confirm a repair.
+Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
@@ -174,11 +174,13 @@ Use the browser's Print command to print or save as PDF.
 
 ### Inventory and clients
 
-Open **Clients** to see each client once. **Currently affected** counts
-confirmed advisories from the latest successful scan. **Needs review** counts
-advisories awaiting confirmation. If the same advisory has both statuses on
-different assets, it counts once under **Currently affected**. Profiles absent
-from that scan appear separately.
+Open **Clients** to see results from the last successful scan. Each advisory
+counts once per client under **Affected advisories** or **Advisories needing
+review**. If an advisory affects one asset and needs review on another, it
+counts as affected. Select **Assets needing review** to see every version
+check still recorded for that client, including the second asset. Each asset
+counts once, even if several findings need review. Counts include dismissed
+findings. Profiles absent from that scan appear separately.
 
 Select a client to see findings, saved assets and version history. The summary
 links each count to its list and shows the last inventory change, last
@@ -497,9 +499,18 @@ On **Home**, check the last successful scan and the latest attempt first.
 After an old, unfinished, incomplete or failed scan, Home shows a warning and
 the last known counts. A scan count that would be zero says **Not known**,
 including in the severity breakdown.
-In **Findings**, the totals include every page matching your filters. Use
-**Switch to** to change a filter. The coverage links above the list count
-assets with unresolved coverage separately from findings.
+**Home** and **Findings** count one finding per asset and advisory. The same
+advisory on two assets counts twice. Open **Affected findings** or **Findings
+needing review** on Home to see matching findings for the current inventory,
+including retained results. In **Findings**, totals cover every page matching
+your filters. Use **Show these** to change the selection. Coverage links count assets
+with unresolved coverage separately.
+
+Check **Last observed** for the date and any reason the result was retained.
+Use **Filters → Observation** to choose **Latest scan**, **Retained**
+or **Incomplete**. Check each asset separately. A failed attempt without
+saved results leaves all current checks uncertain until a result is saved.
+See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed).
 
 **Notification delivery** separates scan alerts from CVE watch alerts by
 channel. Scan totals count findings, including those grouped into one row.
