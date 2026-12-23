@@ -40,7 +40,7 @@ _INVENTORY_CARDS = (
     ),
 )
 
-_KEV_UNIT = "Each CVE counts once, even when it matches several assets."
+_KEV_UNIT = "Each primary CVE ID counts once. A match can come from an alias."
 _KEV_FILTERS = {"CISA KEV CVEs": "cisa", "EU KEV CVEs": "eu", "VulnCheck KEV CVEs": "vulncheck"}
 _SECONDARY_CARDS = (
     ("Assets", "Assets", "Software and systems in your inventory."),

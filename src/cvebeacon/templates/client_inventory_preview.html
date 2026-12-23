@@ -15,13 +15,14 @@
 {% endcall %}
 {{ steps(['Choose a file', 'Review and save'], current=2) }}
 {% if not conflict %}
+{% if preview.non_text_client %}{% call callout('warning') %}<p>Some Client values are not text and were ignored. Paste client names as text.</p>{% endcall %}{% endif %}
 {% if file_names %}
 {% call callout('warning', 'Clients in the file are not used') %}
-<p>The Client column names {{ file_names[:3]|join(', ') }}{% if file_names|length > 3 %} and {{ file_names|length - 3 }} more{% endif %}. It is not used: all rows will be saved under <strong>{{ target_name }}</strong>.</p>
+<p class="inventory-client-name">The Client column names {{ file_names[:3]|join(', ') }}{% if file_names|length > 3 %} and {{ file_names|length - 3 }} more{% endif %}. It is not used: all rows will be saved under <strong>{{ target_name }}</strong>.</p>
 {% if general and not file_client %}<p>{% if file_names|length > 1 %}To keep clients apart, upload one file for each client. {% endif %}To save under another client, <a href="{{ url_for('client_inventory.inventory_add') }}">start again</a> and choose it or enter its name.</p>{% endif %}
 {% endcall %}
 {% elif file_client %}
-{% call callout('info', 'Client taken from the file') %}<p>Every row names {{ client }}, so that client is selected. You can <a href="#destination">change this beside Save inventory</a>.</p>{% endcall %}
+{% call callout('info', 'Client taken from the file') %}<p class="inventory-client-name">Every row names {{ client }}, so that client is selected. You can <a href="#destination">change this beside Save inventory</a>.</p>{% endcall %}
 {% endif %}
 {{ replacement_summary() }}
 {% if preview.missing_columns %}
@@ -117,8 +118,8 @@
   </fieldset>
   {{ replacement_summary() }}
   <div class="form-actions" id="destination">
-    <span>Rows will be saved under <strong>{{ target_name }}</strong>.</span>
-    {% if file_client %}{{ button('Use ' ~ (file_client if is_unassigned else 'No client') ~ ' instead', kind='secondary', name='action', value='switch') }}{% endif %}
+    <span>Rows will be saved under <strong>{{ 'No client' if is_unassigned else 'client “' ~ client ~ '”' }}</strong>.</span>
+    {% if file_client %}{{ button('Use ' ~ ('client “' ~ file_client ~ '”' if is_unassigned else 'No client') ~ ' instead', kind='secondary', name='action', value='switch') }}{% endif %}
   </div>
   <div class="form-actions">
     {% if not preview.assets or preview.errors %}
