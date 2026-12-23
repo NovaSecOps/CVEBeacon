@@ -11,22 +11,40 @@ state; each section below states what an older release can and cannot read.
 
 ## Upgrading from 0.4.x to 0.5.0
 
-Before upgrading, keep a verified backup that includes managed data and
-separate copies of the configuration and any inputs outside the backup.
+Stop scheduled jobs and standalone detectors, and check the free disk space.
+The 0.4.0 updater runs this upgrade and does not check it. Create a backup that
+includes managed data and check it with `cvebeacon backup verify BACKUP_ID`.
+Copy it outside the data directory with the configuration, the `*.web-sync`
+files, the schedules and any inputs outside the backup, such as an external
+inventory, secrets or a separate Automation database.
+
 Install matching versions of Core and any companion packages you use. Extensions
 requires `cvebeacon>=0.5.0,<0.6`, and Automation also requires
 `cvebeacon-extensions>=0.5.0,<0.6`. The native updater installs them together.
+For a manual upgrade, install all wheels in one command in a fresh environment.
+Then run `python -m pip check` and `cvebeacon doctor` before you restart the
+jobs. `doctor` stops with code `2` if a companion package does not match.
 
 **Run an inventory scan after upgrading.** Only administrators can dismiss
 findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
-roles that need it. A new scan is required before the first dismissal.
+roles that need it. A new scan is required before the first dismissal. See
+[Dismiss or reopen a finding](DASHBOARD.md#dismiss-or-reopen-a-finding) for
+the findings that qualify.
 
 A scan succeeds when the whole inventory was read and every enabled required
 source answered its requests. Missing versions, unidentified products, empty
 searches and disabled sources can still leave assets without a conclusive
-result. Check that count on Home, Clients and Client progress. Exit code
-`4` and the coverage count are unchanged. A failed delivery still fails the
-attempt even when the scan results were saved.
+result. Check that count on Home, Clients and Client progress. The coverage
+count and exit code `4` are unchanged, so `4` can mean a successful scan with
+warnings or an incomplete one. The scan status shows which. If a required
+source fails or part of the inventory cannot be read, client pages stay on the
+last successful scan. A failed delivery still fails the attempt even when the
+scan results were saved.
+
+With `web_snapshots = true`, a saved detection that cannot be read now makes the
+scan incomplete. Earlier releases left its assets out. Run detection again for
+that client. Products missing from a later detection are **Not compared** in
+Client progress.
 
 Clients, comparisons, statements, alerts and STIX can now use these scans.
 Older failed runs stay failed because the database cannot show whether an
@@ -77,12 +95,12 @@ backup puts the restored rows under manual control again.
    any pending restore with the current release. Stop all writers.
 2. Save the newer data separately. Restoring the old copies loses dismissals
    and later edits. Alerts sent since those copies were made can be sent again.
-3. Restore the matching 0.4.0 Core and Extensions together with the
+3. Restore the matching 0.4.0 Core, Extensions and Automation together with the
    pre-upgrade configuration, accounts, databases, managed inventory and
    Web assets, including the original `.web-sync` files. Use the paired
    pre-upgrade copies for all of them. The 0.4.0 reader rejects newer sync
    entries. Do not strip the row digests.
-4. Check the restored Auto settings before running detection or restarting
+4. Run `cvebeacon doctor`. Check the restored Auto settings before running detection or restarting
    jobs. The older release can change imported rows automatically. Review the
    inventory and reconcile later edits before enabling Auto again.
 

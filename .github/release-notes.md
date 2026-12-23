@@ -6,16 +6,16 @@ Released {{DATE}}.
 
 ### See how each client is doing
 
-- **Client progress.** A new page compares two scans for each client: how many advisories are new, still found and no longer found, how many are known to be exploited, and which could not be compared. It covers 7, 30 or 90 days or a date you choose, and prints one report per client or for all clients.
-- **An ordinary inventory now counts as a complete scan.** Until now one asset without any result, or without a version, made every scan count as failed, and Clients stayed empty or old. A scan now counts as successful when the whole inventory was read and every required source answered. The pages show how many assets have no conclusive result, so a zero is not an all-clear.
+- **Client progress.** A new page compares two scans for each client: how many advisories are new, still found and no longer found, how many are known to be exploited, and which could not be compared. It covers 7, 30 or 90 days or a date you choose, and prints one report per client or for all clients. Only assets with a client are included.
+- **An ordinary inventory now counts as a complete scan.** Until now one asset without any result, or without a version, made every scan count as failed, and Clients stayed empty or old. A scan now counts as successful when the whole inventory was read and every required source answered. If a required source fails, the pages keep the last successful scan. The pages show how many assets have no conclusive result, so a zero is not an all-clear.
 - **Clearer counts.** Home and Findings separate what the latest scan confirmed from older and incomplete results, and each count opens the entries behind it.
 
 ### Work through findings
 
-- **Dismiss findings.** Dismiss a finding with a reason and an end date, and reopen it at any time. A dismissal ends by itself when the finding, the asset or its version changes. Alerts, totals, reports and exports still include dismissed findings.
+- **Dismiss findings.** Dismiss a finding with a reason, an explanation and an end date, and reopen it at any time. A dismissal ends by itself when the finding, its risk, the asset or its version changes. Alerts, totals, reports and exports still include dismissed findings.
 - **Fewer false "changed" alerts.** When a source is down, known scores and exploitation flags are kept. A confirmed new listing or higher score still sends an alert.
 - **Manual query.** Check any product, package, PURL or CPE, with or without a version, also without an inventory file.
-- **One unreadable entry no longer stops a scan.** The scan warns instead, and reports incomplete coverage when it matters for the result.
+- **One unreadable stored finding no longer stops a scan.** The scan warns instead, and reports incomplete coverage when it matters for the result.
 
 ### Inventories, clients and web assets
 
@@ -23,22 +23,25 @@ Released {{DATE}}.
 - **Easier imports.** An import can take the client from the file, and saving the same preview twice cannot add it twice.
 - **Auto keeps your edits.** Auto now changes only web inventory rows that it added itself or that you handed over to it. This removes the limit described for 0.4.0.
 - **Web products without a version** can be added when a site hides it. Their matches need review.
+- **Unreadable web detections are no longer left out silently.** With `web_snapshots` on, a saved detection that cannot be read makes the scan incomplete, so its assets cannot look removed.
 
 ### Updates
 
 - **Updates** shows when the updater has not picked up a request, why an update was refused and what to do next.
+- **`cvebeacon doctor`** now stops when Extensions or Automation do not match the core version.
 
 ## Before you upgrade from 0.4.0
 
-1. **Make a backup** and copy it outside the data directory, together with the Web sync files (`*.web-sync`). You need them to go back.
-2. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you.
+1. **Stop scheduled jobs, make a backup** and copy it outside the data directory, together with the configuration and the Web sync files (`*.web-sync`). You need them to go back.
+2. **Check the free disk space.** The installed 0.4.0 updater does this upgrade and does not check it for you.
+3. **Update all installed packages together.** Extensions and Automation require core `>=0.5.0,<0.6`. The native updater does this for you. After a manual upgrade, run `python -m pip check` and `cvebeacon doctor`.
 
 After the upgrade:
 
 - **Run an inventory scan** before you dismiss findings. **Client progress** needs two successful scans. If earlier scans counted as failed, it can compare from the second scan after the upgrade.
 - **Permissions.** Only administrators can dismiss findings at first. Add **Dismiss findings** to other roles yourself.
-- **Exit codes stay the same.** A scan with coverage warnings still ends with code `4`.
-- **Numbers can change.** Home counts a finding only when its asset has the same client, site, product and version in the latest scan. Clients count each advisory once.
+- **Exit codes stay the same.** A scan with coverage warnings still ends with code `4`, also when it was successful. The scan status shows the difference.
+- **Numbers can change.** Home counts a finding only when its asset has the same client, site, product and version in the latest scan. Client progress counts each advisory once per client, dismissed ones included.
 - **Auto.** Existing web rows start under manual control. Hand them over under **Web assets > Changes**.
 - **Scheduled `web-detect`** for the name of a removed client stops with exit code 1 until you restore the client or run it once with `--reuse-archive ARCHIVE`.
 - **Dismissals end** when you restore a backup or the client they belong to.
