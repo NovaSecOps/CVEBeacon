@@ -866,6 +866,7 @@ update, the Updates page works again.
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
+| `preflight-invalid-client-archive` | The folder with client lists or its archive could not be checked. Ask an administrator to inspect it. |
 | `preflight-doctor` | The installed version did not pass its health check. Nothing was stopped or changed. Run `cvebeacon doctor`. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
@@ -926,9 +927,10 @@ environment variables are loaded by the restarted service units and are not
 passed through the privileged updater. This health check sends no test alerts.
 It lists client lists and saved web detections that cannot be read, but they do not
 stop an update, or a rollback to 0.5.0 or later. Scans stay incomplete until you
-repair them. A missing configured inventory, a folder that cannot be read or
-duplicate asset IDs do stop it. From 0.5.0 on, the updater runs this check once
-before it stops anything and refuses the update with `preflight-doctor`. A
+repair them. A missing configured inventory, an inventory without a valid record,
+a folder that cannot be read or duplicate asset IDs do stop it. From 0.5.0 on, the
+updater runs this check once before it stops anything and refuses the update with
+`preflight-doctor`, or with another `preflight` reason for an unreadable folder. A
 `doctor` that you run yourself also lists the damaged files and ends with code `2`.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
