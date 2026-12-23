@@ -17,7 +17,7 @@ from .dashboard_web import (
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .inventory_journal import pending_exists
-from .models import Applicability, Asset
+from .models import Applicability, Asset, display_vulnerability
 from .optional_sources import CVEDB_ONLY_REASON
 from .watch.reported import normalize_cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
@@ -261,6 +261,7 @@ def _finding(record, *, vulncheck=False):
     vuln = json.loads(record["vulnerability"])
     if not isinstance(vuln, dict):
         raise ValueError("invalid saved vulnerability")
+    display_vulnerability(vuln)
     try:
         identifier = normalize_cve_id(vuln.get("cve_id") or record["cve_id"])
     except ConfigurationError:
