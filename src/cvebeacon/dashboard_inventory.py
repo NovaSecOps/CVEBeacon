@@ -1122,8 +1122,16 @@ def create_blueprint(config):
             return preview_page(key, profile, pending.client, preview, token, mode, error=str(exc), status=400,
                                 general=general, unassigned=unassigned)
         except (OSError, ValueError, StateError, InventoryValidationError):
+            if preview is None:  # Nothing was published, so the draft can be tried again.
+                return render_template("inventory.html", save_notice="The file could not be checked. Nothing was saved."), 503
             pending_uploads.remove(token)
             return render_template("inventory.html", save_notice="The save could not be confirmed."), 503
+
+    def saved_revision(key):
+        try:
+            return _revision(_current(active_path(key)))
+        except (OSError, StateError):
+            return None
 
     @bp.post("/inventory/review", endpoint="inventory_review")
     @bp.post("/watch/clients/<key>/review")
@@ -1135,23 +1143,31 @@ def create_blueprint(config):
         if action != "save":
             return review_upload(key, token, action)
 
-        # Claim before validation. Keep only the redirect after a successful publish,
-        # independently of draft expiry, so a second tab can recover the same result.
+        # Claim before validation. Keep the redirect, choices and list revision after a
+        # successful publish, independently of draft expiry, so a second tab can recover
+        # the same result. Other choices or a list changed since then are not that result.
         identity = (g.sid, token)
+        choices = {name: values for name, values in request.form.lists()
+                   if name not in {"csrf", "page", "jump_page"}}
+        pending = pending_uploads.get(token)
         with pending_uploads.lock:
-            location = saved_results.get(identity)
+            saved = saved_results.get(identity)
             busy = identity in saving
-            if not busy and not location:
+            if not busy and not saved:
                 saving.add(identity)
-        if location:
-            return redirect(location, code=303)
+        if saved:
+            location, target, submitted, revision = saved
+            if submitted == choices and revision and saved_revision(target) == revision:
+                return redirect(location, code=303)
+            return render_template("inventory.html", save_notice="This preview was already saved."), 409
         if busy:
             return render_template("inventory.html", save_notice="A save is in progress."), 409
         try:
             result = review_upload(key, token, action)
             if getattr(result, "status_code", None) == 303:
+                saved = result.location, pending.key, choices, saved_revision(pending.key)
                 with pending_uploads.lock:
-                    saved_results[identity] = result.location
+                    saved_results[identity] = saved
                     if len(saved_results) > 32:
                         saved_results.popitem(last=False)
             return result

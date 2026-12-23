@@ -75,6 +75,38 @@ def test_saved_result_belongs_to_one_preview_and_session(deployment):
     assert saved(config, NAME) == ["one"]
 
 
+@pytest.mark.parametrize("change", ["choices", "list"])
+def test_repeat_is_not_called_saved_after_the_choices_or_list_changed(deployment, change):
+    config, _, _, browser = deployment
+    add(browser, NAME)
+    first = general_upload(browser, rows(NAME).encode())
+    assert general_submit(browser, first, review=False).status_code == 303
+    choices = {"mode": "replace"} if change == "choices" else {}
+    if change == "list":
+        later = general_upload(browser, rows(NAME).replace("asset-0", "other").encode())
+        assert general_submit(browser, later, mode="replace", review=False).status_code == 303
+    before = saved(config, NAME)
+    repeat = general_submit(browser, first, review=False, **choices)
+    assert repeat.status_code == 409 and "This preview was already saved." in text_of(repeat.text)
+    assert "Inventory saved." not in repeat.text and saved(config, NAME) == before
+
+
+@pytest.mark.parametrize("action", ["preview", "save"])
+def test_file_that_could_not_be_checked_is_not_an_uncertain_save(deployment, monkeypatch, action):
+    config, _, _, browser = deployment
+    preview = general_upload(browser, rows("").encode())
+
+    def full(*args, **kwargs):
+        raise OSError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard_inventory, "preview_upload", full)
+        result = general_submit(browser, preview, action=action, review=False)
+    assert result.status_code == 503 and "Nothing was saved." in text_of(result.text)
+    assert "could not be confirmed" not in result.text and not saved(config, "")
+    assert general_submit(browser, preview, review=False).status_code == 303
+
+
 def test_expired_preview_gives_no_assurance_about_an_earlier_save(deployment, monkeypatch):
     config, _, _, browser = deployment
     preview = general_upload(browser, rows("").encode())

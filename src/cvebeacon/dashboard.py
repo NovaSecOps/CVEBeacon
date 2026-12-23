@@ -913,7 +913,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         links = {
             "findings": url_for("findings", applicability="affected", current="yes"),
             "review": url_for("findings", applicability="needs_review", current="yes"),
-            "coverage": url_for("findings", view="coverage", applicability="coverage_unknown"),
+            "coverage": url_for("findings", view="coverage", coverage="coverage_unknown"),
             "inventory": url_for("client_inventory.index"),
             "alerts": url_for("watch.events", state="attention"),
         }
@@ -1046,6 +1046,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         wanted = {key: filters[key].casefold() for key in field_keys if filters[key]}
         query = filters["q"].casefold()
+        advisory_query = re.match(r"(cve|euvd|ghsa)-", query)
 
         client = filters["client"].casefold()
         search = wanted or query or client or filters["exact_asset"] or filters["exact_advisory"] or filters["exact_cve"]
@@ -1066,7 +1067,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                       "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
                         if vuln or key in asset_keys)
-                    and query in " ".join(str(value) for value in fields.values()).casefold())
+                    and (not vuln and advisory_query
+                         or query in " ".join(str(value) for value in fields.values()).casefold()))
 
         active_kev = [(filters[key], field) for key, field in kev_filters if filters[key]]
 
@@ -1217,7 +1219,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         }
         filter_chips = []
         if view == "coverage":
-            filter_keys = ["client", "scan_client", "review_event", "exact_asset", "q", *asset_keys]
+            filter_keys = ["client", "scan_client", "review_event", "exact_asset", *([] if advisory_query else ["q"]), *asset_keys]
             filter_labels["scan_client"] = "Client"
             if scope in {"coverage_unknown", "needs_review"}:
                 filter_chips.append({"label": "Coverage: Unknown" if scope == "coverage_unknown" else "Coverage: Needs review",

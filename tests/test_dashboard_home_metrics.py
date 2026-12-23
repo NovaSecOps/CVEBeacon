@@ -289,7 +289,7 @@ def test_home_shows_four_linked_kpis_and_four_secondary_numbers(tmp_path):
         assert title in kpis
     assert 'href="/findings?applicability=affected&amp;current=yes"' in kpis
     assert 'href="/findings?applicability=needs_review&amp;current=yes"' in kpis
-    assert 'href="/findings?view=coverage&amp;applicability=coverage_unknown"' in kpis
+    assert 'href="/findings?view=coverage&amp;coverage=coverage_unknown"' in kpis
     assert 'href="/watch/events?state=attention"' in kpis
     assert "Latest scan" not in kpis
     secondary = home_secondary(page.text)

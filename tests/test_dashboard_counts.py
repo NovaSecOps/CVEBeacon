@@ -211,6 +211,30 @@ def test_coverage_back_does_not_add_applicability(setup, observation):
     assert "Observation:" not in coverage and "1 coverage record" in coverage
 
 
+def test_coverage_from_home_returns_to_all_findings(setup):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    home = client.get("/").text
+    link, = {unescape(url) for url in re.findall(r'href="([^"]+)"', home) if "coverage=coverage_unknown" in url}
+    coverage = client.get(link).text
+    assert "1 coverage record" in coverage and "Coverage: Unknown" in coverage
+    back = link_for(coverage, "Back to findings")
+    assert "applicability" not in back and _finding_cves(client.get(back).text) == ["CVE-2026-0001"]
+
+
+@pytest.mark.parametrize("query", ["CVE-2026-0001", "cve-2026-0002"])
+def test_searching_for_an_advisory_does_not_hide_coverage_warnings(setup, query):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    page = client.get("/findings", query_string={"q": query}).text
+    assert "No coverage warnings" not in page
+    coverage = client.get(link_for(page, "Review 1 asset with unknown coverage")).text
+    assert "1 coverage record" in coverage and "Search:" not in coverage
+    assert query in link_for(coverage, "Back to findings")
+
+
 def test_home_kev_distinguishes_affected_assets_and_names_recent_clients(setup):
     config, store, client = setup
     inventory(config, "abc")
