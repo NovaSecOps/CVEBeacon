@@ -10,6 +10,12 @@
         );
     }
 
+    function clearBlank(box) {
+        var row = box.closest("tr");
+        var option = row && row.querySelector('input[name="without_version"]');
+        if (option) option.checked = false;
+    }
+
     function inClosedGroup(box) {
         var group = box.closest("details.product-group");
         return Boolean(group) && !group.open;
@@ -57,12 +63,18 @@
             clear.addEventListener("click", function () {
                 selectableBoxes(form).forEach(function (box) {
                     box.checked = false;
+                    clearBlank(box);
                 });
                 update();
             });
         }
         form.addEventListener("change", function (event) {
-            if (event.target && event.target.name === "pick") update();
+            var box = event.target;
+            if (box.name === "without_version" && box.checked) {
+                box.closest("tr").querySelector('input[name="pick"]').checked = true;
+            }
+            if (box.name === "pick" && !box.checked) clearBlank(box);
+            update();
         });
         if (controls) controls.setAttribute("data-bulk-ready", "true");
         update();

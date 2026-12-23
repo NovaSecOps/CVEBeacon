@@ -23,7 +23,17 @@
 <p>{{ watch_stamp(summary.at) }} · {{ summary.added }} added · {{ summary.updated }} updated · {{ summary.removed }} removed.</p>
 {% endcall %}
 {% endif %}
-{% if sync_view and sync_view.removal_deferred %}
+{% if sync_view and sync_settings.mode == 'auto' %}
+{% if manual %}
+{% call callout('info', 'Manual decisions in Auto mode') %}
+<p>{{ manual|length }} web inventory row{{ ' requires' if manual|length == 1 else 's require' }} manual decisions. This includes older rows without a record of who saved them. Use Update, Keep or Remove for future changes, or choose which rows Auto may manage.</p>
+{% endcall %}
+{% endif %}
+{% endif %}
+{% if sync_view and sync_view.conflicts %}
+{% call callout('warning', 'Inventory conflict') %}<p>Check the product, scope, site and version of {{ sync_view.conflicts[0] }}{% if sync_view.conflicts|length > 1 %} and {{ sync_view.conflicts|length - 1 }} other rows{% endif %}. Detection could not confirm a unique match. These rows stay in inventory.</p>{% endcall %}
+{% endif %}
+{% if sync_view and sync_view.coverage_deferred %}
 {% call callout('warning') %}<p>{{ sync_coverage_warning }}</p>{% endcall %}
 {% endif %}
 {% if sync_view and sync_view.evidence and not sync_view.evidence.complete %}
@@ -32,7 +42,7 @@
 {% set pending = sync_view and sync_view.bound and not sync_view.state.applied %}
 {% set needs_detection = sync_view and sync_settings.mode == 'auto' and not sync_view.bound and not sync_view.state.applied
         and sync_view.evidence and sync_view.evidence.complete and sync_view.state.run == sync_view.evidence.id
-        and sync_view.proposals.values()|selectattr('kind', 'in', ('add', 'update'))|first %}
+        and sync_view.proposals.values()|rejectattr('manual')|selectattr('kind', 'in', ('add', 'update'))|first %}
 {% if pending %}
 {% call callout('warning', 'Automatic inventory changes are pending') %}<p>The dashboard retries confirmed changes in the background. Opening this page does not apply them.</p>{% endcall %}
 {% elif needs_detection %}
@@ -43,7 +53,7 @@
 {{ empty_state('Inventory sync is unavailable', 'Managed inventories are turned off, so detection cannot propose inventory changes.', url_for('config_editor.inventory'), 'Inventory settings') }}
 {% elif sync_warning %}
 {{ empty_state('Inventory changes could not be read', sync_warning, url_for('web.detection', client=client), 'Open Detection') }}
-{% elif not sync_changes and not needs_detection %}
+{% elif not sync_changes and not needs_detection and not (sync_view and (sync_view.conflicts or sync_view.coverage_deferred)) %}
 {% if not sync_view or not sync_view.evidence %}
 {{ empty_state('No inventory changes yet', sync_waiting, url_for('web.detection', client=client), 'Open Detection') }}
 {% elif not sync_view.evidence.complete %}
@@ -71,6 +81,31 @@
 {% if sync_page < sync_pages %}<a class="btn btn-secondary btn-small" href="{{ url_for('web.changes', client=client, sync_page=sync_page + 1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}
+{% endcall %}
+{% endif %}
+{% if handover_token %}
+{% call card('Manually managed rows', 'Select only products confirmed at the same site by the latest complete detection.') %}
+<form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
+<input type="hidden" name="manual_page" value="{{ manual_page }}"><input type="hidden" name="handover_token" value="{{ handover_token }}">
+{% set eligible = manual_items|rejectattr(2)|list %}
+{% if eligible %}<label><input type="checkbox" name="all_manual"> Select all on this page ({{ eligible|length }} eligible)</label>{% endif %}
+<div class="table-wrap"><table class="table-dense web-sync-table" role="table"><thead role="rowgroup"><tr role="row">
+{% for heading in ('Select', 'Client', 'Site', 'Product', 'Version') %}<th scope="col" role="columnheader">{{ heading }}</th>{% endfor %}
+</tr></thead><tbody role="rowgroup">
+{% for key, row, issue in manual_items %}
+<tr role="row"><td role="cell" data-label="Select">{% if issue %}{{ issue }}{% else %}<input type="checkbox" name="manual" value="{{ key }}" aria-label="Select {{ row.product }} {{ row.version or 'Version not disclosed' }} on {{ row.system_id }}, row {{ loop.index }}">{% endif %}</td>
+<td role="cell" data-label="Client">{{ row.client }}</td><td role="cell" data-label="Site">{{ row.system_id or 'Site not recorded' }}</td>
+<td role="cell" data-label="Product">{{ row.product }}</td><td role="cell" data-label="Version">{{ row.version or 'Version not disclosed' }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% if eligible %}<button type="submit" class="btn" name="action" value="handover">Let Auto manage the selected rows</button>{% endif %}
+</form>
+<nav class="pagination" aria-label="Manually managed rows">
+{% if manual_page > 1 %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page-1) }}">Previous</a>{% endif %}
+<span>Page {{ manual_page }} of {{ (manual|length + 99) // 100 }}</span>
+{% if manual_page * 100 < manual|length %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page+1) }}">Next</a>{% endif %}
+</nav>
 {% endcall %}
 {% endif %}
 {% endif %}

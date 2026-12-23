@@ -8,16 +8,19 @@
 {% if new_inventory %}{% call callout('info') %}<p>{{ label }} has no inventory yet. Saving creates it, and the next scan will check these products for CVEs.</p>{% endcall %}{% endif %}
 {% if unknown %}{% call callout('warning') %}<p>{{ unknown }} selected product{{ ' was' if unknown == 1 else 's were' }} not found in the saved results and {{ 'was' if unknown == 1 else 'were' }} ignored.</p>{% endcall %}{% endif %}
 {% call card('To add (' ~ rows | length ~ ')') %}
+{% if not sync_token %}<p>{{ rows|length }} in this batch · {{ remaining }} remaining ready to add{% if filters %} with these filters{% endif %}.{% if remaining and rows and request.form.get('action') != 'selected' %} After saving, repeat the same Add action for the next batch.{% endif %}</p>{% endif %}
 {% if rows %}
 {% call table_wrap('Products to add') %}
 <table><thead><tr><th scope="col">Product</th><th scope="col">Version</th><th scope="col">Category</th><th scope="col">Site</th><th scope="col">Identifier</th></tr></thead><tbody>
-{% for item, asset in rows %}<tr><td>{{ item.get('name') or asset.vendor ~ '/' ~ asset.product }}</td><td>{{ asset.version or 'Not set' }}</td><td>{{ asset.category }}</td><td>{{ asset.system_id or 'Site not recorded' }}</td><td class="break">{{ asset.purl or asset.cpe or (asset.vendor ~ ' / ' ~ asset.product) }}</td></tr>{% endfor %}
+{% for item, asset in rows %}<tr><td>{{ item.get('name') or asset.vendor ~ '/' ~ asset.product }}</td><td>{{ asset.version or "Version not disclosed · Possible matches need review" }}</td><td>{{ asset.category }}</td><td>{{ asset.system_id or 'Site not recorded' }}</td><td class="break">{{ asset.purl or asset.cpe or (asset.vendor ~ ' / ' ~ asset.product) }}</td></tr>{% endfor %}
 </tbody></table>
 {% endcall %}
-<form method="post" class="stack" action="{{ url_for('web.inventory_save', sync_page=sync_page if sync_page > 1 else none) }}">
+<form method="post" class="stack" action="{{ url_for('web.inventory_save', sync_page=sync_page if sync_page > 1 else none, **filters) }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="{{ 'sync-add' if sync_token else 'selected' }}"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="digest" value="{{ digest }}">
 {% if sync_token %}<input type="hidden" name="sync_token" value="{{ sync_token }}">{% endif %}
-{% for item, asset in rows %}<input type="hidden" name="pick" value="{{ item.asset_id }}"><input type="hidden" name="v-{{ item.asset_id }}" value="{{ asset.version }}">{% endfor %}
+{% for item, asset in rows %}<input type="hidden" name="pick" value="{{ item.asset_id }}">
+{% if not asset.version %}<input type="hidden" name="without_version" value="{{ item.asset_id }}">
+{% elif item.get('status') == 'review' %}<input type="hidden" name="v-{{ item.asset_id }}" value="{{ asset.version }}">{% endif %}{% endfor %}
 <div class="form-actions">{{ button('Save to inventory') }}<a class="btn btn-secondary" href="{{ back_url }}">Back</a></div></form>
 {% else %}
 <p class="muted">Nothing can be added from this selection.</p>

@@ -74,9 +74,11 @@ Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
 
-**Affected findings** and **Needs review** count findings whose asset
-identity and version still match the current inventory. **Assets with unknown
-coverage** counts inventory assets whose latest scan does not establish
+**Affected findings** and **Needs review** count a finding only when both the
+latest scan observation and the finding match the current asset ID, client,
+site, product identity and version. Older results remain in unfiltered
+**Findings**. A possible match for a product with no known release needs review.
+**Assets with unknown coverage** counts inventory assets whose latest scan does not establish
 coverage, including assets with no matching scan observation. Select that card
 to open **Coverage** filtered to **Coverage unknown**. The first two cards
 open **Findings** with the corresponding filter.
@@ -148,7 +150,7 @@ asset page.
 - **Coverage** lists assets with unresolved coverage. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
-- **Manual query:** query a vendor/product/version using the same core operation as the CLI. Results show uncertainty and degraded source status. Queries can take several minutes and do not change scheduled alert state.
+- **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
 - **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry.
@@ -214,8 +216,8 @@ old product, view or filter query redirects to Products with the same values.
 Old `sync_page` and `sync_result` queries redirect to Changes while the client's
 sync mode is **Review** or **Auto**. The Changes tab appears only while
 inventory sync is enabled for the client; otherwise Overview offers a small
-**Turn on inventory sync** link, and Changes shows only its settings card. The
-old `#inventory-sync` bookmark on Overview opens Changes.
+**Turn on inventory sync** link to the settings on Changes. The old
+`#inventory-sync` bookmark on Overview opens Changes.
 Products opens **By site** with every site group collapsed by default; each
 summary shows the product count and the ready and needs-review badges. **By
 technology** aggregates one row per technology, and **By category** groups by
@@ -273,23 +275,25 @@ writes one `web_asset_add` audit entry per site, plus a `web_asset_import`
 summary entry, in the same transaction that rechecks your permission.
 
 The Detected products list on **Products** groups results by site by default and
-sorts each site by category and display name. The By category view groups a
+sorts each site by category and display name. **Previous** and **Next** keep
+your filters and show up to 500 rows per page. Counts and group totals cover
+all matching products across pages. The By category view groups a
 product once under its primary category, and By technology aggregates the same
 filtered rows into one row per technology. It shows the version when one was
 observed, or **Version not disclosed**, plus plain evidence labels such as
 response header, page markup, linked file, script file and stylesheet. An
 **Evidence** disclosure shows the source and a short matched excerpt as text;
 file evidence may also show its SHA-256 and byte count. Inferred products name
-the technology they follow and remain out of inventory rows when they have no
-direct evidence.
+the technology they follow. Inference alone never offers **Add**. A matching
+inventory row still counts as monitored and shows its findings.
 
 **Monitored** means that the client's managed inventory or an enabled web
-snapshot has a matching entry. Products and the Technology report use the same
-rules:
+snapshot has a matching entry. A scan may still be due. Products and the
+Technology report use enabled sources and share these matching rules.
 
 - **Site.** For a managed entry, enter the site's hostname in **System ID**, or
   leave it blank to cover all sites of this client. A web snapshot entry belongs
-  to the site where it was detected.
+  to the site of the saved detection with the same asset ID.
 - **Product.** When both sides have a CPE, the CPE identifies the product.
   Otherwise a detected package matches its package name and ecosystem first, then
   the vendor and product of an entry without an ecosystem. An entry with an
@@ -301,42 +305,69 @@ rules:
   inventory version counts. A blank inventory version matches only in that last
   case, and its possible findings show **Needs review**.
 
-**Version change pending** names both versions when no page of the site explains
-the inventory version. If that version belongs to another page, you can add the
-new one separately. When several start pages show the same product and version at
-one site, **Add all** adds one entry. Products names the scanned version next to
-the findings when it differs from the detected one. Both pages use enabled
-sources.
+**Version change pending** names both versions when no row matches and no
+page of the site explains the inventory version. If that version belongs
+to another page, you can add the new one separately.
 
-Users with `manage_inventory` can tick products in the **By site** view and
-choose **Add selected to inventory**, typing the version for products that need
-review, or choose **Add all ready products**. A confirmation page lists the rows
-before anything is saved. Rows are rebuilt from the saved detection results, so
-only the selection and typed versions come from the form. Saving adds the rows
-to the client's managed inventory through the same validated, journaled and
-audited path as the Inventory page, and creates the client and its inventory
-when none exists yet. Added rows use their own asset IDs, so turning on web
-snapshots later cannot cause an asset ID collision. Added rows do not follow
-later detections; update or remove them on the client's Inventory page.
+**Ready to add** means you can add the detected release to inventory.
+**Needs review** asks you to check the evidence. The version may be missing,
+conflicted or only a label such as `GA4`. **Third-party service** marks
+hosted services, analytics tags and CDNs without a package or CPE identity
+or a usable release.
+
+Accounts with `view` and `run` can choose **Check** beside an unmonitored
+product. In **By technology**, expand **Sites** to choose the right site.
+The link opens **Manual query** with the saved software details. Review them
+and choose **Query sources** to start the check. The client and hostname stay
+local. If you choose **Add to inventory** from the result, the form includes
+the client and uses the hostname as **System ID**. Preview the row before saving.
+
+Check is available for directly identified products even when the version
+is missing. Inference alone, third-party services, labels and conflicting
+versions do not qualify. If the detection has changed, reopen Products to
+choose the current entry.
+
+Users with `manage_inventory` can tick products in **By site** or **By category** and
+choose **Add selected to inventory**. For a product that needs review, enter a
+version if you know it. When direct evidence identifies the product but gives
+no version, tick **Add without a version** if offered. This selects the
+product too, even without JavaScript. **Clear** resets both choices. Leaving
+the field empty alone skips a row that needs review. **Add all ready
+products** skips these rows too.
+When several starting pages show the same product and release at one site,
+**Add all** adds one row. The confirmation page lists the proposed rows and
+flags possible matches for review. Saving rebuilds the rows from the saved
+detection results and adds them to the client's managed inventory through
+the same validated, journaled and audited path as the Inventory page. This
+also creates the client and inventory if needed. Added rows use their own
+asset IDs, so turning on web snapshots later cannot cause an asset ID
+collision. They stay under manual control until you give Auto permission to
+manage selected rows on **Changes**.
 
 ### Add by filters and confidence
 
-The filters above apply to both views. With any filter active, **Add all N
-ready products shown** adds the ready products that match, in either view. The
-server reads the filter values again, ignores any that do not exist in the
-saved results, and rebuilds the list from the saved detection results, so the
-page and the action always agree. Two quick actions add every ready product with
-High confidence (**Add all High confidence ready products**) or every ready
-product except Low confidence (**Add all except Low confidence**). Each shows
-its count and is hidden when there is nothing to add. All of them open the same
+The filters apply to all three views. With a filter active, **Add all N
+ready products shown** includes matches across all pages. The server checks
+the filters against the latest saved detection results and rebuilds the list.
+Two quick actions select ready products with High confidence (**Add all High
+confidence ready products**) or with High or Medium confidence (**Add all
+except Low confidence**). Each shows its count and is hidden when there is
+nothing to add. All of them open the same
 confirmation page, which names the filter that produced the list, for example
 "Ready products with High or Medium confidence". **Add all N ready products**
 still ignores the filters.
 
+For more than 2,000 ready products, check and save one batch at a time.
+The preview and the confirmation after saving show how many rows the batch
+adds and how many products will still be ready. A single row can cover
+several detections. Filtered additions count only the remaining matches.
+**Add selected** counts all products still ready for that client. Repeat
+the bulk action to add the next batch.
+
 ### Reported marks
 
 Users with the `report` permission can record which technologies were already
-included in a report to the client. In the **By site** view, tick products
+included in a report to the client. In **By site** or **By category**, tick products
 (monitored products too), optionally type a short note, and choose **Mark
 selected as reported** or **Withdraw report mark**. Each mark stores the date
 (UTC), the signed-in user, the note and the version shown at that time. The
@@ -354,9 +385,16 @@ other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
 The **Known CVEs** column also counts package advisories that have only an
-advisory ID. **By technology** counts each ID once across sites and says on how
-many sites the technology is not monitored. Expand a count
-with several contributing assets to open the findings for each asset.
+advisory ID. **By technology** counts each ID once across sites.
+**Partially monitored** means only some of the detections have matching
+inventory entries. The count of sites without monitoring includes only
+sites with no matching entry at all. Expand a count with several contributing
+assets to open the findings for each asset.
+
+**Scanned** names the release that supplied the findings when it differs
+from the detection. Both the latest scan observation and the finding must
+match the current inventory entry, including its client, site and version.
+Run a scan after adding a product or changing its version.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and
@@ -389,16 +427,17 @@ was saved, the callout says the reason counts are unavailable.
 When versions are hidden, the page explains where to review those products.
 When resource counts are present, it also says how many script and style files
 were read from the sites and how many were skipped. Products without a version
-are listed for review and are not added to the inventory automatically.
+are listed for review and stay out of automatic managed inventory additions.
+If you turn on `web_snapshots`, scans also include saved snapshot rows with
+a validated CPE and no version, without a separate selection on Products.
 Entries to review translate reason codes into plain wording and retain the raw
 code in muted text. Redirect details explain why the hop was blocked. For an
 unlisted host and port, the page offers to pre-fill the add-site form; saving
 still requires a fresh authorisation attestation. Reaching the redirect limit
 points to the Maximum redirects field. Request counts include connection
 attempts and redirects. The page never renders response bodies, cookie values
-or arbitrary response fields. Tables show at most 1,000 entries each, and
-**Products** counts and adds only the first 1,000 products of a client; complete
-records stay in the private files.
+or arbitrary response fields. The Detection review table shows up to 1,000
+entries. Complete records stay in the private files.
 
 The client's inventory page links to **Web assets** and shows the number of
 authorised sites saved for that client. Web asset filenames remain keyed by the
@@ -410,13 +449,15 @@ On **Changes**, choose the client's mode under **Inventory sync**. **Default**
 uses **Configuration → Inventory**. The global default is **Off**. The
 **Changes** tab appears only while the client's mode is **Review** or **Auto**.
 The settings card shows whether the mode is a client override or the global
-default and whether automatic removal is on. Proposals are grouped into **New
-products** (Add or Ignore), **Version changes** (Update or Keep) and **Not
+default and whether automatic removal is on. In Review, **Off in Review,
+on in Auto** means removal would apply if you switched to Auto.
+Proposals are grouped into **New products** (Add or Ignore),
+**Version changes** (Update or Keep) and **Not
 detected** (Remove, Keep or Undo keep), with the counts and up to 500 proposals
 per page. Each group opens when it has proposals on the page. **Add** opens the
 normal inventory preview and returns to Changes after the product is saved, on
-the same proposal page.
-With **Off**, Changes shows only the settings card. Missing products keep their
+the same proposal page if it still exists.
+With **Off**, the Changes tab is hidden. Missing products keep their
 flags and **Remove**, **Keep** and **Undo keep** actions on Overview, where they
 remain reachable without the Changes tab. The rest of the sync setting still
 applies as the table below describes.
@@ -425,7 +466,32 @@ applies as the table below describes.
 | --- | --- |
 | Off | Flags missing products. Additions and version updates are manual. |
 | Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
-| Auto | Adds ready products and updates changed versions after a complete detection. The page shows the last automatic changes. |
+| Auto | Adds eligible products after a complete detection and shows the last automatic changes. With web snapshots enabled, Auto relies on the snapshot for new products. |
+
+Auto can update or remove an unchanged row that it wrote or that you
+explicitly handed over. Replacing or restoring an inventory puts all its
+rows under manual control, even if the contents are identical. Appending
+rows preserves the existing decisions for older rows. Choosing **Update**
+puts future changes under your control. Choosing **Keep**
+for a version or a missing product puts that row under manual control until
+you hand it over again.
+
+To give Auto permission, run a complete detection. Open **Changes** in Review
+or Auto mode. Users with `manage_inventory` can see **Manually managed rows**,
+including older rows whose last writer is unknown. Check the client, site,
+product and version. Select individual rows or **Select all on this page**
+(up to 100 eligible rows), choose **Let Auto manage the selected rows**, check the count
+and confirm. Repeat for the remaining rows you want to hand over.
+
+The latest complete detection must still show each selected product at its
+original site. The version can differ. If anyone saves the inventory or a
+sync decision again, even with identical contents, reload the list and
+select again. Do the same if the detection, mode, removal setting or grace
+period changes. A rejected selection leaves the entire batch unchanged.
+Confirmation records permission in the
+audit log. It leaves the inventory and sync mode unchanged. On the next
+complete detection in Auto mode, Auto can update versions and, if automatic
+removal is enabled, remove missing rows after the grace period.
 
 In every mode, a web-added product missing from two consecutive complete
 detections of its site gets a **Not detected since YYYY-MM-DD** badge: in
@@ -433,7 +499,8 @@ detections of its site gets a **Not detected since YYYY-MM-DD** badge: in
 on Overview for Off. It stays in the inventory and is still included
 in CVE scans. With automatic removal off, someone must click **Remove** to
 remove it. **Keep** leaves it flagged in inventory and prevents automatic
-removal. **Undo keep** clears that decision.
+removal. **Undo keep** clears that decision. The row stays under manual
+control.
 The flag clears when the product is detected again. Failed, incomplete or
 stopped observations cannot count as misses for the affected site. Only
 complete site results from detections started and finished through CVEBeacon
@@ -441,8 +508,8 @@ count as misses. Automatic removals wait for a complete detection run.
 If an older row cannot be tied to an exact endpoint, sync waits until it
 observes that product again.
 
-Automatic removal is **off by default**. Enable **Automatic removal in Auto
-mode** for a client or set the global `inventory_auto_remove` option, and use
+Automatic removal is **off by default**. Enable **Automatic removal** for a
+client or set the global `inventory_auto_remove` option, and use
 **Auto** mode. Eligible products then show **Pending removal from** with the
 grace date. The grace period starts when the product is first flagged and
 defaults to 30 days. A delay of zero allows removal as soon as the flag is set.
@@ -451,10 +518,8 @@ including due removals. A settings change saved while a detection is running
 means that detection's results are recorded but not applied automatically; run
 detection again. When a detected product relies on a saved web snapshot for monitoring,
 automatic removal waits until the snapshot can be read and confirms coverage
-of the detected version. Inventory sync touches only rows added from Web assets
-for this client. That includes rows somebody edited later: **Auto** can replace
-their version or remove them. Use **Review** for a client whose web rows you
-edit by hand.
+of the detected version. Editing a web row puts it under manual control.
+Auto can update or remove it again only after you hand it back.
 
 Opening a Web assets page never applies changes or triggers a retry. The running
 dashboard service checks for confirmed changes that failed to publish and for
@@ -479,9 +544,9 @@ configuration file revision. Run detection again after editing or replacing
 the configuration file, even if you restore the previous settings. Switching
 a client out of Auto and back also requires fresh detection. Existing flags
 and Keep decisions remain visible. Saved results alone cannot recreate an
-archived inventory. After restoring an archived client, run a new complete
-detection before automatic changes can resume, even if a removal fell due
-while the client was archived.
+archived inventory. Restoring an archived client puts its web rows under
+manual control, even if a removal fell due while the client was archived.
+Run a new complete detection before handing any of those rows back to Auto.
 
 The service can retry with a read-only configuration directory on POSIX.
 It still checks the configuration file and honors an existing writer lock.
@@ -646,9 +711,13 @@ result can establish zero.
 
 Report counts labeled CVEs also include package advisories by advisory ID.
 Each site counts each ID once in the selected window, including findings
-beyond the display limit. The headline count counts each ID once across sites.
-**Total current CVEs** includes findings outside the window. The site total
-adds the technology counts, so the same ID can count more than once.
+beyond the display limit. The headline counts each ID once across sites.
+**Total current CVEs** includes findings outside the window. This site
+total also counts each ID once, even across several technologies.
+Detail exports list the inventory versions that contributed each finding.
+**Version not disclosed** marks a blank version, including alongside exact
+versions. A label such as GA4 can appear in the evidence alongside an exact
+version from the CPE.
 
 Choose the last 7, 30, 60 or 90 days, any number of days from 1 to 3,650, a date
 range, or all time. Relative windows include today in UTC. A custom range includes
@@ -1501,7 +1570,31 @@ those settings.
 
 ## Package identities and advisory views
 
-The manual query page has Product, Package (ecosystem/name/version), and Explicit PURL modes. Each uses the CLI assessment engine and preserves monitoring/event/delivery state. Findings can be filtered by category, system, ecosystem, PURL, advisory ID and CVE alias. Asset and evidence details show supplied identities, aliases and fixed boundaries. Fixed boundaries require review of the branch and source range before choosing an upgrade. Reports include separate Identities and Advisory Details sheets to keep Findings compact. Authentication and CSRF protection apply equally to all query modes.
+Open **Scans → Manual query**. Choose **Product** for a vendor and product,
+**Package** for an ecosystem and package name, **PURL** for a package URL or
+**CPE** for a complete CPE 2.3 name. Enter only public software details.
+**Query sources** checks supported identities with enabled public sources.
+Some identifiers, such as a PURL with qualifiers, cannot be checked. A check can take
+several minutes. Each dashboard process runs one manual check at a time.
+If it is busy, your entries stay on the page so you can try again.
+
+The version is optional. A PURL or CPE can supply it. If you enter a separate
+version, it must agree. Without a version the search spans versions within source limits.
+Compare the installed version with each advisory.
+
+The summary counts distinct CVEs that apply or need review. It shows known
+exploitation, the highest score and how many CVEs lack a score. A single
+advisory may cover several CVEs. Disputed CVEs count once under review.
+Advisories without a CVE have separate counts. Check for failed or cut-off
+sources. An empty list cannot rule out vulnerabilities. Open groups of 50
+advisories to see the full response without repeating the check.
+
+With managed inventory enabled, accounts with `run`, `view` and
+`manage_inventory` can choose **Add to inventory** after a check.
+Review the suggested asset ID and software details in the existing form.
+Choose a client if needed. Preview the row before saving.
+
+Findings can be filtered by category, system, ecosystem, PURL, advisory ID and CVE alias. Asset and evidence details show supplied identities, aliases and fixed boundaries. Fixed boundaries require review of the branch and source range before choosing an upgrade. Reports include separate Identities and Advisory Details sheets to keep Findings compact. Authentication and CSRF protection apply equally to all query modes.
 
 ## CVE explorer and refresh
 

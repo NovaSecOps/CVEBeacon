@@ -28,7 +28,7 @@ from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 
 from test_dashboard_accounts import PASSWORD, login
-from test_web_assets_inventory import PRODUCTS, blank, save_snapshot, snapshot_system_id, write_managed
+from test_web_assets_inventory import PRODUCTS, blank, save_snapshot, snapshot_system_id, snapshots_on, write_managed
 from test_web_inventory import snapshot
 from watch_support import write_config
 
@@ -66,9 +66,9 @@ def save_review(config, products, client=CLIENT):
     web_assets.replace_bytes(Path(str(snapshot) + ".review.json"), json.dumps(review).encode("utf-8"))
 
 
-def write_finding(db, number, *, asset_id="w-nginx-m", client=CLIENT, published=10,
+def write_finding(db, number, *, asset_id="w-nginx-m", client=CLIENT, published=10, site="",
                   modified=40, first_seen=40, version="1.25.3", product="nginx", applicability=Applicability.AFFECTED, **vuln):
-    asset = Asset(asset_id, vendor="nginx", product=product, version=version, client=client)
+    asset = Asset(asset_id, vendor="nginx", product=product, version=version, client=client, system_id=site)
     vulnerability = Vulnerability(cve_id=id_for(number), published=None if published is None else day(published),
                                   modified=day(modified), **vuln)
     finding = Finding(asset, vulnerability, applicability, "high", "Saved finding")
@@ -101,18 +101,18 @@ def seeded(tmp_path):
     ], CLIENT)
     state = StateStore(config.database_path)
     with state.transaction() as db:
-        write_finding(db, 1, version="+1.25.3", cvss_score=9.8, epss_score=0.72, cisa_kev=True, fixed_versions=("1.26",))
-        write_finding(db, 2, published=29, version="+1.25.3", cvss_score=7.5, epss_score=0.91, eu_kev=True, first_seen=2)
-        write_finding(db, 3, published=0, version="+1.25.3", cvss_score=2.3, epss_score=0.15, modified=1)
-        write_finding(db, 4, version="+1.25.3", published=40, modified=0, first_seen=0)
-        write_finding(db, 5, version="+1.25.3", published=None, modified=40)
-        write_finding(db, 6, applicability=Applicability.NOT_AFFECTED, version="+1.25.3", cvss_score=10)
-        write_finding(db, 7, version="+1.25.3", cvss_score=10)
+        write_finding(db, 1, version="+1.25.3", site="a.example", cvss_score=9.8, epss_score=0.72, cisa_kev=True, fixed_versions=("1.26",))
+        write_finding(db, 2, site="a.example", published=29, version="+1.25.3", cvss_score=7.5, epss_score=0.91, eu_kev=True, first_seen=2)
+        write_finding(db, 3, site="a.example", published=0, version="+1.25.3", cvss_score=2.3, epss_score=0.15, modified=1)
+        write_finding(db, 4, site="a.example", version="+1.25.3", published=40, modified=0, first_seen=0)
+        write_finding(db, 5, site="a.example", version="+1.25.3", published=None, modified=40)
+        write_finding(db, 6, site="a.example", applicability=Applicability.NOT_AFFECTED, version="+1.25.3", cvss_score=10)
+        write_finding(db, 7, site="a.example", version="+1.25.3", cvss_score=10)
         db.execute("INSERT INTO advisory_aliases VALUES (?,?,?)", ("w-nginx-m", id_for(7), id_for(1)))
-        write_finding(db, 8, client="Different Client", cvss_score=10)
-        write_finding(db, 9, asset_id="unrelated", cvss_score=10)
-        write_finding(db, 10, asset_id=f"web-{'0' * 32}-m", cvss_score=10)
-        write_finding(db, 1, asset_id="w-extra-path-m", version="1.25.4", cvss_score=9.2, first_seen=35)
+        write_finding(db, 8, site="a.example", client="Different Client", cvss_score=10)
+        write_finding(db, 9, site="a.example", asset_id="unrelated", cvss_score=10)
+        write_finding(db, 10, site="a.example", asset_id=f"web-{'0' * 32}-m", cvss_score=10)
+        write_finding(db, 1, site="a.example", asset_id="w-extra-path-m", version="1.25.4", cvss_score=9.2, first_seen=35)
     app = create_app(config)
     try:
         yield config, app.test_client()
@@ -355,7 +355,8 @@ def test_managed_identity_matches_require_the_detection_site(seeded):
     ], CLIENT)
     with StateStore(config.database_path).transaction() as db:
         for number, asset_id in enumerate(("imported-widget", "other-site", "unknown-site"), start=20):
-            write_finding(db, number, asset_id=asset_id)
+            write_finding(db, number, asset_id=asset_id, site={"imported-widget": "a.example",
+                                                               "other-site": "c.example"}.get(asset_id, ""))
     rows = {row["site"]: row for row in export(seeded).json["technologies"]}
     assert rows["a.example"]["covered_ids"] == ["imported-widget", "unknown-site"]
     assert {cve["cve_id"] for cve in rows["a.example"]["cves"]} == {id_for(20), id_for(22)}
@@ -365,11 +366,11 @@ def test_managed_identity_matches_require_the_detection_site(seeded):
 @pytest.mark.parametrize("snapshot_id", ["w-nginx", "w-lodash", "foreign", None])
 def test_snapshot_coverage_requires_a_saved_snapshot_row(seeded, snapshot_id):
     config, _ = seeded
-    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client=CLIENT)
+    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client=CLIENT, system_id=snapshot_system_id(CLIENT, "a.example"))
     write_managed(config, [replace(asset, asset_id="unrelated", product="other")], CLIENT)
     StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
     with StateStore(config.database_path).transaction() as db:
-        write_finding(db, 19, asset_id="w-nginx", cvss_score=6)
+        write_finding(db, 19, asset_id="w-nginx", site=asset.system_id, cvss_score=6)
     config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n"
                                   + config.config_path.read_text(encoding="utf-8"),
                                   encoding="utf-8", newline="\n")
@@ -587,12 +588,12 @@ def test_watch_cache_retains_only_cves_in_the_output(seeded, monkeypatch):
     other = dict(first, name="Second technology", product="other", asset_id="second")
     save_review(config, [first, other])
     observed_inventory(config, [
-        Asset(asset_id, vendor="nginx", product=product, version="+1.25.3", client=CLIENT)
+        Asset(asset_id, vendor="nginx", product=product, version="+1.25.3", client=CLIENT, system_id="a.example")
         for asset_id, product in (("w-nginx-m", "nginx"), ("second-m", "other"))
     ], CLIENT)
     with StateStore(config.database_path).transaction() as db:
-        write_finding(db, 1, asset_id="second-m", product="other", version="+1.25.3", cvss_score=9.8)
-        write_finding(db, 2, asset_id="second-m", product="other", version="+1.25.3", cvss_score=7.5)
+        write_finding(db, 1, asset_id="second-m", product="other", version="+1.25.3", site="a.example", cvss_score=9.8)
+        write_finding(db, 2, asset_id="second-m", product="other", version="+1.25.3", site="a.example", cvss_score=7.5)
     WatchStore(config.watch.database).initialize()
     calls = []
 
@@ -1461,7 +1462,7 @@ def test_distinct_site_totals_before_page_limits(seeded, monkeypatch, limit):
         assert '<span class="group-meta">3 CVEs in window</span>' in response.text
     book = load_workbook(BytesIO(export(seeded, "xlsx").data))
     try:
-        assert [cell.value for cell in book["By site"][8]][4:7] == [3, 4, 3]
+        assert [cell.value for cell in book["By site"][8]][4:7] == [3, 3, 3]
     finally:
         book.close()
 
@@ -1515,8 +1516,14 @@ def test_mixed_versions_keep_known_results_without_claiming_full_coverage(seeded
     tech = products_page(seeded, view="tech")
     assert "Coverage unknown" in tech and "Critical" in tech and "1 CVE</a>" in tech
     assert "Scanned 1.25.3" in tech
-    if not managed:
-        second = products_page(seeded).split('id="product-second"')[1].split("</tr>")[0]
+    endpoints = products_page(seeded)
+    first = endpoints.split('id="product-first"')[1].split("</tr>")[0]
+    second = endpoints.split('id="product-second"')[1].split("</tr>")[0]
+    assert "1 CVE</a>" in first and "Critical" in first
+    assert "1 CVE</a>" not in second and "Critical" not in second
+    if managed:
+        assert "Awaiting scan" in second
+    else:
         assert "Ready to add" in second and "Version change pending" not in second
 
 
@@ -1557,7 +1564,7 @@ def test_saved_snapshot_id_cannot_credit_a_different_version(seeded):
     config = replace(seeded[0], inventory=InventoryConfig(path=None, web_snapshots=True))
     save_snapshot(config, "snapshot", client=CLIENT)
     save_review(config, [dict(PRODUCTS[0], asset_id="snapshot", versions=["2.6"])])
-    asset = Asset("snapshot", "nginx", "nginx", "1.25.3", client=CLIENT)
+    asset = Asset("snapshot", "nginx", "nginx", "1.25.3", client=CLIENT, system_id="a.example")
     StateStore(config.database_path).record_scan([scan_result(asset, 50)])
     app = create_app(config)
     try:
@@ -1675,14 +1682,16 @@ def test_package_advisory_without_cve_has_its_own_link_and_count(seeded):
 @pytest.mark.parametrize("sites", [1, 2])
 @pytest.mark.parametrize("scan", ["complete", "off", "failed", "waiting"])
 def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
-    """Each scan covers the same 7 inventory cases x 4 detection cases in every output."""
+    """Each scan covers the same 8 inventory cases x 4 detection cases in every output."""
+    from cvebeacon import web_inventory_actions as actions
+    from cvebeacon.web_inventory import WebCoverage
     from cvebeacon.config import InventoryConfig
     from cvebeacon.web_inventory import web_asset_id
 
     config = replace(write_config(tmp_path, inventory=False), inventory=InventoryConfig(path=None, web_snapshots=True))
     products, managed, snapshots, results, expected = [], [], [], [], {}
     detections = {"one": ["1.4"], "two": ["1.0", "1.4"], "none": [], "endpoints": ["1.4"]}
-    for kind in ("same", "other", "blank", "global", "package", "cpe", "snapshot"):
+    for kind in ("same", "other", "blank", "global", "package", "cpe", "snapshot", "added"):
         for detection, versions in detections.items():
             name = f"{kind}-{detection}"
             number = 100 + len(expected)
@@ -1691,7 +1700,16 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 product = dict(PRODUCTS[0], name=name, product=name, asset_id=key, hostname=site,
                                versions=versions, inventory=len(versions) == 1)
                 version = {"other": "2.6", "blank": ""}.get(kind, "1.4")
-                asset = Asset(f"{name}-{site}", "nginx", name, version, system_id=site, client=CLIENT)
+                asset = Asset(key, "nginx", name, version, system_id=site, client=CLIENT)
+                if kind == "added":
+                    # Add with the version undisclosed, then replay each later detection.
+                    initial = dict(product, versions=[], inventory=False)
+                    tech_report.match_products(CLIENT, [initial], {}, [])
+                    pairs, skipped, unknown = actions.plan_rows(
+                        [initial], [key], {}, CLIENT, coverage=WebCoverage(CLIENT), without_version={key})
+                    assert not skipped and not unknown
+                    (_, asset), = pairs
+                    assert asset.version == "" and asset.asset_id == key + "-m" and asset.system_id == site
                 if kind == "package":
                     product.update(ecosystem="npm", package=name)
                     asset = replace(asset, ecosystem="npm", purl=f"pkg:npm/{name}@1.4")
@@ -1708,12 +1726,13 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                     # The detector keeps conflicting versions in review only.
                     expected[site, name] = ("Needs review", None, "")
                     continue
-                if kind in {"blank", "other"} and versions:
+                if kind in {"blank", "other", "added"} and versions:
                     found = False
                     label = ("Version change pending" if kind == "other" else
-                             "Needs review" if detection == "two" else "Ready to add")
+                             "Needs review" if detection == "two" or (kind == "added" and detection == "one")
+                             else "Ready to add")
                 elif ((detection == "endpoints" and kind != "snapshot") or
-                      (detection == "none" and kind in {"blank", "snapshot"} and scan != "waiting")):
+                      (detection == "none" and kind in {"blank", "added", "snapshot"} and scan != "waiting")):
                     label = "Coverage unknown"
                 expected[site, name] = (label, 1 if found else None, id_for(number) if found else "")
                 if kind == "global":
@@ -1750,7 +1769,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
         book = load_workbook(BytesIO(export(browser, "xlsx").data))
         try:
             sheet = list(book["Technologies"].iter_rows(min_row=8, values_only=True))
-            details = {(r[0], r[1]): r[5] for r in book["CVEs"].iter_rows(min_row=8, values_only=True)}
+            details = {(r[0], r[1]): r for r in book["CVEs"].iter_rows(min_row=8, values_only=True)}
         finally:
             book.close()
         screen = re.findall(r'<tr>\s*<th scope="row" class="tech-report-name".*?</tr>', page(browser).text, re.S)
@@ -1758,7 +1777,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
         tech = {match[1]: row for row in products_page(browser, view="tech").split("</tr>")
                 if (match := re.search(r"<strong>([a-z-]+)</strong>", row))}
         assert len(data) == len(rows) == len(sheet) == len(screen) == len(cards) == len(expected)
-        assert len(tech) == 28
+        assert len(tech) == 32
         labels = {"coverage_unknown": "Coverage unknown", "version_change_pending": "Version change pending",
                   "awaiting_scan": "Awaiting scan", "monitored": "Monitored", "ready": "Ready to add",
                   "review": "Needs review"}
@@ -1774,7 +1793,7 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 "CSV": (line["Site"], line["Technology"]) == key and label in line["Status"]
                        and line["CVE ID"] == identifier,
                 "XLSX": cells[:2] == key and label in cells[4] and cells[5:7] == (count, count)
-                        and details.get(key, "") == identifier,
+                        and (details[key][5] if key in details else "") == identifier,
                 "Products": label in product and ("1 CVE" in product) == bool(count)
                             and ("Critical" in product) == bool(count) and "No CVEs" not in product,
             }
@@ -1782,8 +1801,11 @@ def test_detection_inventory_and_scan_matrix(tmp_path, sites, scan):
                 checks[view] = (key[1] in html and label in html and
                                 ("CVEs (1)" in html and identifier in html if count
                                  else "CVE-" not in html and ("Unavailable" in html or "Awaiting scan" in html)))
-            if row["cves"] and key[1] in {"blank-none", "snapshot-none"}:
-                checks["review"] = row["cves"][0]["applicability"] == line["Applicability"] == "needs_review"
+            if row["cves"] and key[1] in {"blank-none", "added-none", "snapshot-none"}:
+                checks["review"] = (row["cves"][0]["applicability"] == line["Applicability"]
+                                    == details[key][8] == "needs_review"
+                                    and all("Needs review" in view for view in (table, card, product))
+                                    and "Possible matches need review" in product)
             errors.extend((key, view, label, count) for view, ok in checks.items() if not ok)
         assert not errors, errors
     finally:
@@ -1852,6 +1874,228 @@ def test_compare_cpes_when_both_are_present(seeded, detected, inventory, matched
     assert ("Critical" in products_page(seeded)) == matched
 
 
+def test_web_coverage_report_splits_blanks_and_rejects_stale_findings(seeded):
+    config, _ = seeded
+    exact = Asset("exact", "nginx", "nginx", "1.25.3", client=CLIENT, system_id="a.example")
+    blank = Asset("blank", "nginx", "nginx", "", client=CLIENT, system_id="b.example")
+    save_review(config, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="unknown", hostname="b.example", versions=[])])
+    write_managed(config, [exact, blank], CLIENT)
+    state = StateStore(config.database_path)
+    state.record_scan([QueryResult(asset, (Finding(asset, Vulnerability(id_for(number), cvss_score=score),
+                                                   Applicability.AFFECTED, "high", "saved"),), ())
+                       for asset, number, score in [(exact, 41, 5.0), (blank, 42, 9.8)]])
+    rows = {tuple(r["versions"]): r for r in export(seeded, window="all").json["technologies"]}
+    assert rows[("1.25.3",)]["severity"] == "medium" and rows[("Version not disclosed",)]["severity"] == "critical"
+    with state.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.asset.version','9')")
+    for view in ("site", "tech"):
+        assert id_for(41) not in page(seeded, view=view, print="1", window="all").text
+    checked, possible = export(seeded, window="all").json["technologies"]
+    assert checked["current_count"] == 0 and possible["current_count"] is None
+    assert checked["cves"] == possible["cves"] == []
+    csv_text = export(seeded, "csv", window="all").text
+    assert id_for(41) not in csv_text and id_for(42) not in csv_text
+    book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
+    try:
+        assert next(book["Technologies"].iter_rows(min_row=8, values_only=True))[6] == 0
+        assert not any(id_for(41) in row for row in book["CVEs"].values)
+    finally:
+        book.close()
+
+
+def test_spreadsheet_escapes_contributing_version_and_report_shows_embedded_release(seeded):
+    config, _ = seeded
+    save_review(config, [dict(PRODUCTS[0], versions=["+1.25.3"]),
+                         dict(PRODUCTS[2], cpe="cpe:2.3:a:wordpress:wordpress:6.7.2:*:*:*:*:*:*:*")])
+    exact = Asset("w-nginx-m", "nginx", "nginx", "+1.25.3", client=CLIENT, system_id="a.example")
+    write_managed(config, [exact], CLIENT)
+    nginx, wordpress = export(seeded).json["technologies"]
+    assert nginx["versions"] == ["+1.25.3"] and nginx["severity"] == "critical"
+    assert wordpress["versions"] == ["6.7.2"] and wordpress["technology"] == "WordPress"
+    csv_rows = list(csv.DictReader(StringIO(export(seeded, "csv").text)))
+    assert {r["CVE ID"] for r in csv_rows if r["Versions"] == "'+1.25.3"} == {id_for(i) for i in (1, 2, 3)}
+
+
+@pytest.mark.parametrize("table", ["scan_assets", "current_findings"])
+def test_report_rejects_another_product_at_same_id(seeded, table):
+    config, _ = seeded
+    with StateStore(config.database_path).transaction() as db:
+        db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.product','other')")
+    result = technology(export(seeded).json)
+    assert not result["cves"]
+    assert result["coverage"] == ("awaiting_scan" if table == "scan_assets" else "monitored")
+    assert result["current_count"] == (None if table == "scan_assets" else 0)
+
+
+def test_snapshot_scans_use_verified_stored_owner(snapshots_on):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, _, _, client = snapshots_on
+    label = "ＡＣＭＥ"
+    save_review(config, [PRODUCTS[0]], label)
+    _, output = web_assets.paths(config, label)
+    asset = Asset("w-nginx", "nginx", "nginx", "1.25.3", client="ACME", system_id="a.example")
+    write_snapshot(output, [asset.to_dict()], source_id="web-" + web_assets.client_key(label),
+                   collector="web-detect")
+    finding = Finding(asset, Vulnerability(id_for(50), cvss_score=9.9), Applicability.AFFECTED, "high", "saved")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
+    result = export((config, client), client=label, window="all").json["technologies"][0]
+    assert result["severity"] == "critical"
+    assert "Critical" in client.get("/web-assets/products", query_string={"client": label}).text
+
+
+def test_blank_version_results_are_only_possible_matches(seeded):
+    config, _ = seeded
+    item = dict(PRODUCTS[0], versions=[], inventory=False)
+    save_review(config, [item, dict(item, hostname="b.example", asset_id="uncovered")])
+    blank = Asset("blank", "nginx", "nginx", system_id="a.example", client=CLIENT)
+    write_managed(config, [blank], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(blank, 50)])
+    checked, other = export(seeded).json["technologies"]
+    assert checked["status"] == "monitored" and checked["coverage"] == "coverage_unknown"
+    assert checked["current_count"] == checked["window_count"] == 1
+    assert checked["cves"][0]["applicability"] == "needs_review"
+    assert not other["cves"] and other["status"] == "review"
+    for text in (page(seeded).text, page(seeded, print="1").text, export(seeded, "csv").text,
+                 products_page(seeded), products_page(seeded, view="tech")):
+        assert "Possible matches need review" in text
+        assert "No CVEs found yet" not in text
+    tech = products_page(seeded, view="tech")
+    assert tech.count("<strong>nginx</strong>") == 1 and "Critical" in tech and "Needs review" in tech
+    book = load_workbook(BytesIO(export(seeded, "xlsx").data))
+    try:
+        assert "Possible matches need review" in book["Technologies"]["E8"].value
+        assert book["CVEs"]["I8"].value == "needs_review"
+        assert book["By site"]["G8"].value == 1
+    finally:
+        book.close()
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_blank_inventory_cannot_explain_or_block_a_detected_version(snapshots_on, snapshot):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, _, _, client = snapshots_on
+    save_review(config, [PRODUCTS[0]])
+    asset = Asset("w-nginx", "nginx", "nginx", system_id="a.example", client=CLIENT)
+    if snapshot:
+        write_snapshot(web_assets.paths(config, CLIENT)[1], [asset.to_dict()],
+                       source_id="test-web", collector="web-detect")
+    else:
+        write_managed(config, [asset], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50)])
+    data = config, client
+    row = assert_unchecked(data, "unmonitored", "Ready to add")
+    assert not row["inventory_versions"] and not row["covered_ids"]
+    assert "Version change pending" not in products_page(data)
+
+
+@pytest.mark.parametrize("field", ["asset_id", "system_id"])
+def test_saved_observation_checks_embedded_id_and_site(seeded, field):
+    config, _ = seeded
+    save_review(config, [PRODUCTS[0]])
+    asset = Asset("test", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    state = StateStore(config.database_path)
+    state.record_scan([scan_result(asset, 50)])
+    with state.transaction() as db:
+        db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,?,'wrong')", ("$.asset." + field,))
+    assert_unchecked(seeded, "awaiting_scan", "Awaiting scan")
+
+
+def test_report_preserves_site_headers_beyond_detail_limit(seeded, monkeypatch):
+    config, _ = seeded
+    save_review(config, [PRODUCTS[0], dict(PRODUCTS[0], asset_id="next", hostname="z.example")])
+    first = Asset("one", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    second = replace(first, asset_id="two", system_id="z.example")
+    write_managed(config, [first, second], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(first), scan_result(second, 50)])
+    monkeypatch.setattr(tech_report, "PAGE_ROWS", 1)
+    for response in (page(seeded), page(seeded, print="1")):
+        summary = response.text.partition('class="group-title">z.example</span>')[2].split("</summary>")[0]
+        assert "1 technology" in summary and "1 CVE in window" in summary and "Critical" in summary
+        assert id_for(50) not in response.text
+
+
+def test_saved_expanded_label_keeps_web_pages_readable(seeded):
+    config, client = seeded
+    label = "㍿" * 31
+    save_review(config, [PRODUCTS[0]], label)
+    for section in ("products", "overview", "sites", "changes", "detection"):
+        response = client.get("/web-assets/" + section, query_string={"client": label}, follow_redirects=True)
+        assert response.status_code == 200 and label in response.text
+        if section == "products":
+            assert "nginx" in response.text and "Managed inventory coverage is unavailable" in response.text
+
+
+def test_snapshot_paths_keep_known_results_and_warn_about_missing_scans(snapshots_on):
+    config, _, _, client = snapshots_on
+    save_snapshot(config, "one", "two", "three", client=CLIENT)
+    save_review(config, [dict(PRODUCTS[0], asset_id=key) for key in ("one", "two", "three")])
+    asset = Asset("one", "nginx", "nginx", "1.25.3", system_id=snapshot_system_id(CLIENT, "a.example"), client=CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50),
+                                                 scan_result(replace(asset, asset_id="two"), 50)])
+    data = config, client
+    rows = export(data).json["technologies"]
+    known, = rows
+    assert known["asset_ids"] == known["covered_ids"] == ["one", "three", "two"]
+    assert known["window_count"] == 1 and known["coverage"] == "coverage_unknown"
+    tech = products_page(data, view="tech")
+    assert tech.count("<strong>nginx</strong>") == 1 and "Coverage unknown" in tech and "Critical" in tech
+    assert "1 CVE in window" in page(data, print="1").text
+
+
+def test_disabled_source_cannot_charge_the_limit_or_raise_severity(seeded, monkeypatch):
+    config, _ = seeded
+    save_review(config, [PRODUCTS[0]])
+    asset = Asset("fresh", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    result = scan_result(asset, 50, 51)
+    hidden = replace(result.findings[0], applicability=Applicability.NEEDS_REVIEW, reason=CVEDB_ONLY_REASON)
+    visible = replace(result.findings[1], vulnerability=Vulnerability(id_for(51), published=day(), cvss_score=5.1))
+    StateStore(config.database_path).record_scan([replace(result, findings=(hidden, visible))])
+    monkeypatch.setattr(type(config), "cvedb_active", lambda self: False)
+    monkeypatch.setattr(tech_report, "FINDINGS_CAP", 2)
+    for text in (products_page(seeded), page(seeded, print="1").text):
+        assert 'badge-medium">Medium' in text and 'badge-critical">Critical' not in text
+    assert id_for(50) not in export(seeded, "csv").text
+    monkeypatch.setattr(tech_report, "FINDINGS_CAP", 1)
+    row, = export(seeded).json["technologies"]
+    assert [finding["cve_id"] for finding in row["cves"]] == [id_for(51)]
+
+
+def test_display_label_does_not_mask_exact_cpe_version(seeded):
+    config, _ = seeded
+    cpe = "cpe:2.3:a:acme:widget:4.2:*:*:*:*:*:*:*"
+    item = dict(PRODUCTS[0], vendor="acme", product="widget", name="Widget", versions=["GA4"], cpe=cpe)
+    save_review(config, [item])
+    asset = Asset("widget", "acme", "widget", "4.2", cpe=cpe, system_id="a.example", client=CLIENT)
+    write_managed(config, [asset], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(asset, 50)])
+    result, = export(seeded).json["technologies"]
+    assert result["versions"] == ["4.2"] and result["current_count"] == 1
+    text = products_page(seeded)
+    assert "Version change pending" not in text and "1 CVE" in text and "GA4" in text
+
+
+def test_site_totals_deduplicate_current_ids_before_window_filter(seeded):
+    config, _ = seeded
+    first = PRODUCTS[0]
+    second = dict(first, asset_id="two", product="second", name="Second")
+    save_review(config, [first, second])
+    a = Asset("one", "nginx", "nginx", "1.25.3", system_id="a.example", client=CLIENT)
+    b = replace(a, asset_id="two", product="second")
+    write_managed(config, [a, b], CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(a, 50), scan_result(b, 50)])
+    for args, count in [({"window": "all"}, 1), ({"window": "range", "from": day(8), "to": day(2)}, 0)]:
+        book = load_workbook(BytesIO(export(seeded, "xlsx", **args).data))
+        try:
+            assert book["By site"]["E8"].value == count
+            assert book["By site"]["F8"].value == 1
+        finally:
+            book.close()
+
+
 _CPE = "cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*"
 _NPM = {"ecosystem": "npm", "package": "nginx"}
 
@@ -1898,10 +2142,10 @@ def test_product_matching(detection, inventory, expected):
     product = dict(PRODUCTS[0], **detection)
     asset = Asset("imported", "nginx", "nginx", "1.25.3", system_id="a.example", client="Acme")
     asset = normalize_asset(replace(asset, **inventory))
-    targets = tech_report.match_products("Acme", [product], [], False, [asset])
+    targets = tech_report.match_products("Acme", [product], {}, [asset])
     assert product["status"] == expected
     assert product["inventory_versions"] == ([asset.version] if expected == "review" else [])
-    assert targets == ({"imported": asset.target_key} if expected == "monitored" else {})
+    assert targets == ({"imported": asset} if expected == "monitored" else {})
 
 
 def test_snapshot_must_be_enabled_and_have_a_site_in_this_detection():
@@ -1910,7 +2154,7 @@ def test_snapshot_must_be_enabled_and_have_a_site_in_this_detection():
     for enabled, key, matched in ((False, "w-nginx", False), (True, "unknown", False), (True, "w-nginx", True)):
         first = dict(PRODUCTS[0])
         other = dict(first, asset_id="second", hostname="b.example")
-        tech_report.match_products("Acme", [first, other], [replace(asset, asset_id=key)], enabled, [])
+        tech_report.match_products("Acme", [first, other], {key: replace(asset, asset_id=key)} if enabled else {}, [])
         assert first["covered_ids"] == (["w-nginx"] if matched else [])
         assert not other["covered_ids"]
 
@@ -1922,7 +2166,7 @@ def test_endpoint_uses_only_releases_seen_for_its_product_on_its_site(hidden):
     items.extend([dict(items[0], asset_id="extra", hostname="b.example", versions=["3.0"]),
                   dict(items[0], asset_id="different", product="other", versions=["3.0"])])
     assets = [Asset(v, "nginx", "nginx", v, client="Acme") for v in ("1.4.3", "2.0", "3.0")]
-    tech_report.match_products("Acme", items, [], False, assets)
+    tech_report.match_products("Acme", items, {}, assets)
     assert sorted(items[0]["covered_ids"]) == ["1.4.3", "2.0"]
     assert items[1]["covered_ids"] == ["1.4.3"]
     assert items[2]["covered_ids"] == ["2.0"]
@@ -1937,7 +2181,7 @@ def test_distinct_identities_do_not_share_endpoint_versions(first, second):
     hidden = dict(PRODUCTS[0], versions=[], **first)
     other = dict(PRODUCTS[0], asset_id="second", versions=["2.6"], **second)
     asset = Asset("imported", "nginx", "nginx", "1.4", client="Acme")
-    tech_report.match_products("Acme", [hidden, other], [], False, [asset])
+    tech_report.match_products("Acme", [hidden, other], {}, [asset])
     assert hidden["covered_ids"] == ["imported"]
     assert other["inventory_versions"] == ["1.4"]
 
@@ -1958,9 +2202,9 @@ def test_products_read_findings_only_for_displayed_rows_and_all_their_sites(seed
     selected = []
     read = tech_report._read_findings
 
-    def observe(path, client, targets, **kwargs):
+    def observe(path, targets, **kwargs):
         selected.append(set(targets))
-        return read(path, client, targets, **kwargs)
+        return read(path, targets, **kwargs)
 
     monkeypatch.setattr(tech_report, "_read_findings", observe)
     assert "1 CVE</a>" in products_page(seeded)
@@ -1969,13 +2213,14 @@ def test_products_read_findings_only_for_displayed_rows_and_all_their_sites(seed
 
 
 @pytest.mark.parametrize("count", [1000, 1001])
-def test_products_say_when_only_the_first_thousand_are_counted(seeded, count):
+def test_products_count_every_detection_across_pages(seeded, count):
     config, browser = seeded
     save_review(config, [dict(PRODUCTS[0], asset_id=f"p{i}", name=f"product {i}", product=f"product {i}")
                          for i in range(count)])
-    for view in ("site", "tech"):
+    for view in ("site", "category", "tech"):
         text = browser.get("/web-assets/products", query_string={"client": CLIENT, "view": view}).text
-        assert ("only the first 1,000 of 1,001 detected products" in text) == (count > 1000)
+        assert f"Showing {count} of {count} products." in text
+        assert "only the first 1,000" not in text
 
 
 @pytest.mark.parametrize("found", [(), (50,)])
@@ -2005,7 +2250,7 @@ def test_products_ignore_an_impossible_stored_score(seeded):
         for number, score in ((50, 12), (51, 5.0)):
             db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.vulnerability.cvss_score',?) "
                        "WHERE cve_id=?", (score, id_for(number)))
-    found = tech_report._read_findings(config.database_path, CLIENT, {"current": asset.target_key}, summary=True)[0]
+    found = tech_report._read_findings(config.database_path, {"current": asset}, summary=True)[0]
     assert found["current"].top == 5.0 and len(found["current"]) == 2
 
 

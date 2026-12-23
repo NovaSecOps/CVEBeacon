@@ -59,6 +59,20 @@ def row(name, version, *, client="Acme", site=BASE_SITE, npm=False, manual=True)
                  client=client)
 
 
+def write_auto_rows(config, assets, *, personal=(), client="Acme", sites=None, identity=None):
+    """Seed the inventory and the matching receipts from an earlier Auto publication."""
+    write_managed(config, [*assets, *personal], client)
+    state = sync._empty_state(client)
+    for asset, site in zip(assets, sites or [BASE_SITE] * len(assets), strict=True):
+        item = product(asset.product, asset.version, site=site, client=client, identity=identity,
+                       npm=asset.ecosystem == "npm")
+        assert asset.asset_id == item["asset_id"] + "-m"
+        entry = sync._empty_entry(item["site_id"], sync._association_inputs(item))
+        entry["digest"] = sync.actions.digest([asset])
+        state["entries"][item["asset_id"]] = entry
+    web_assets.replace_bytes(sync.state_path(config, client), sync._encoded(state))
+
+
 def run(config, number, products=(), *, sites=None, status="success", started=True, stopped=0,
         client="Acme", sync_schema=True, run_id=None, previous=None):
     allowlist, output = web_assets.paths(config, client)
@@ -355,7 +369,7 @@ def test_older_pending_manual_flag_uses_parent_time_until_next_detection(blank, 
 
 
 def pending_auto(config, monkeypatch, products=()):
-    write_managed(config, [row("missing", "1")])
+    write_auto_rows(config, [row("missing", "1")])
     complete(config, 1)
 
     def fail_save(self):
@@ -444,7 +458,7 @@ def test_auto_retry_never_backdates_new_flags_to_the_detector_clock(blank, monke
     now = NOW + timedelta(days=31)
     monkeypatch.setattr(sync, "_now", lambda: now)
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
 
     def fail_save(self):
@@ -607,7 +621,7 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     missing, kept = product("missing", "1"), product("kept", "1")
-    write_managed(config, [row("missing", "1"), row("kept", "1"), row("changed", "1", npm=True)])
+    write_auto_rows(config, [row("missing", "1"), row("kept", "1"), row("changed", "1", npm=True)])
     detected = [product("fresh", "3"), product("changed", "2", npm=True)]
     complete(config, 1, detected)
     first = card(page(client))
@@ -636,19 +650,79 @@ def test_auto_applies_additions_and_versions_and_respects_grace_and_keep(blank, 
     page(client)
     assert {asset.product for asset in managed_rows(config)} == {"kept", "fresh", "changed"}
     maintenance.tick()
+    assert {asset.product for asset in managed_rows(config)} == {"kept", "fresh", "changed"}
+    assert post(client, "remove", **selection(page(client), kept)).status_code == 303
     assert {asset.product for asset in managed_rows(config)} == {"fresh", "changed"}
     assert not users.verify_audit()
 
 
+def test_web_coverage_review_proposals_and_update_conflicts(blank):
+    config, _, _ = setup(blank)
+    item = product("sample", "2.1")
+    existing = replace(row("sample", "2.1"), asset_id="existing")
+    cpe = SAMPLE_CPE.replace(":o:", ":a:")
+    for saved, detected in [(existing, dict(item, cpe=cpe)), (replace(existing, cpe=cpe), item),
+                            (replace(existing, vendor="", ecosystem="npm"), product("sample", "2.1", npm=True))]:
+        write_managed(config, [saved])
+        run(config, 1, [detected])
+        assert not sync.inspect(config, "Acme").proposals
+    run(config, 2, [item])
+    write_managed(config, [replace(existing, version="")])
+    proposal = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+    assert proposal.kind == "add" and proposal.new == row("sample", "2.1")
+    for saved in (row("sample", ""), replace(row("sample", ""), product="other"),
+                  replace(row("sample", ""), cpe=SAMPLE_CPE), replace(row("sample", ""), system_id="other.example")):
+        write_managed(config, [saved])
+        current = sync.inspect(config, "Acme")
+        if saved == row("sample", ""):
+            assert current.proposals[item["asset_id"]].kind == "update"
+        else:
+            assert not current.proposals and not current.automatic_changes()
+
+
+def test_web_coverage_snapshot_prediction_cannot_hide_a_review_add(snapshots_on):
+    config, _, _ = setup(snapshots_on)
+    item = product("sample", "2.1")
+    run(config, 1, [item])
+    _, output = web_assets.paths(config, "Acme")
+    web_assets.replace_bytes(output, b"[]")
+    proposal = sync.inspect(config, "Acme").proposals[item["asset_id"]]
+    assert proposal.kind == "add" and proposal.new == row("sample", "2.1")
+
+
+@pytest.mark.parametrize("versions", [[], ["1", "2"]])
+def test_web_coverage_published_blank_replacement(snapshots_on, monkeypatch, versions):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, _, client = setup(snapshots_on, "auto", auto_remove="on")
+    clock = [NOW]
+    monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    assert save(client, path="/about").status_code == 303
+    item = dict(product("sample", "", site=PATH_SITE, npm=True), versions=versions, evidence_types=["script"])
+    old = row("sample", "1")
+    write_auto_rows(config, [old])
+    _, output = web_assets.paths(config, "Acme")
+    for number in (1, 2):
+        complete(config, number, [item], sites={BASE_SITE: True, PATH_SITE: True})
+    clock[0] += timedelta(days=30)
+    candidate = replace(row("sample", "", site=PATH_SITE, manual=False), purl="pkg:npm/sample")
+    for saved in (replace(candidate, system_id="elsewhere.example"),
+                  replace(candidate, purl="pkg:npm/sample?repository_url=other"), candidate):
+        write_snapshot(output, [asdict(saved)], source_id="test-web", collector="web-detect")
+        current = sync.inspect(config, "Acme")
+        assert current.coverage_deferred == (saved != candidate)
+        assert not any(change.kind == "add" for change in current.proposals.values())
+
+
 def test_version_update_keeps_an_exact_cpe_consistent(blank):
     config, _, client = setup(blank, "auto")
-    cpe = "cpe:2.3:a:example:sample:1:*:*:*:*:*:*:*"
-    write_managed(config, [replace(row("sample", "1"), cpe=cpe)])
-    complete(config, 1, [product("sample", "2")])
+    cpe = "cpe:2.3:a:sample:sample:1:*:*:*:*:*:*:*"
+    write_auto_rows(config, [replace(row("sample", "1"), cpe=cpe)])
+    complete(config, 1, [dict(product("sample", "2"), cpe=cpe.replace(":1:", ":2:"))])
     page(client)
     (updated,) = managed_rows(config)
     assert updated.version == "2"
-    assert updated.cpe == "cpe:2.3:a:example:sample:2:*:*:*:*:*:*:*"
+    assert updated.cpe == "cpe:2.3:a:sample:sample:2:*:*:*:*:*:*:*"
 
 
 def test_partial_failed_duplicate_and_returned_runs_break_the_miss_streak(blank):
@@ -698,7 +772,7 @@ def test_unfinished_result_keeps_a_flag_visible_but_cannot_remove(blank, monkeyp
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     for number in (1, 2):
         complete(config, number)
         page(client)
@@ -720,7 +794,7 @@ def test_auto_zero_grace_publishes_on_detection_completion_and_restores(blank, m
     unsuffixed = row("unsuffixed", "1", manual=False)
     unrelated = Asset("custom-m", "example", "unrelated", "1", client="Acme")
     wrong_client = replace(row("foreign", "1", client="Other"), client="Acme")
-    write_managed(config, [gone, unsuffixed, unrelated, wrong_client])
+    write_auto_rows(config, [gone], personal=[unsuffixed, unrelated, wrong_client])
     write_managed(config, [other], "Other")
     complete(config, 1)
 
@@ -793,7 +867,7 @@ def test_missing_products_stay_scanned_by_default_and_manual_remove_works(blank,
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     missing = row("missing", "1")
     returned = row("returned", "1")
-    write_managed(config, [missing, returned])
+    write_auto_rows(config, [missing, returned])
 
     def decisions():
         return overview(client) if mode == "off" else card(page(client))
@@ -822,7 +896,7 @@ def test_automatic_removal_requires_auto_mode(blank, mode):
     config, _, client = setup(blank, mode, auto_remove="on")
     config = write_web_config(blank, config, WebConfig(removal_grace_days=0, inventory_auto_remove=True))
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
     complete(config, 2)
     assert managed_rows(config) == [old]
@@ -834,7 +908,7 @@ def test_keep_on_second_proposal_page_survives_deadline(blank, monkeypatch):
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     rows = [row(f"sample-{index:03}", "1") for index in range(501)]
-    write_managed(config, rows)
+    write_auto_rows(config, rows)
     for number in (1, 2):
         complete(config, number)
         first = page(client)
@@ -867,7 +941,7 @@ def test_auto_covers_detected_versions_after_selected_inventory_changes(blank, m
     assert save(client, path="/about").status_code == 303
     original = row("sample", "1")
     replacement = row("sample", "1", site=PATH_SITE)
-    write_managed(config, [original])
+    write_auto_rows(config, [original])
     detected = [product("sample", "1", site=PATH_SITE)]
     if update:
         detected.insert(0, product("sample", "2"))
@@ -948,22 +1022,6 @@ def test_incomplete_producer_observations_do_not_count_as_misses(blank, status, 
         assert not any(site[-1] for site in detail["run"]["inventory_sync"]["sites"].values())
 
 
-@pytest.mark.parametrize("inputs", [["sample", "sample"], SCOPED_IDENTITY])
-def test_foreign_product_ids_cannot_drive_sync(blank, inputs):
-    config, _, client = setup(blank)
-    item = product("sample", "2", identity=inputs)
-    foreign = web_asset_id("Other", *BASE_SITE, *inputs)
-    imported = replace(row("sample", "1"), asset_id=foreign + "-m")
-    write_managed(config, [imported])
-    complete(config, 1, [item])
-    assert "New · 2" in card(page(client))
-    run(config, 2, [{**item, "asset_id": foreign}])
-    text = page(client)
-    assert sync.RESULTS_WARNING in text
-    assert "Version changed ·" not in text
-    assert managed_rows(config) == [imported]
-
-
 def test_review_only_product_keeps_its_identity_without_becoming_a_row(blank):
     config, _, client = setup(blank, "auto")
     review_only = product("cdn", "", identity=["cdn", ""])
@@ -981,7 +1039,7 @@ def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
     assert save(client, path="/about").status_code == 303
     item = product("sample", "1", identity=SCOPED_IDENTITY)
     sites = {BASE_SITE: True, PATH_SITE: True}
-    old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m")
+    old = replace(row("sample", "1"), asset_id=item["asset_id"] + "-m", cpe=SAMPLE_CPE)
     write_managed(config, [old])
     complete(config, 1, [item], sites=sites)
     current = sync.inspect(config, "Acme")
@@ -991,6 +1049,7 @@ def test_scoped_product_association_cannot_move_to_another_endpoint(blank):
         complete(config, number, sites=sites)
         current = sync.inspect(config, "Acme")
         assert current.state["entries"][item["asset_id"]]["misses"] == 0
+        assert old.asset_id in current.conflicts
         assert old in managed_rows(config)
 
 
@@ -1024,7 +1083,7 @@ def test_detection_requires_start_marker_and_blocks_unchanged_review_on_timeout(
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     for number in (1, 2):
         complete(config, number)
         page(client)
@@ -1108,7 +1167,7 @@ def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_ow
     legacy_allowlist, _ = web_assets.paths(config, legacy_label)
     web_assets.save_allowlist(legacy_allowlist, {**document, "client": legacy_label})
     run(config, 1, client=legacy_label)
-    state = sync._empty_state(legacy_label)
+    state = sync._empty_state("Acme")
     state["run"] = f"{1:032x}"
     old_path = config.inventory_directory / f"{client_key(legacy_label)}.web-sync"
     old_path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -1119,10 +1178,10 @@ def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_ow
         assert response.status_code == 200 and sync.STATE_WARNING not in response.text
     assert sync.state_path(config, "Acme") != sync.state_path(config, legacy_label)
     assert not old_path.exists()
-    for label, number in [("Acme", 2), (legacy_label, 3)]:
-        stored = json.loads(read_bytes(sync.state_path(config, label)))
-        assert stored["client"] == web_assets.client_key(label)
-        assert stored["run"] == f"{number:032x}"
+    stored = json.loads(read_bytes(sync.state_path(config, "Acme")))
+    assert stored["client"] == web_assets.client_key("Acme")
+    assert stored["run"] == f"{2:032x}"
+    assert not sync.state_path(config, legacy_label).exists()
 
 
 def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_factory):
@@ -1130,7 +1189,7 @@ def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_f
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     for number in (1, 2):
         complete(config, number)
         page(client)
@@ -1143,6 +1202,8 @@ def test_upgrade_rollback_restores_keep_decisions(blank, monkeypatch, tmp_path_f
     assert post(client, "reconsider", **selection(page(client), item)).status_code == 303
     page(client)
     clock_for(blank).tick()
+    assert managed_rows(config) == [old]
+    assert post(client, "remove", **selection(page(client), item)).status_code == 303
     assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
     update_state.restore(config, data, snapshot)
     update_state.verify_restore(config, data, snapshot)
@@ -1284,8 +1345,7 @@ def test_omitted_producer_evidence_cannot_count_as_absence(blank, monkeypatch, l
     name = "Demo" if external else "bootstrap"
     detected = [item for item in products if item.get("name") == name or item["product"] == name]
     assert len(detected) == (2 if cached else 1)
-    old = [Asset(item["asset_id"] + "-m", item["vendor"], item["product"], item["versions"][0],
-                 system_id=item["hostname"], client="Acme") for item in detected]
+    old = [sync.actions.build_row(item, "Acme", item["versions"][0]) for item in detected]
     write_managed(config, old)
     if prefix:
         actual_page = prefix + (root if external else b"")
@@ -1314,7 +1374,7 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
     assert save(client, path="/about").status_code == 303
     old = row("sample", "1")
     other = product("sample", detected_version, site=PATH_SITE)
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     _, output = web_assets.paths(config, "Acme")
 
     def publish(version):
@@ -1349,21 +1409,22 @@ def test_due_removal_rechecks_projected_snapshot_coverage(snapshots_on, monkeypa
 
 
 @pytest.mark.parametrize("saved", ["Acme", "ACME"])
-def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkeypatch, saved):
+@pytest.mark.parametrize("label", ["Acme", "Ａcme"])
+def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkeypatch, saved, label):
     from cvebeacon_extensions.contract import write_snapshot
 
     config, users, client = setup(snapshots_on, "auto", auto_remove="on")
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     assert save(client, path="/about").status_code == 303
-    label = "Ａcme"
+    other = "Acme" if label == "Ａcme" else "Ａcme"
     original, _ = web_assets.paths(config, "Acme")
     allowlist, output = web_assets.paths(config, label)
     document, _ = web_assets.read_allowlist(original, "Acme")
     web_assets.save_allowlist(allowlist, {**document, "client": label})
     web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
     old = replace(row("sample", "1", client=label), client=saved)
-    write_managed(config, [old])
+    write_auto_rows(config, [old], client=label)
     profile = {"name": saved, "notes": "", "contact": ""}
     web_assets.replace_bytes(config.inventory_directory / f"{client_key(label)}.client", json.dumps(profile).encode())
     item = product("sample", "1", site=PATH_SITE, client=label)
@@ -1379,16 +1440,20 @@ def test_snapshot_coverage_requires_the_original_web_client(snapshots_on, monkey
             sync.reconcile_locked(config, label)
 
     for source, owner, identity in [
-        ("Acme", "Acme", item["asset_id"]),
+        (other, "Acme", item["asset_id"]),
         (label, "Other", item["asset_id"]),
-        (label, label, product("sample", "1", site=PATH_SITE)["asset_id"]),
+        (label, label, product("sample", "1", site=PATH_SITE, client=other)["asset_id"]),
     ]:
         publish(source, owner, identity)
         assert managed_rows(config) == [old] and not auto_events(users)
     publish(label, label, item["asset_id"])
     assert json.loads(read_bytes(output))[0]["client"] == "Acme"
-    assert not (config.inventory_directory / f"{client_key(label)}.json").exists()
-    assert len(auto_events(users)) == 1
+    if label == "Acme":
+        assert not (config.inventory_directory / f"{client_key(label)}.json").exists()
+        assert len(auto_events(users)) == 1
+    else:
+        assert managed_rows(config) == [old] and not auto_events(users)
+        assert "owner does not match" in client.get("/web-assets/changes", query_string={"client": label}).text
 
 
 def test_conflicting_scoped_product_identity_cannot_update_same_site_row(blank):
@@ -1414,6 +1479,8 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
     config, users, client = setup(snapshots_on, "auto", auto_remove="on")
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    # Each tick must finish the directory pass before the replacement changes.
+    monkeypatch.setattr("cvebeacon.web_sync_maintenance.monotonic", lambda: 0)
     assert save(client, path="/about").status_code == 303
     original = product("sample", "1", identity=SCOPED_IDENTITY)
     old = replace(row("sample", "1"), asset_id=original["asset_id"] + "-m", cpe=SAMPLE_CPE)
@@ -1432,7 +1499,7 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
             "cpe-qualifier": SAMPLE_CPE.replace(":o:sample:sample:*:*:", ":o:sample:sample:*:sp1:"),
             "unstructured": "",
         }[conflict])
-    write_managed(config, [old])
+    write_auto_rows(config, [old], identity=SCOPED_IDENTITY)
     sites = {BASE_SITE: True, PATH_SITE: True}
     complete(config, 1, [original], sites=sites)
     page(client)
@@ -1716,7 +1783,7 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
     complete(config, 2)
     path = sync.state_path(config, "Acme")
@@ -1777,15 +1844,18 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
     assert cli.main(command) == 0
     reconcile(config)
     assert managed_rows(config) == [old] and not auto_events(users)
+    saved["entries"][old.asset_id[:-2]]["digest"] = ""
     assert json.loads(read_bytes(path)) == {**saved, "binding": ""}
-    assert not json.loads(read_bytes(other))["binding"]
+    restored_other = json.loads(read_bytes(other))
+    assert not restored_other["binding"] and not restored_other["entries"][old.asset_id[:-2]]["digest"]
     complete(config, 3, sites={BASE_SITE: False}, status="partial")
     reconcile(config)
     assert managed_rows(config) == [old] and not auto_events(users)
     complete(config, 4)
     assert managed_rows(config) == [old]
     complete(config, 5)
-    assert len(auto_events(users)) == 1
+    assert managed_rows(config) == [old] and not auto_events(users)
+    assert sync.inspect(config, "Acme").proposals[old.asset_id[:-2]].manual
 
 
 def test_web_reads_and_clock_leave_retained_review_after_archive_alone(blank):
@@ -1943,7 +2013,7 @@ def test_failed_publication_keeps_miss_before_next_detection(blank, monkeypatch)
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
 
     def fail(*args, **kwargs):
         raise OSError("publication interrupted")
@@ -1968,7 +2038,7 @@ def test_failed_mode_edit_preserves_confirmation(blank, monkeypatch, failure):
     config, users, client = setup(blank, "auto", auto_remove="on")
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
-    write_managed(config, [row("missing", "1")])
+    write_auto_rows(config, [row("missing", "1")])
     complete(config, 1)
     complete(config, 2)
     state = sync.state_path(config, "Acme")
@@ -2089,7 +2159,7 @@ def test_maintenance_obeys_live_configuration_reservations_and_update_fence(blan
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
     complete(config, 2)
     now += timedelta(days=30)
@@ -2448,7 +2518,7 @@ def test_confirmed_retry_requires_unchanged_inputs(blank, monkeypatch, change):
 @pytest.mark.parametrize("kind", ["add", "update"])
 def test_legacy_auto_changes_link_to_fresh_detection(blank, monkeypatch, kind):
     config, users, client = setup(blank, "auto")
-    write_managed(config, [row("sample", "1")])
+    write_auto_rows(config, [row("sample", "1")])
     items = [product("sample", "2" if kind == "update" else "1")]
     if kind == "add":
         items.append(product("extra", "1"))
@@ -2514,7 +2584,7 @@ def test_confirmed_decision_discards_unrelated_authority(blank, monkeypatch, cha
     config, users, client = setup(blank, "auto", auto_remove="on")
     monkeypatch.setattr(sync, "_now", lambda: NOW)
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
     complete(config, 2)
     fields = selection(page(client), product("missing", "1"))
@@ -2552,7 +2622,7 @@ def test_confirmed_removal_rechecks_streak_grace_keep_and_inventory(blank, monke
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     missing, kept = row("missing", "1"), row("kept", "1")
-    write_managed(config, [missing, kept])
+    write_auto_rows(config, [missing, kept])
     state = sync.state_path(config, "Acme")
     complete(config, 1)
     reconcile(config)
@@ -2592,8 +2662,11 @@ def test_confirmed_removal_rechecks_streak_grace_keep_and_inventory(blank, monke
         fields = selection(page(client), product("kept", "1"))
         assert post(client, "reconsider", **fields).status_code == 303
         reconcile(config)
+        assert managed_rows(config) == [kept, row("new", "1")]
+        assert post(client, "remove", **selection(page(client), product("kept", "1"))).status_code == 303
         assert managed_rows(config) == [row("new", "1")]
-        assert len(auto_events(users)) == count + 2
+        assert len(auto_events(users)) == count + 1
+        audit(users, '"mode":"web-sync-remove"')
 
 
 def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
@@ -2605,7 +2678,7 @@ def test_confirmed_removal_rechecks_snapshot(snapshots_on, monkeypatch):
     assert save(client, path="/about").status_code == 303
     old = row("sample", "1")
     other = product("sample", "1", site=PATH_SITE)
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     _, output = web_assets.paths(config, "Acme")
     write_snapshot(output, [{"asset_id": other["asset_id"], "vendor": "sample", "product": "sample",
                              "version": "1", "system_id": HOST, "client": "Acme"}],
@@ -2667,7 +2740,7 @@ def test_detection_records_but_does_not_apply_settings_changed_during_run(blank,
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     for number in (1, 2):
         complete(config, number)
     state_file = sync.state_path(config, "Acme")
@@ -2923,7 +2996,7 @@ def test_settings_saved_just_before_the_change_is_audited_win(blank, monkeypatch
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     for number in (1, 2):
         complete(config, number)
     clock[0] += timedelta(days=30)
@@ -3071,7 +3144,7 @@ def test_standalone_miss_is_not_saved_by_undo_keep(blank, monkeypatch):
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     victim, kept = row("victim", "1"), row("kept", "1")
-    write_managed(config, [victim, kept])
+    write_auto_rows(config, [victim, kept])
     for number in (1, 2):
         complete(config, number, [product("victim", "1")])
     assert post(client, "keep-removal", **selection(page(client), product("kept", "1"))).status_code == 303
@@ -3113,7 +3186,7 @@ def test_two_confirmed_misses_still_flag_and_later_remove(blank, monkeypatch):
     config, _, client = setup(blank, "auto", auto_remove="on")
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
-    write_managed(config, [row("missing", "1")])
+    write_auto_rows(config, [row("missing", "1")])
     for number in (1, 2):
         complete(config, number)
     assert "Pending removal from" in card(page(client))
@@ -3127,7 +3200,7 @@ def test_standalone_run_between_confirmed_misses_does_not_add_miss_or_remove_soo
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
     old = row("missing", "1")
-    write_managed(config, [old])
+    write_auto_rows(config, [old])
     complete(config, 1)
     run(config, 2)
     current = sync.inspect(config, "Acme")
@@ -3183,14 +3256,137 @@ def test_settings_replaced_by_a_pipe_cancel_the_change_without_waiting(blank, mo
     assert not inventory_journal.pending_exists(config.inventory_directory)
 
 
-def test_restore_disarms_due_removals_until_new_complete_detection(blank, monkeypatch):
+@pytest.mark.parametrize("change", ["product", "site", "scope", "subpath"])
+@pytest.mark.parametrize("observed", [True, False])
+def test_replaced_row_ends_association_and_misses(blank, change, observed):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    npm = change in {"scope", "subpath"}
+    item = product("sample", "1", npm=npm)
+    old = row("sample", "1", npm=npm)
+    changed = {"product": replace(old, vendor="example", product="other"),
+               "site": replace(old, system_id="other.example"),
+               "scope": replace(old, product="@scope/sample", purl="pkg:npm/%40scope/sample@1"),
+               "subpath": replace(old, purl=old.purl + "#lib")}[change]
+    complete(config, 1, [item])
+    complete(config, 2)
+    write_managed(config, [changed])
+    complete(config, 3, [dict(item, versions=["2"])] if observed else [])
+    assert managed_rows(config) == [changed]
+    entry = json.loads(read_bytes(sync.state_path(config, "Acme")))["entries"][item["asset_id"]]
+    assert entry["identity"] is None and entry["misses"] == 0 and entry["since"] is None
+    assert "Inventory conflict" in page(client)
+    complete(config, 4)
+    complete(config, 5)
+    assert managed_rows(config) == [changed]
+
+
+def test_plain_row_blocks_auto_package_duplicate(blank):
+    config, _, _ = setup(blank, "auto")
+    existing = replace(row("jquery", "3.7.1"), asset_id="import")
+    write_managed(config, [existing])
+    complete(config, 1, [product("jquery", "3.7.1", npm=True)])
+    assert managed_rows(config) == [existing]
+
+
+def test_confirmation_from_previous_matching_rules_cannot_retry(blank, monkeypatch):
+    import hashlib
+
+    config, _, _ = setup(blank, "auto")
+    with monkeypatch.context() as patch:
+        patch.setattr(sync, "reconcile_locked", lambda *args: None)
+        complete(config, 1, [product("sample", "1")])
+    current = sync.session(config, "Acme")
+    state = json.loads(read_bytes(current.state_file))
+    digest = hashlib.sha256(sync._encoded({**state, "binding": ""}))
+    for part in (current.evidence.revision, sync._revision(current.previous),
+                 current.config_revision, current.profile["name"]):
+        digest.update(part.encode())
+    state["binding"] = digest.hexdigest()
+    web_assets.replace_bytes(current.state_file, sync._encoded(state))
+    reconcile(config)
+    assert not current.path.exists()
+    complete(config, 2, [product("sample", "1")])
+    assert managed_rows(config) == [row("sample", "1")]
+
+
+def test_update_waits_for_verified_replacement_on_retry(snapshots_on):
+    from cvebeacon_extensions.contract import write_snapshot
+
+    config, users, client = setup(snapshots_on, "auto")
+    assert save(client, path="/about").status_code == 303
+    old = row("php", "8.2.3")
+    write_auto_rows(config, [old])
+    items = [product("php", "8.3.0"), product("php", "8.2.3", site=PATH_SITE)]
+    _, output = web_assets.paths(config, "Acme")
+    write_snapshot(output, [asdict(row("php", "8.3.0", manual=False)),
+                            asdict(row("php", "8.2.3", site=PATH_SITE, manual=False))],
+                   source_id="test-web", collector="web-detect")
+    data = read_bytes(output)
+    web_assets.replace_bytes(output, data + b" ")
+    complete(config, 1, items, sites={BASE_SITE: True, PATH_SITE: True})
+    for _ in range(2):
+        assert managed_rows(config) == [old] and not auto_events(users)
+        assert sync.COVERAGE_WARNING in page(client)
+        reconcile(config)
+    web_assets.replace_bytes(output, data)
+    reconcile(config)
+    assert managed_rows(config) == [row("php", "8.3.0")] and len(auto_events(users)) == 1
+
+
+def test_normalized_name_alone_cannot_authorize_managed_add(blank):
+    config, users, client = setup(blank, "auto")
+    label = "Ａcme"
+    original, _ = web_assets.paths(config, "Acme")
+    allowlist, _ = web_assets.paths(config, label)
+    document, _ = web_assets.read_allowlist(original, "Acme")
+    web_assets.save_allowlist(allowlist, {**document, "client": label})
+    web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
+    item = product("sample", "1", client=label)
+    complete(config, 1, [item], client=label)
+    assert not auto_events(users)
+    response = client.post("/web-assets/inventory/preview", data={
+        "csrf": csrf(client), "client": label, "action": "all"})
+    assert response.status_code == 400 and "/web-assets/inventory/save" not in response.text
+    assert not (config.inventory_directory / f"{client_key(label)}.json").exists()
+    assert "owner does not match" in client.get("/web-assets/changes", query_string={"client": label}).text
+
+
+def test_deferred_update_cannot_supply_another_updates_coverage(snapshots_on):
+    config, _, client = setup(snapshots_on, "auto")
+    extra = (*BASE_SITE[:3], "/new")
+    for path in ("/about", "/new"):
+        assert save(client, path=path).status_code == 303
+    old = [row("php", "1"), row("php", "2", site=PATH_SITE), row("other", "1")]
+    write_auto_rows(config, old, sites=[BASE_SITE, PATH_SITE, BASE_SITE])
+    items = [product("php", "2"), product("php", "3", site=PATH_SITE),
+             product("php", "1", site=extra), product("other", "2")]
+    complete(config, 1, items, sites={BASE_SITE: True, PATH_SITE: True, extra: True})
+    assert managed_rows(config) == [*old[:2], row("other", "2")]
+    assert sync.COVERAGE_WARNING in page(client)
+
+
+def test_package_replaced_by_plain_row_cannot_be_readopted_on_absence(blank):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    item = product("sample", "1", npm=True)
+    complete(config, 1, [item])
+    plain = row("sample", "1")
+    write_managed(config, [plain])
+    for number in range(2, 6):
+        complete(config, number)
+        assert managed_rows(config) == [plain]
+    assert "Inventory conflict" in page(client)
+
+
+def test_backup_restore_requires_manual_removal_even_after_fresh_detection(blank, monkeypatch):
     from cvebeacon import backup
 
     config, users, client = setup(blank, "auto", auto_remove="on")
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     missing = row("missing", "1")
-    write_managed(config, [missing])
+    write_auto_rows(config, [missing])
     complete(config, 1)
     complete(config, 2)
     state = sync.state_path(config, "Acme")
@@ -3208,4 +3404,543 @@ def test_restore_disarms_due_removals_until_new_complete_detection(blank, monkey
     complete(config, 5)
     now += timedelta(days=31)
     reconcile(config)
-    assert not (config.inventory_directory / f"{client_key('Acme')}.json").exists()
+    assert managed_rows(config) == [missing] and not auto_events(users)
+    proposal = sync.inspect(config, "Acme").proposals[missing.asset_id[:-2]]
+    assert proposal.manual and proposal.can_remove
+
+
+def test_owner_mismatch_blocks_changes_and_retry(blank):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    label = "Ａcme"
+    original, _ = web_assets.paths(config, "Acme")
+    allowlist, _ = web_assets.paths(config, label)
+    document, _ = web_assets.read_allowlist(original, "Acme")
+    web_assets.save_allowlist(allowlist, {**document, "client": label})
+    web_assets.replace_bytes(sync.mode_path(allowlist), read_bytes(sync.mode_path(original)))
+    item = product("sample", "2", client=label)
+    saved = replace(row("sample", "1", client=label), client="Acme")
+    write_managed(config, [saved])
+    # A previous installation could confirm a run against this other profile.
+    run(config, 1, [item], client=label)
+    document, revision = web_assets.read_allowlist(allowlist, label)
+    observation = sync._observation(web_assets.paths(config, label)[1], label, revision, document["assets"])
+    state = dict(sync._empty_state(label), confirmed=observation.id)
+    data = read_bytes(config.inventory_directory / f"{client_key(label)}.json")
+    state["binding"] = sync._binding(state, observation, data, {"name": "Acme"}, sync._config_revision(config))
+    path = sync.state_path(config, label)
+    web_assets.replace_bytes(path, sync._encoded(state))
+    with locked(config):
+        sync.reconcile_locked(config, label)
+    assert managed_rows(config) == [saved] and read_bytes(path) == sync._encoded(state)
+    for number, products in enumerate(([item], [], []), 1):
+        complete(config, number, products, client=label)
+        with locked(config):
+            sync.reconcile_locked(config, label)
+        assert managed_rows(config) == [saved] and not auto_events(users)
+        text = client.get("/web-assets/changes", query_string={"client": label}).text
+        assert "owner does not match" in text and "No inventory changes to review" not in text
+
+
+@pytest.mark.parametrize("source", ["version", "category", "products", "review"])
+def test_persons_row_requires_a_decision_in_auto(blank, source):
+    from test_web_assets_inventory import preview
+
+    config, users, client = setup(blank, "off" if source == "products" else
+                                   "review" if source == "review" else "auto")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    item = product("sample", "1")
+    complete(config, 1, [item])
+    if source == "products":
+        assert save_inventory(client, preview(client, action="all")).status_code == 303
+    elif source == "review":
+        fields = selection(page(client), item)
+        proposed = client.post("/web-assets/inventory/preview", data={
+            **fields, "pick": item["asset_id"], "action": "sync-add", "client": "Acme", "csrf": csrf(client)})
+        assert save_inventory(client, proposed).status_code == 303
+    else:
+        write_managed(config, [replace(row("sample", "1"), **{source: "9" if source == "version" else "custom"})])
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    before = managed_rows(config)
+    count = len(auto_events(users))
+    complete(config, 2, [product("sample", "2")])
+    reconcile(config)
+    assert managed_rows(config) == before and len(auto_events(users)) == count
+    text = card(page(client))
+    assert "Version changed" in text and 'value="keep-version"' in text
+    assert post(client, "update", **selection_any(text, item)).status_code == 303
+    updated = replace(before[0], version="2")
+    for number in (3, 4):
+        complete(config, number)
+        reconcile(config)
+        assert managed_rows(config) == [updated]
+    text = card(page(client))
+    assert "Pending removal" not in text and 'value="remove"' in text
+    assert post(client, "remove", **selection_any(text, item)).status_code == 303
+
+
+def test_pre_digest_rows_stay_personal_even_if_exact(blank):
+    config, _, client = setup(blank, "auto")
+    exact, edited = product("exact", "1"), product("edited", "1")
+    complete(config, 1, [exact, edited])
+    path = sync.state_path(config, "Acme")
+    state = json.loads(read_bytes(path))
+    for entry in state["entries"].values():
+        entry.pop("digest", None)
+    web_assets.replace_bytes(path, sync._encoded(state))
+    custom = replace(row("edited", "1"), category="custom")
+    write_managed(config, [row("exact", "1"), custom])
+    complete(config, 2, [product("exact", "2"), product("edited", "2")])
+    assert managed_rows(config) == [row("exact", "1"), custom]
+    assert "Version changed" in card(page(client))
+    write_managed(config, [row("exact", "2"), row("edited", "1")])
+    complete(config, 3, [product("exact", "3"), product("edited", "3")])
+    assert managed_rows(config) == [row("exact", "2"), row("edited", "1")]
+    entries = json.loads(read_bytes(path))["entries"]
+    assert entries[exact["asset_id"]]["digest"] == ""
+    assert entries[edited["asset_id"]]["digest"] == ""
+
+
+@pytest.mark.parametrize("evidence", ["partial", "blank", "absent", "conflict"])
+def test_keep_and_ignore_wait_for_a_different_usable_proposal(blank, evidence):
+    config, _, client = setup(blank)
+    write_auto_rows(config, [row("kept", "1")])
+    items = [product("kept", "2"), product("ignored", "2")]
+    complete(config, 1, items)
+    for action, item in zip(("keep-version", "ignore"), items):
+        assert post(client, action, **selection(page(client), item)).status_code == 303
+    assert post(client, "mode", mode="auto").status_code == 303
+    if evidence == "partial":
+        complete(config, 2, [dict(item, versions=["3"]) for item in items],
+                 status="partial", sites={BASE_SITE: False})
+    else:
+        versions = [] if evidence == "blank" else ["2", "3"]
+        complete(config, 2, [] if evidence == "absent" else
+                 [dict(item, versions=versions, evidence_types=["header"]) for item in items])
+    complete(config, 3, items)
+    assert managed_rows(config) == [row("kept", "1")]
+    complete(config, 4, [dict(item, versions=["4"]) for item in items])
+    assert managed_rows(config) == [row("kept", "1"), row("ignored", "4")]
+    assert sync.inspect(config, "Acme").proposals[items[0]["asset_id"]].manual
+
+
+@pytest.mark.parametrize("decision", ["keep-version", "keep-removal"])
+def test_keep_requires_new_handover_for_updates_and_removal(blank, decision, monkeypatch):
+    from test_web_product_results import handover_form
+
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    original, changed = product("widget", "1"), product("widget", "2")
+    complete(config, 1, [original])
+    assert post(client, "mode", mode="review").status_code == 303
+    for number in (2, 3):
+        complete(config, number, [changed] if decision == "keep-version" else [])
+    assert post(client, decision, **selection(page(client), original)).status_code == 303
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    complete(config, 4, [product("widget", "3")])
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 5)
+    complete(config, 6)
+    assert sync.inspect(config, "Acme").proposals[original["asset_id"]].manual
+    now += timedelta(days=config.web.removal_grace_days + 1)
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 7, [changed])
+    selected = post(client, "handover", **handover_form(page(client)))
+    assert post(client, "confirm-handover", **handover_form(selected.text)).status_code == 303
+    assert not json.loads(sync.state_path(config, "Acme").read_bytes())["binding"]
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "1")]
+    complete(config, 8, [changed])
+    assert managed_rows(config) == [row("widget", "2")]
+
+
+@pytest.mark.parametrize("decision", ["keep-version", "keep-removal"])
+def test_fresh_handover_supersedes_a_keep(blank, decision):
+    from test_web_product_results import handover_form
+
+    config, _, _, client = blank
+    web_assets.save_allowlist(web_assets.paths(config, "Acme")[0],
+                              {"client": "Acme", "assets": [{"hostname": HOST}]})
+    assert post(client, "mode", mode="auto").status_code == 303
+    original, changed = product("widget", "1"), product("widget", "2")
+    complete(config, 1, [original])
+    assert post(client, "mode", mode="review").status_code == 303
+    complete(config, 2, [changed] if decision == "keep-version" else [])
+    complete(config, 3, [changed] if decision == "keep-version" else [])
+    assert post(client, decision, **selection(page(client), original)).status_code == 303
+    complete(config, 4, [changed if decision == "keep-version" else original])
+    text = page(client)
+    assert "web-sync-table" in text.split("Manually managed rows", 1)[1] and 'data-label="Version"' in text
+    check = post(client, "handover", **handover_form(text))
+    assert post(client, "confirm-handover", **handover_form(check.text)).status_code == 303
+    assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
+    assert managed_rows(config) == [row("widget", "1")]
+    if decision == "keep-version":
+        complete(config, 5, [changed])
+        assert managed_rows(config) == [row("widget", "2")]
+    else:
+        complete(config, 5)
+        complete(config, 6)
+        proposal = sync.inspect(config, "Acme").proposals[original["asset_id"]]
+        assert proposal.can_remove and not proposal.kept and not proposal.manual
+
+
+def test_auto_reserves_each_version_at_a_site(blank, monkeypatch):
+    config, _, client = setup(blank, "auto")
+    assert save(client, path="/about").status_code == 303
+    sites = {BASE_SITE: True, PATH_SITE: True}
+    items = [product("sample", "1", site=site) for site in sites]
+    indexes = []
+
+    def indexed(*args, **kwargs):
+        indexes.append(coverage(*args, **kwargs))
+        return indexes[-1]
+
+    coverage = sync.WebCoverage
+    monkeypatch.setattr(sync, "WebCoverage", indexed)
+    complete(config, 1, items, sites=sites)
+    assert len(indexes) == 1
+    assert managed_rows(config) == [row("sample", "1")]
+
+
+def test_update_cannot_collide_with_an_import(blank):
+    config, _, client = setup(blank, "auto")
+    other = replace(row("sample", "2"), asset_id="import")
+    write_auto_rows(config, [row("sample", "1")], personal=[other])
+    complete(config, 1, [product("sample", "2")])
+    assert managed_rows(config) == [row("sample", "1"), other]
+    assert "Inventory conflict" in page(client)
+    assert post(client, "mode", mode="review").status_code == 303
+    assert 'value="update"' not in card(page(client))
+
+
+def test_auto_uses_exact_embedded_version_for_updates(blank):
+    config, _, _ = setup(blank, "auto")
+    for number, version in enumerate(("6.7.2", "6.7.3", "6.7.3"), 1):
+        cpe = f"cpe:2.3:a:wordpress:wordpress:{version}:*:*:*:*:*:*:*"
+        item = dict(product("wordpress", ""), versions=[], cpe=cpe)
+        complete(config, number, [item])
+        assert managed_rows(config) == [replace(row("wordpress", version), cpe=cpe)]
+
+
+def test_auto_cannot_remove_an_edited_row_after_two_misses(blank):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    complete(config, 1, [product("sample", "1")])
+    complete(config, 2)
+    edited = replace(row("sample", "1"), category="custom")
+    write_managed(config, [edited])
+    complete(config, 3)
+    reconcile(config)
+    assert managed_rows(config) == [edited]
+    text = card(page(client))
+    assert 'value="remove"' in text and "Pending removal" not in text
+
+
+def test_incomplete_or_blank_return_does_not_cancel_removal_keep(blank, monkeypatch):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    now = NOW
+    monkeypatch.setattr(sync, "_now", lambda: now)
+    item = product("sample", "1")
+    complete(config, 1, [item])
+    complete(config, 2)
+    complete(config, 3)
+    assert post(client, "keep-removal", **selection(page(client), item)).status_code == 303
+    complete(config, 4, [item], status="partial", sites={BASE_SITE: False})
+    complete(config, 5, [dict(item, versions=[], evidence_types=["header"])])
+    complete(config, 6)
+    complete(config, 7)
+    now += timedelta(days=31)
+    reconcile(config)
+    assert managed_rows(config) == [row("sample", "1")]
+    assert "Kept in inventory" in page(client)
+
+
+def test_other_site_update_is_independent_of_missing_snapshot(snapshots_on):
+    config, _, client = setup(snapshots_on, "auto")
+    other = ("https", "other.invalid", 443, "/")
+    assert save(client, path="/about").status_code == 303
+    assert save(client, hostname=other[1]).status_code == 303
+    old = row("php", "1")
+    write_auto_rows(config, [old, row("php", "1", site=other)], sites=[BASE_SITE, other])
+    items = [product("php", "2"), product("php", "1", site=PATH_SITE), product("php", "2", site=other)]
+    complete(config, 1, items, sites={BASE_SITE: True, PATH_SITE: True, other: True})
+    assert managed_rows(config) == [old, row("php", "2", site=other)]
+    assert sync.COVERAGE_WARNING in page(client)
+
+
+def test_package_spelling_blocks_auto_and_explains_why(blank):
+    config, _, client = setup(blank, "auto")
+    plain = Asset("import", "vuejs", "vue", "3.3.4", client="Acme", system_id=HOST)
+    write_managed(config, [plain])
+    item = dict(product("vuejs", "3.3.4", identity=["vuejs", "vue.js"]),
+                product="vue.js", ecosystem="npm", package="vue")
+    complete(config, 1, [item])
+    assert managed_rows(config) == [plain]
+    assert "import" in card(page(client))
+
+
+def test_products_add_before_first_confirmed_run_is_never_adopted(blank):
+    from test_web_assets_inventory import preview
+
+    config, _, client = setup(blank, "off")
+    item = product("sample", "1")
+    run(config, 1, [item])
+    assert save_inventory(client, preview(client, action="all")).status_code == 303
+    assert post(client, "mode", mode="auto").status_code == 303
+    complete(config, 2, [product("sample", "2")])
+    assert managed_rows(config) == [row("sample", "1")]
+    assert post(client, "keep-version", **selection(page(client), item)).status_code == 303
+    complete(config, 3, [product("sample", "2")])
+    assert "Version changed" not in card(page(client))
+
+
+def test_keep_survives_a_miss_streak_and_versionless_return(blank):
+    config, _, client = setup(blank)
+    item = product("sample", "2")
+    write_auto_rows(config, [row("sample", "1")])
+    complete(config, 1, [item])
+    assert post(client, "keep-version", **selection(page(client), item)).status_code == 303
+    assert post(client, "mode", mode="auto").status_code == 303
+    complete(config, 2)
+    complete(config, 3)
+    complete(config, 4, [dict(item, versions=[])])
+    complete(config, 5, [item])
+    assert managed_rows(config) == [row("sample", "1")]
+
+
+def test_owner_mismatch_does_not_arm_auto_or_change_sync_state(blank):
+    config, users, client = setup(blank, "auto")
+    write_managed(config, [row("sample", "1", client="Other")])
+    path = sync.state_path(config, "Acme")
+    complete(config, 1, [product("other", "2")])
+    assert not path.exists()
+    assert not auto_events(users)
+    assert "owner does not match" in page(client)
+
+
+def test_incomplete_package_identity_does_not_forget_a_keep(blank):
+    config, _, client = setup(blank)
+    item = product("sample", "2", npm=True)
+    write_managed(config, [row("sample", "1", npm=True)])
+    complete(config, 1, [item])
+    assert post(client, "keep-version", **selection(page(client), item)).status_code == 303
+    complete(config, 2, [dict(product("sample", ""), versions=[])], status="partial", sites={BASE_SITE: False})
+    complete(config, 3, [item])
+    assert "Version changed" not in card(page(client))
+
+
+def test_auto_reserves_update_before_add_from_another_path(blank):
+    config, _, client = setup(blank, "auto")
+    assert save(client, path="/about").status_code == 303
+    sites = {BASE_SITE: True, PATH_SITE: True}
+    complete(config, 1, [product("sample", "1")], sites=sites)
+    complete(config, 2, [product("sample", "2", site=PATH_SITE), product("sample", "2")], sites=sites)
+    assert managed_rows(config) == [row("sample", "2")]
+
+
+def test_auto_explains_add_waiting_for_a_missing_snapshot(snapshots_on):
+    config, _, client = setup(snapshots_on, "auto")
+    complete(config, 1, [product("sample", "1")])
+    text = card(page(client))
+    assert sync.COVERAGE_WARNING in text and "No inventory changes to review" not in text
+
+
+def test_personal_update_never_promises_a_future_auto_write(blank):
+    config, _, client = setup(blank)
+    write_managed(config, [replace(row("sample", "1"), category="custom")])
+    complete(config, 1, [product("sample", "2")])
+    assert post(client, "mode", mode="auto").status_code == 303
+    text = card(page(client))
+    assert "Version changed" in text and "before Auto can apply" not in text
+    assert "Manual review required" in text
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_legacy_manual_only_product_stays_personal(blank, observed):
+    config, _, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    item = dict(product("file-name", "1", identity=["file-name", "sample"]), product="sample", inventory=False)
+    saved = sync.actions.build_row(item, "Acme", "1")
+    write_managed(config, [saved])
+    complete(config, 1, [item] if observed else [])
+    complete(config, 2)
+    complete(config, 3)
+    assert managed_rows(config) == [saved]
+    assert 'value="remove"' in card(page(client))
+
+
+@pytest.mark.parametrize("change", ["update", "remove"])
+def test_auto_requires_a_recorded_write_even_for_an_exact_import(blank, change):
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    original = row("sample", "1")
+    write_managed(config, [original])
+    for number in (1, 2):
+        complete(config, number, [product("sample", "2")] if change == "update" else [])
+        reconcile(config)
+    assert managed_rows(config) == [original] and not auto_events(users)
+    assert f'value="{change}"' in card(page(client))
+
+
+def import_widget(client, path, source, category="web-server", mode="replace"):
+    from test_dashboard_inventory import paste_upload, submit, upload
+
+    url = f"/watch/clients/{path.stem}?name=Acme"
+    data = ("asset_id,vendor,product,version,system_id,category\n"
+            f"{row('widget', '1.0').asset_id},widget,widget,1.0,{HOST},{category}\n")
+    form = upload(client, url, data.encode()) if source == "csv" else paste_upload(client, url, data)
+    result = submit(client, url, form, mode=mode, system_id="4", category="5")
+    assert result.status_code == 303, result.text
+    return url
+
+
+@pytest.mark.parametrize("source", ["paste", "csv", "restore", "remove-add", "client", "backup"])
+@pytest.mark.parametrize("next_change", ["update", "remove"])
+def test_human_publication_revokes_auto_even_for_equal_content(blank, source, next_change):
+    from cvebeacon import backup
+
+    config, users, client = setup(blank, "auto", auto_remove="on")
+    config = write_web_config(blank, config, WebConfig(removal_grace_days=0))
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    original = dict(product("widget", "1.0"), category="web-server")
+    complete(config, 1, [original])
+    before = managed_rows(config)
+    if source == "client":
+        archive = client_archive.delete_client(config, path.stem, "Acme", users=users, actor="admin")
+        client_archive.restore_client(config, archive, users=users, actor="admin")
+    elif source == "backup":
+        saved = backup.create(config)
+        backup.restore(config, saved.id)
+    elif source == "restore":
+        url = import_widget(client, path, "paste", "private")
+        assert managed_rows(config)[0].category == "private"
+        assert change(client, url, "restore", version=versions(path)[0].name.split(".")[1]).status_code == 303
+    elif source == "remove-add":
+        url = f"/watch/clients/{path.stem}?name=Acme"
+        assert change(client, url, "remove", confirm="remove").status_code == 303
+        import_widget(client, path, "paste", mode="add")
+    else:
+        import_widget(client, path, source)
+    assert managed_rows(config) == before
+    state = sync._read_state(sync.state_path(config, "Acme"), "Acme")
+    assert not state["binding"] and not state["entries"][original["asset_id"]]["digest"]
+    for number in (2, 3):
+        complete(config, number, [product("widget", "2.0")] if next_change == "update" else [])
+        reconcile(config)
+        assert managed_rows(config) == before
+
+
+def test_append_retains_only_untouched_auto_rows_and_fails_closed(blank, monkeypatch):
+    config, _, client = setup(blank, "auto")
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+    complete(config, 1, [product("other", "1")])
+    before = managed_rows(config)
+    state_path = sync.state_path(config, "Acme")
+    saved = read_bytes(state_path)
+    replace_bytes = inventory_journal.replace_bytes
+
+    def interrupt(target, data):
+        if target.name == inventory_journal.PARTS["sync"]:
+            raise OSError
+        replace_bytes(target, data)
+
+    from test_dashboard_inventory import paste_upload, submit
+
+    url = f"/watch/clients/{path.stem}?name=Acme"
+    data = "asset_id,vendor,product,version\nextra,extra,extra,1\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(inventory_journal, "replace_bytes", interrupt)
+        result = submit(client, url, paste_upload(client, url, data), mode="add")
+        assert result.status_code == 503
+    assert managed_rows(config) == before and read_bytes(state_path) == saved
+    import_widget(client, path, "paste", mode="add")
+    assert not sync._read_state(state_path)["binding"]
+    complete(config, 2, [product("other", "2"), product("widget", "2")])
+    assert [a.version for a in managed_rows(config)] == ["2", "1.0"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_auto_covers_a_later_site_in_either_order(blank, reverse):
+    config, _, client = setup(blank, "auto")
+    second = ("https", "b.test", 443, "/")
+    assert save(client, hostname=second[1]).status_code == 303
+    sites = {BASE_SITE: True, second: True}
+    items = [product("widget", "1.0", site=site) for site in sites]
+    if reverse:
+        items.reverse()
+    complete(config, 1, items[:1], sites=sites)
+    complete(config, 2, items, sites=sites)
+    complete(config, 3, items[::-1], sites=sites)
+    reconcile(config)
+    assert {a.system_id for a in managed_rows(config)} == {HOST, "b.test"}
+    assert len(managed_rows(config)) == 2
+
+
+def test_auto_respects_site_less_coverage_on_update(blank):
+    config, _, _ = setup(blank, "auto")
+    old = row("widget", "1.0")
+    shared = replace(old, asset_id="shared", system_id="", version="2.0")
+    write_auto_rows(config, [old], personal=[shared])
+    complete(config, 1, [product("widget", "2.0")])
+    assert managed_rows(config) == [old, shared]
+
+
+def test_manual_update_cannot_depend_on_a_simultaneous_auto_move(blank):
+    config, _, client = setup(blank, "auto")
+    assert save(client, path="/about").status_code == 303
+    sites = {BASE_SITE: True, PATH_SITE: True}
+    moving, manual = row("widget", "2"), row("widget", "1", site=PATH_SITE)
+    write_auto_rows(config, [moving], personal=[manual])
+    run(config, 1, [product("widget", "3"), product("widget", "2", site=PATH_SITE)], sites=sites)
+    current = sync.inspect(config, "Acme")
+    assert not current.proposals and moving.asset_id in current.conflicts
+
+
+def test_changes_explains_manual_count_and_blank_update(blank):
+    config, _, client = setup(blank, "auto")
+    write_auto_rows(config, [row("auto", "1")], personal=[row("widget", ""), row("older", "1")])
+    complete(config, 1, [product("auto", "1"), product("widget", "2.0"), product("older", "1")])
+    text = card(page(client))
+    assert "2 web inventory rows require manual decisions" in text
+    assert "Version not disclosed → 2.0" in text
+    assert post(client, "mode", mode="review").status_code == 303
+    assert "require manual decisions" not in card(page(client))
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_undo_of_interrupted_restore_returns_rows_to_manual_control(blank, monkeypatch, pending):
+    from cvebeacon import backup, backup_restore
+
+    config, _, _ = setup(blank, "auto")
+    complete(config, 1, [product("widget", "1.0")])
+    saved = backup.create(config)
+    path = config.inventory_directory / f"{client_key('Acme')}.json"
+
+    def interrupt_current(target, data):
+        if target == path:
+            raise OSError("publication interrupted")
+        web_assets.replace_bytes(target, data)
+
+    with monkeypatch.context() as patch:
+        if pending:
+            patch.setattr(inventory_journal, "replace_bytes", interrupt_current)
+        complete(config, 2, [product("widget", "2.0")])
+    assert inventory_journal.pending_exists(path.parent) == pending
+
+    def interrupt(*args, **kwargs):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(update_state, "migrate", interrupt)
+        patch.setattr(backup_restore.Folders, "undo", interrupt)
+        with pytest.raises(backup.BackupError, match="rollback"):
+            backup.restore(config, saved.id)
+    safety = backup_restore.pending_restore(config)["safety"]
+    assert backup.restore(config, safety)["undo"]
+    reconcile(config)
+    assert managed_rows(config) == [row("widget", "2.0")]
+    complete(config, 3, [product("widget", "3.0")])
+    assert managed_rows(config) == [row("widget", "2.0")]

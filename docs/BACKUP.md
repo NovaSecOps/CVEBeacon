@@ -148,8 +148,11 @@ also names an input there, changing the live setting alone cannot resolve the
 conflict. Use `--no-managed`, then return the separately saved input to the
 path in the restored configuration or reapply its new path. Validate the
 inventory before resuming work. Clients present only in the live folders are kept aside and are no
-longer active. Review the count and names before confirming. Run a new complete
-Web detection before expecting automatic changes, including overdue removals.
+longer active. Review the count and names before confirming. Restored web
+inventory rows need manual decisions even after a new complete detection.
+Auto can still add new products. To let Auto manage restored web rows, run a
+complete detection, open **Changes** and confirm the matching rows under
+**Manually managed rows**. Each confirmation covers up to 100 rows.
 
 Use `cvebeacon backup restore ID --no-managed` or **Skip managed files** to
 keep the current managed folders active. This also lets you restore the rest
@@ -365,6 +368,11 @@ folders back and clears the marker. If interrupted again, repeat that step.
 Undo removes recorded staging files only when their identities still match.
 Finish recovery before changing versions and inspect older `.backup-*` files
 and validation folders for leftover keys.
+
+Undo also puts returned web inventory rows under manual control. After Undo
+finishes, run a complete detection before handing any matching rows back to
+Auto on **Changes**.
+
 **Choose the safety backup ID for undo only.** Any other ID starts a fresh
 restore with its own checks and safety copy after undo finishes. A refusal at
 that point leaves the original state in place.

@@ -16,18 +16,18 @@ from .applicability import exact_cpe_version
 from .config import WEB_SYNC_MODES, AppConfig, load_config
 from .dashboard_inventory import _commit_change, _current, _publish, _revision
 from .errors import CVEBeaconError, ConfigurationError, StateError
-from .identity import identity_conflict, normalize_asset, package_name, parse_purl, purl_string
+from .identity import normalize_asset, parse_purl, purl_string
 from .inventory import MAX_CONTRACT_ROWS
-from .inventory_journal import pending_exists, recover, remove_file
-from .managed_inventory import client_key, encode_records, normalized_client
+from .inventory_journal import PARTS, pending_exists, recover, remove_file
+from .managed_inventory import client_key, encode_records
 from .models import Asset
 from .private_storage import private_directory
 from .sources.nvd import split_cpe23
 from .web_endpoints import canonical_endpoint
-from .web_inventory import (MAX_BYTES, UNSAFE_ID_TEXT, WEB_ASSET_ID, WEB_SYNC_SCHEMA, _timestamp,
-                            decode_json, read_bytes, read_web_snapshot, sync_identity_matches,
-                            valid_npm_name, valid_sync_identity, web_asset_id, web_cpe_fields,
-                            web_product_key)
+from .web_inventory import (GENERIC_VENDORS, MAX_BYTES, UNSAFE_ID_TEXT, WEB_ASSET_ID, WEB_SYNC_SCHEMA,
+                            WebCoverage, _timestamp, decode_json, matches_version, npm_purl, read_bytes, read_web_snapshot,
+                            row_key, shown_versions, sync_identity_matches, valid_sync_identity, web_asset_id, web_associated,
+                            web_decision)
 
 LOG = logging.getLogger("cvebeacon")
 MISSES_REQUIRED = 2
@@ -35,13 +35,18 @@ MODE_CHOICES = ("default", *WEB_SYNC_MODES)
 REMOVAL_CHOICES = ("default", "off", "on")
 STATE_WARNING = "Web inventory sync state could not be read. No sync changes were made."
 SETTINGS_WARNING = "The client’s web inventory sync setting could not be read. No sync changes were made."
-COVERAGE_WARNING = "Automatic removal is waiting for confirmed coverage of detected products."
+COVERAGE_WARNING = "Automatic changes are waiting for confirmed coverage of detected products."
 RESULTS_WARNING = "Web inventory sync could not read the latest detection. No sync changes were made."
 WRITE_WARNING = "Web inventory sync could not finish. Check storage and try again."
 WAITING = "Run detection to check for inventory changes using the current web assets."
 STALE = "The proposed change is no longer available. Review the latest inventory changes."
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+class OwnerMismatch(ConfigurationError):
+    def __init__(self):
+        super().__init__("The managed inventory owner does not match this web client. No sync changes were made.")
 
 
 def _now():
@@ -61,7 +66,11 @@ class Settings:
     mode_override: str
     removal_override: str
     mode: str
-    auto_remove: bool
+    remove_in_auto: bool
+
+    @property
+    def auto_remove(self):
+        return self.mode == "auto" and self.remove_in_auto
 
 
 def mode(config, allowlist):
@@ -79,7 +88,7 @@ def mode(config, allowlist):
     remove = saved.get("auto_remove", config.web.inventory_auto_remove)
     return Settings(saved.get("mode", "default"),
                     ("on" if remove else "off") if "auto_remove" in saved else "default",
-                    active, active == "auto" and remove)
+                    active, remove)
 
 
 def _require_writable(config, client):
@@ -172,14 +181,19 @@ def _initial_state(web_key):
 
 def _empty_entry(site, identity=None):
     return {"site": site, "identity": identity, "misses": 0, "since": None,
-            "decision": "", "signature": ""}
+            "decision": "", "signature": "", "digest": ""}
 
 
 def _read_state(path, client=None, *, legacy=False, raw=None):
     web_key = web_assets.client_key(client) if client is not None else path.stem.rsplit(".", 1)[-1]
     initial = _initial_state(web_key)
     try:
-        state = decode_json(read_bytes(path) if raw is None else raw, max_items=MAX_CONTRACT_ROWS * 10 + 32)
+        state = decode_json(read_bytes(path) if raw is None else raw, max_items=MAX_CONTRACT_ROWS * 11 + 32)
+        # Undo also revokes the staged copy. Its filename carries no client key.
+        if client is None and path.name == PARTS["sync"] and isinstance(state, dict):
+            if not _matches(_DIGEST, state.get("client")):
+                raise ValueError
+            initial["client"] = state["client"]
         if legacy and isinstance(state, dict) and _matches(_DIGEST, state.get("client")):
             if state["client"] != initial["client"]:
                 return None
@@ -202,11 +216,12 @@ def _read_state(path, client=None, *, legacy=False, raw=None):
                 or not isinstance(state["entries"], dict) or len(state["entries"]) > MAX_CONTRACT_ROWS):
             raise ValueError
         for identity, entry in state["entries"].items():
-            older_entry = isinstance(entry, dict) and set(entry) == set(_empty_entry("")) - {"identity"}
+            older_entry = isinstance(entry, dict) and set(entry) == set(_empty_entry("")) - {"identity", "digest"}
             if older_entry:
                 entry["identity"] = None
             if (not _matches(WEB_ASSET_ID, identity) or not isinstance(entry, dict)
-                    or set(entry) != set(_empty_entry(""))
+                    or set(entry) | {"digest"} != set(_empty_entry(""))
+                    or (entry.get("digest", "") != "" and not _matches(_DIGEST, entry["digest"]))
                     or not _matches(WEB_ASSET_ID, entry["site"])
                     or (entry["identity"] is not None and not valid_sync_identity(entry["identity"]))
                     or type(entry["misses"]) is not int or not 0 <= entry["misses"] <= MISSES_REQUIRED
@@ -246,13 +261,33 @@ def _revoke_binding(path, state):
     web_assets.replace_bytes(path, _encoded(state))
 
 
+def _revoke_writes(state, untouched=()):
+    # Only an append has rows that the person did not write.
+    changed = bool(state["binding"])
+    state["binding"] = ""
+    retained = _web_rows(untouched)
+    for identity, entry in state["entries"].items():
+        if identity not in retained and entry.get("digest"):
+            entry["digest"] = ""
+            changed = True
+    return changed
+
+
+def personal_write(config, client, untouched):
+    """Return the sync bytes for the same journal as a human inventory write."""
+    path = state_path(config, client)
+    state, _ = _load_state(path, client)
+    if _revoke_writes(state, untouched):
+        return path, _encoded(state)
+
+
 def clear_restored_binding(path, *, staged=False):
-    """Revoke a restored run without needing the original allowlist label."""
+    """Revoke both run and row authority inside the client or backup restore."""
     raw = read_bytes(path) if staged else None
     try:
         # Read before decoding so a transient failure cannot look like rejected state.
         state = _read_state(path, raw=raw if staged else read_bytes(path))
-        if not state or not state["binding"]:
+        if not state:
             return
         # A sync session must be able to encode the original state before applying it.
         _encoded(state)
@@ -261,7 +296,8 @@ def clear_restored_binding(path, *, staged=False):
     except (ConfigurationError, StateError, ValueError):
         # Rejected state cannot authorize a retry. Preserve it for recovery.
         return
-    _revoke_binding(path, state)
+    if _revoke_writes(state):
+        _revoke_binding(path, state)
 
 
 def _load_state(path, client):
@@ -278,6 +314,29 @@ def _encoded(state):
     if len(data) > MAX_BYTES or len(state["entries"]) > MAX_CONTRACT_ROWS:
         raise ConfigurationError("Web inventory sync reached its storage limit.")
     return data
+
+
+def manual_additions(config, client, rows):
+    """Journal Products additions as personal, even before the first confirmed run."""
+    manual = {}
+    for item, _ in rows:
+        identity = item["asset_id"]
+        if not _matches(WEB_ASSET_ID, identity):
+            continue
+        site = item.get("site_id")
+        # Older reviews without an endpoint need a positive observation before
+        # counting misses. A product ID cannot also be its endpoint ID.
+        if not _matches(WEB_ASSET_ID, site) or not valid_sync_identity(item.get("sync_identity")):
+            manual[identity] = _empty_entry(identity)
+        else:
+            manual[identity] = _empty_entry(site, _association_inputs(item))
+    path = state_path(config, client)
+    state, _ = _load_state(path, client)
+    if not manual and not state["binding"] and not state["entries"]:
+        return None
+    state["binding"] = ""
+    state["entries"].update(manual)
+    return path, _encoded(state)
 
 
 @dataclass(frozen=True)
@@ -358,7 +417,6 @@ def _observation(output, client, allowlist_revision, allowlisted, *, require_com
                     or not sync_identity_matches(inputs, item)
                     or identity != web_asset_id(client, *sites[site][:4], *inputs)):
                 raise ValueError
-            item["in_inventory"] = item["inventory"]
             by_id[identity] = item
         return Observation(metadata["id"], metadata["previous"], sites, by_id, failed, _revision(data))
     except FileNotFoundError:
@@ -403,7 +461,8 @@ def settled_revision(config):
 
 def _binding(state, observation, inventory, profile, config_revision):
     """Bind the parent decision to the exact review, inventory (including absence) and sync state."""
-    digest = hashlib.sha256(_encoded({**state, "binding": ""}))
+    digest = hashlib.sha256(b"web-matching-v3\0")
+    digest.update(_encoded({**state, "binding": ""}))
     digest.update(observation.revision.encode("ascii"))
     digest.update(_revision(inventory).encode("ascii"))
     digest.update(config_revision.encode("ascii"))
@@ -416,7 +475,7 @@ def _legacy_association(client, identity, row, endpoints):
     # before treating any of those rows as belonging to a particular endpoint.
     vendors = {row.vendor}
     if row.vendor == row.product:
-        vendors.update(actions.GENERIC_VENDORS)
+        vendors.update(GENERIC_VENDORS)
     for site, endpoint in endpoints.get(row.system_id, ()):
         for vendor in vendors:
             inputs = [vendor, row.product]
@@ -425,10 +484,33 @@ def _legacy_association(client, identity, row, endpoints):
     return None
 
 
+def _association_inputs(item):
+    # A legacy vendor/product ID alone cannot establish npm scope on a later miss.
+    if item.get("package"):
+        return ["npm\0" + item["package"], ""]
+    return item["sync_identity"]
+
+
 def _verified_association(client, identity, row, entry, endpoint):
     inputs = entry["identity"]
-    return (endpoint is not None and endpoint[1] == row.system_id and inputs is not None
-            and identity == web_asset_id(client, *endpoint[:4], *inputs))
+    if not endpoint or endpoint[1] != row.system_id or not inputs:
+        return False
+    vendor, product = inputs
+    if "\0" not in vendor:
+        return (identity == web_asset_id(client, *endpoint[:4], *inputs)
+                and web_associated(dict(hostname=endpoint[1], vendor=vendor, product=product), row))
+    parts = vendor.split("\0")
+    key = row_key(row)
+    if not key:
+        return False
+    if parts[0] == "npm":
+        if key[0] != npm_purl(parts[1], ""):
+            return False
+        if identity == web_asset_id(client, *endpoint[:4], row.vendor, row.product):
+            return True
+    elif tuple(parts) != key[0]:
+        return False
+    return identity == web_asset_id(client, *endpoint[:4], *inputs)
 
 
 def _web_rows(assets):
@@ -438,35 +520,47 @@ def _web_rows(assets):
 
 
 def _advance(state, observation, client, web_rows, applied_at):
-    if observation.id == state["run"]:
-        # An operator may have added one of this run's products after viewing it.
-        for identity in (web_rows.keys() & observation.products.keys()) - state["entries"].keys():
-            item = observation.products[identity]
-            if item["hostname"] == web_rows[identity].system_id:
-                state["entries"][identity] = _empty_entry(item["site_id"], item["sync_identity"])
-        return
+    repeated = observation.id == state["run"]
     endpoints = {}
     for site, endpoint in observation.sites.items():
         endpoints.setdefault(endpoint[1], []).append((site, endpoint))
     entries = state["entries"]
-    confirmed = state["confirmed"] == observation.id
+    confirmed = not repeated and state["confirmed"] == observation.id
     continuity = observation.previous == state["run"]
     for identity in entries.keys() | web_rows.keys():
         entry = entries.get(identity)
         item = observation.products.get(identity)
         row = web_rows.get(identity)
+        # Only an unchanged Auto write or explicitly handed-over row carries authority forward.
+        digest = entry.get("digest", "") if entry and row else ""
+        if digest and digest != actions.digest([row]):
+            digest = ""
         if item is not None:
             site = item["site_id"]
-            if row is not None and item["hostname"] != row.system_id:
+            if row is not None and not web_associated(item, row):
+                if entry and entry["decision"] and _verified_association(
+                        client, identity, row, entry, observation.sites[site]):
+                    entry.update(misses=0, digest=digest)
+                else:
+                    entries[identity] = _empty_entry(site)
                 continue
-            if entry is None or entry["site"] != site or entry["since"] is not None:
-                entries[identity] = _empty_entry(site, item["sync_identity"])
-            else:
-                entry.update(identity=item["sync_identity"], misses=0)
+            if entry is None or entry["site"] != site:
+                entry = entries[identity] = _empty_entry(site)
+            entry.update(identity=_association_inputs(item), misses=0, digest=digest)
+            if entry["decision"] != "keep-removal":
+                entry["since"] = None
+            continue
+        if repeated and (row is None or entry is None):
             continue
         if row is None:
-            if entry["site"] in observation.sites and observation.sites[entry["site"]][-1]:
-                entries.pop(identity)  # Forget an Ignore after a complete absence.
+            if not entry["decision"]:
+                entries.pop(identity)
+            else:
+                entry["digest"] = ""
+            continue
+        # A cleared association needs positive evidence. Reconstructing it from
+        # the replacement's display names would restart misses on the wrong row.
+        if entry is not None and entry["identity"] is None and entry["since"] is None:
             continue
         if entry is None or entry["identity"] is None:
             association = _legacy_association(client, identity, row, endpoints)
@@ -478,8 +572,12 @@ def _advance(state, observation, client, web_rows, applied_at):
             if confirmed:
                 entry["misses"] = 0
         endpoint = observation.sites.get(entry["site"])
-        if (not observation.failed and _verified_association(client, identity, row, entry, endpoint)
-                and endpoint[-1]):
+        if endpoint and not _verified_association(client, identity, row, entry, endpoint):
+            entries[identity] = _empty_entry(entry["site"])
+            continue
+        # A filename or generic banner could only have been added by hand.
+        entry["digest"] = "" if entry["identity"][0] in GENERIC_VENDORS else digest
+        if not observation.failed and endpoint and endpoint[-1]:
             if confirmed:
                 misses = entry["misses"] if continuity else 0
                 entry["misses"] = min(MISSES_REQUIRED, misses + 1)
@@ -487,6 +585,8 @@ def _advance(state, observation, client, web_rows, applied_at):
                     entry["since"] = applied_at.isoformat()
         elif confirmed:
             entry["misses"] = 0
+    if repeated:
+        return
     state.update(blocked="", confirmed="", binding="", applied=False)
     if confirmed:
         state["run"] = observation.id
@@ -506,23 +606,22 @@ class Proposal:
     due: datetime | None = None
     kept: bool = False
     can_remove: bool = False
+    manual: bool = False
 
 
 def _proposal(run_id, kind, identity, site_id, product, site, old=None, new=None, *,
-              since=None, due=None, kept=False, can_remove=False):
+              since=None, due=None, kept=False, can_remove=False, manual=False):
     signature = actions.digest([asset for asset in (old, new) if asset is not None])
     token = hashlib.sha256(json.dumps(
         [run_id, kind, identity, signature, kept, can_remove],
         separators=(",", ":")).encode("ascii")).hexdigest()
-    return Proposal(kind, product, site, old, new, site_id, signature, token, since, due, kept, can_remove)
+    return Proposal(kind, product, site, old, new, site_id, signature, token, since, due, kept, can_remove, manual)
 
 
 def _version_update(item, old):
-    versions = set(actions.detected_versions(item))
-    if len(versions) != 1:
-        return None
-    version = versions.pop()
-    if version == old.version or actions.DISPLAY_LABEL.fullmatch(version):
+    decision = web_decision(item)
+    version = decision.version
+    if not version or matches_version(old.version, [version]) or len(set(shown_versions(item, decision))) != 1:
         return None
     try:
         version = actions.typed_version(version)
@@ -535,82 +634,74 @@ def _version_update(item, old):
         return None
 
 
-def _addition(observation, identity, item, client, managed, snapshots_on):
-    # Readiness follows the saved review's snapshot prediction; removals separately confirm
-    # coverage against the readable snapshot (defer_uncovered_removals).
-    predicted = {item["asset_id"]} if item.get("in_inventory") and item.get("asset_id") else set()
-    if actions.classify(item, snapshots_on=snapshots_on, snapshot_ids=predicted,
-                        managed=managed)[0] != "ready":
+def _addition(observation, identity, item, client, coverage, decision):
+    if coverage.classify(item, decision)[0] != "ready":
         return None
     try:
-        new = actions.build_row(item, client, actions.ready_version(item))
+        new = actions.build_row(item, client, decision.version)
     except actions.RowRefused:
         return None
     return _proposal(observation.id, "add", identity, item["site_id"],
                      item.get("name") or item["product"], item["hostname"], new=new)
 
 
-def _coverage_identity(vendor, product, *, cpe="", ecosystem="", package=""):
-    if ecosystem or package:
-        if ecosystem == "npm" and valid_npm_name(package) and not cpe:
-            return "npm", package
-        return None
-    if cpe:
-        if web_cpe_fields(cpe):
-            # Even an unqualified application CPE must match a CPE here.
-            return "cpe", *web_product_key(vendor, product, cpe=cpe)
-        return None
-    if vendor and product:
-        return web_product_key(vendor, product)
-    return None
+def _snapshots(client, output):
+    try:
+        return actions.snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
+    except (CVEBeaconError, OSError, ValueError):
+        return {}
 
 
-def _row_coverage(asset):
-    if not asset.version or identity_conflict(asset) or asset.commit:
-        return None
-    if asset.purl:
-        purl = parse_purl(asset.purl)
-        identity = _coverage_identity("", "", ecosystem=purl.type, package=package_name(purl))
-    else:
-        identity = _coverage_identity(asset.vendor, asset.product, cpe=asset.cpe,
-                                      ecosystem=asset.ecosystem,
-                                      package=asset.product if asset.ecosystem else "")
-    return (asset.version, identity) if identity is not None else None
+def _site_product(change):
+    asset = change.new or change.old
+    return asset.system_id.casefold(), row_key(asset)[0]
 
 
-def _product_changes(observation, entries, profile, assets, web_rows, snapshots_on):
+def _product_changes(observation, entries, profile, coverage, web_rows, automatic, conflicts):
     if observation.failed:
         return {}
     proposals = {}
-    managed = actions.ManagedIndex(assets)
     for identity, item in observation.products.items():
         row = web_rows.get(identity)
+        entry = entries.get(identity)
         name = item.get("name") or item.get("product") or identity
         if row is not None:
-            if row.system_id != item["hostname"]:
+            if not web_associated(item, row):
                 continue
             updated = _version_update(item, row)
             if updated is None:
-                entry = entries.get(identity)
-                if entry is not None and entry["decision"] == "keep-version":
-                    entry.update(decision="", signature="")
                 continue
             proposal = _proposal(observation.id, "update", identity, item["site_id"],
-                                 name, item["hostname"], row, updated)
+                                 name, item["hostname"], row, updated, manual=not entry["digest"])
             decision = "keep-version"
         else:
-            proposal = _addition(observation, identity, item, profile["name"], managed, snapshots_on)
+            observed = web_decision(item)
+            proposal = _addition(observation, identity, item, profile["name"], coverage, observed)
             if proposal is None:
-                entry = entries.get(identity)
-                if entry is not None and entry["decision"] == "ignore" and observation.sites[item["site_id"]][-1]:
-                    entry.update(decision="", signature="")
+                if existing := item["plain_match"]:
+                    conflicts.add(existing)
                 continue
             decision = "ignore"
-        entry = entries.get(identity)
-        if entry is not None and (entry["decision"], entry["signature"]) != (decision, proposal.signature):
-            entry.update(decision="", signature="")
-        if entry is None or not entry["decision"]:
-            proposals[identity] = proposal
+        if entry and entry["decision"]:
+            if not observation.complete or (entry["decision"], entry["signature"]) == (decision, proposal.signature):
+                continue
+        proposals[identity] = proposal
+
+    # Auto can move a chain of versions together. Manual decisions move just one row.
+    moving = {p.old.asset_id for p in proposals.values() if automatic and p.old and not p.manual}
+    blocked = set()
+    for identity, change in sorted(proposals.items(), key=lambda pair: pair[1].kind == "add"):
+        duplicate = coverage.reserve(observation.products[identity], change.new, () if change.manual else moving)
+        if duplicate:
+            if change.old:
+                conflicts.add(duplicate)
+                blocked.add(_site_product(change))
+            del proposals[identity]
+    for identity, change in list(proposals.items()):
+        if change.old and _site_product(change) in blocked:
+            del proposals[identity]
+        elif identity in entries and entries[identity]["decision"]:
+            entries[identity].update(decision="", signature="", since=None)
     return proposals
 
 
@@ -632,8 +723,7 @@ def _missing_products(observation, state, web_rows, grace, client):
             raise ConfigurationError(STATE_WARNING) from None
         proposals[identity] = _proposal(
             observation.id if observation else state["run"], "remove", identity, site, row.product, row.system_id, old=row,
-            since=since, due=due,
-            kept=kept, can_remove=can_remove)
+            since=since, due=due, kept=kept, can_remove=can_remove, manual=not entry.get("digest"))
     return proposals
 
 
@@ -653,9 +743,31 @@ class Session:
     proposals: dict
     before: bytes
     now: datetime
-    removal_deferred: bool = False
+    coverage_deferred: bool = False
+    conflicts: tuple = ()
     bound: bool = False
     config_revision: str = ""
+
+    @property
+    def manual_rows(self):
+        entries = self.state["entries"]
+        return [(key, row) for key, row in _web_rows(self.assets).items()
+                if not (digest := entries.get(key, {}).get("digest")) or digest != actions.digest([row])]
+
+    def handover_issue(self, key, row):
+        if not self.evidence or not self.evidence.complete:
+            return "Run a complete detection first."
+        item = self.evidence.products.get(key)
+        if not item or not web_associated(item, row):
+            return "Not detected at the original site with this product identity."
+
+    def handover(self, rows):
+        if not rows or any(self.handover_issue(key, row) for key, row in rows.items()):
+            raise ConfigurationError(STALE)
+        for key, row in rows.items():
+            self.state["entries"][key].update(digest=actions.digest([row]), decision="", signature="", since=None)
+        self.state["binding"] = ""  # Wait for the next detection before any automatic change.
+        self._save_decision("handover", asset_ids=list(rows))
 
     def _refresh_binding(self):
         self.state["binding"] = (
@@ -676,7 +788,7 @@ class Session:
             remove_file(self.legacy_path)
 
     def removal_due(self, change):
-        return (self.settings.auto_remove and change.kind == "remove" and change.can_remove
+        return (self.settings.auto_remove and change.kind == "remove" and change.can_remove and not change.manual
                 and not change.kept and change.due <= self.now)
 
     def require(self, identity, token):
@@ -710,7 +822,9 @@ class Session:
             else:
                 current[change.new.asset_id] = change.new
                 item = self.evidence.products[identity]
-                self.state["entries"][identity] = _empty_entry(change.site_id, item["sync_identity"])
+                entry = self.state["entries"][identity] = _empty_entry(change.site_id, _association_inputs(item))
+                if automatic:
+                    entry["digest"] = actions.digest([change.new])
                 counts["added" if change.kind == "add" else "updated"] += 1
         if len(current) > MAX_CONTRACT_ROWS:
             raise ConfigurationError("This inventory would exceed 100,000 rows. Select fewer products.")
@@ -732,9 +846,13 @@ class Session:
     def automatic_changes(self):
         """Project coverage and eligible changes without publishing them."""
         selected = {identity: change for identity, change in self.proposals.items()
-                    if self.removal_due(change) or (change.kind == "update" and not self.state["applied"])}
-        if selected or not self.state["applied"]:
+                    if self.removal_due(change) or (change.kind == "update" and not change.manual
+                                                    and not self.state["applied"])}
+        if selected:
             self.select_additions(selected)
+        elif not self.state["applied"] and not (self.config.inventory and self.config.inventory.web_snapshots):
+            # Nothing displaced a row. The original reservations are still valid.
+            selected = {key: change for key, change in self.proposals.items() if change.kind == "add"}
         return selected
 
     def apply_auto(self):
@@ -745,7 +863,7 @@ class Session:
             # A newer detection may start before a failed publication can retry.
             # Keep this observation and its original grace date across that gap.
             self.save_observations()
-        self.state["applied"] = True
+        self.state["applied"] = not self.coverage_deferred
         if selected:
             self.commit(selected, "web-sync-auto", automatic=True)
             for identity in selected:
@@ -760,54 +878,45 @@ class Session:
                 projected.pop(change.old.asset_id)
             else:
                 projected[change.new.asset_id] = change.new
-        managed = actions.ManagedIndex(projected.values())
-        previous = actions.ManagedIndex(self.assets) if self.state["applied"] else None
-        snapshots_on = self.config.inventory is not None and self.config.inventory.web_snapshots
+        # Auto never substitutes a managed Add for an expected snapshot.
+        # Review can still offer that explicit choice when proof is missing.
+        if self.config.inventory is not None and self.config.inventory.web_snapshots:
+            self.defer_uncovered_changes(selected, projected)
+            return
+        coverage = WebCoverage(self.client, projected.values(), products=self.evidence.products.values())
+        previous = WebCoverage(self.client, self.assets, products=self.evidence.products.values()) if self.state["applied"] else None
         for identity, item in self.evidence.products.items():
-            if previous is not None and not previous.covering(item):
+            decision = web_decision(item)
+            if previous is not None and not previous.covering(item, decision):
                 continue  # This run already applied additions unrelated to the due removals.
-            proposal = _addition(self.evidence, identity, item, self.profile["name"], managed, snapshots_on)
+            proposal = _addition(self.evidence, identity, item, self.profile["name"], coverage, decision)
             entry = self.state["entries"].get(identity)
             if proposal and (entry is None or (entry["decision"], entry["signature"])
-                             != ("ignore", proposal.signature)):
+                             != ("ignore", proposal.signature)) and not coverage.reserve(item, proposal.new):
                 selected[identity] = proposal
-        if snapshots_on and any(change.kind == "remove" for change in selected.values()):
-            self.defer_uncovered_removals(selected, projected)
 
-    def defer_uncovered_removals(self, selected, projected):
-        for change in selected.values():
-            if change.kind == "add":
-                projected[change.new.asset_id] = change.new
-        managed_coverage = {_row_coverage(asset) for asset in projected.values()}
+    def defer_uncovered_changes(self, selected, projected):
         _, output = web_assets.read_paths(self.config, self.client)
-        try:
-            rows, manifest = read_web_snapshot(output, preserve_client=True)
-            # The exchange contract normalizes labels. Only the original web
-            # source can establish ownership when that loses information.
-            source = manifest["source_id"]
-            expected = "web-" + web_assets.client_key(self.client)
-            normalized = normalized_client(self.client)
-            if (normalized != self.client or source.startswith("web-")) and source != expected:
-                rows = []
-        except (CVEBeaconError, OSError, ValueError):
-            rows, normalized = [], ""
-        snapshot = {asset.asset_id: asset for asset in rows if asset.client == normalized}
-        for identity, item in self.evidence.products.items():
-            if not item["in_inventory"]:
+        coverage = WebCoverage(self.client, projected.values(), _snapshots(self.client, output),
+                               products=self.evidence.products.values(), require_same_site=True)
+        displaced = WebCoverage(self.client, (change.old for change in selected.values()),
+                                require_same_site=True)
+        # Updates of the same product at a site may depend on one another.
+        # A deferred update cannot serve as the replacement for another version.
+        blocked = set()
+        uncovered = False
+        for item in self.evidence.products.values():
+            decision = web_decision(item)
+            if not item["inventory"] or coverage.covering(item, decision):
                 continue
-            version = actions.ready_version(item)
-            key = _coverage_identity(item["vendor"], item["product"], cpe=item.get("cpe", ""),
-                                     ecosystem=item.get("ecosystem", ""), package=item.get("package", ""))
-            asset = snapshot.get(identity)
-            if version is not None and key is not None and (
-                    (version, key) in managed_coverage
-                    or (asset is not None and _row_coverage(asset) == (version, key))):
-                continue
-            # Keep the old rows when a detected replacement would lose coverage.
-            for removal in [key for key, change in selected.items() if change.kind == "remove"]:
-                selected.pop(removal)
-            self.removal_deferred = True
-            return
+            uncovered = True
+            for asset_id in displaced.covering(item, decision):
+                blocked.add(_site_product(selected[asset_id.removesuffix(actions.MANUAL_SUFFIX)]))
+        if uncovered:
+            for key, change in list(selected.items()):
+                if change.kind == "remove" or _site_product(change) in blocked:
+                    selected.pop(key)
+                    self.coverage_deferred = True
 
     def decide(self, identity, token, action):
         proposal = self.require(identity, token)
@@ -818,7 +927,7 @@ class Session:
         elif action == "remove":
             allowed = proposal.kind == "remove" and proposal.can_remove
         else:
-            allowed = self.settings.mode == "review" and (proposal.kind, action) in {
+            allowed = (self.settings.mode == "review" or proposal.manual) and (proposal.kind, action) in {
                 ("add", "ignore"), ("update", "keep-version"), ("update", "update"),
             }
         if not allowed:
@@ -828,20 +937,25 @@ class Session:
             return
         item = self.evidence.products.get(identity) if self.evidence is not None else None
         entry = self.state["entries"].setdefault(
-            identity, _empty_entry(proposal.site_id, item["sync_identity"] if item else None))
+            identity, _empty_entry(proposal.site_id, _association_inputs(item) if item else None))
         entry.update(decision="" if action == "reconsider" else action,
                      signature=proposal.signature if action in {"ignore", "keep-version"} else "")
+        if action in {"keep-version", "keep-removal"}:
+            entry["digest"] = ""
         self._refresh_binding()
+        self._save_decision(action, asset_id=identity)
+
+    def _save_decision(self, action, **detail):
         private_directory(self.path.parent, owner_only=True)
         _commit_change(self.config, "web_inventory_sync_" + action.replace("-", "_"), self.path.stem,
-                       {"client": self.profile["name"], "asset_id": identity},
+                       {"client": self.profile["name"], **detail},
                        {"sync": (self.state_file, _encoded(self.state))}, sync_client=self.client)
         self.finish_migration()
 
 
 def session(config, client, *, confirmed_only=False):
     """Build a view of saved evidence. Publishing it requires the operation lock."""
-    from .dashboard_web import _client_profile, _read_managed
+    from .dashboard_web import _owned_inventory
 
     if confirmed_only:
         state = _read_state(state_path(config, client), client)
@@ -855,10 +969,12 @@ def session(config, client, *, confirmed_only=False):
     if not config.managed_inventory or (confirmed_only and (settings.mode != "auto" or not document["assets"])):
         return None
     path = _inventory_path(config, client)
-    profile = _client_profile(config, client)
-    previous, assets = _read_managed(config, profile["name"])
-    if assets and assets[0].client != profile["name"]:
-        raise ConfigurationError("The saved inventory belongs to a different client. No sync changes were made.")
+    try:
+        profile, previous, assets = _owned_inventory(config, client)
+    except OwnerMismatch:
+        if confirmed_only:
+            return None
+        raise
     state_file = state_path(config, client)
     if not confirmed_only:
         state, legacy_path = _load_state(state_file, client)
@@ -869,6 +985,7 @@ def session(config, client, *, confirmed_only=False):
     now = _now()
     proposals = {}
     web_rows = _web_rows(assets)
+    conflicts = set()
     if observation is not None and (observation.id == state["blocked"]
                                     or (state["confirmed"] and observation.id != state["confirmed"])):
         observation = None
@@ -885,10 +1002,16 @@ def session(config, client, *, confirmed_only=False):
         _advance(state, observation, client, web_rows, flag_time)
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
         if settings.mode in {"review", "auto"}:
-            proposals = _product_changes(observation, state["entries"], profile, assets, web_rows, snapshots_on)
+            snapshots = _snapshots(client, output) if snapshots_on else {}
+            coverage = WebCoverage(client, assets, snapshots, products=observation.products.values())
+            proposals = _product_changes(observation, state["entries"], profile, coverage, web_rows,
+                                         settings.mode == "auto", conflicts)
+        conflicts.update(row.asset_id for key, row in web_rows.items()
+                         if not state["entries"].get(key, {}).get("identity"))
     proposals.update(_missing_products(observation, state, web_rows, config.web.removal_grace_days, client))
     return Session(config, settings, client, path, state_file, legacy_path, profile, previous, assets,
-                   state, observation, proposals, before, now, bound=bound, config_revision=config_revision)
+                   state, observation, proposals, before, now, conflicts=tuple(sorted(conflicts)), bound=bound,
+                   config_revision=config_revision)
 
 
 def inspect(config, client):
@@ -896,8 +1019,12 @@ def inspect(config, client):
     if pending_exists(config.inventory_directory):
         raise ConfigurationError(STATE_WARNING)
     current = session(config, client)
-    if current and any(map(current.removal_due, current.proposals.values())):
-        current.automatic_changes()
+    if current and current.settings.mode == "auto" and current.evidence:
+        changes = current.proposals.values()
+        if any(current.removal_due(change) or change.kind == "update" for change in changes):
+            current.automatic_changes()
+        if config.inventory and config.inventory.web_snapshots and any(p.kind == "add" for p in changes):
+            current.coverage_deferred = True
     if pending_exists(config.inventory_directory):
         raise ConfigurationError(STATE_WARNING)
     return current
@@ -905,9 +1032,20 @@ def inspect(config, client):
 
 def detection_started(config, client, run_id):
     """Prevent an interrupted detection from making an older review actionable."""
+    from .dashboard_web import _owned_inventory
+
     _require_writable(config, client)
     try:
         recover(config.inventory_directory, config.watch.users_database)
+        if config.managed_inventory:
+            try:
+                _inventory_path(config, client)
+                _owned_inventory(config, client)
+            except OwnerMismatch:
+                return None
+            except ConfigurationError:
+                # Still disarm pending work if inventory is temporarily unreadable.
+                pass
         path = state_path(config, client)
         state, legacy_path = _load_state(path, client)
         if state["detecting"] or state["blocked"] or state["confirmed"]:
@@ -941,6 +1079,8 @@ def detection_finished(config, client, run_id, revision):
     """Record detection completion while the caller holds the inventory operation lock."""
     from .dashboard_web import _client_profile
 
+    if revision is None:
+        return
     _require_writable(config, client)
     try:
         recover(config.inventory_directory, config.watch.users_database)

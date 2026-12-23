@@ -7,6 +7,7 @@ import csv
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+import json
 from io import BytesIO, StringIO
 from pathlib import Path
 import re
@@ -23,7 +24,7 @@ from .client_archive import (
     archive_detail, archive_page, client_file_names, delete_client, restore_client,
 )
 from .clients import client_name, client_page
-from .dashboard import _old, _report_inventory_stamp, _text, requires
+from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -33,7 +34,7 @@ from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
     UNASSIGNED_KEY, _publish_locked, client_key, encode_profile, inventory_files, normalized_client,
-    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
+    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile, read_profiles,
     read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
@@ -553,19 +554,38 @@ def create_blueprint(config):
     def inventory_client_names():
         from . import dashboard_web
 
+        if request.endpoint == "client_inventory.inventory_add" and request.method == "POST":
+            return [profile["name"] for profile in read_profiles(config.inventory_directory)]
         return dashboard_web._inventory_clients(config)
 
-    def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv"):
+    def render_inventory_add(*, error=None, status=200, client="", new_client="", pasted_text="", paste_format="csv",
+                             web=None):
+        clients = inventory_client_names()
+        if web:
+            client = next((name for name in clients if name.casefold() == web["client"].casefold()), "")
+            if not client:
+                new_client = web["client"]
         return render_template(
-            "inventory.html", add_page=True, error=error, clients=inventory_client_names(),
+            "inventory.html", add_page=True, error=error, clients=clients,
             selected_client=client, new_client_name=new_client, pasted_text=pasted_text,
             paste_format=paste_format,
         ), status
 
-    @bp.get("/inventory/add")
+    @bp.route("/inventory/add", methods=["GET", "POST"])
     @requires(MANAGE)
     def inventory_add():
         _changes_allowed(config)
+        if request.method == "POST":
+            from .dashboard_web import query_product
+            web = query_product(config)
+            _, values, target, _ = _query_form(web)
+            if target is None:
+                abort(400)
+            row = {"asset_id": "asset-" + secrets.token_hex(6), **{key: getattr(target, key) for key in values}}
+            if web:
+                row["system_id"] = web["site"]
+            return render_inventory_add(web=web,
+                                        pasted_text=json.dumps([row], ensure_ascii=False, indent=2), paste_format="json")
         return render_inventory_add()
 
     def resolve_inventory_target(selected, typed_name):

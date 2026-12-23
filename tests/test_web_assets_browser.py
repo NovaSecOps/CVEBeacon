@@ -1089,3 +1089,21 @@ def test_long_names_and_expanded_scores_fit(tmp_path, monkeypatch, path):
     else:
         assert "m" * 64 in text
     check_bounds(url, (360, 960, 1280))
+
+
+def test_blank_choice_selects_product_and_clear_resets_both(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product("web-a", "a.example", "Alpha", versions=())])
+    harness = finish_script("""
+      document.addEventListener('DOMContentLoaded', function () {
+        var option = document.querySelector('[name="without_version"]');
+        var pick = document.querySelector('[name="pick"]');
+        option.closest('details.product-group').open = true;
+        option.click();
+        var selected = pick.checked;
+        document.querySelector('[data-bulk-clear]').click();
+        finish([selected, pick.checked, option.checked]);
+      });
+    """)
+    assert report(dump_dom(render_page(tmp_path, client, {}, harness), width=1400, height=900)) == [True, False, False]

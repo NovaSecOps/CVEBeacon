@@ -333,9 +333,6 @@ class QueryEngine:
                 output.append(cached[key])
                 continue
             shared = cached[key]
-            output.append(QueryResult(
-                asset,
-                tuple(replace(finding, asset=asset) for finding in shared.findings),
-                shared.source_health, shared.coverage, shared.coverage_reason,
-            ))
+            output.append(replace(shared, asset=asset, findings=tuple(
+                replace(finding, asset=asset) for finding in shared.findings)))
         return output

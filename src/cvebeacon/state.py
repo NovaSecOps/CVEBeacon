@@ -815,7 +815,7 @@ class StateStore:
                                       vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
-            latest = one("SELECT * FROM runs ORDER BY completed_at DESC LIMIT 1")
+            latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
@@ -869,7 +869,10 @@ class StateStore:
                 "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
                 "findings": findings,
                 "findings_incomplete": incomplete,
-                "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
+                "assets": [item for row in read(
+                    "assets", f"SELECT asset_id,payload_json FROM scan_assets WHERE run_id=?{only_asset}",
+                    (run_id, *asset_values),
+                ) if (item := json.loads(row["payload_json"]))["asset"]["asset_id"] == row["asset_id"]],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""
                     SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json

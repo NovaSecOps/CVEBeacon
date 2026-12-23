@@ -85,7 +85,9 @@ Each client can override the mode and automatic removal on the Web assets page.
 | `inventory_auto_remove` | `false` | `true` allows automatic removal only in `"auto"` mode. Otherwise missing products stay in the inventory until manually removed. |
 | `removal_grace_days` | `30` | Integer from `0` to `365`. Days to wait after a product is flagged before automatic removal is allowed. |
 
-See [Web assets inventory sync](DASHBOARD.md#inventory-sync).
+Auto can update or remove only unchanged rows it added or that you explicitly
+handed over. Choosing **Keep** returns a row to manual control. See
+[Web assets inventory sync](DASHBOARD.md#inventory-sync).
 
 A configured shared file can keep its optional per-asset `client` column for inventories that mix client labels. The value under `[inventory.columns]` is the source column name, not a client name: use `client = "Account"` for a column named `Account`, or `client = "client"` for the default `client` header. A row can then contain `Acme` in that column. Client names are internal, limited to 120 characters, and cannot contain control or format characters. Asset IDs must be unique case-insensitively across the configured file, enabled web snapshots and all dashboard-managed inventories.
 
@@ -241,9 +243,11 @@ become inactive, then type the backup identifier to confirm. Like
 configuration and included keys. Dashboard restores preserve accounts and job
 history. Review warnings and the safety identifier in the job detail. The old
 folders remain in `restore-kept/<safety ID>/` beside the state database until
-you remove them by hand. Check your inventory and run a complete Web detection
-to resume automatic changes. If a restore did not finish, run the displayed
-restore command again. See [Backup and restore](BACKUP.md) for recovery steps.
+you remove them by hand. Restored web rows stay under manual control. To let
+Auto manage them, run a complete Web detection, open **Changes** and confirm
+the matching rows under **Manually managed rows**. If a restore did not
+finish, run the displayed restore command again. See
+[Backup and restore](BACKUP.md) for recovery steps.
 
 ### Optional Shodan host exposure
 
@@ -332,11 +336,25 @@ Package/PURL identities, category and system grouping work in all four input for
 
 ## 6. Queries and assets
 
-An arbitrary manual query uses the same matching engine:
+`cvebeacon query` can check one component with just a state configuration.
+To use **Manual query** without an inventory file, start the dashboard with
+watch enabled or managed inventory set up (`managed = true` under `[inventory]`
+works even when empty). In Product mode the dashboard normalizes names like
+an inventory upload and shows the name it checked, while the command line
+keeps your spelling.
 
 ```console
 cvebeacon query --vendor "Example Vendor" --product "Example Product" --version "1.0.0"
+cvebeacon query --ecosystem npm --product example
+cvebeacon query --purl "pkg:npm/example@1.0.0"
+cvebeacon query --cpe "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*"
 ```
+
+The version is optional. A PURL or CPE can include it. Without a version,
+enabled sources check supported identities across versions within their limits.
+Compare the installed version with each advisory.
+Exit code `0` means the query ran. Check coverage and source status even if
+the list is empty. A manual query saves no scan or history.
 
 Query a current inventory asset by ID:
 

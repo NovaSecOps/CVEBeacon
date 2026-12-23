@@ -4,10 +4,60 @@ Configuration files remain valid except for the settings described in each
 section below; correct those before upgrading. The optional `[update]` section
 defaults to disabled and the optional `[backup]` section uses owner-only local
 defaults. Database changes run locally and preserve existing records. If you
-upgrade from 0.2.x, follow both the 0.3.x and 0.2.x sections below. Back up
+skip releases, follow the applicable sections below in version order. Back up
 before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). Do not run an older executable against newer
 state; each section below states what an older release can and cannot read.
+
+## Upgrading from 0.4.0
+
+Before upgrading, keep a verified backup that includes managed data and
+separate copies of the configuration and any inputs outside the backup.
+Install matching versions of Core and any companion packages you use.
+
+**Products** now counts all saved products and shows up to 500 rows per page.
+Check each batch of up to 2,000 ready products before saving it. When direct
+evidence identifies a product but gives no version, choose **Add without
+a version** where available. Possible matches need review. Inference alone
+cannot be added. See [Web assets](DASHBOARD.md#client-web-technology-detection)
+for the matching rules.
+
+**Affected findings** and **Needs review** on Home now also need a matching
+observation in the latest scan. The numbers can drop after the upgrade although
+the inventory is unchanged. Older results stay in **Findings**.
+
+The Technology report now counts each ID once per site in **Total current
+CVEs**, even across products. Detail exports identify the inventory versions
+behind each finding. A blank release appears as **Version not disclosed**.
+
+Web rows from 0.3.x or 0.4.0 without a record of who last wrote them
+start under manual control, including rows added by Auto. Accepting a
+version update leaves a manual row under your control.
+
+To let Auto handle future changes, run a complete detection for the client.
+In Review or Auto mode, open **Changes** and check **Manually managed rows**.
+Select up to 100 rows per page, choose **Let Auto manage the selected rows**
+and confirm the count. The product and site must still match. The detected
+version can differ. Repeat for the remaining rows you want to hand over.
+Confirmation leaves the mode and versions unchanged. On the next complete
+detection in Auto mode, Auto may update the versions and, if automatic
+removal is enabled, remove missing rows after the grace period. Restoring a
+backup puts the restored rows under manual control again.
+
+### Going back to 0.4.0
+
+1. Stop scheduled jobs and standalone detectors, turn off Auto and finish
+   any pending restore with the current release. Stop all writers.
+2. Save the newer data separately. Later edits will be lost on rollback
+   unless you reconcile them separately.
+3. Restore the matching 0.4.0 Core and Extensions together with the
+   pre-upgrade configuration, accounts, databases, managed inventory and
+   Web assets, including the original `.web-sync` files. Use the paired
+   pre-upgrade copies for all of them. The 0.4.0 reader rejects newer sync
+   entries. Do not strip the row digests.
+4. Check the restored Auto settings before running detection or restarting
+   jobs. The older release can change imported rows automatically. Review the
+   inventory and reconcile later edits before enabling Auto again.
 
 ## Upgrading from 0.3.x to 0.4.0
 
@@ -96,9 +146,9 @@ during prune, including the last copy. Use a separate store for each installatio
 A version 2 backup can be verified, listed, downloaded and pruned by
 this version. Restore now replaces included managed folders by default. Use
 `backup restore ID --no-managed` to skip them. Check the private copies in
-`restore-kept/<safety ID>/` before removing them manually. Automatic changes
-wait for a new complete detection. Check that a backup shows managed data `included`;
-format 2 alone does not prove it.
+`restore-kept/<safety ID>/` before removing them manually. In 0.4.0, automatic
+changes wait for a new complete detection. Check that a backup shows managed
+data `included`. Format 2 alone does not prove it.
 
 ### Going back to 0.3.0
 

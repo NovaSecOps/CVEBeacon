@@ -64,7 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
-    query = commands.add_parser("query", help="query a product or package without changing monitoring or delivery state")
+    query = commands.add_parser(
+        "query", help="check one component without an inventory or state changes",
+        description="Check a product, package, PURL or CPE without an inventory. "
+                    "Omit the version to check across versions. Results are not saved.",
+    )
     for field in ("vendor", "product", "version", "ecosystem", "purl", "cpe", "repository", "commit"):
         query.add_argument("--" + field, default="")
     query.add_argument("--asset-id", default="manual-query")
@@ -1467,7 +1471,7 @@ def run(args: argparse.Namespace) -> int:
         args.command == "export"
         and getattr(args, "export_command", None) == "stix"
     )
-    state_only = stix_export or (
+    state_only = stix_export or args.command == "query" or (
         args.command == "backup" and args.backup_command in {"restore", "list"}
     ) or (
         args.command == "inventory"

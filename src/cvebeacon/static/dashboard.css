@@ -483,6 +483,7 @@ a.stat:hover { border-color: var(--accent); }
 .badge-medium { background: var(--medium-bg); color: var(--medium-text); border-color: var(--medium-border); }
 .badge-low { background: var(--low-bg); color: var(--low-text); border-color: var(--low-border); }
 .badge-kev { background: var(--kev-bg); color: var(--kev-text); border-color: var(--kev-border); }
+summary.break .badge-kev { white-space: normal; }
 .badge-exploited { background: var(--exploited-bg); color: var(--exploited-text); border-color: var(--exploited-border); }
 .badge-info { background: var(--info-bg); color: var(--info-text); border-color: var(--info-border); }
 .badge-success { background: var(--success-bg); color: var(--success-text); border-color: var(--success-border); }
