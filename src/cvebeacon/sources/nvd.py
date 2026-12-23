@@ -172,10 +172,7 @@ class NVDSource:
                 break
         statuses = {str(item.get("status", "")).lower() for item in raw.get("vulnStatus", [])} if isinstance(raw.get("vulnStatus"), list) else {str(raw.get("vulnStatus", "")).lower()}
         rejected = "rejected" in statuses
-        references = raw.get("references")
-        if not isinstance(references, list):
-            references = []
-        refs = tuple(x["url"] for x in references if isinstance(x, dict) and isinstance(x.get("url"), str) and x["url"])
+        refs = tuple(str(x.get("url")) for x in raw.get("references", []) if x.get("url"))
         vuln = Vulnerability(
             identifier, summary, raw.get("published"), raw.get("lastModified"), rejected,
             score, vector, str(version) if version else None, references=refs,

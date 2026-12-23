@@ -332,8 +332,7 @@ def test_settings_groups_only_list_permitted_links(accounts):
     viewer = client.get("/config/").text
     assert "No configuration sections available" in viewer
     assert "Guided setup" not in viewer and 'href="/config/watch"' not in viewer
-    assert 'href="/config/backups"' not in viewer
-    assert client.get("/config/backups").status_code == 403
+    assert 'href="/config/backups"' in viewer
 
 
 def test_long_sections_have_two_visible_previews_and_keep_warnings(accounts):

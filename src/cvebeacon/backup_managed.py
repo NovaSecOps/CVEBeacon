@@ -16,6 +16,7 @@ from typing import Iterator
 from . import client_archive, inventory_journal, managed_inventory, web_reported
 from .config import AppConfig
 from .errors import CVEBeaconError
+from .publication import PublicationTimeout, retry_windows
 from .watch.channels import SecretRef
 from .web_inventory import MAX_BYTES
 
@@ -91,6 +92,18 @@ def _configured_paths(config: AppConfig) -> set[str]:
     return {str(_absolute(path)).casefold() for path in paths if path is not None}
 
 
+def changed_ns(info: os.stat_result) -> int:
+    # Windows path and handle signatures agreed with birth time and the
+    # original mtime. Keep POSIX ctime even when birth time is available.
+    if os.name == "nt" and hasattr(info, "st_birthtime_ns"):
+        return info.st_birthtime_ns
+    return info.st_ctime_ns
+
+
+def _in_use(path):
+    return ManagedSourceError(f"{path.name} is in use. Close the program using it and retry")
+
+
 def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None:
     if client_archive._reparse(info) or not (
         stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -115,7 +128,15 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
                 "(mode 600) and readable by the CVEBeacon account")
     elif os.name == "nt":
         from .windows_private import validate_readable_path
-        validate_readable_path(path)
+        try:
+            retry_windows(validate_readable_path, path, sharing_only=True)
+        except PublicationTimeout:
+            raise _in_use(path) from None
+        except (CVEBeaconError, OSError):
+            kind = "folder" if directory else "file"
+            raise ManagedSourceError(
+                f"a managed {kind} is not private or cannot be read; set an owner-only "
+                "Windows ACL granting the CVEBeacon account read access") from None
 
 
 def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
@@ -214,7 +235,7 @@ class _Selection:
         if info.st_size > limit or self.total > MAX_TOTAL_BYTES:
             raise ManagedSourceError("the managed files exceed the size limit")
         self.files.append(ManagedFile(role, path.name, archive, info.st_dev, info.st_ino,
-                                      info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+                                      info.st_size, info.st_mtime_ns, changed_ns(info)))
 
     def archives(self, root: Path, info: os.stat_result) -> None:
         self.roots.append(ARCHIVES)
@@ -225,8 +246,6 @@ class _Selection:
                     raise ManagedSourceError("a client archive is incomplete or invalid")
                 names = set()
                 for path, entry in self.entries(folder, details):
-                    if client_archive._probe_entry(path):
-                        continue
                     if path.name == client_archive.MANIFEST_NAME:
                         limit = client_archive.MAX_MANIFEST_BYTES
                     else:
@@ -268,6 +287,12 @@ class _Selection:
                     raise ManagedSourceError(
                         f"the client archive could not be read safely; {ARCHIVE_HINT}") from None
                 continue
+            # An archive directory can be reached as .archive on Windows
+            # even if directory enumeration returns a different spelling.
+            if (role == INVENTORIES and child == path / client_archive.ARCHIVE_DIRECTORY
+                    and (stat.S_ISDIR(entry.st_mode) or client_archive._reparse(entry))):
+                raise ManagedSourceError(
+                    f"the client archive folder has unexpected letter case; use .archive; {ARCHIVE_HINT}")
             limit = _limit(role, name)
             if limit is None:
                 self.excluded += 1

@@ -120,9 +120,9 @@ protected copies.
 
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths, for example on the same machine and folder layout. If
-the data folder has moved since the backup, use `--no-managed`. The managed
-files can only be restored to the layout they were saved from.
+names those same paths on the original operating system. If only the managed
+folders have moved, `--no-managed` skips them but does not translate database
+paths between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
 configuration, included password and key files and any included managed data.
 In a dashboard restore, the live account database and job-history database
@@ -221,9 +221,10 @@ backup and copied under `secrets/` only when secret inclusion is selected.
 Configuration backups and rollback diffs contain only the file references, not
 the token or key contents.
 
-Included secret files are restored with the databases. A secret path that is no
-longer configured and is outside the data directory is refused rather than
-written.
+Included secret files are restored with the databases. An external key can be
+restored if either the current or the saved configuration names it. On Windows,
+close programs writing to the configuration or key files and clear any read-only
+attributes on those targets before restoring.
 
 ## Settings
 
@@ -293,9 +294,10 @@ Create, verify, restore, prune and dashboard download take the shared run
 locks. Restore is refused while another run or a dashboard job is active, and
 says what to stop or wait for.
 
-`restore` takes the shared run lock before verification, validation or any
-filesystem work, then verifies the selected backup contents and validates the backed-up
-configuration with the running loader before changing anything. It refuses a
+`restore` first checks the saved state database path. It refuses a change of
+data folder even with `--no-managed`, because that would hide the recovery
+record. Under the shared run lock, it verifies the selected backup contents and
+validates the backed-up configuration with the running loader. It refuses a
 configuration that this version cannot load and a backup whose state or watch
 schema is newer than the running code. It then keeps an automatic `pre-restore`
 safety backup and stages every replacement in a private temporary file beside
@@ -346,6 +348,9 @@ Run the command shown to administrators, keeping any `--config` and
 locates every original folder. Undo restores the original databases, keys and
 configuration, removes files that were absent before the attempt, puts the
 folders back and clears the marker. If interrupted again, repeat that step.
+Undo removes recorded staging files only when their identities still match.
+Finish recovery before changing versions and inspect older `.backup-*` files
+and validation folders for leftover keys.
 **Choose the safety backup ID for undo only.** Any other ID starts a fresh
 restore with its own checks and safety copy after undo finishes. A refusal at
 that point leaves the original state in place.

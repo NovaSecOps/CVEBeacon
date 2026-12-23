@@ -3,12 +3,8 @@
 {% from 'ui.html' import page_header, callout %}
 {% block title %}{{ cve_id }} · CVEBeacon{% endblock %}
 {% block content %}
-{{ page_header(cve_id, 'Watch has no source record for this CVE. It may be newer than the last sync, or the ID may be different.', url_for('watch.explorer'), 'Search CVEs') }}
-{% if inventory_configured or stored_findings %}
-<p><a href="{{ url_for('findings', exact_cve=cve_id, client=client or none) }}">View stored findings</a>{% if client %} for {{ client }}
- · <a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a>{% endif %}</p>
-{% endif %}
-{% call callout('warning', 'No Watch record found') %}
+{{ page_header(cve_id, 'This CVE is not in the local database yet. It may be newer than the last sync, or the ID may be different.', url_for('watch.explorer'), 'Search CVEs') }}
+{% call callout('warning', 'No stored record found') %}
 <p>Not in our database means no source record stored in CVEBeacon matches this ID. That is a gap in local coverage, not proof that the CVE is harmless or that your systems are unaffected.</p>
 <p>Check the ID and search again. A new CVE appears after the next successful sync. A failed or unstarted sync leaves coverage unknown.</p>
 {% endcall %}

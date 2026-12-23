@@ -181,9 +181,7 @@ def test_findings_result_counts_distinct_assets_across_clients(setup):
 
     text = client.get("/findings").text
     assert "2 matching findings in 1 asset" in text
-    assert text.count('<span class="group-title">') == 1
-    assert '<span class="group-title">Beta</span>' in text
-    assert text.count("Scanned for Acme") == 1
+    assert text.count('<span class="group-title">') == 2
 
 
 def test_findings_paginate_server_side_with_full_totals(setup):

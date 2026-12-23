@@ -11,7 +11,6 @@ from .alert_groups import VersionSummary, display_label, risk, version_group
 from .config import AppConfig
 from .errors import ConfigurationError, NotificationError, SourceError
 from .http import HttpClient
-from .models import display_vulnerability
 from .optional_sources import is_cvedb_only
 from .watch.messages import _teams_client as escape_teams
 
@@ -65,7 +64,7 @@ def alert_items(rows: Iterable[Mapping[str, Any]], *, vulncheck: bool = False, c
         payload = json.loads(str(row["payload_json"]))
         if not cvedb and is_cvedb_only(payload):
             continue
-        vuln = display_vulnerability(payload["vulnerability"])
+        vuln = payload["vulnerability"]
         key = version_group(payload)
         if key is not None:
             if key not in groups:

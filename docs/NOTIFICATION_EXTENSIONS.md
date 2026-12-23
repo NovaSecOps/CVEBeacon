@@ -135,9 +135,8 @@ inventory, so choose a destination suitable for those facts.
 
 Automation reads Core SQLite schema exactly 3 using `mode=ro`, `query_only=ON` and
 `trusted_schema=OFF`. It never opens Core's mutating `StateStore` in production or
-updates Core's Teams delivery rows. Only bounded batches are selected. SQL leaves
-out source evidence and long texts and rejects events that still exceed 64 KiB.
-Unknown schemas and unreadable
+updates Core's Teams delivery rows. Only bounded batches are selected; SQL rejects
+payloads above 64 KiB before Python decodes them. Unknown schemas and unreadable
 databases stop delivery on all alert channels, including retries. If an event
 is malformed or exceeds a channel's message part limit, that channel reports
 an error and its cursor stays before the event. Automation can still send

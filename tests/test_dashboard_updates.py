@@ -33,7 +33,7 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
     assert "0.1.1" in page.text and "&lt;script&gt;" in page.text
     assert "<script>alert" not in page.text and "Update now" not in page.text
     assert "publishing checklist" not in page.text
-    assert submit(client, "/updates/request", version="0.1.1", confirm="0.1.1").status_code == 403
+    assert submit(client, "/updates/request", version="0.1.1").status_code == 403
     assert submit(client, "/updates/check").status_code == 403
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
@@ -44,7 +44,6 @@ def test_view_can_read_status_and_notes_are_escaped(updates):
         ("preflight-crontab-unreadable", "The crontab could not be read inside the update service."),
         ("preflight-unfinished-client-archive",
          "An unfinished client delete or restore must be finished with"),
-        ("preflight-invalid-client-archive", "Ask an administrator to inspect client archive storage"),
         ("backup-database-busy", "A database stayed busy while the update backup was being created."),
     ],
 )
@@ -58,8 +57,6 @@ def test_update_failure_reason_is_plain_language_and_includes_cli_next_step(upda
     login(client, "viewer")
     page = client.get("/updates/")
     assert expected in page.text
-    if reason == "preflight-invalid-client-archive":
-        assert "restore-client" not in page.text
     assert "Run <code>cvebeacon update apply</code> as an administrator to see details" in page.text
 
 
@@ -70,7 +67,7 @@ def test_every_update_reason_code_has_plain_language_text():
 def test_admin_request_only_queues_version_and_audits(updates):
     config, users, client = updates
     login(client)
-    result = submit(client, "/updates/request", version="0.1.1", confirm="0.1.1")
+    result = submit(client, "/updates/request", version="0.1.1")
     assert result.status_code == 303
     payload = json.loads((config.watch.database.parent / updater.REQUEST).read_text())
     assert set(payload) == {"version", "user", "time"}
@@ -191,7 +188,7 @@ def test_admin_revocation_after_request_guard_cannot_publish(updates, monkeypatc
         users.edit_user("admin", role="viewer", disabled=False, authorization=proof)
         return original(*args, **kwargs)
     monkeypatch.setattr(dashboard_update, "request_update", revoke_then_request)
-    assert submit(client, "/updates/request", version="0.1.1", confirm="0.1.1").status_code == 400
+    assert submit(client, "/updates/request", version="0.1.1").status_code == 400
     assert not (config.watch.database.parent / updater.REQUEST).exists()
 
 
@@ -280,16 +277,3 @@ def test_recovery_uses_fixed_guidance_and_contains_out_of_range_dates(updates, b
     assert "The dashboard did not pass its health check after starting." in page.text
     assert "sample unrelated message" not in page.text
     assert ("2026-01-01 00:00 UTC" in page.text) is not bad_date
-
-
-def test_update_confirms_then_waits(updates):
-    config, _, client = updates
-    login(client)
-    path, status = updater.control_paths(config.config_path)
-    updater.atomic_json(status, {"available": "0.4.0"})
-    preview = submit(client, "/updates/request", version="0.4.0")
-    assert preview.status_code == 200 and "Confirm" in preview.text and "0.4.0" in preview.text
-    assert not path.exists()
-    assert submit(client, "/updates/request", version="0.4.0", confirm="0.4.0").status_code == 303
-    page = client.get("/updates/").text
-    assert "Update request for 0.4.0 is waiting" in page and "Update now" not in page

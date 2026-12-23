@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'macros.html' import health_summary_table, inventory_notice, scan_warning %}
+{% from 'macros.html' import health_summary_table, inventory_notice %}
 {% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist %}
 {% from 'home_charts.html' import horizontal_count_bars, weekly_coverage_line %}
 {% block title %}Home · CVEBeacon{% endblock %}
@@ -9,8 +9,8 @@
 {% elif rows %}<ul class="break">
 {% for row in rows %}
 <li>{% set label %}{{ row.channel }} · {{ delivery_label(row.state) }}: {{ row.count }}{% endset %}
-{% if watch %}<a href="{{ url_for('watch.events', state=row.state, channel=row.channel) }}">{{ label }}</a>
-{% elif row.state == 'failed' and home.recent_failures[row.channel] == row.count %}<a href="#recent-deliveries">{{ label }}</a>
+{% if watch %}<a href="{{ url_for('watch.events', pending='yes' if row.state == 'pending' else none) }}">{{ label }}</a>
+{% elif row.state == 'failed' and row.channel in home.recent_failures %}<a href="#recent-deliveries">{{ label }}</a>
 {% else %}{{ label }}{% endif %}</li>
 {% endfor %}
 </ul>{% else %}<p>No delivery state recorded.</p>{% endif %}
@@ -31,11 +31,11 @@
 {% if attempt %} · <a href="#scan-activity">Latest attempt</a> {{ run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at) }}{% endif %}</p>
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
 <p>{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
-{{ scan_warning(data) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</p>
+{% if data.latest and data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
+{% if data.unfinished %}The scan may be running or interrupted. {% elif data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</p>
 {% endif %}
 {% endcall %}
 {% endif %}
-{% if data.findings_incomplete %}{% call callout('warning', 'Totals are incomplete') %}<p>Some stored findings could not be read. <a href="{{ url_for('findings') }}">View readable findings</a>.</p>{% endcall %}{% endif %}
 {% if setup and setup.open %}
 {% set next = setup.items|selectattr('state','in',['todo','attention'])|first %}
 <p class="summary-line">Next step · {{ next.title }} · <a href="#getting-started">View setup checklist</a></p>
@@ -50,8 +50,7 @@
 </section>
 {% endif %}
 {% if data.latest or home.scan_error or data.events %}
-{% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a>{% endif %} · {{ watch_stamp(row.occurred_at) }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% call card('Recent changes', 'The latest changes worth a look. Select one for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a>{% endif %} · {{ watch_stamp(row.occurred_at) }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}
