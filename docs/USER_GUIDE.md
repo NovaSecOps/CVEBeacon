@@ -323,6 +323,9 @@ The first scan may be slow without an NVD API key because the default respects N
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
+If a stored finding cannot be read, the scan stops with exit code 2 and keeps
+the earlier findings. Check the monitoring database before scanning again.
+
 Package/PURL identities, category and system grouping work in all four input formats; `examples/general.toml` demonstrates a mixed inventory. An optional `client` label assigns an asset to a client for alert and dashboard reporting; it never affects applicability or source queries. Assets with no client stay in scans and findings and can trigger alerts under the configured rules. No accounts or credentials are needed for core scans.
 
 ## 6. Queries and assets
@@ -361,6 +364,11 @@ cvebeacon export --format json --output report.json
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
 Each sheet records its row and column counts for read-only readers, including
 `inventory inspect`. Row counts include the header.
+
+A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
+If the score was already unknown, this alone does not trigger a new alert.
+Zero is a valid score. JSON reports use `null` for unknown scores. XLSX leaves
+the cell blank.
 
 An optional STIX 2.1 export is also available for OpenCTI, a SIEM or a data lake. It reads findings without changing them; its created-timestamp ledger is the only state write:
 

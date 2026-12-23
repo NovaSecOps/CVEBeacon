@@ -61,17 +61,22 @@ With large databases this takes a while and prints nothing until it is done.
   scan channels can each send up to five messages per run. Possible matches of
   a product without a version are grouped by client and product. **History**
   still lists every finding.
-- **Check who can manage inventories.** That role can now archive clients.
+- **Check who can manage inventories.** Accounts with `view` and
+  `manage_inventory` can now archive clients.
 - **Host exposure lookups are off.** They need the setting above and an
   acknowledgement for each client.
-- **Check scripts that read the technology report as JSON.** A product without a
-  matching scan now has `coverage` set to `awaiting_scan` and `null` counts.
+- **Check scripts that read the technology report.** `coverage` can also be
+  `awaiting_scan`, `coverage_unknown`, `version_change_pending` or `unavailable`.
+  Known findings and positive KEV results still count when coverage is
+  incomplete. Unknown counts and KEV values are `null` in JSON and blank in
+  XLSX. Each technology has an `inventory_versions` field in JSON. For an
+  advisory without a CVE, the CVE ID field contains its advisory ID.
 - **Check statement templates.** Fields for the exploitation lists can now be
   `Unknown` as well as `yes` and `no`.
 - **CVEDB alerts wait.** If Shodan CVEDB is off, Automation keeps alerts that
   depend on it until the source is on again.
-- **Excel reports** no longer list sources that are switched off on the
-  Uncertainty sheet.
+- **Excel reports** omit VulnCheck and Shodan CVEDB from the Uncertainty sheet
+  when those sources are off.
 
 ### Backup format version 2
 
@@ -91,9 +96,10 @@ format 2 alone does not prove it.
 
 ### Going back to 0.3.0
 
-If an update to 0.4.0 fails, the updater goes back to 0.3.0 by itself. It
-restores the earlier `*.web-sync` files and removes new ones, so the steps below
-apply only when you go back by hand.
+If a native update fails after taking its snapshot, the updater attempts to
+restore the previous release and data, including the earlier `*.web-sync`
+files. If recovery is incomplete, see [when an update is
+refused](#when-an-update-is-refused). Use the steps below to go back by hand.
 
 Finish any pending restore with 0.4.0 first, because 0.3.0 does not honor the
 restore marker. Keep CVEBeacon stopped throughout, including scheduled runs and
