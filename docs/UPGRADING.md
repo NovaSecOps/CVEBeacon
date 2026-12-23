@@ -80,6 +80,9 @@ for the matching rules.
 when the asset matches the client, site, product and version in the latest
 scan. Counts can drop after the upgrade. Older results stay in **Findings**.
 
+The KEV columns say **Not listed** where 0.4.0 said **No**. This only describes
+the lists named beside it. Another source can still report active exploitation.
+
 The Technology report now counts each ID once per site in **Total current
 CVEs**, even across products. Detail exports identify the inventory versions
 behind each finding. A blank release appears as **Version not disclosed**.

@@ -6,9 +6,9 @@ Released {{DATE}}.
 
 ### See how each client is doing
 
-- **Client progress.** A new page compares two scans for each client: how many advisories are new, still found and no longer found, how many are known to be exploited, and which could not be compared. It covers 7, 30 or 90 days or a date you choose, and prints one report per client or for all clients. Only assets with a client are included.
+- **Client progress.** A new page compares two scans for each client: how many advisories are new, still found and no longer found, how many are on the CISA or EU list of exploited flaws, and which could not be compared. It covers 7, 30 or 90 days, the last calendar month or the time since a date you choose, and prints one report per client or for all clients. A report for a finished month keeps the same two scans when you print it again later. Only assets with a client are included.
 - **An ordinary inventory now counts as a complete scan.** Until now one asset without any result, or without a version, made every scan count as failed, and Clients stayed empty or old. A scan now counts as successful when the whole inventory was read and every required source answered. If a required source fails, the pages keep the last successful scan. The pages show how many assets have no conclusive result, so a zero is not an all-clear.
-- **Clearer counts.** Home and Findings separate what the latest scan confirmed from older and incomplete results, and each count opens the entries behind it.
+- **Clearer counts.** Home and Findings separate what the latest scan confirmed from older and incomplete results, and each count opens the entries behind it. Counts of exploited flaws name the lists they use.
 
 ### Work through findings
 
@@ -20,7 +20,7 @@ Released {{DATE}}.
 ### Inventories, clients and web assets
 
 - **Restore removed clients in the dashboard,** under **Clients > Removed clients**. Using the name of a removed client again now asks first.
-- **Easier imports.** An import can take the client from the file, and saving the same preview twice cannot add it twice.
+- **Easier imports.** An import can take the client from the file and asks before it saves rows under a new name. Saving the same preview twice cannot add it twice.
 - **Auto keeps your edits.** Auto now changes only web inventory rows that it added itself or that you handed over to it. This removes the limit described for 0.4.0.
 - **Web products without a version** can be added when a site hides it. Their matches need review.
 - **Unreadable web detections are no longer left out silently.** With `web_snapshots` on, a saved detection that cannot be read makes the scan incomplete, so its assets cannot look removed.
