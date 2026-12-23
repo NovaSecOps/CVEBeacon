@@ -4,6 +4,7 @@
 {% block content %}
 {{ page_header('Coverage records', 'Current inventory assets with unresolved coverage, limited to the active filters. Unknown coverage is not the same as no vulnerabilities.') }}
 {{ status(data) }}
+{% if request.args.get('work') %}<p>Work lists do not filter coverage. Dismissed findings still count toward exposure.</p>{% endif %}
 <p class="page-actions">{{ link_button('Back to findings', back_url, kind='secondary') }}</p>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
 {% if not data.inventory_error %}

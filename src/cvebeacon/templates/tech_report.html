@@ -229,6 +229,7 @@ Unavailable
     {{ link_button('Export CSV', csv_url, kind='secondary') }}
     {{ link_button('Export JSON', json_url, kind='secondary') }}
     {% if not read_only %}{{ link_button('Printable view', print_url, kind='secondary') }}{% endif %}
+    <span>Work lists do not change the totals of this report.</span>
   </div>
 </div>
 {% endif %}

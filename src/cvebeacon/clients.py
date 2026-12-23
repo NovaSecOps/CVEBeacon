@@ -90,6 +90,7 @@ class ClientSummary:
     findings: tuple[ClientFinding, ...]
     omitted_findings: int = 0
     affected: int = 0
+    review_assets: int = 0
 
     @property
     def needs_review(self) -> int:
@@ -407,26 +408,29 @@ def _client_page_rows(
         )
         visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
-        "WITH grouped AS ("
-        " SELECT sac.client_key AS client_key, MIN(sac.client) AS client,"
-        " sf.advisory_id AS advisory_id,"
-        " MIN(CASE WHEN sf.identifier LIKE 'CVE-%' THEN sf.identifier END) AS cve,"
-        " COUNT(DISTINCT sf.asset_id) AS assets,"
-        " MIN(CASE sf.applicability WHEN 'affected' THEN 1 ELSE 2 END) AS rank"
+        "WITH visible AS ("
+        " SELECT sac.client_key, sf.asset_id, sf.advisory_id, sf.identifier, sf.applicability"
         " FROM scan_findings sf JOIN scan_asset_clients sac"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
         " WHERE sf.run_id = ? AND sf.applicability IN ('affected','needs_review')"
         " AND sac.client_key IN (" + marks + ")" + visibility +
-        " GROUP BY sac.client_key, sf.advisory_id"
+        "), reviews AS ("
+        " SELECT client_key, COUNT(DISTINCT asset_id) AS review_assets FROM visible"
+        " WHERE applicability='needs_review' GROUP BY client_key"
+        "), grouped AS ("
+        " SELECT client_key, advisory_id,"
+        " MIN(CASE WHEN identifier LIKE 'CVE-%' THEN identifier END) AS cve,"
+        " MIN(CASE applicability WHEN 'affected' THEN 1 ELSE 2 END) AS rank"
+        " FROM visible GROUP BY client_key, advisory_id"
         ")"
-        " SELECT client_key, client, COALESCE(cve, advisory_id) AS display_id,"
-        " assets, rank, total, affected, rn FROM ("
+        " SELECT client_key, COALESCE(cve, advisory_id) AS display_id,"
+        " COALESCE(review_assets,0) AS review_assets, rank, total, affected, rn FROM ("
         " SELECT grouped.*, COUNT(*) OVER (PARTITION BY client_key) AS total,"
         " SUM(rank=1) OVER (PARTITION BY client_key) AS affected,"
         " ROW_NUMBER() OVER ("
         "PARTITION BY client_key ORDER BY COALESCE(cve, advisory_id)"
         ") AS rn FROM grouped"
-        ") WHERE rn <= ? ORDER BY client_key, rn",
+        ") LEFT JOIN reviews USING (client_key) WHERE rn <= ? ORDER BY client_key, rn",
         (run_id, *names, *visibility_parameters, MAX_CLIENT_FINDINGS),
     )
     return _fetch(cursor, len(names) * MAX_CLIENT_FINDINGS)
@@ -500,6 +504,7 @@ def client_page(
                     items,
                     max(0, totals.get(key, len(items)) - len(items)),
                     int(values[0]["affected"]) if values else 0,
+                    int(values[0]["review_assets"]) if values else 0,
                 )
             )
         return scan, tuple(clients), total

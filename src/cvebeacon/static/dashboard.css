@@ -477,6 +477,7 @@ a.stat:hover { border-color: var(--accent); }
   background: var(--neutral-bg); color: var(--neutral-text);
   font-size: .78rem; font-weight: 650; line-height: 1.4; white-space: nowrap;
 }
+.finding-row .break .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .badge-neutral { background: var(--neutral-bg); color: var(--neutral-text); border-color: var(--neutral-border); }
 .badge-critical { background: var(--critical-bg); color: var(--critical-text); border-color: var(--critical-border); }
 .badge-high { background: var(--high-bg); color: var(--high-text); border-color: var(--high-border); }
@@ -618,12 +619,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
 }
 .client-links .btn { margin-block: var(--space-1); }
 .client-summary dl:first-child {
-  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2);
+  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--border); padding-bottom: var(--space-2);
 }
 .client-summary dt { font-size: .88rem; color: var(--text-muted); }
 .client-summary dd { margin: 0; }
-.client-summary dd a[href^="#"] { font-size: 1.4rem; font-weight: 650; }
+.client-summary dl:first-child > div { display: flex; flex-direction: column; justify-content: space-between; }
+.client-summary dl:first-child > div:not(:last-child) dd a { font-size: 1.4rem; font-weight: 650; }
 .client-summary .client-dates {
   grid-template-columns: minmax(0, 11rem) minmax(0, 1fr); gap: var(--space-1) var(--space-3);
   font-size: .91rem;
@@ -638,8 +640,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inventory-versions form { margin: 0; }
 .inventory-versions time, .inventory-versions button { white-space: nowrap; }
 .client-row {
-  grid-template-columns: 1fr 1.35fr 1fr auto; align-items: start; overflow-wrap: anywhere;
+  grid-template-columns: .75fr 1fr 1.3fr 1.1fr auto; align-items: start; overflow-wrap: anywhere;
 }
+.client-row strong { display: block; text-wrap: balance; }
 .client-row h3, .client-row p { margin: 0; }
 .client-row p { grid-column: 1 / -1; }
 .inventory-sources th[scope="row"], #saved-inventory th[scope="row"] { white-space: normal; text-transform: none; }
@@ -1118,7 +1121,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   h1 { font-size: 1.45rem; }
   .inventory-versions li, .client-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
   .client-summary .client-dates { grid-template-columns: 40% minmax(0, 1fr); }
-  .client-summary dl:first-child { grid-template-columns: 1fr 1.4fr 1fr; }
+  .client-summary dl:first-child { grid-template-columns: 1fr 1fr; }
   .inventory-sources th, .inventory-sources td { min-width: 0; padding: var(--space-2); }
   .inventory-sources time { display: block; overflow-wrap: normal; }
   .inventory-sources th[scope="row"] { width: 40%; }

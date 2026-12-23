@@ -66,7 +66,7 @@ def test_clients_page_lists_assets_and_affected_cves(tmp_path):
     assert "Clients" in text
     assert "Acme" in text and "Globex" in text and "Initech" in text
     assert "At last successful scan" in text and "Currently affected" not in text
-    assert "Affected ·" in text and "Needs review ·" in text
+    assert "Affected advisories ·" in text and "Advisories needing review ·" in text
     assert "CVE-2026-0001" in text and "CVE-2026-0002" in text
     assert "review" in text
     assert 'href="/watch/events?client=Acme"' in text
@@ -364,7 +364,7 @@ def test_whitespace_client_does_not_break_scan_based_client_links(tmp_path):
     assert clients.status_code == 200
     assert "2 clients." in clients.text
     row = clients.text.split("<h3>No client</h3>", 1)[1].split("</article>", 1)[0]
-    assert "1 asset scanned" in row and "Affected · 1" in row
+    assert "1 asset scanned" in row and "Affected advisories · 1" in row
     assert "View alerts" not in row and "/watch/clients/" not in row
     assert 'client=+++' not in clients.text
     assert '/watch/events?client=Example' in clients.text
@@ -463,7 +463,7 @@ def test_directory_separates_status_counts_before_truncation(tmp_path, monkeypat
     row = text.split(">Globex</a>", 1)[1].split("</article>", 1)[0]
     assert '#affected">1</a>' in row and '#needs-review">1</a>' in row
     assert "and 1 more" in row
-    assert row.index("Needs review") < row.index("CVE-2026-0001")
+    assert row.index("Advisories needing review") < row.index("CVE-2026-0001")
     assert '#affected">0</a>' in text.split(">Initech</a>", 1)[1]
 
 

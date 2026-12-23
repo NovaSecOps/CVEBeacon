@@ -536,33 +536,6 @@ def events():
     )
 
 
-@bp.get("/clients/progress")
-@requires("view")
-def client_progress():
-    from .client_progress import client_progress as compare
-
-    config, _ = _state()
-    days = _text(request.args, "days") or "30"
-    day = _date_filter("date")
-    oldest = _text(request.args, "oldest")
-    printing = _text(request.args, "print")
-    client = _text(request.args, "client", required="client" in request.args, limit=120)
-    if (days not in {"7", "30", "90"} or printing not in {"", "yes"} or oldest not in {"", "yes"}
-            or len({"days", "date", "oldest"}.intersection(request.args)) > 1
-            or (day and day.isoformat() != request.args["date"])):
-        abort(400)
-    page = _page_number()
-    vulncheck = config.vulncheck_active()
-    report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest),
-                     client=client, page=page, printable=bool(printing),
-                     cvedb=config.cvedb_active(), vulncheck=vulncheck)
-    if client and report is not None and not report.get("clients"):
-        abort(404)
-    selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
-    return render_template("client_progress.html", report=report, selection=selection,
-                           page=page, client=client, printable=bool(printing), vulncheck=vulncheck)
-
-
 @bp.get("/clients")
 @requires("view")
 def clients():
