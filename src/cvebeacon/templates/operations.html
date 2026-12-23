@@ -99,16 +99,10 @@
 {% endif %}
 {% endif %}
 
-{% call card('Current and recent jobs', 'Jobs that are queued or running now, and the last run of each kind if it failed. Open the job history for earlier results.') %}
+{% call card('Current and recent jobs', 'Jobs that are queued or running now. Open the job history for earlier results.') %}
 {% if active is none %}
 {% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}
-{% endif %}
-{% if last_failures %}
-{% call callout('warning', 'Last run failed') %}
-<ul>{% for job in last_failures %}<li><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.label }}</a> · {{ stamp(job.ended_at) }} · {{ job.exit_meaning if job.exit_code is not none else 'Open the job for details' }}</li>{% endfor %}</ul>
-{% endcall %}
-{% endif %}
-{% if active %}
+{% elif active %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 {% call table_wrap('Jobs in progress') %}<table>
@@ -120,7 +114,7 @@
 <td>{{ job.started_by }}</td>
 </tr>{% endfor %}</tbody>
 </table>{% endcall %}
-{% elif active is not none and not external_runs %}
+{% elif not external_runs %}
 {{ empty_state('No job is queued or running', 'Start one above, or open the job history to see earlier results.', url_for('operations.jobs'), 'View job history') }}
 {% endif %}
 <p class="muted"><a href="{{ url_for('operations.jobs') }}">Full job history</a>{% if accounts and 'manage_schedule' in permissions %} · <a href="{{ url_for('operations.schedule') }}">Schedule</a>{% endif %}</p>

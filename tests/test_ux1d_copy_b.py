@@ -260,8 +260,8 @@ password_file = "missing-secret.txt"
     row = next(r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if created.id in r)
     cells = [re.sub(r"<[^>]+>", "", cell).strip()
              for cell in re.findall(r"<td[^>]*>.*?</td>", row, re.S)]
-    assert cells[4] == "Included"
-    assert cells[6] == "Requested"
+    assert cells[3] == "Included"
+    assert cells[5] == "Requested"
 
 
 def test_updates_explain_signature_and_backup_without_feed_jargon(tmp_path, monkeypatch):

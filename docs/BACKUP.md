@@ -409,8 +409,8 @@ retained count and the last backup time. Administrators can create a backup
 unticked to include managed files
 and optionally include secrets), verify one, download it, prune
 expired backups, and choose **Restore** to review one backup above the table
-before typing its identifier. The actions are next to the backup ID. The table
-also shows the managed-data status of each backup. Check the date, replacement scope, included
+before typing its identifier. The table shows the
+managed-data status of each backup. Check the date, replacement scope, included
 keys and live-only clients before confirming. Only administrators see backup
 and restore job output, including restore warnings.
 

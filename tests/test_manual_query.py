@@ -61,16 +61,6 @@ def check_links(html):
     return [unescape(url) for url in re.findall(r'<a [^>]*href="([^"]+)"[^>]*>Check</a>', html)]
 
 
-def check_target(client, html):
-    """Follow Check, which is a button when a version can be typed beside the product."""
-    links = check_links(html)
-    if not links:
-        action, = re.findall(r'<button [^>]*formaction="([^"]+)"[^>]*>Check</button>', html)
-        links = [client.post(unescape(action), data={"csrf": csrf(client)}).location]
-    link, = links
-    return link
-
-
 def query_controls(html, button):
     form, = [form for form in re.findall(r"<form\b.*?</form>", html, re.S) if button in form]
     action = re.search(r'action="([^"]+)"', form)
@@ -120,7 +110,7 @@ def test_web_check_round_trip(blank, monkeypatch, mode, item, fields):
         return [QueryResult(assets[0], (), ())]
 
     monkeypatch.setattr(cli, "_run_query", query)
-    link = check_target(client, page(client))
+    link, = check_links(page(client))
     before = tree(config.config_path.parent)
     opened = client.get(link)
     assert opened.status_code == 200 and not seen and len(link) < 2048

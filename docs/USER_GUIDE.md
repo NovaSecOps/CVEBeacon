@@ -138,6 +138,27 @@ have a 1,000,000-cell limit on the declared range of each sheet. Use a smaller
 used range or split larger inventories. For YAML inventories, write each
 value directly. Aliases and merge keys are refused.
 
+### Compare client scans
+
+From **Home** or **Clients**, open **Client progress**. Check both scan times.
+The default looks back 30 days from the latest successful scan. Choose **7
+days**, **90 days** or a date to use the last earlier successful scan on or
+before that day in UTC. Select a client name to open its lists. A single
+client opens directly. Select a current identifier to see its findings
+for that client.
+
+One advisory counts once per client, so **All clients** can count the
+same advisory several times. Read paired values from earlier to latest,
+including severity scores and known exploitation. **New** and **Still open** include
+findings that need review. **No longer found** can mean a version changed,
+an asset left the client or the scan stopped reporting the finding. It
+does not confirm a repair. Check **Unchecked assets** and **Not compared**
+before interpreting a lower count. A missing client or an incomplete check
+can hide open work. **Not recorded** means the scan lacks that detail.
+
+Choose **Print this client** or **Printable view · all clients**. Use the
+browser's Print command to print or save as PDF.
+
 ### Inventory and clients
 
 Open **Clients** to see each client once. **Currently affected** counts
@@ -171,11 +192,6 @@ contact is for reference and receives no automatic notifications.
    in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
-   If you selected none and every row names the same existing client in a
-   **Client** column, that client is selected for you. Check **Rows will be
-   saved under** beside **Save inventory**. Other names in that column are not
-   used, and the preview says so. Upload one file per client to keep several
-   clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list

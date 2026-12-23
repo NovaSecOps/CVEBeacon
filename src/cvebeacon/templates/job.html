@@ -9,7 +9,6 @@
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 {% call page_header('Job ' ~ job.id ~ ' · ' ~ job.label, 'What this job did, when it ran, and how it ended.') %}{{ link_button('Back to job history', url_for('operations.jobs'), kind='secondary') }}{% endcall %}
 {% if job.active %}{% call callout('info') %}<p>This page refreshes every two seconds while the job is queued or running.</p>{% endcall %}{% endif %}
-{% if scan %}{% call callout('info', 'Scan results are ready') %}<p>Latest completed scan · {{ stamp(scan.completed_at) }}. <a href="{{ url_for('findings', current='yes') }}">View latest findings</a></p>{% endcall %}{% endif %}
 {% if job.audit_pending %}{% call callout('warning', 'The outcome audit is pending') %}<p>The audit entry will be retried.</p>{% endcall %}{% endif %}
 
 <div class="card-grid">

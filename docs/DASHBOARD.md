@@ -85,9 +85,7 @@ open **Findings** with the corresponding filter.
 
 A compact row below the cards also shows **Assets**, **Assets to check**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
-source is on. The KEV counts cover findings for the current inventory. Each CVE
-counts once, even when it matches several assets. Select a count above zero to
-open those findings. Assets to check is the separate count of
+source is on. Assets to check is the separate count of
 inventory assets marked for coverage review; it is not part of Assets with
 unknown coverage. Scan-dependent counts say **Not known** before the first
 scan. When the result is over 24 hours old, its time is unreliable, or the
@@ -155,7 +153,7 @@ asset page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
-- **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry. **Current and recent jobs** also shows the last run of each kind if it failed, until a later run of that kind succeeds. A cancelled run does not clear it. A finished scan job links to the latest findings.
+- **Operations:** start `scan`, `watch sync`, `watch evaluate --all`, `watch notify`, `watch run` or the combined `run` as a background job, retry failed or ambiguous deliveries, and send a labelled channel test. Each job has a status, timestamps, exit code and meaning, the account that started it, a bounded log tail, cancellation and an audit entry.
 - **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
 ## Operations and background jobs
@@ -319,9 +317,9 @@ or a usable release.
 
 Accounts with `view` and `run` can choose **Check** beside an unmonitored
 product. In **By technology**, expand **Sites** to choose the right site.
-It opens **Manual query** with the saved software details and any version you
-typed beside the product. Review them and choose **Query sources** to start the
-check. The client and hostname stay local. If you choose **Add to inventory** from the result, the form includes
+The link opens **Manual query** with the saved software details. Review them
+and choose **Query sources** to start the check. The client and hostname stay
+local. If you choose **Add to inventory** from the result, the form includes
 the client and uses the hostname as **System ID**. Preview the row before saving.
 
 Check is available for directly identified products even when the version
@@ -804,8 +802,7 @@ The **Watch** pages read the watch database through the same store and status
 helpers as `cvebeacon watch status`. They never contact a source and do not
 change scan or delivery state.
 
-- **Watch overview:** a link to the alert rules for accounts that can edit them,
-  where you add a product to watch, database path and schema, NVD, EUVD and CVE List cursors
+- **Watch overview:** database path and schema, NVD, EUVD and CVE List cursors
   (including EUVD page progress and the CVE List initial mode/start), the last
   sync per source with request counts, EPSS score date, watched/KEV/SSVC counts,
   per-channel pending, sending, failed and ambiguous deliveries, the
@@ -867,6 +864,34 @@ still runs through `cvebeacon watch notify` or `watch run`. The shared-password
 compatibility mode can browse watch pages and generate statements, but cannot
 record a client report because there is no CVEBeacon account identity.
 
+### Client progress
+
+Open **Client progress** from Home or Clients with the `view` permission.
+The page reads saved scans only. **Earlier** is the last successful scan on
+or before the selected UTC day, excluding the latest successful scan itself.
+The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
+If the date is too early, choose the oldest available scan.
+
+As on Clients, each primary advisory counts once per client. An affected
+asset takes priority over assets needing review. The lists match advisories
+by their saved identifiers, including unambiguous aliases. **All clients**
+sums every page, so one advisory can count for several clients. New and no
+longer found count only comparisons with evidence from both scans.
+
+Select a client name for details. A single client opens directly. Follow
+an identifier seen in the latest scan to open Findings for that client.
+Known exploited counts affected advisories on the CISA, EU or enabled
+VulnCheck lists. Saved scan details take priority. Where earlier details
+are absent, the report uses the last matching event through that run for
+CVSS and CISA or EU membership. It cannot infer VulnCheck from events.
+**Not recorded** marks unavailable or uncertain values. First seen can
+predate a client move.
+
+The overview shows 50 clients per page. **Printable view · all clients**
+includes each client's lists on a separate page, with up to 20 entries per
+section. Opening or printing one client shows up to 100. Each finding shows
+up to three assets. Counts include entries beyond these limits.
+
 ### Inventory and clients
 
 Open **Clients → Inventory** to see dashboard-managed inventories, the
@@ -892,13 +917,7 @@ the product, and the preview warns that the version is unknown.
 
 The **Client (optional)** field defaults to **No client**. Select an existing
 client or enter a new name when you want the whole inventory grouped with that
-client; adding assets never requires a client profile. If you leave it at
-**No client** and every row has the same existing client in a **Client**
-column, the preview selects that client and says so. Choose **Use No client
-instead** beside **Save inventory** to change it. If the column names several
-clients, an unknown one or a client other than your choice, it is not used. The
-preview warns you and shows where all rows will be saved. No client is created
-from the column. **Add these assets to
+client; adding assets never requires a client profile. **Add these assets to
 the current inventory** is selected by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
 inventory** for an assigned list only when the file is complete. Check the

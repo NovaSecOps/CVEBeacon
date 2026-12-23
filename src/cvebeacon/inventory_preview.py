@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unicodedata
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
@@ -53,8 +52,6 @@ class Preview:
     pages: int
     first_error: tuple[int, int] | None
     missing_columns: tuple[str, ...]
-    clients: tuple[str, ...]
-    unnamed: bool
 
 
 UPLOAD_PARSE_MESSAGES = {
@@ -192,8 +189,6 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         }
     else:
         mapping = {field: field if field in headers else "" for field in FIELDS}
-    client_column = lookup.get("client") if casefold else "client" if "client" in headers else None
-    clients, unnamed = {}, False
     if choices is not None:
         for field, choice in choices.items():
             if choice == "":
@@ -211,12 +206,6 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
     first_error = None
     for index, (number, row) in enumerate(rows):
         asset, status, message = _row_result(row, mapping, client, seen, number)
-        if client_column and isinstance(row, Mapping) and any(row.values()):
-            name = row.get(client_column)
-            if isinstance(name, str) and name.strip():
-                clients.setdefault(unicodedata.normalize("NFKC", name).strip().casefold(), _display(name.strip()))
-            else:
-                unnamed = True
         if status == "Mapping":
             missing_columns.update(dict.fromkeys(message))
         if status == "Error" and first_error is None:
@@ -230,5 +219,4 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         if status != "Mapping" and first <= index < first + ROWS_PER_PAGE:
             validation.append((number, status, message))
     return Preview(columns, mapping, sample, validation, assets, errors + len(missing_columns),
-                   warnings, page, pages, first_error, tuple(missing_columns),
-                   tuple(clients.values()), unnamed)
+                   warnings, page, pages, first_error, tuple(missing_columns))

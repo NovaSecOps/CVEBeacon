@@ -115,8 +115,6 @@ def _query_form(web=None):
         mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
     fields = _QUERY_FIELDS[mode]
     initial = web["fields"] if web else dict.fromkeys((*fields, "version"), "")
-    if web and (typed := _text(request.args, "version")):
-        initial = dict(initial, version=typed)
     values = {key: form.get(key, "") for key in initial} if posting else initial
 
     def error(key, message):
@@ -400,6 +398,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
+                request.endpoint == "watch.client_progress" or
                 request.path.startswith("/watch/clients/removed") or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.

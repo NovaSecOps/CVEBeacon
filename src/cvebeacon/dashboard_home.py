@@ -40,18 +40,16 @@ _INVENTORY_CARDS = (
     ),
 )
 
-_KEV_UNIT = "Each CVE counts once, even when it matches several assets."
-_KEV_FILTERS = {"CISA KEV CVEs": "cisa", "EU KEV CVEs": "eu", "VulnCheck KEV CVEs": "vulncheck"}
 _SECONDARY_CARDS = (
     ("Assets", "Assets", "Software and systems in your inventory."),
     ("Assets to check", "Assets needing coverage review", "Assets whose scan result is unclear and should be checked."),
-    ("CISA KEV CVEs", "CISA KEV CVEs", "On the US government list of known exploited flaws. " + _KEV_UNIT),
-    ("EU KEV CVEs", "EU KEV CVEs", "On the European list of known exploited flaws. " + _KEV_UNIT),
+    ("CISA KEV CVEs", "CISA KEV CVEs", "Vulnerabilities on the US government list of known exploited flaws."),
+    ("EU KEV CVEs", "EU KEV CVEs", "Vulnerabilities on the European list of known exploited flaws."),
 )
 _VULNCHECK_CARD = (
     "VulnCheck KEV CVEs",
     "VulnCheck KEV CVEs",
-    "On the VulnCheck list of known exploited flaws. " + _KEV_UNIT,
+    "Vulnerabilities on the VulnCheck known exploited list matched to current inventory findings.",
 )
 
 _SEVERITY_BANDS = (
@@ -244,8 +242,7 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
             value = "Not known"
         if isinstance(value, int) and count_key in data.get("kev_unknown", {}):
             description = f"confirmed · {data['kev_unknown'][count_key]} unknown. {description}"
-        linked = _KEV_FILTERS.get(count_key) if isinstance(value, int) and value else None
-        result.append({"title": title, "help": description, "value": value, "filter": linked})
+        result.append({"title": title, "help": description, "value": value})
     return result
 
 
