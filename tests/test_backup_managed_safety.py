@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import errno
@@ -13,7 +14,6 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-import stat
 import subprocess
 import sys
 import tarfile
@@ -33,6 +33,7 @@ from cvebeacon import (
     web_assets,
     web_inventory,
 )
+from cvebeacon.backup import private_file
 from cvebeacon.config import BackupConfig
 from cvebeacon.models import Asset
 from cvebeacon.private_storage import private_directory
@@ -40,6 +41,7 @@ from cvebeacon.state import StateStore
 from cvebeacon.watch.channels import ChannelConfig, SecretRef
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_backup_managed import make_public
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -59,18 +61,18 @@ def write(path: Path, data: bytes = b"opaque") -> Path:
 def seed(config):
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch original')")
         db.commit()
 
 
 def values(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         return [row[0] for row in db.execute("SELECT value FROM backup_sentinel")]
 
 
@@ -200,7 +202,7 @@ def test_restore_safety_copy_does_not_publish_pending_change(tmp_path):
     current = write(config.inventory_directory / CURRENT, b"old current bytes")
     stage = _stage_pending_change(config)
     current, part, marker = stage[0], stage[1], stage[2]
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -262,7 +264,7 @@ def test_blob_fsync_failure_keeps_saved_database_backup(tmp_path, monkeypatch, c
     assert created.valid and created.managed == "failed"
     assert created.id in output.out + output.err
     assert backup.verify(config, created.id).managed == "failed"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -295,7 +297,7 @@ def test_manifest_fsync_failure_keeps_baseline_manifest(tmp_path, monkeypatch, p
     assert data["managed"]["reason"]
     assert len(list(created.path.glob("*.db"))) == 2
     assert backup.verify(config, created.id).managed == "failed"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -340,7 +342,7 @@ def test_manifest_size_failure_keeps_backup_when_blob_cleanup_fails(
             assert archived["managed"]["status"] == "failed"
     finally:
         stream.close()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -376,7 +378,7 @@ def test_keyboard_interrupt_during_copy_keeps_baseline_and_names_backup(
     assert created.valid and created.managed == "failed"
     assert created.id in output.out + output.err
     assert backup.verify(config, created.id).managed == "failed"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -435,7 +437,7 @@ backup.create(config)
     assert len(leftovers) == 1
     assert leftovers[0].stat().st_size == backup_managed_payload._CHUNK
     assert backup.verify(config, created.id).managed == "failed"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -484,7 +486,7 @@ def test_changed_blob_privacy_before_manifest_fails_managed(tmp_path, monkeypatc
     def alter(config_arg, destination):
         section = real_stage(config_arg, destination)
         for row in section["files"]:
-            (destination / row["name"]).chmod(0o644)
+            make_public(destination / row["name"])
         return section
 
     monkeypatch.setattr(backup_managed_payload, "stage", alter)
@@ -499,7 +501,7 @@ def test_failed_managed_backup_cannot_displace_last_complete(tmp_path):
     complete = backup.create(config)
     delay(complete, 30)
     current = write(config.inventory_directory / CURRENT, b"managed bytes")
-    current.chmod(0o644)
+    make_public(current)
     failed = backup.create(config)
     assert failed.managed == "failed"
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=1))
@@ -516,10 +518,10 @@ def test_two_failures_protect_managed_files_but_release_redundant_legacy_copy(tm
     delay(legacy, 30)
     delay(included, 30)
     failure_one = write(config.inventory_directory / CURRENT, b"managed bytes")
-    failure_one.chmod(0o644)
+    make_public(failure_one)
     failed_one = backup.create(config)
     failure_two = write(config.inventory_directory / "unassigned.json", b"second")
-    failure_two.chmod(0o644)
+    make_public(failure_two)
     failed_two = backup.create(config)
     assert failed_one.managed == failed_two.managed == "failed"
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=2))
@@ -535,7 +537,7 @@ def test_prune_after_later_success_releases_older_success(tmp_path):
     first = backup.create(config)
     delay(first, 30)
     failure_file = write(config.inventory_directory / CURRENT, b"managed bytes")
-    failure_file.chmod(0o644)
+    make_public(failure_file)
     failed = backup.create(config)
     delay(failed, 30)
     policy = replace(config, backup=BackupConfig(retention_days=1, keep_min=1))
@@ -572,7 +574,7 @@ def test_database_discovery_ignores_managed_entries_and_limits(tmp_path):
     assert created.valid and created.managed == "included"
     assert created.databases == 2
     assert backup.verify(config, created.id).managed == "included"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -589,11 +591,11 @@ def test_entry_limit_inside_managed_folder_still_saves_database_and_safety(tmp_p
     directory = config.inventory_directory
     private_directory(directory, owner_only=True)
     for index in range(20001):
-        (directory / f"{index:064x}.json").touch(mode=0o600)
+        os.close(private_file(directory / f"{index:064x}.json", create=True, exclusive=True))
     created = backup.create(config, include_managed=False)
     assert created.valid and created.managed == "not included"
     assert backup.verify(config, created.id).valid
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -637,7 +639,7 @@ def test_sqlite_header_managed_file_is_not_a_database(tmp_path):
     row = next(row for row in data["managed"]["files"] if row["basename"] == CURRENT)
     assert (created.path / row["name"]).read_bytes() == body
     assert backup.verify(config, created.id).managed == "included"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -653,7 +655,7 @@ def test_explicit_configured_database_inside_managed_folder_is_backed_up(tmp_pat
     config = replace(config, watch=replace(config.watch, database=watch_db))
     StateStore(config.database_path).initialize()
     WatchStore(watch_db).initialize()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
@@ -704,7 +706,7 @@ def test_dashboard_backup_create_exit_1_has_its_own_label(tmp_path):
     config = write_config(tmp_path, inventory=False)
     seed(config)
     current = write(config.inventory_directory / CURRENT, b"managed bytes")
-    current.chmod(0o644)
+    make_public(current)
     _accounts(config)
     app = dashboard.create_app(config)
     client = app.test_client()
@@ -731,7 +733,7 @@ def test_restore_reports_failed_safety_managed_copy_and_still_succeeds(
     seed(config)
     write(config.inventory_directory / CURRENT, b"managed bytes")
     created = backup.create(config)
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -757,7 +759,7 @@ def test_verify_prints_managed_status(tmp_path, capsys):
     v1 = backup.create(config, include_managed=False)
     v2 = backup.create(config)
     current = write(config.inventory_directory / CURRENT, b"managed bytes")
-    current.chmod(0o644)
+    make_public(current)
     failed = backup.create(config)
     assert failed.managed == "failed"
     for item, expected in ((v1, "not included"), (v2, "included"), (failed, "failed")):
@@ -770,8 +772,7 @@ def test_verify_prints_managed_status(tmp_path, capsys):
 
 def test_restore_prompt_and_page_mention_included_passwords_and_keys(tmp_path, capsys, monkeypatch):
     secret = tmp_path / "secret.txt"
-    secret.write_text("synthetic secret", encoding="utf-8")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"synthetic secret")
     channel = ChannelConfig(
         "mail", "smtp",
         options={"password": SecretRef("mail-password", file=secret)},
@@ -877,9 +878,9 @@ def test_managed_storage_refusal_reasons_are_actionable(tmp_path, kind):
         private_directory(directory, owner_only=True)
         path = write(directory / CURRENT)
         if kind == "folder":
-            directory.chmod(0o755)
+            make_public(directory)
         else:
-            path.chmod(0o644)
+            make_public(path)
     with pytest.raises(backup_managed.ManagedSourceError) as error:
         backup_managed.enumerate_sources(config)
     message = str(error.value).casefold()
@@ -889,7 +890,10 @@ def test_managed_storage_refusal_reasons_are_actionable(tmp_path, kind):
     else:
         assert "private" in message
         assert "owner-only" in message
-        assert "mode 700" in message or "mode 600" in message
+        if os.name == "nt":
+            assert "windows acl" in message
+        else:
+            assert ("mode 700" if kind == "folder" else "mode 600") in message
 
 
 def test_cli_help_does_not_promise_a_verified_copy(tmp_path, capsys):
@@ -948,7 +952,7 @@ def test_legacy_flow_works_for_both_formats(tmp_path, include_managed):
     assert data["version"] == (2 if include_managed else 1)
     assert created.valid and backup.verify(config, created.id).id == created.id
     assert backup.list_backups(config)[0].id == created.id
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('live changed')")
         db.commit()

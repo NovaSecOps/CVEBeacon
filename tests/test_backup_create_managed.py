@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -27,6 +28,7 @@ from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_backup_managed import make_public, shared_parent
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -46,18 +48,18 @@ def write(path: Path, data: bytes = b"opaque") -> Path:
 def seed(config):
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch original')")
         db.commit()
 
 
 def values(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         return [row[0] for row in db.execute("SELECT value FROM backup_sentinel")]
 
 
@@ -166,25 +168,27 @@ def test_default_backup_includes_all_managed_folders_and_archives(tmp_path):
     assert backup.verify(config, created.id).managed == "included"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions and ownership")
 @pytest.mark.parametrize("kind", ["parent-0775", "parent-0777", "foreign-2775"])
 def test_shared_parent_and_foreign_state_folder_back_up_and_verify(tmp_path, kind, monkeypatch):
+    if kind == "foreign-2775" and os.name != "posix":
+        pytest.skip("POSIX foreign UID and setgid directory")
     workspace = tmp_path / "workspace"
     workspace.mkdir(mode=0o700)
     config = write_config(workspace, inventory=False)
     seed(config)
     write(config.inventory_directory / CURRENT, b"managed bytes")
     state = config.database_path.parent
-    original = Path.lstat
-    if kind.startswith("parent-"):
-        state.chmod(int(kind.split("-")[1], 8))
-    else:
+    permissions = nullcontext()
+    if kind == "foreign-2775":
+        original = Path.lstat
         real = original(state)
         details = Mock(wraps=real, st_mode=stat.S_IFDIR | 0o2775,
                        st_uid=os.geteuid() + 1, st_file_attributes=0)
         monkeypatch.setattr(Path, "lstat",
                             lambda p: details if p == state else original(p))
-    try:
+    else:
+        permissions = shared_parent(state, int(kind.split("-")[1], 8))
+    with permissions:
         assert cli.main(["--config", str(config.config_path), "backup", "create"]) == 0
         saved = backup.list_backups(config)[0]
         data = manifest(saved)
@@ -192,9 +196,6 @@ def test_shared_parent_and_foreign_state_folder_back_up_and_verify(tmp_path, kin
         assert data["managed"]["status"] == "included"
         assert any(row["basename"] == CURRENT for row in data["managed"]["files"])
         assert backup.verify(config, saved.id).managed == "included"
-    finally:
-        if kind.startswith("parent-"):
-            state.chmod(0o700)
 
 
 @pytest.mark.parametrize("case", ["missing-manifest", "missing-snapshot", "mismatched-manifest"])
@@ -359,8 +360,6 @@ def test_exposure_lock_temporary_and_secret_files_are_never_managed(tmp_path):
 @pytest.mark.parametrize("kind", ["symlink", "archive", "limit", "journal"])
 def test_managed_failure_keeps_database_backup_records_failed_and_exits_1(
         tmp_path, kind, capsys, monkeypatch):
-    if kind == "symlink" and os.name != "posix":
-        pytest.skip("POSIX links and permissions")
     config = write_config(tmp_path, inventory=False)
     seed(config)
     state = config.database_path.parent
@@ -410,8 +409,6 @@ def test_managed_failure_keeps_database_backup_records_failed_and_exits_1(
     "journal", "overlap", "duplicate", "io", "parent-link", "changed", "error", "manifest",
 ])
 def test_every_failed_managed_backup_verifies_and_restores(tmp_path, case, monkeypatch):
-    if case in {"symlink", "public", "parent-link"} and os.name != "posix":
-        pytest.skip("POSIX links and permissions")
     workspace = tmp_path / "workspace"
     workspace.mkdir(mode=0o700)
     config = write_config(workspace, inventory=False)
@@ -426,7 +423,7 @@ def test_every_failed_managed_backup_verifies_and_restores(tmp_path, case, monke
             (directory / CURRENT).symlink_to(tmp_path / "outside.json")
             expected = "link"
         elif case == "public":
-            write(directory / CURRENT, b"managed bytes").chmod(0o644)
+            make_public(write(directory / CURRENT, b"managed bytes"))
             expected = "private"
         elif case == "archive":
             folder = directory / ".archive" / (KEY + "-20260101T120000000000Z")
@@ -531,7 +528,7 @@ def test_every_failed_managed_backup_verifies_and_restores(tmp_path, case, monke
     finally:
         if os.name == "posix":
             state.chmod(0o700)
-    with sqlite3.connect(restore_config.database_path) as db:
+    with closing(sqlite3.connect(restore_config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -679,7 +676,7 @@ def test_restore_of_v2_backup_replaces_managed_data_and_keeps_old_files(tmp_path
     live_current.write_bytes(b"newer live managed bytes")
     extra_name = f"{KEY}.20270101T120000000000Z.json"
     live_extra = write(state / "inventories" / extra_name, b"live only")
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('state changed')")
         db.commit()
@@ -718,7 +715,7 @@ def test_restore_continues_when_safety_managed_capture_fails(tmp_path, monkeypat
     created = backup.create(config)
     live_current = config.database_path.parent / "inventories" / CURRENT
     live_current.write_bytes(b"live managed stays")
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
         db.commit()

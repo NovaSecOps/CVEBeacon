@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import errno
 import html
 import json
@@ -34,6 +35,7 @@ from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_backup_managed import make_public
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -52,18 +54,18 @@ def write(path: Path, data: bytes = b"opaque") -> Path:
 def seed(config):
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
-    with sqlite3.connect(config.watch.database) as db:
+    with closing(sqlite3.connect(config.watch.database)) as db, db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch original')")
         db.commit()
 
 
 def values(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         return [row[0] for row in db.execute("SELECT value FROM backup_sentinel")]
 
 
@@ -105,8 +107,7 @@ def page_text(markup):
 
 def secret_config(tmp_path):
     secret = tmp_path / "secret.txt"
-    secret.write_text("synthetic secret", encoding="utf-8", newline="\n")
-    secret.chmod(0o600)
+    web_assets.replace_bytes(secret, b"synthetic secret")
     channels = """
 [watch.channels.mail]
 type = "smtp"
@@ -127,6 +128,34 @@ def _manifest_matches(path: Path, target: str | None) -> bool:
     if target is None:
         return "managed" not in value
     return isinstance(section, dict) and section.get("status") == target
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
+def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cvebeacon import publication
+
+    config = write_config(tmp_path, inventory=False)
+    write(config.inventory_directory / CURRENT)
+    publish = backup._write_manifest
+    closed = []
+
+    def read_baseline(destination, value):
+        if value["managed"]["status"] != "included":
+            return publish(destination, value)
+        with (destination / "manifest.json").open("rb") as reader:
+            def release(_):
+                reader.close()
+                closed.append(True)
+            clock = SimpleNamespace(monotonic=iter([0, 1, 3]).__next__, sleep=release)
+            with monkeypatch.context() as patch:
+                patch.setattr(publication, "time", clock)
+                publish(destination, value)
+
+    monkeypatch.setattr(backup, "_write_manifest", read_baseline)
+    created = backup.create(config)
+    assert closed == [True] and created.managed == "included"
+    assert backup.verify(config, created.id).managed == "included"
 
 
 @pytest.mark.parametrize("interrupt", ["replace", "cleanup"])
@@ -288,7 +317,7 @@ def test_specific_failure_sync_failure_reports_saved_backup_not_baseline(
         tmp_path, monkeypatch, capsys):
     config = write_config(tmp_path, inventory=False)
     seed(config)
-    write(config.inventory_directory / CURRENT, b"managed bytes").chmod(0o644)
+    make_public(write(config.inventory_directory / CURRENT, b"managed bytes"))
     real_sync = backup._sync_directory
 
     def fail_specific_failure_sync(path):
@@ -487,7 +516,7 @@ def test_changed_same_size_blob_before_manifest_fails_managed_and_keeps_failed_m
     assert on_disk["managed"]["status"] == "failed"
     assert not list(created.path.glob("m*.bin"))
     assert backup.verify(config, created.id).managed == "failed"
-    with sqlite3.connect(config.database_path) as db:
+    with closing(sqlite3.connect(config.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed live')")
         db.commit()
@@ -501,7 +530,7 @@ def _copy_same_second_backups(config, kind):
     elif kind == "included":
         base = backup.create(config, include_managed=True)
     else:
-        write(config.inventory_directory / CURRENT, b"managed bytes").chmod(0o644)
+        make_public(write(config.inventory_directory / CURRENT, b"managed bytes"))
         base = backup.create(config, include_managed=True)
         assert base.managed == "failed"
     stamp = base.id
@@ -509,7 +538,8 @@ def _copy_same_second_backups(config, kind):
     old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat(timespec="seconds")
     names = [stamp] + [f"{stamp}-{suffix}" for suffix in range(1, 11)]
     for name in names[1:]:
-        shutil.copytree(base.path, root / name)
+        private_directory(root / name, owner_only=True)
+        shutil.copytree(base.path, root / name, dirs_exist_ok=True)
     for name in names:
         path = root / name
         value = json.loads((path / "manifest.json").read_text(encoding="utf-8"))

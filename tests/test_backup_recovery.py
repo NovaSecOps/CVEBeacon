@@ -1,5 +1,6 @@
 """Recovery boundaries, retention and restore scope."""
 
+from contextlib import closing
 import errno
 import json
 import os
@@ -9,7 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sqlite3
-import stat
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,9 +21,159 @@ from cvebeacon.dashboard_jobs import JobManager, JobStore
 from cvebeacon.errors import ConfigurationError
 from test_backup import _accounts, _login, delay, manifest, seed, values, write_manifest
 from test_backup_create_managed import CURRENT, write
+from test_backup_managed import assert_private, make_public
 from test_backup_restore_managed import check, example
 from test_backup_write_safety import secret_config
 from watch_support import write_config
+
+
+def write_state(path, data):
+    # The state folder may be shared. Only the file must be owner-only.
+    web_assets.replace_bytes(path, data)
+    return path
+
+
+def test_restore_staging_and_published_keys_stay_private(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    key = tmp_path / "secret.txt"
+    key.unlink()
+    publish = backup._replace_staged
+    checked = []
+
+    def check_private(item):
+        assert_private(tmp_path / folders.MARKER)
+        assert_private(item.temporary)
+        checked.append(item.kind)
+        publish(item)
+
+    monkeypatch.setattr(backup, "_replace_staged", check_private)
+    backup.restore(cfg, saved.id)
+    assert set(checked) == {"database", "config", "secret"}
+    for path in (key, cfg.config_path):
+        assert_private(path)
+    assert key.read_bytes() == b"synthetic secret"
+
+
+def test_restore_validation_copies_are_private(tmp_path, monkeypatch):
+    cfg = secret_config(tmp_path)
+    seed(cfg)
+    saved = backup.create(cfg, include_secrets=True)
+    load = backup.load_config
+    checked = []
+
+    def check_private(path, **kwargs):
+        if path.name.startswith(".backup-config-"):
+            directory, = tmp_path.glob(".backup-validate-*")
+            assert_private(directory)
+            assert_private(directory / "0")
+            assert_private(path)
+            checked.append(path)
+        return load(path, **kwargs)
+
+    monkeypatch.setattr(backup, "load_config", check_private)
+    backup.restore(cfg, saved.id)
+    assert len(checked) == 1 and not checked[0].exists()
+
+
+def test_marker_still_present_after_failed_open_blocks_changes(tmp_path, monkeypatch):
+    from cvebeacon import restore_marker
+
+    cfg, saved = example(tmp_path)
+    marker = write_state(tmp_path / folders.MARKER, b"{")
+
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(restore_marker, "private_file", unavailable)
+    with pytest.raises(backup.BackupError, match="marker is unreadable"):
+        backup.create(cfg)
+    assert marker.read_bytes() == b"{" and saved.path.is_dir()
+
+
+def test_restore_error_preserves_native_paths_and_reason():
+    source, target = r"C:\state\inventories", r"C:\kept\inventories"
+    error = OSError(errno.EXDEV, "cross volume", source, None, target)
+    detail = backup._detail(error)
+    assert source in detail and target in detail and "cross volume" in detail
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
+def test_open_reader_blocks_restore_until_closed(tmp_path, monkeypatch):
+    from cvebeacon import publication
+
+    cfg, saved = example(tmp_path)
+    with cfg.config_path.open("rb"), monkeypatch.context() as patch:
+        # Exhaust the bounded wait immediately without delaying recovery.
+        times = iter(range(0, 100, 3))
+        patch.setattr(publication, "time", SimpleNamespace(monotonic=lambda: next(times)))
+        with pytest.raises(backup.BackupError, match="close open readers") as error:
+            backup.restore(cfg, saved.id)
+        assert str(cfg.config_path) in str(error.value)
+        assert folders.pending_restore(cfg)
+    backup.restore(cfg, saved.id)
+    check(cfg, True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory handle without delete sharing")
+def test_busy_live_folder_preserves_originals_then_restores(tmp_path, monkeypatch):
+    import ctypes
+    from cvebeacon import windows_private
+
+    cfg, saved = example(tmp_path)
+    directory = tmp_path / "web-assets"
+    handle = windows_private._create(str(directory), 0x80000000, 3, None, 3, 0x02200000, None)
+    assert handle != ctypes.c_void_p(-1).value
+    try:
+        monkeypatch.setattr(folders, "time", SimpleNamespace(sleep=lambda _: None))
+        with pytest.raises(backup.BackupError, match="previous state restored") as error:
+            backup.restore(cfg, saved.id)
+        assert str(directory) in str(error.value)
+        assert not folders.pending_restore(cfg)
+        check(cfg, False)
+    finally:
+        windows_private._close(handle)
+    backup.restore(cfg, saved.id)
+    check(cfg, True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive directory names")
+@pytest.mark.parametrize("role", [*folders.ROOTS, folders.KEPT])
+def test_case_variant_folder_does_not_supply_live_databases(tmp_path, role):
+    cfg = write_config(tmp_path, inventory=False)
+    seed(cfg)
+    write(tmp_path / role.upper() / "extra.db", cfg.database_path.read_bytes())
+    assert backup.create(cfg).databases == 2
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive managed names")
+@pytest.mark.parametrize("role, name", [
+    ("inventories", "UNASSIGNED.JSON"), ("inventories", ".ARCHIVE"),
+    ("web-assets", "A" * 64 + ".JSON"), ("web-inventory", "a" * 64 + ".json.MANIFEST.JSON"),
+])
+def test_restore_never_carries_a_managed_alias_as_a_local_file(tmp_path, role, name):
+    cfg, saved = example(tmp_path)
+    path = tmp_path / role / name
+    live = write(path / "extra" if name == ".ARCHIVE" else path, b"live only")
+    if name != ".ARCHIVE":
+        captured = backup.create(cfg)
+        assert captured.managed == "included" and captured.excluded == 1
+    with pytest.raises(backup.BackupError, match="case"):
+        backup.restore(cfg, saved.id)
+    assert live.read_bytes() == b"live only" and not folders.pending_restore(cfg)
+    check(cfg, False)
+
+
+def test_long_managed_paths_round_trip(tmp_path):
+    cfg, _ = example(tmp_path)
+    local = write(cfg.inventory_directory / ("x" * 120) / ("y" * 120) / "notes", b"local")
+    assert len(str(local)) > 260
+    saved = backup.create(cfg)
+    assert saved.managed == "included"
+    result = backup.restore(cfg, saved.id)
+    assert local.read_bytes() == b"local"
+    assert (Path(result["kept"]) / local.relative_to(tmp_path)).read_bytes() == b"local"
 
 
 def fail(*args, **kwargs):
@@ -112,10 +263,19 @@ def test_warning_repeats_scope_and_locates_store(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("action", ["create", "scheduled", "prune", "restore"])
-def test_unreadable_marker_blocks_changes(tmp_path, action):
+@pytest.mark.parametrize("damage", ["json", "permissions"])
+def test_unreadable_marker_blocks_changes(tmp_path, action, damage):
     cfg, saved = example(tmp_path)
     delay(saved, 30)
-    marker = write(tmp_path / folders.MARKER, b"{")
+    marker = tmp_path / folders.MARKER
+    if damage == "json":
+        write_state(marker, b"{")
+    else:
+        folders.Folders(cfg, saved, backup.create(cfg), None).mark()
+        assert_private(marker)
+        assert folders.pending_restore(cfg)["backup"] == saved.id
+        make_public(marker)
+    original = marker.read_bytes()
     cfg = replace(cfg, backup=replace(cfg.backup, keep_min=0))
     if action == "prune":
         result = backup.prune(cfg)
@@ -129,7 +289,8 @@ def test_unreadable_marker_blocks_changes(tmp_path, action):
                 backup.create(cfg, created_by=action)
         message = str(error.value)
     assert "restore-kept" in message and ".restore-pending" in message and "remove" in message
-    assert saved.path.exists() and marker.read_bytes() == b"{"
+    assert "marker is unreadable" in message
+    assert saved.path.exists() and marker.read_bytes() == original
 
 
 def test_pending_marker_stops_capture_and_all_deletions(tmp_path, monkeypatch):
@@ -153,7 +314,7 @@ def test_job_submission_rechecks_marker_after_insert(tmp_path, monkeypatch):
 
     def insert(*args):
         job = create(*args)
-        write(tmp_path / folders.MARKER, b"{")
+        write_state(tmp_path / folders.MARKER, b"{")
         return job
 
     monkeypatch.setattr(manager.store, "create", insert)
@@ -253,7 +414,7 @@ def test_retry_mark_failure_does_not_claim_rollback(tmp_path, monkeypatch):
 def test_refused_folder_explains_why(tmp_path):
     cfg, saved = example(tmp_path)
     cfg.inventory_directory.rename(tmp_path / "old")
-    write(cfg.inventory_directory, b"file")
+    write_state(cfg.inventory_directory, b"file")
     with pytest.raises(backup.BackupError, match="real folder"):
         backup.restore(cfg, saved.id)
 
@@ -266,7 +427,7 @@ def policy(cfg, count=1):
 def test_retention_uses_verified_parts(tmp_path, monkeypatch, problem):
     cfg, old = example(tmp_path)
     if problem == "newer":
-        with sqlite3.connect(cfg.database_path) as db:
+        with closing(sqlite3.connect(cfg.database_path)) as db, db:
             db.execute("UPDATE schema_info SET version=version+1")
     if problem == "role":
         cfg.database_path.unlink()
@@ -310,9 +471,9 @@ def test_prune_counts_disappeared_directory_as_removed(tmp_path, monkeypatch):
 @pytest.mark.parametrize("operation", ["create", "restore", "update"])
 def test_staging_files_never_become_databases(tmp_path, operation):
     cfg, saved = example(tmp_path)
-    files = [write(tmp_path / f".backup-{kind}-a1b2c3_d", cfg.database_path.read_bytes())
+    files = [write_state(tmp_path / f".backup-{kind}-a1b2c3_d", cfg.database_path.read_bytes())
              for kind in ("db", "config", "secret")]
-    unrelated = write(tmp_path / ".backup-db-personal.txt", b"local")
+    unrelated = write_state(tmp_path / ".backup-db-personal.txt", b"local")
     if operation == "update":
         assert not set(files).intersection(update_state.databases(cfg, tmp_path))
         return
@@ -446,7 +607,7 @@ def test_skip_transient_and_linked_local_files(tmp_path, kind):
         os.link(path, tmp_path / "other")
     elif kind == "lock":
         path = write(tmp_path / "web-inventory" / "other.lock", b"local")
-        path.chmod(0o644)
+        make_public(path)
     else:
         path = write(tmp_path / "web-assets" / (".web-assets-" + "a" * 32 + ".tmp"), b"transient")
     result = backup.restore(cfg, saved.id)
@@ -476,16 +637,14 @@ def test_linked_inventory_core_restore(tmp_path, pending):
         assert values(cfg.database_path) == ["state original"]
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
 def test_private_before_filling_backup_files(tmp_path, monkeypatch):
     cfg = secret_config(tmp_path)
     seed(cfg)
     original = Path.chmod
-    modes = {}
 
     def record(path, mode, *args, **kwargs):
         if "backups" in path.parts and path.is_file():
-            modes[path.name] = stat.S_IMODE(path.stat().st_mode)
+            assert_private(path)
         original(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "chmod", record)
@@ -496,7 +655,7 @@ def test_private_before_filling_backup_files(tmp_path, monkeypatch):
         os.umask(previous)
     for row in manifest(saved)["files"]:
         path = saved.path / row["name"]
-        assert modes.get(path.name, stat.S_IMODE(path.stat().st_mode)) == 0o600
+        assert_private(path)
 
 
 def test_rollback_instructions_cover_old_stores_and_writers():
@@ -619,7 +778,7 @@ def test_marker_cleanup_failure_before_swap_does_not_claim_data_loss(tmp_path, m
 def test_restored_configured_input_is_exempt_from_staging_cleanup(tmp_path):
     cfg = write_config(tmp_path, inventory=False)
     seed(cfg)
-    source = write(tmp_path / ".backup-config-0a1_b2c3", b"[]")
+    source = write_state(tmp_path / ".backup-config-0a1_b2c3", b"[]")
     original = cfg.config_path.read_bytes()
     cfg.config_path.write_bytes(original + b'\n[inventory]\npath = ".backup-config-0a1_b2c3"\n')
     saved = backup.create(replace(cfg, inventory=InventoryConfig(source)))
@@ -630,7 +789,7 @@ def test_restored_configured_input_is_exempt_from_staging_cleanup(tmp_path):
 
 def test_legacy_safety_copy_can_put_back_a_restore_only_key(tmp_path):
     cfg, _ = example(tmp_path)
-    path = write(tmp_path / "earlier.key", b"synthetic")
+    path = write_state(tmp_path / "earlier.key", b"synthetic")
     older = backup._create(cfg, include_secrets=True, created_by="pre-restore",
                            include_managed=False, extra_secret_paths=[path])
     path.write_bytes(b"changed")
@@ -719,7 +878,7 @@ def test_manual_steps_work_with_an_unused_key_file(tmp_path, monkeypatch):
     cfg = secret_config(tmp_path)
     seed(cfg)
     saved = backup.create(cfg, include_secrets=True)
-    key = write(tmp_path / "secret.txt", b"unused now")
+    key = write_state(tmp_path / "secret.txt", b"unused now")
     cfg = write_config(tmp_path, inventory=False)
     original = cfg.config_path.read_bytes()
     safety = stop_after_publication(cfg, saved, monkeypatch, managed=False)
@@ -730,7 +889,12 @@ def test_manual_steps_work_with_an_unused_key_file(tmp_path, monkeypatch):
             backup.restore(cfg, saved.id, include_managed=False)
     command = str(error.value).split("then run cvebeacon ")[1].split(". ")[0]
     (tmp_path / folders.MARKER).unlink()
-    assert cli.main([*shlex.split(command), "--yes"]) == 0
+    args = ["--config", str(cfg.config_path), "backup", "restore", safety, "--no-managed"]
+    if os.name == "nt":
+        assert command == subprocess.list2cmdline(args)
+    else:
+        assert shlex.split(command) == args
+    assert cli.main([*args, "--yes"]) == 0
     assert safety in command and key.read_bytes() == b"unused now"
     assert cfg.config_path.read_bytes() == original
 
@@ -778,7 +942,7 @@ def test_check_every_original_before_undo(tmp_path, monkeypatch, lost):
     missing = paths[lost]
     missing.rename(tmp_path / "parked")
     if lost == "marker":
-        write(marker, b"{")
+        write_state(marker, b"{")
     if lost == "substitute":
         missing.mkdir(mode=0o700)
     before = marker.read_bytes()
@@ -914,9 +1078,7 @@ def test_prune_protects_distinct_copies(tmp_path, issue):
     if issue == "kept":
         (root / folders.KEPT / saved.id).mkdir(parents=True, mode=0o700)
     if issue == "permissions":
-        if os.name == "nt":
-            pytest.skip("POSIX mode bits")
-        (saved.path / "m000001.bin").chmod(0o644)
+        make_public(saved.path / "m000001.bin")
     new = backup.create(cfg, include_managed=issue not in ("permissions", "zero"))
     if issue == "future":
         delay(new, -30)
@@ -1029,21 +1191,21 @@ def test_job_log_number_after_restore_and_private_output(tmp_path):
                 assert ("private log" in text) == (role == "admin")
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
 def test_restore_private_database_before_filling(tmp_path, monkeypatch):
     cfg, saved = example(tmp_path)
     cfg.database_path.unlink()
     connect = sqlite3.connect
-    modes = []
+    checked = []
 
     def record(path, *args, **kwargs):
-        if path == cfg.database_path:
-            modes.append(stat.S_IMODE(path.stat().st_mode) if path.exists() else None)
+        if path == cfg.database_path and not checked:
+            assert_private(path)
+            checked.append(path)
         return connect(path, *args, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", record)
     backup.restore(cfg, saved.id)
-    assert modes[0] == 0o600
+    assert checked == [cfg.database_path]
 
 
 def test_restore_submission_cannot_cross_locked_publication(tmp_path, monkeypatch):
@@ -1168,7 +1330,7 @@ def test_status_pages_and_commands_leave_absent_state_absent(tmp_path):
 def test_unreadable_marker_links_to_admin_instructions_only(tmp_path):
     cfg, _ = example(tmp_path)
     _accounts(cfg)
-    write(tmp_path / folders.MARKER, b"{")
+    write_state(tmp_path / folders.MARKER, b"{")
     app = dashboard.create_app(cfg)
     admin, viewer = app.test_client(), app.test_client()
     _login(admin, "admin")

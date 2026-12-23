@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 from unittest.mock import Mock
 
 import pytest
 
 from cvebeacon import backup_managed as managed
-from cvebeacon import client_archive, inventory_journal, managed_inventory
+from cvebeacon import client_archive, inventory_journal, managed_inventory, private_storage
 from cvebeacon import web_assets, web_inventory_sync, web_reported
 from cvebeacon.config import AppConfig, InventoryConfig, WatchConfig
 from cvebeacon.errors import StateError
@@ -40,6 +41,31 @@ def write(path, data=b"opaque"):
     private_directory(path.parent, owner_only=True)
     web_assets.replace_bytes(path, data)
     return path
+
+
+def make_public(path):
+    if os.name == "nt":
+        # Grant the built-in Users group read access, independent of locale.
+        subprocess.run(["icacls", str(path), "/grant", "*S-1-5-32-545:R"], check=True)
+    else:
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def assert_private(path):
+    if path.is_dir():
+        private_directory(path, owner_only=True, create=False)
+    else:
+        with path.open("rb") as stream:
+            private_storage.validate_file(stream.fileno(), path)
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == (0o700 if path.is_dir() else 0o600)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive archive directory")
+def test_archive_directory_alias_cannot_be_silently_excluded(config):
+    private_directory(config.inventory_directory / ".ARCHIVE", owner_only=True)
+    with pytest.raises(managed.ManagedSourceError, match="archive"):
+        managed.enumerate_sources(config)
 
 
 def snapshot(root):
@@ -255,55 +281,75 @@ def test_wrong_type_or_link(config, kind):
         managed.enumerate_sources(config)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
 @pytest.mark.parametrize("kind", ["ancestor", "root", "dangling", "fifo", "public", "unreadable",
                                   "public-directory", "unsearchable"])
 def test_unsafe_storage(config, tmp_path, kind):
+    if kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX named pipes require mkfifo")
     directory = config.inventory_directory
     path = directory / CURRENT
+    denied = None
     if kind == "ancestor":
-        directory.parent.symlink_to(tmp_path / "missing")
+        directory.parent.symlink_to(tmp_path / "missing", target_is_directory=True)
     elif kind == "root":
         directory.parent.mkdir()
-        directory.symlink_to(tmp_path)
+        directory.symlink_to(tmp_path, target_is_directory=True)
     else:
         private_directory(directory, owner_only=True)
         if kind == "dangling":
             path.symlink_to(tmp_path / "missing")
         elif kind == "fifo":
             os.mkfifo(path)
-        elif kind in ("public-directory", "unsearchable"):
-            directory.chmod(0o755 if kind == "public-directory" else 0o600)
+        elif kind in ("public-directory", "public"):
+            make_public(directory if kind == "public-directory" else write(path))
+        elif os.name == "nt":
+            # FILE_READ_DATA on a file is FILE_LIST_DIRECTORY on a directory.
+            denied = directory if kind == "unsearchable" else write(path)
+            subprocess.run(["icacls", str(denied), "/deny", "*S-1-1-0:(RD)"], check=True)
+        elif kind == "unsearchable":
+            directory.chmod(0o600)
         else:
-            write(path).chmod(0o644 if kind == "public" else 0o200)
+            write(path).chmod(0o200)
     try:
         with pytest.raises(managed.ManagedSourceError):
             managed.enumerate_sources(config)
     finally:
-        if kind == "unsearchable":
+        if denied is not None:
+            subprocess.run(["icacls", str(denied), "/remove:d", "*S-1-1-0"], check=True)
+        elif kind == "unsearchable":
             directory.chmod(0o700)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
+@contextmanager
+def shared_parent(parent, mode):
+    if os.name == "nt":
+        principal = "*S-1-5-32-545" if mode == 0o775 else "*S-1-1-0"
+        subprocess.run(["icacls", str(parent), "/grant", principal + ":M"], check=True)
+    else:
+        parent.chmod(mode)
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            subprocess.run(["icacls", str(parent), "/remove:g", principal], check=True)
+        else:
+            parent.chmod(0o700)
+
+
 @pytest.mark.parametrize("mode", [0o775, 0o777])
 def test_shared_parent_directory_is_allowed(config, mode):
     write(config.inventory_directory / CURRENT)
-    parent = config.database_path.parent
-    parent.chmod(mode)
-    try:
+    with shared_parent(config.database_path.parent, mode):
         result = managed.enumerate_sources(config)
         assert [item.basename for item in result.files] == [CURRENT]
-    finally:
-        parent.chmod(0o700)
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX links and permissions")
 def test_linked_parent_is_refused(config, tmp_path):
     directory = config.inventory_directory
     write(directory / CURRENT)
     moved = directory.parent.with_name("real-data")
     directory.parent.rename(moved)
-    directory.parent.symlink_to(moved)
+    directory.parent.symlink_to(moved, target_is_directory=True)
     with pytest.raises(managed.ManagedSourceError):
         managed.enumerate_sources(config)
 

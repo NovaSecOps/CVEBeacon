@@ -195,6 +195,16 @@ class Folders:
                     or role == managed.ASSETS and IMPORT_TEMP.fullmatch(path.name)
                     or role == managed.WEB and DETECTOR_LOCK.fullmatch(path.name)):
                 continue
+            # A skipped name must not become live managed data on Windows.
+            if os.name == "nt":
+                if role == managed.INVENTORIES:
+                    alias = (path.name.lower() == backup.ARCHIVE_DIRECTORY
+                             or managed_inventory.is_managed_storage_name(path.name, ignore_case=True))
+                else:
+                    alias = managed._limit(role, path.name.lower()) is not None
+                if alias:
+                    raise backup.BackupError(
+                        f"Unexpected letter case in {path}. Correct it or restore with --no-managed")
             self._copy_local(path, self.stage / role / path.name)
 
     def _copy_local(self, path, target):
