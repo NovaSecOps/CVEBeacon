@@ -41,7 +41,7 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import StateStore
+from .state import STORED_FINDING_ERROR, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -1741,12 +1741,19 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 file=sys.stderr,
             )
             return 4
-        results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
+            unreadable: dict[str, set[str]] = {}
+            results = _run_query(config, assets, known_findings=store.latest_findings(unreadable=unreadable))
+            # A complete search can leave an unreadable observation purely historical.
+            stored_warning = bool(unreadable) and any(
+                result.coverage is not None or any(
+                    damaged_ids.intersection(f.vulnerability.identifiers) for f in result.findings)
+                for result in results if (damaged_ids := unreadable.get(result.asset.asset_id))
+            )
             channels = configured_channels(config)
             run_id, events = store.record_scan(
                 results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings), users_database=config.watch.users_database,
+                inventory_incomplete=bool(managed_warnings or stored_warning), users_database=config.watch.users_database,
             )
             failures = []
             with HttpClient(config.http) as http:
@@ -1769,10 +1776,13 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             warnings = sum(result.coverage is not None for result in results)
             degraded = any(health.status in {HealthStatus.DEGRADED, HealthStatus.FAILED} for result in results for health in result.source_health)
             print(f"run {run_id}: {len(assets)} assets, {sum(len(x.findings) for x in results)} findings, {len(events)} material changes, {warnings} coverage warnings")
+            if stored_warning:
+                print(f"warning: {STORED_FINDING_ERROR}", file=sys.stderr)
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            return 4 if warnings or degraded or managed_warnings else 0
+            return 4 if warnings or degraded or managed_warnings or stored_warning else 0
+        results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")
