@@ -21,7 +21,7 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 from . import shodan_internetdb, web_assets
 from .client_archive import (
     ARCHIVES_PER_PAGE, ArchiveConflict, ArchiveEntry, ArchiveLimit, RestoreWarning,
-    archive_detail, archive_page, blocked_client_keys, client_file_names, delete_client, restore_client,
+    archive_detail, archive_page, blocked_client_keys, client_file_names, delete_client, removed_client, restore_client,
 )
 from .clients import client_name, client_page
 from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
@@ -159,6 +159,17 @@ def _changes_allowed(config):
     require_accounts()
     if not config.managed_inventory or not set(MANAGE) <= g.permissions:
         abort(403)
+
+
+def confirm_client_name(config, client):
+    """Pause the original POST before writing, including inside the inventory lock."""
+    archive = removed_client(config, client) if config.managed_inventory and set(MANAGE) <= g.permissions else None
+    if archive and request.args.getlist("reuse_archive") != [archive]:
+        args = request.args.copy()
+        args["reuse_archive"] = archive
+        page = render_template("reuse_client.html", client=client, archive=archive, query=args.items(multi=True))
+        abort(current_app.response_class(page, status=409))
+    return True
 
 
 def _preview(*args, **kwargs):
@@ -751,6 +762,7 @@ def create_blueprint(config):
                 path = directory / f"{key}.client"
                 if path.exists() or path.is_symlink():
                     raise ConfigurationError("That client already exists. Open it from the Clients page.")
+                confirm_client_name(config, profile["name"])
                 _commit_change(config, "client_added", key, {"client": profile["name"]},
                                {"profile": (path, encode_profile(profile))})
             finally:
@@ -1083,7 +1095,8 @@ def create_blueprint(config):
                 config, path, preview.assets, expected_revision=pending.previous, users=_users(),
                 proof=g.entry.proof, mode=mode, client=pending.client, profile=pending.profile,
                 precondition=lambda previous: pending_uploads.get(token, key) is not None
-                and _revision(_current(path.with_suffix(".client"))) == pending.profile_revision,
+                and _revision(_current(path.with_suffix(".client"))) == pending.profile_revision
+                and confirm_client_name(config, pending.client),
                 after_publish=lambda: pending_uploads.remove(token),
             )
             return redirect(detail_url(key, profile, result="saved"), code=303)

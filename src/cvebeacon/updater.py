@@ -358,11 +358,15 @@ def request_update(config, target, proof, users, *, current=None):
             # before reading, and all dashboard publications use the same DB lock.
             if not os.path.samestat(original, path.lstat()):
                 return read_request(path)
-            path.unlink()
         except FileNotFoundError:
             pass
         except (CVEBeaconError, OSError) as exc:
             raise UpdateError("cannot read the waiting request", reason_code="request-invalid") from exc
+        else:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                raise UpdateError("cannot remove the old request", reason_code="request-remove-failed") from exc
         request = {"version": target, "user": actor.username, "time": stamp()}
         users._append_audit(db, "update_request:" + target, actor.username, request["time"], actor=actor.username)
     # Authorization and its audit are durable before the path unit can run.

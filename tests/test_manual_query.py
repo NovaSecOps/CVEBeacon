@@ -154,6 +154,28 @@ def test_web_check_round_trip(blank, monkeypatch, mode, item, fields):
     assert not check_links(page(client))
 
 
+def test_check_add_confirms_removed_name(blank, monkeypatch):
+    from test_client_archive import continue_with_removed_name, removed
+
+    config, users, _, _ = blank
+    client = seed(blank, [PRODUCTS[0]])
+    archive = removed(config, users, "Acme")
+    monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
+    link = check_target(client, page(client))
+    action, data = query_controls(client.get(link).text, "Query sources")
+    result = client.post(action or link, data=data)
+    action, data = query_controls(result.text, "Add to inventory")
+    form = client.post(action, data=data)
+    assert 'name="new_client" type="text" maxlength="128" value="Acme"' in form.text
+    pasted = unescape(re.search(r'<textarea [^>]*name="pasted_rows"[^>]*>(.*?)</textarea>', form.text, re.S)[1])
+    preview = general_paste(client, pasted, "json", new_client="Acme")
+    mapping = {field: str(i) for i, field in enumerate(json.loads(pasted)[0])}
+    warning = general_submit(client, preview, **mapping)
+    assert not list(config.inventory_directory.glob("*.json"))
+    assert continue_with_removed_name(client, warning, archive).status_code == 303
+    assert managed_rows(config)[0].system_id == PRODUCTS[0]["hostname"]
+
+
 def test_web_check_permissions_and_stale_detection(blank, monkeypatch):
     config, users, app, _ = blank
     admin = seed(blank, [PRODUCTS[0]])
@@ -207,6 +229,24 @@ def test_changed_detection_keeps_entries_without_reusing_site(blank, monkeypatch
         assert fields["product"] == "user-entry"
     assert fields["mode"] == data["mode"] and "Add to inventory" not in changed.text
     assert item["hostname"] not in changed.text and tree(config.config_path.parent) == before
+
+
+def test_short_check_links_are_scoped_to_the_dashboard_secret(blank, monkeypatch):
+    config, _, app, _ = blank
+    client = seed(blank, [PRODUCTS[0]])
+    first, = check_links(page(client))
+    assert client.get(first).status_code == 200
+    monkeypatch.setattr(app, "secret_key", b"second synthetic dashboard secret")
+    other = app.test_client()
+    login(other, "admin")
+    second, = check_links(page(other))
+    assert second != first and other.get(second).status_code == 200
+    assert other.get(first).status_code == 404
+    monkeypatch.setattr(cli, "_run_query", lambda *_: pytest.fail("unexpected source request"))
+    _, data = query_controls(other.get(second).text, "Query sources")
+    before = tree(config.config_path.parent)
+    assert other.post(first, data=data).status_code == 409
+    assert tree(config.config_path.parent) == before
 
 
 def test_short_check_links_are_scoped_to_the_client(blank):

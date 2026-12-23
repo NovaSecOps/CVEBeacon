@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% from 'ui.html' import page_header, callout, button %}
+{% block title %}Check client name · CVEBeacon{% endblock %}
+{% block content %}
+{{ page_header('Check client name') }}
+{% call callout('warning', 'A removed client has this name') %}
+<p class="inventory-client-name">Creating a profile, saving inventory or running detection for <strong>{{ client }}</strong> can prevent you from restoring the original client.</p>
+<p><a href="{{ url_for('client_inventory.removed_detail', archive=archive) }}">Review the removed client</a> to restore it. Nothing has been saved yet.</p>
+{% endcall %}
+<form method="post" action="?{{ query|urlencode }}"{% if request.mimetype == 'multipart/form-data' %} enctype="multipart/form-data"{% endif %}>
+{% for name, value in request.form.items(multi=true) %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+<div class="form-actions">{{ button('Continue with this name') }}<a class="btn btn-secondary" href="{{ url_for('watch.clients') }}">Cancel</a></div>
+</form>
+{% endblock %}

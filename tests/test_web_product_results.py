@@ -902,6 +902,21 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(site, monke
     assert "Awaiting scan" in new and "Critical" not in new
 
 
+@pytest.mark.parametrize("status", ["monitored", "review"])
+def test_technology_badge_includes_sites_hidden_by_inventory_status(site, status):
+    env, detect = site
+    _, browser = env
+    other = "other.example.com"
+    detect({"/": ("nginx/1.2.3", ""), (other, "/"): ("nginx", "")})
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    response = browser.get("/web-assets/products", query_string=dict(client="Acme", view="tech", inv=status))
+    assert response.status_code == 200
+    group = response.text.split('id="detected-products"', 1)[1]
+    assert group.count(">Partially monitored</span>") == 2
+    assert 'data-label="Sites">1</td>' in group
+    assert (other in group) == (status == "review")
+
+
 def test_technology_distinguishes_unmonitored_sites_from_uncovered_releases(site):
     env, detect = site
     config, browser = env

@@ -75,10 +75,13 @@ def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_A
     return save_entries(config, entries, client=client)
 
 
-def make_client_profile(client, name="Acme"):
+def make_client_profile(client, name="Acme", *, reuse=None):
     response = client.post("/watch/clients/add", data={
         "csrf": csrf(client), "name": name, "notes": "", "contact": "",
     })
+    if reuse is not None:
+        from test_client_archive import continue_with_removed_name
+        response = continue_with_removed_name(client, response, reuse)
     assert response.status_code == 303, response.text
     return managed_client_key(name)
 
@@ -2312,6 +2315,8 @@ def test_deleting_needs_only_the_client_delete_permissions(on_app):
 
 
 def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
+    from cvebeacon.client_archive import list_archives
+
     config, _, _, client = on_app
     key = make_client_profile(client, name="Acme")
     enable(config, "Acme")
@@ -2321,7 +2326,8 @@ def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
     })
     assert response.status_code == 303
     assert not (config.inventory_directory / f"{key}.client").exists()
-    assert make_client_profile(client, name="ACME") == key
+    archive, = list_archives(config)
+    assert make_client_profile(client, name="ACME", reuse=archive.name) == key
     assert (config.inventory_directory / f"{key}.client").exists()
     assert shodan_internetdb.is_enabled(config, "ACME") is False
     row = consent(config)
