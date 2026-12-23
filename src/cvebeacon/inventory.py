@@ -387,6 +387,10 @@ def validate_records(records: Iterable[Mapping[str, Any]]) -> list[Asset]:
     return _validate_rows(((f"record {index}", row) for index, row in enumerate(records)), {})
 
 
+class EmptyInventoryError(InventoryValidationError):
+    """No assets remain after merging the enabled inventories."""
+
+
 def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None = None,
                    managed_warnings: list[str] | None = None, managed_candidate=None,
                    require_all=False) -> list[Asset]:
@@ -407,7 +411,7 @@ def load_inventory(config: InventoryConfig, *, snapshot_directory: Path | None =
         if require_all and managed_warnings:
             raise InventoryValidationError([ValidationIssue("Some inventories could not be checked.")])
     if not assets:
-        raise InventoryValidationError([ValidationIssue("inventory contains no valid records")])
+        raise EmptyInventoryError([ValidationIssue("inventory contains no valid records")])
     return assets
 
 

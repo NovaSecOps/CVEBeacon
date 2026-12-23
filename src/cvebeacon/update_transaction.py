@@ -67,7 +67,7 @@ def ensure_ready(command, *, prefix=None, running_version=None):
                 sync_directory(prefix)
                 if read_record(prefix) not in (None, record):
                     raise CVEBeaconError("the update transaction changed during writer admission")
-            return
+            return record
     except (OSError, ValueError, CVEBeaconError):
         raise CVEBeaconError("update recovery is required before starting writers") from None
     raise CVEBeaconError("an unfinished update requires recovery before starting writers")

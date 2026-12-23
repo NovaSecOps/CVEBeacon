@@ -635,9 +635,10 @@ def append_snapshots(assets, directory: Path, *, require_all=False, warnings=Non
         except (OSError, ValueError, InventoryValidationError, StateError):
             if require_all:
                 raise
-            LOG.warning("Skipping invalid web snapshot %s; check its snapshot and manifest", path.name)
+            message = _unreadable_snapshot(path)
+            LOG.warning("Skipping invalid web snapshot %s. %s", path.name, message)
             if warnings is not None:
-                warnings.append(_unreadable_snapshot(path))
+                warnings.append(message)
             continue
         for asset in rows:
             if asset.asset_id.casefold() in seen:
