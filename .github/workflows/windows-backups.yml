@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev]" ./extensions ./automation
-      - run: python tools/test_offline.py -q tests/test_scan_completion.py tests/test_inventory_workflow.py tests/test_client_progress.py tests/test_clients.py tests/test_dashboard_inventory.py tests/test_dashboard_counts.py tests/test_dashboard_result_links.py tests/test_dashboard_daily_work.py tests/test_dashboard_decisions.py tests/test_web_assets_inventory.py tests/test_client_archive.py tests/test_stix_export.py extensions/tests/test_home_lab_demo.py
+      - run: python tools/test_offline.py -q tests/test_scan_source_answers.py tests/test_scan_completion.py tests/test_scan_asset_limits.py tests/test_client_progress.py tests/test_cli.py tests/test_managed_inventory.py tests/test_web_inventory.py tests/test_dashboard_setup.py tests/test_osv.py tests/test_package_alias_history.py tests/test_dashboard_inventory.py

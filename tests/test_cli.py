@@ -220,3 +220,19 @@ def test_subcommand_version_options_remain_value_arguments(arguments, command, v
     args = cli._parser().parse_args(arguments)
     assert args.command == command
     assert args.version == version
+
+
+@pytest.mark.parametrize("old", ["cvebeacon-extensions", "cvebeacon-automation"])
+def test_doctor_refuses_a_companion_left_behind_by_an_upgrade(local_config, monkeypatch, capsys, old):
+    from importlib import metadata
+
+    def requires(name):
+        if name == old:
+            return ["cvebeacon>=0.1.0,<0.2"]
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "requires", requires)
+    assert cli.main(["--config", str(local_config), "doctor", "--local-state"]) == 2
+    message = capsys.readouterr().err
+    assert old in message and "upgrade" in message and "together" in message
+    assert not (local_config.parent / "state.db").exists()

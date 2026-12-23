@@ -894,6 +894,8 @@ The updater's `doctor` uses `--local-state --allow-watch-only`: it checks the
 configuration, inventory when present, and local databases. Notification
 environment variables are loaded by the restarted service units and are not
 passed through the privileged updater. This health check sends no test alerts.
+It lists client lists and saved web detections that cannot be read, but they do not
+stop an update or a rollback. Scans stay incomplete until you repair them.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
 in `units`; it can have a custom name. Its ExecStart must use `current`. Health

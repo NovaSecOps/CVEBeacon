@@ -42,6 +42,7 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
+from .optional_sources import lookup_failed
 from .state import ASSET_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
@@ -1316,6 +1317,28 @@ def _schedule_check() -> str:
     return f"installed ({first})"
 
 
+def _check_companion_versions() -> None:
+    """A Core-only pip upgrade can leave incompatible companions installed."""
+    from importlib import metadata
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    for name in ("cvebeacon-extensions", "cvebeacon-automation"):
+        try:
+            dependencies = metadata.requires(name) or ()
+        except metadata.PackageNotFoundError:
+            continue
+        try:
+            for dependency in dependencies:
+                requirement = Requirement(dependency)
+                if requirement.name.lower() == "cvebeacon" and not requirement.specifier.contains(__version__, prereleases=True):
+                    raise ConfigurationError(
+                        f"{name} requires {requirement}, but Core is {__version__}. "
+                        "Please upgrade all installed CVEBeacon packages together."
+                    )
+        except InvalidRequirement:
+            raise ConfigurationError(f"Cannot read the installed requirements for {name}.") from None
+
+
 def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     directory = _data_directory_check(config.watch.database.parent)
     state_directory = _data_directory_check(config.database_path.parent)
@@ -1459,6 +1482,8 @@ def run(args: argparse.Namespace) -> int:
         return 0
     from .update_transaction import ensure_ready
     ensure_ready(args.command)
+    if args.command == "doctor":
+        _check_companion_versions()
     if args.command == "dashboard":
         from .dashboard_auth import hash_password
         print(hash_password())
@@ -1725,7 +1750,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if warnings:
             print(
-                "Inventory is incomplete. Restore the no-client list from "
+                "Inventory is incomplete. Run detection again if the warning names a "
+                "saved web detection. Restore the no-client list from "
                 "/inventory/unassigned or a client list from its client page, then "
                 "retry. Restoring needs a usable saved version and readable storage; "
                 "if the storage cannot be read or the page is not available, ask an "
@@ -1759,7 +1785,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if managed_warnings and args.command == "export":
             print(
-                "Report unavailable because an inventory is unreadable. Restore the "
+                "Report unavailable because an inventory is unreadable. Run detection "
+                "again if the warning names a saved web detection. Restore the "
                 "no-client list from /inventory/unassigned or a client list from its "
                 "client page. Restoring needs a usable saved version and readable "
                 "storage; if the storage cannot be read or the page is not available, "
@@ -1821,9 +1848,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            if degraded or incomplete:
+            if incomplete or lookup_failed(results):
                 return 4
-            return _ScanExit.ASSET_WARNINGS if warnings else 0
+            return _ScanExit.ASSET_WARNINGS if warnings or degraded else 0
         results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
@@ -1850,7 +1877,15 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         migrate(config)
         inventory_config = _inventory_config(config)
         managed_warnings: list[str] = []
-        assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        # The updater must be able to finish or roll back when a list was already damaged.
+        # The dashboard is needed to repair it.
+        updating = os.environ.get("CVEBEACON_UPDATE_CHILD") == "1"
+        try:
+            assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        except InventoryValidationError:
+            if not (updating and managed_warnings):
+                raise
+            assets = []
         store.initialize()
         checks = {"configuration": "ok", "inventory": f"ok ({len(assets)} assets)", "state": "ok", "teams_secret": "not required" if not config.teams.enabled else ("set" if config.secret(config.teams.webhook_env) else "missing"), "email_secrets": "not required" if not config.email.enabled else ("set" if all(config.secret(x) for x in (config.email.tenant_id_env, config.email.client_id_env, config.email.client_secret_env)) else "missing")}
         if managed_warnings:
@@ -1861,7 +1896,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["live_sources"] = _live_source_checks(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
-        return 2 if "missing" in checks.values() or failed_live or managed_warnings else 0
+        return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
         target = args.schedule_target or default_command(

@@ -9,7 +9,7 @@ from .models import Applicability as A, Evidence, Finding, HealthStatus as H, Qu
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import best_cvss, cve_id, cve_ids, now_health
-from .sources.osv import BASE_URL
+from .sources.osv import ADVISORY_GONE_ERROR, ADVISORY_LIMIT_ERROR, BASE_URL
 from .identity import name_key
 
 
@@ -121,7 +121,8 @@ def _package_groups(records, history, *, incomplete):
 
 
 def query_package(engine, asset, data, history=()):
-    health = [now_health("osv", H.DEGRADED if data.error and data.records else H.FAILED if data.error else H.OK,
+    lasting_gap = data.error in (ADVISORY_LIMIT_ERROR, ADVISORY_GONE_ERROR)
+    health = [now_health("osv", H.OK if not data.error else H.DEGRADED if data.records or lasting_gap else H.FAILED,
                          data.error or f"{len(data.records)} package advisory records retrieved")]
     findings = []
     for identifiers, records, parts in _package_groups(data.records, history, incomplete=bool(data.error)):
@@ -177,6 +178,8 @@ def query_package(engine, asset, data, history=()):
                          for identifier in cve_ids(finding.vulnerability)})
     metadata, extra = {}, {}
     by_cve = {key: QueryCVE() for key in active_ids}
+    unpublished = set()
+    missing_records = 0
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -185,6 +188,8 @@ def query_package(engine, asset, data, history=()):
             try:
                 if source == "nvd":
                     values = engine.nvd.by_id(identifier)
+                    if not values:
+                        unpublished.add(identifier)
                 elif source == "euvd":
                     values = engine.euvd.search("", "", identifier=identifier)
                 else:
@@ -198,10 +203,18 @@ def query_package(engine, asset, data, history=()):
                     by_cve[identifier].consider(vuln)
                     metadata.setdefault(identifier, []).append(vuln)
                     extra.setdefault(identifier, []).append(replace(item, role="cve_enrichment"))
-            except (SourceError, ValueError, TypeError):
-                failures += 1
+            except (SourceError, ValueError, TypeError) as exc:
+                # A reserved CVE has no official record yet. NVD must confirm that,
+                # so moved or missing files still count as a failure.
+                if source == "cve_list" and getattr(exc, "status_code", None) == 404 and identifier in unpublished:
+                    missing_records += 1
+                else:
+                    failures += 1
+        message = f"{len(active_ids) - failures - missing_records}/{len(active_ids)} CVE metadata lookups completed"
+        if missing_records:
+            message += f"; {missing_records} possibly unpublished CVEs without official records"
         health.append(now_health(source, H.DEGRADED if failures else H.OK,
-            f"{len(active_ids) - failures}/{len(active_ids)} CVE metadata lookups completed; package applicability uses OSV"))
+                                 message + "; package applicability uses OSV"))
     catalogs = {}
     for source, enabled in (("cisa_kev", engine.config.sources.cisa_kev_enabled), ("eu_kev", engine.config.sources.eu_kev_enabled)):
         try:
@@ -264,5 +277,8 @@ def query_package(engine, asset, data, history=()):
               VERSION_UNKNOWN_REASON if version_unknown and enriched else
               "no results is not proof of complete vulnerability coverage" if not enriched else
               "one or more package assessments require review" if uncertain else None)
+    if missing_records and coverage is None:
+        coverage, reason = A.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
     return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
-                       tuple(health), coverage, reason, by_cve)
+                       tuple(health), coverage, reason, by_cve,
+                       capped_source="osv" if lasting_gap else None)
