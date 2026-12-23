@@ -354,7 +354,8 @@ other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
 The **Known CVEs** column also counts package advisories that have only an
-advisory ID. **By technology** counts each ID once across sites. Expand a count
+advisory ID. **By technology** counts each ID once across sites and says on how
+many sites the technology is not monitored. Expand a count
 with several contributing assets to open the findings for each asset.
 
 The optional Extensions package must be installed in the dashboard's Python

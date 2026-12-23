@@ -111,8 +111,9 @@ and up to three examples. The exploited count includes CISA and EU KEV flags
 and, when enabled, VulnCheck and Shodan CVEDB KEV flags.
 Each member keeps its own delivery record and shares
 the outcome of the summary. Status counts can therefore exceed send attempts.
-A channel reads at most 10,000 events per preparation pass in bounded pages.
-A larger backlog can produce another summary for the same product on a later pass.
+A preparation pass ends after 10,000 events or when the channel's batch of
+other alerts is full. A larger backlog can therefore produce several summaries
+for the same product, each counting only the alerts of its own pass.
 If the ledger has room for only part of a group, the counts and examples cover
 only the members saved in that pass. The rest wait for space in the ledger.
 
