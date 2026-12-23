@@ -32,10 +32,8 @@ a backup. The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped and logged. The scan
-counts as incomplete. Home shows scan status first and details under
-**Scan activity**. A client is optional. An inventory without clients can
-complete the step. With no inventory, the step stays To do and links to the
+individual snapshots that fail validation are skipped and make the scan incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
+the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
 someone who can enable managed inventories or configure a shared file. If the
@@ -684,7 +682,8 @@ accepts partial snapshots with a warning, skips corrupt snapshots with a warning
 and refuses an asset ID collision. An empty web-only inventory fails validation.
 A scan that skipped a snapshot is incomplete: it exits with code `4`, counts as
 failed and leaves client pages on the last successful scan. Reports and exports
-wait until every snapshot can be read. Run detection again to repair it.
+wait until every snapshot can be read. Run detection again to repair it. If the
+site no longer answers, use **Remove all sites and results** for that client.
 Saved snapshots are retained observations with their original timestamps; they
 are not refreshed automatically or removed by an age limit. Review their age and
 rerun detection as needed. Removing one asset retains observations and shows
@@ -988,6 +987,11 @@ The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
 If the date is too early, choose the oldest available scan. A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
 required sources answered. The dashboard job then succeeds with code `4`.
+The same applies when CVEBeacon reaches its own result limit or OSV no longer
+provides an earlier advisory. The finding stays, and the asset counts as an
+incomplete check. A CVE without an official record is accepted only when NVD
+confirms that it does not know it either. With NVD switched off, such a CVE
+makes the scan fail.
 
 Each advisory counts once per client. **Affected advisories** takes priority
 over **Advisories needing review**. Dismissed findings count, but assets without a client do

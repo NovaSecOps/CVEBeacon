@@ -1329,7 +1329,7 @@ def _check_companion_versions() -> None:
         try:
             for dependency in dependencies:
                 requirement = Requirement(dependency)
-                if requirement.name.lower() == "cvebeacon" and __version__ not in requirement.specifier:
+                if requirement.name.lower() == "cvebeacon" and not requirement.specifier.contains(__version__, prereleases=True):
                     raise ConfigurationError(
                         f"{name} requires {requirement}, but Core is {__version__}. "
                         "Please upgrade all installed CVEBeacon packages together."
@@ -1889,7 +1889,15 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         migrate(config)
         inventory_config = _inventory_config(config)
         managed_warnings: list[str] = []
-        assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        # The updater must be able to finish or roll back when a list was already damaged.
+        # The dashboard is needed to repair it.
+        updating = os.environ.get("CVEBEACON_UPDATE_CHILD") == "1"
+        try:
+            assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        except InventoryValidationError:
+            if not (updating and managed_warnings):
+                raise
+            assets = []
         store.initialize()
         checks = {"configuration": "ok", "inventory": f"ok ({len(assets)} assets)", "state": "ok", "teams_secret": "not required" if not config.teams.enabled else ("set" if config.secret(config.teams.webhook_env) else "missing"), "email_secrets": "not required" if not config.email.enabled else ("set" if all(config.secret(x) for x in (config.email.tenant_id_env, config.email.client_id_env, config.email.client_secret_env)) else "missing")}
         if managed_warnings:
@@ -1900,7 +1908,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["live_sources"] = _live_source_checks(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
-        return 2 if "missing" in checks.values() or failed_live or managed_warnings else 0
+        return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
         target = args.schedule_target or default_command(

@@ -10,13 +10,15 @@ import pytest
 from cvebeacon import cli
 from cvebeacon.client_progress import client_progress
 from cvebeacon.errors import SourceError
+from cvebeacon.models import Evidence, Vulnerability
 from cvebeacon.sources.euvd import EUVDSource
 from cvebeacon.sources.nvd import NVDResult
+from cvebeacon.sources.osv import OSVResult
 from cvebeacon.stix import read_latest_successful_scan
 from test_osv import record
 from test_scan_asset_limits import states, write
 from test_scan_completion import PACKAGE, PRODUCT, ROWS, inventory, mixed, sources  # noqa: F401
-from test_web_inventory import snapshot
+from test_web_inventory import config_file, snapshot
 
 
 WEB_ID = "web-" + "a" * 32
@@ -219,3 +221,95 @@ def test_a_skipped_snapshot_does_not_produce_a_partial_export(mixed, tmp_path):
     output = tmp_path / "out.json"
     assert cli.main(["--config", str(config.config_path), "export", "--format", "json", "--output", str(output)]) == 4
     assert not output.exists()
+
+
+@pytest.mark.parametrize("later", ["no-rows", "another-cve", "euvd-disabled"])
+def test_an_euvd_only_cve_that_euvd_drops_does_not_fail_every_later_scan(mixed, monkeypatch, later):
+    config, store, _ = mixed
+    inventory(config, [ROWS[0]])
+    listed = [PRODUCT]
+
+    def engine(config):
+        built = sources(config)
+        built.nvd.vulnerabilities = lambda **kwargs: NVDResult()
+        built.euvd.search = lambda vendor, product, **kwargs: [
+            (Vulnerability(name), Evidence("euvd", "enrichment", "test")) for name in listed]
+        official = built._official_evidence
+
+        def evidence(identifier):
+            if identifier == PRODUCT:
+                raise SourceError("cve_list", "absent", status_code=404)
+            return official(identifier)
+
+        built._official_evidence = evidence
+        return built
+
+    monkeypatch.setattr(cli, "QueryEngine", engine)
+    assert cli._run_scan(config) == 4
+    assert states(store)[:2] == ("completed", "completed")
+    listed[:] = [PACKAGE] if later == "another-cve" else []
+    if later == "euvd-disabled":
+        config = replace(config, sources=replace(config.sources, euvd_enabled=False))
+    for _ in range(2):
+        assert cli._run_scan(config) == 4
+        assert states(store)[:2] == ("completed", "completed")
+    kept = {f.finding["vulnerability"]["cve_id"]: f.applicability
+            for f in read_latest_successful_scan(config.database_path).findings}
+    assert kept[PRODUCT] == "needs_review"
+
+
+@pytest.mark.parametrize("supplied", [True, False])
+def test_an_unreadable_web_snapshot_does_not_fail_the_update_check(tmp_path, capsys, monkeypatch, supplied):
+    config = config_file(tmp_path, enabled=True, path=supplied)
+    saved = snapshot(config.database_path.parent / "web-inventory")
+    Path(str(saved) + ".manifest.json").unlink()
+    arguments = ["--config", str(config.config_path), "doctor", "--allow-watch-only", "--local-state"]
+    assert cli.main(arguments) == 2
+    capsys.readouterr()
+    monkeypatch.setenv("CVEBEACON_UPDATE_CHILD", "1")
+    assert cli.main(arguments) == 0
+    assert "could not be read" in json.loads(capsys.readouterr().out)["managed_inventory"][0]
+
+
+@pytest.mark.parametrize("status,expected", [(404, "completed"), (503, "failed")])
+def test_an_advisory_that_osv_deleted_does_not_fail_every_later_scan(mixed, monkeypatch, status, expected):
+    config, store, _ = mixed
+    inventory(config, [ROWS[4]])
+    assert cli._run_scan(config) == 0
+
+    def engine(config):
+        built = sources(config)
+        built.osv.query_many = lambda assets: {a.target_key: OSVResult() for a in assets}
+
+        def deleted(identifier):
+            raise SourceError("osv", f"HTTP {status}", status_code=status)
+
+        built.osv.record = deleted
+        return built
+
+    monkeypatch.setattr(cli, "QueryEngine", engine)
+    for _ in range(2):
+        assert cli._run_scan(config) == 4
+        assert states(store)[:2] == (expected, expected)
+    if expected == "completed":
+        row, = client_progress(config.database_path, oldest=True)["clients"]
+        assert (row["gone"], row["held"], row["gaps"]) == (0, 1, 1)
+
+
+def test_an_unreadable_web_snapshot_names_its_client(mixed):
+    from cvebeacon.inventory import load_inventory
+    from cvebeacon.web_assets import client_key, paths, save_allowlist
+
+    config, _, _ = mixed
+    config = replace(config, inventory=replace(config.inventory, web_snapshots=True))
+    inventory(config, [ROWS[0]])
+    allowlist, saved = paths(config, "Acme")
+    save_allowlist(allowlist, {"client": "Acme", "assets": []})
+    for name in (client_key("Acme"), "other"):
+        snapshot(saved.parent, name=name, asset_id=name)
+        (saved.parent / f"{name}.json.manifest.json").unlink()
+    warnings = []
+    load_inventory(config.inventory, snapshot_directory=saved.parent, managed_warnings=warnings)
+    named, unknown = sorted(warnings, key=lambda text: "other.json" in text)
+    assert "'Acme'" in named and "remove all its sites" in named and client_key("Acme") not in named
+    assert "other.json" in unknown and "administrator" in unknown
