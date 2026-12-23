@@ -175,7 +175,14 @@ def test_stored_groups_cannot_introduce_an_unobserved_cve(tmp_path):
     saved, = store.latest_findings(unreadable=unreadable)
     assert saved["applicability"] == A.NEEDS_REVIEW and "stored finding" in saved["reason"]
     assert unreadable == {OLD.asset_id: {"OSV-A", "OSV-B"}}
-    assert X not in str(saved) and "package_groups" not in saved and "stored_aliases" not in saved
+    assert X not in str(saved) and "package_groups" not in saved
+    # The saved link alone keeps the two records together, so the asset can still be scanned.
+    assert set(saved["stored_aliases"]) == {"OSV-A", "OSV-B"}
+    with engine(tmp_path) as query:
+        results, events = scan(query, store, [NEW], {"example": PAIR})
+        assert len(results[0].findings) == 1
+    healed, = store.latest_findings()
+    assert healed["applicability"] == A.AFFECTED and "stored finding" not in healed["reason"]
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -255,6 +262,20 @@ def test_lowercase_alias_keeps_confirmed_listing_during_outage(tmp_path):
         assert not store.record_scan([result])[1]
     saved, = store.latest_findings()
     assert saved["vulnerability"]["cisa_kev"] is True and saved["vulnerability"]["cve_id"] == X.lower()
+
+
+@pytest.mark.parametrize("risk", [{"scores": {X: 9.0}}, {"cisa": [X]}, {"eu": [X]}])
+def test_incomplete_osv_answer_is_no_news_for_an_excluded_advisory(tmp_path, risk):
+    store = StateStore(tmp_path / "state.db")
+    records = [advisory("OSV-A", X), advisory("OSV-B", Y)]
+    fixed = replace(OLD, purl="pkg:pypi/example@9.0.0", version="9.0.0")
+    for error, first in ((None, 2), ("one record unavailable", 0), (None, 0), ("one record unavailable", 0), (None, 0)):
+        with engine(tmp_path, records, error) as query:
+            risk_sources(query, **risk)
+            result, = query.scan([fixed], known_findings=store.latest_findings())
+            _, events = store.record_scan([result])
+        assert len(events) == first
+        assert {item["applicability"] for item in store.latest_findings()} == {A.NOT_AFFECTED}
 
 
 def test_unrelated_osv_failure_does_not_create_a_dispute_between_split_records(tmp_path):
