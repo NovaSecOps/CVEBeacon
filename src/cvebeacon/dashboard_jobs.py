@@ -358,6 +358,17 @@ class JobStore:
             )
         )
 
+    def last_failures(self) -> tuple[Job, ...]:
+        """Failed jobs with no later success of the same kind; a cancelled job settles nothing."""
+        return tuple(
+            self._job(row)
+            for row in self._rows(
+                "SELECT * FROM dashboard_job WHERE status='failed' AND id IN "
+                "(SELECT max(id) FROM dashboard_job WHERE status IN ('succeeded','failed') "
+                "GROUP BY operation) ORDER BY id DESC"
+            )
+        )
+
     def fail_interrupted(self) -> int:
         """Mark jobs abandoned by a previous dashboard process as failed."""
         with closing(self._connect()) as db, db:

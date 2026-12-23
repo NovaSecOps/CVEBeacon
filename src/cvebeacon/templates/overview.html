@@ -46,7 +46,7 @@
 {% if inventory_configured %}
 <section class="home-secondary-row" id="home-secondary-counts" aria-label="Additional inventory counts">
 <h2 class="visually-hidden">Additional inventory counts</h2>
-{% for item in home.secondary %}<div class="home-secondary-item"><strong class="home-secondary-value">{{ item.value }}</strong><span class="home-secondary-label">{{ item.title }}</span><span class="home-secondary-help">{{ item.help }}</span></div>{% endfor %}
+{% for item in home.secondary %}<{% if item.filter %}a class="home-secondary-item" href="{{ url_for('findings', current='yes', **{item.filter: 'yes'}) }}"{% else %}div class="home-secondary-item"{% endif %}><strong class="home-secondary-value">{{ item.value }}</strong><span class="home-secondary-label">{{ item.title }}</span><span class="home-secondary-help">{{ item.help }}</span></{{ 'a' if item.filter else 'div' }}>{% endfor %}
 </section>
 {% endif %}
 {% if data.latest or home.scan_error or data.events %}

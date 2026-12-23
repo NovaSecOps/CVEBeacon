@@ -171,6 +171,11 @@ contact is for reference and receives no automatic notifications.
    in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
+   If you selected none and every row names the same existing client in a
+   **Client** column, that client is selected for you. Check **Rows will be
+   saved under** beside **Save inventory**. Other names in that column are not
+   used, and the preview says so. Upload one file per client to keep several
+   clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list

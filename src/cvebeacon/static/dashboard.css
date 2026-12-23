@@ -242,6 +242,11 @@ main:focus { outline: none; }
   background: var(--surface-2); border-color: transparent;
 }
 .global-search input:focus { background: var(--surface); }
+/* Hidden for pointer users; Tab reveals the button at the end of the field. */
+.global-search button:focus {
+  top: 50%; right: 4px; transform: translateY(-50%);
+  width: auto; height: auto; margin: 0; padding: 5px 12px; clip: auto; overflow: visible;
+}
 .search-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
 
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); }
@@ -353,13 +358,14 @@ footer { padding: var(--space-5); text-align: center; font-size: .85rem; color: 
 .btn-danger:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
 .btn-link { background: none; border: 0; color: var(--link); padding: 0; min-height: 0; font-weight: 500; text-decoration: underline; }
 .btn-link:hover { background: none; color: var(--link); }
+button[hidden] { display: none; }
 button:disabled, .btn[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .btn-small { padding: 5px 10px; min-height: 32px; font-size: .88rem; }
 
 /* Forms. Plain <form> keeps a compact inline layout for legacy pages;
    form.stack is the standard vertical layout for new pages. */
 form { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin: var(--space-4) 0; }
-form.stack { flex-direction: column; align-items: stretch; gap: var(--space-4); max-width: 560px; }
+form.stack { flex-flow: column nowrap; align-items: stretch; gap: var(--space-4); max-width: 560px; }
 form.stack.inventory-add-form { flex-wrap: nowrap; }
 form.stack.inventory-review { max-width: none; }
 /* The Add to inventory form wraps the full-width products table. */
@@ -440,6 +446,8 @@ a.stat:hover { border-color: var(--accent); }
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
 }
 .home-secondary-item { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+a.home-secondary-item { color: var(--text); text-decoration: none; }
+a.home-secondary-item .home-secondary-label { color: var(--link); text-decoration: underline; }
 .home-secondary-value { font-size: 1.35rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .home-secondary-label { font-size: .9rem; font-weight: 650; }
 .home-secondary-help { color: var(--text-muted); font-size: .78rem; overflow-wrap: anywhere; }
@@ -1084,7 +1092,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
      menu simply stays visible above the page content. */
   .js .sidebar { display: none; }
   .js[data-nav="open"] .sidebar { display: block; }
-  .card-grid { grid-template-columns: 1fr; }
+  .card-grid { grid-template-columns: minmax(0, 1fr); }
   .card-grid.inventory-summary { grid-template-columns: minmax(0, 1fr); }
   /* One scrollable row of tabs; the page itself never scrolls sideways. */
   .section-tabs {
