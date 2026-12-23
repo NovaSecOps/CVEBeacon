@@ -243,6 +243,24 @@ def test_one_unreadable_finding_keeps_other_assets_visible(results):
     assert "Could not check" in client.get("/").text
 
 
+def test_list_checks_only_summary_then_skips_damaged_page_details(results):
+    _, store, client = results
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.evidence',42) "
+                   "WHERE cve_id='CVE-2026-0001'")
+    data = store.dashboard_snapshot(summarize_findings=True)
+    assert not data["findings_incomplete"] and len(data["findings"]) == 6
+    assert "evidence" not in data["findings"][0]["finding"]
+    assert "Totals are incomplete" not in client.get("/").text
+    assert "Totals are incomplete" not in client.get("/findings?asset=b1").text
+    for url in ("/findings?asset=a1", "/asset?asset_id=a1"):
+        page = client.get(url)
+        assert page.status_code == 200 and "Totals are incomplete" in page.text
+        assert _finding_cves(page.text) == ["CVE-2026-0002"]
+    with pytest.raises(StateError, match="stored finding"):
+        store.latest_findings()
+
+
 @pytest.mark.parametrize("damage", ["null", "42", "[1]", "missing"])
 def test_damaged_fields_do_not_block_readable_results(results, monkeypatch, damage):
     _, store, client = results
@@ -366,7 +384,9 @@ def test_odd_metadata_preserves_raw_scan_comparisons_and_pages(results, monkeypa
     assert len(_finding_cves(page)) == len(ids) and "Totals are incomplete" not in page
     assert _summary_values(home_kpis(client.get("/").text))["Affected findings"] == str(2 + len(ids))
     assert _finding_cves(client.get("/findings?cvss=0&asset=a1").text) == ["CVE-2026-0001", "CVE-2026-0002"]
-    assert store.finding_summary(["a1"]) == {"a1": (2 + len(ids), 9.5)}
+    summaries = store.dashboard_snapshot(asset_id="a1", summarize_findings=True)["findings"]
+    assert len(summaries) == 2 + len(ids)
+    assert max(r["finding"]["vulnerability"]["cvss_score"] or 0 for r in summaries) == 9.5
     for index in (0, 1, 4, 5):
         event = client.get(f"/event/{ids[index]}")
         assert event.status_code == 200 and "Unknown · Version unknown · No vector" in event.text
@@ -413,7 +433,8 @@ def test_odd_score_and_flags_do_not_raise_alert_priority_or_asset_maximum(result
                  for i, (score, kev) in enumerate(((12, 1), (0, False)), 3000))
     store.record_scan([QueryResult(asset, rows, ())], channels=("mail",))
     if view == "assets":
-        assert store.finding_summary(["extra"]) == {"extra": (2, 0)}
+        rows = store.dashboard_snapshot(asset_id="extra", summarize_findings=True)["findings"]
+        assert [row["finding"]["vulnerability"]["cvss_score"] for row in rows] == [None, 0]
     else:
         alerts = alert_items(store.pending_events("mail"))
         assert [item.cvss_score for item in alerts] == [0, None]
@@ -423,9 +444,44 @@ def test_odd_score_and_flags_do_not_raise_alert_priority_or_asset_maximum(result
 def test_source_metadata_can_be_merged_with_a_known_identifier():
     known = Vulnerability("CVE-2026-4001")
     claim = replace(known, cvss_score=-1, cvss_version=31, cvss_vector=42, summary=42, modified=42)
-    assert merge_vulnerabilities([known, claim]) == claim
-    no_score = replace(claim, cvss_score=None)
-    assert merge_vulnerabilities([known, no_score]) == no_score
+    for score in (-1, None):
+        merged = merge_vulnerabilities([known, replace(claim, cvss_score=score)])
+        assert merged == replace(known, summary=42, modified=42)
+
+
+@pytest.mark.parametrize("fields", [
+    {"cvss_score": -1}, {"cvss_version": "3.1"}, {"cvss_version": ""},
+    {"cvss_score": -1, "cvss_version": "", "cvss_vector": "CVSS:3.1"},
+])
+def test_unscored_claim_does_not_change_an_existing_alert(tmp_path, fields):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget", "1")
+    previous = Vulnerability("CVE-2026-4001", summary="Synthetic record")
+    finding = Finding(asset, previous, A.NEEDS_REVIEW, "limited", "Review")
+    store.record_scan([QueryResult(asset, (finding,), ())])
+    claim = replace(previous, **fields)
+    for claims in ([claim, Vulnerability(previous.cve_id)], [claim]):
+        current = replace(finding, vulnerability=merge_vulnerabilities(claims))
+        assert store.record_scan([QueryResult(asset, (current,), ())], channels=("mail",))[1] == []
+        assert not store.pending_events("mail")
+
+
+@pytest.mark.parametrize("old", [{"cvss_score": -1}, {"cvss_version": "3.1"}, {"cvss_version": ""}])
+@pytest.mark.parametrize("change", ["score", "applicability"])
+def test_stored_unscored_claim_matches_an_empty_score_only(tmp_path, old, change):
+    store = StateStore(tmp_path / "state.db")
+    asset = Asset("a", "Acme", "Widget", "1")
+    vuln = Vulnerability("CVE-2026-4001")
+    finding = Finding(asset, vuln, A.NEEDS_REVIEW, "limited", "Review")
+    prior = replace(finding, vulnerability=replace(vuln, **old))
+    store.record_scan([QueryResult(asset, (prior,), ())])
+    for _ in range(2):
+        assert store.record_scan([QueryResult(asset, (finding,), ())], channels=("mail",))[1] == []
+    assert not store.pending_events("mail")
+    changed = (replace(finding, vulnerability=replace(vuln, cvss_score=0)) if change == "score"
+               else replace(finding, applicability=A.AFFECTED))
+    assert len(store.record_scan([QueryResult(asset, (changed,), ())], channels=("mail",))[1]) == 1
+    assert len(store.pending_events("mail")) == 1
 
 
 @pytest.mark.parametrize("source", ["euvd", "nvd"])
@@ -466,10 +522,11 @@ def test_source_scores_are_sorted_and_displayed_without_changing_repeat_scans(tm
             for expected in (3, 0, 0):
                 scan = engine.scan([asset], known_findings=store.latest_findings())
                 assert len(store.record_scan(scan)[1]) == expected
-                assert [f.vulnerability.cvss_score for f in scan[0].findings] == [0, -1, 12]
+                assert [f.vulnerability.cvss_score for f in scan[0].findings] == [0, None, None]
         assert _finding_cves(client.get("/findings?severity=unknown").text) == ["CVE-2026-4001", "CVE-2026-4002"]
         assert _finding_cves(client.get("/findings?cvss=0").text) == ["CVE-2026-4003"]
-        assert store.finding_summary(["a"]) == {"a": (3, 0)}
+        rows = store.dashboard_snapshot(asset_id="a", summarize_findings=True)["findings"]
+        assert [row["finding"]["vulnerability"]["cvss_score"] for row in rows] == [None, None, 0]
         exported = json.loads(write_json(scan, tmp_path / "out.json").read_text(encoding="utf-8"))[0]["findings"]
         assert [f["vulnerability"]["cvss_score"] for f in exported] == [0, None, None]
         assert all(f["vulnerability"]["cvss_vector"] is None for f in exported)
