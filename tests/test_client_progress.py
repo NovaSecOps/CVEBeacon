@@ -584,6 +584,7 @@ def test_print_and_mobile_keep_labels_whole(page):
     screen, paper = css.split("@media print {", 1)
     assert re.search(r"td::before\s*\{[^}]*overflow-wrap: normal", screen)
     assert re.search(r"\.progress-table th\s*\{[^}]*overflow-wrap: normal", css)
+    assert re.search(r"\.progress-table td\.num\s*\{[^}]*overflow-wrap: normal", css)
     assert ".progress-overview + .progress-client" in paper
     assert "line-height: 1.25" in paper
 
@@ -965,3 +966,134 @@ def test_comparison_end_and_removed_client(page, monkeypatch):
     for counts in (None, {"alder": 1}):
         monkeypatch.setattr("cvebeacon.dashboard_inventory.current_client_counts", lambda config: counts)
         assert "No longer in the inventory" not in body(browser, client="ALDER")
+
+
+def test_last_month_link_and_validation(page, monkeypatch):
+    from datetime import UTC
+    from cvebeacon import dashboard_watch
+
+    class January(datetime):
+        @classmethod
+        def now(cls, tz):
+            assert tz == UTC
+            return cls(2025, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(dashboard_watch, "datetime", January, raising=False)
+    path, browser = page
+    scan(StateStore(path), "2024-12-31", result("one"))
+    assert f'href="{URL}?month=2024-12">Last month</a>' in body(browser)
+    for month, name in (("0001-01", "January "), ("2024-02", "February 2024"), ("2025-01", "January 2025")):
+        assert f"Nothing to compare for {name}" in plain(body(browser, month=month))
+    for query in ("", "2024", "2024-1", "202412", "2024-00", "0000-01", "2024-13",
+                  "2024-12-01", "2024-12%20", "2025-02", "2024-12&month=2024-12",
+                  "2024-12&days=30", "2024-12&date=", "2024-12&oldest=yes"):
+        assert browser.get(URL + "?month=" + query).status_code == 400
+
+
+def test_month_needs_two_scans_and_uses_first_success_in_leap_february(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2024-01-31T23:59:59+00:00", result("one", "FAILED"), failed=True)
+    for stamp, name in (("2024-02-01T00:00:00+00:00", "FIRST"), ("2024-02-29T23:59:59+00:00", "LAST")):
+        for options in ({}, {"print": "yes"}):
+            text = plain(body(browser, month="2024-02", **options))
+            assert "Nothing to compare for February 2024" in text
+            assert "→" not in text and "Affected advisories" not in text and "FIRST" not in text
+        scan(store, stamp, result("one", name))
+    scan(store, "2024-03-01T00:00:00+00:00", result("one", "MARCH"))
+    for options in ({}, {"print": "yes"}):
+        markup = body(browser, month="2024-02", **options)
+        text = plain(markup)
+        assert "first successful scan of the month" in text
+        assert "FIRST" in text and "LAST" in text and "MARCH" not in text and "FAILED" not in text
+        assert "2024-02-29 23:59 UTC" in text and "<table" not in markup
+    assert "Nothing to compare" in body(browser, month="2024-04")
+    assert browser.get(URL + "?month=2024-04&client=Missing").status_code == 404
+
+
+def test_month_uses_later_scan_for_incomplete_checks_and_unconfirmed_results(page):
+    path, browser = page
+    store = StateStore(path)
+    web = "web-" + "a" * 32
+    scan(store, "2024-10-31", result(web, "WEB"), package(result("pkg", "PACKAGE")),
+         result("empty", "PREVIOUS"), risk(score=8.5))
+    empty = replace(health(result("empty"), nvd="ok"), coverage=Applicability.NEEDS_REVIEW)
+    scan(store, "2024-11-15", package(result("pkg")), empty, risk(score=5.0))
+    scan(store, "2024-11-30", health(result("other", "FAILED"), nvd="failed"))
+    scan(store, "2024-11-30", result("other", "INCOMPLETE"), failed=True)
+    with store.transaction() as db:
+        db.execute("INSERT INTO source_health SELECT run_id,'one','epss','failed',completed_at,'',NULL "
+                   "FROM runs WHERE completed_at='2024-11-15'")
+    for options in ({}, {"print": "yes"}):
+        text = plain(body(browser, month="2024-11", **options))
+        assert "latest" not in text.lower() and "FAILED" not in text and "INCOMPLETE" not in text
+        assert "Later scan — epss failed" in text and "CVSS earlier 8.5 · later 5.0" in text
+        assert "No results for this asset in the later scan" in text
+        assert "This web product was not in the later scan" in text
+        assert "The later package search did not return this advisory" in text
+
+
+def test_finished_month_keeps_both_snapshots_after_later_changes(page, monkeypatch):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2024-11-30T23:59:59+00:00", risk(score=4.2), result("gone", "REMOVED"),
+         result("move", "MOVED"), result("old", "OLD", client="Birch"))
+    scan(store, "2024-12-01T00:00:00+00:00", result("one", "INTERMEDIATE"))
+    scan(store, "2024-12-29", result("one", "INCOMPLETE"), failed=True)
+    end = scan(store, "2024-12-31T23:59:59+00:00", risk(score=8.7, cisa=True, vc=True),
+               result("move", "MOVED", client="Cedar"), result("new", "NEW-ASSET"),
+               health(shodan("optional"), shodan_cvedb="ok"))
+    options = dict(month="2024-12")
+    views = [{}, {"client": "Alder"}, {"print": "yes"}, {"client": "Alder", "print": "yes"}]
+    saved = [body(browser, **options, **view) for view in views]
+    assert "2 clients in only one scan" in saved[0]
+    assert "Moved to another client" in saved[1] and "Asset removed" in saved[1]
+    assert "optional" not in saved[1] and "/findings?" not in saved[1]
+    assert "CVSS 4.2 → 8.7" in plain(saved[1]) and "KEV Not listed → Yes" in plain(saved[1])
+    assert "NEW-ASSET" in saved[1] and "Birch" not in saved[3] and "Cedar" not in saved[3]
+    for text in saved:
+        assert "Earlier → Later" in text and "No longer in the inventory" not in text
+        assert "INTERMEDIATE" not in text and "INCOMPLETE" not in text
+        assert "VulnCheck" not in text
+    for text, count in zip(saved[2:], (4, 1), strict=True):
+        headers = re.findall(r'<header class="progress-running">(.*?)</header>', text, re.S)
+        assert len(headers) == count
+        for header in headers:
+            assert "December 2024 (UTC)" in header
+            assert "2024-11-30 23:59 UTC" in header and "2024-12-31 23:59 UTC" in header
+    scan(store, "2025-01-01T00:00:00+00:00", risk(score=1.5, eu=True, client="Cedar"),
+         result("move", "CHANGED"), result("later", "JANUARY"))
+    merged = risk(score=9.9)
+    item = replace(merged.findings[0], vulnerability=Vulnerability("CVE-2025-4321", aliases=("CVE-2026-1200",)))
+    scan(store, "2025-01-02", package(replace(merged, findings=(item,))))
+    scan(store, "2025-01-03", result("one", "FAILED"), failed=True)
+    store.start_scan()
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM scan_finding_details WHERE run_id=?", (end,)).fetchone()
+    assert saved == [body(browser, **options, **view) for view in views]
+    monkeypatch.setattr("cvebeacon.config.AppConfig.cvedb_active", lambda self: True)
+    monkeypatch.setattr("cvebeacon.config.AppConfig.vulncheck_active", lambda self: True)
+    text = plain(body(browser, **options, client="Alder"))
+    assert "optional" in text and "VulnCheck KEV not recorded → Yes" in text
+    assert "Saved history cannot confirm VulnCheck listings" in text
+
+
+def test_month_paging_client_links_and_missing_end_history(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, "2024-12-31T23:59:59+00:00", risk())
+    scan(store, "2025-01-01T00:00:00+00:00", risk(score=7.8, eu=True),
+         *(result(f"asset-{i}", client=f"Name-{i:02}") for i in range(50)))
+    with store.transaction() as db:
+        db.execute("DELETE FROM events WHERE asset_id='one'")
+    scan(store, "2025-02-01", risk(score=9.8))
+    query = dict(month="2025-01")
+    first, second = (body(browser, **query, page=i) for i in (1, 2))
+    assert len(overview(first)) == 51 and overview(second)[0][0].startswith("Name-49")
+    assert overview(first)[-1] == overview(second)[-1]
+    detail = body(browser, **query, client="Alder")
+    assert "CVSS not recorded → not recorded" in plain(detail) and "9.8" not in detail
+    for view in (first, second, detail, body(browser, **query, client="Alder", print="yes")):
+        links = re.findall(r'href="(/watch/clients/progress[^"]*)"', unescape(view))
+        assert any("month=2025-01" in link for link in links)
+        assert all("month=2025-01" in link for link in links if "page=" in link or "print=" in link or "client=Name" in link)

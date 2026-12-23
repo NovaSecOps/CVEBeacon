@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 import csv
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
@@ -554,23 +554,37 @@ def client_progress():
     config, _ = _state()
     days = _text(request.args, "days") or "30"
     day = _date_filter("date")
+    current_month = datetime.now(UTC).date().replace(day=1)
+    month = None
+    if "month" in request.args:
+        try:
+            month = date.fromisoformat(_text(request.args, "month") + "-01")
+        except ValueError:
+            abort(400)
+        if month.isoformat()[:7] != request.args["month"] or month > current_month:
+            abort(400)
     oldest = _text(request.args, "oldest")
     printing = _text(request.args, "print")
     client = _text(request.args, "client", required="client" in request.args, limit=120)
     if (days not in {"7", "30", "90"} or printing not in {"", "yes"} or oldest not in {"", "yes"}
-            or len({"days", "date", "oldest"}.intersection(request.args)) > 1
+            or len({"days", "date", "oldest", "month"}.intersection(request.args)) > 1
             or (day and day.isoformat() != request.args["date"])):
         abort(400)
     page = _page_number()
     vulncheck = config.vulncheck_active()
-    report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest),
+    report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest), month=month,
                      client=client, page=page, printable=bool(printing),
                      cvedb=config.cvedb_active(), vulncheck=vulncheck)
     if client and report == {}:
         abort(404)
-    selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
+    if month:
+        selection = {"month": month.isoformat()[:7]}
+    else:
+        selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
     return render_template("client_progress.html", report=report, selection=selection,
-                           current_counts=current_client_counts(config) if report else None,
+                           month_name=f"{month:%B %Y}" if month else "",
+                           last_month=(current_month - timedelta(days=1)).isoformat()[:7],
+                           current_counts=current_client_counts(config) if report and not month else None,
                            page=page, client=client, printable=bool(printing), vulncheck=vulncheck)
 
 

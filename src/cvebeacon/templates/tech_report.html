@@ -307,7 +307,9 @@ Unavailable
 </form>
 </details>
 
-<p class="summary-line">{% if report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} technologies{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved technologies for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
+<p class="summary-line">{% if page_count > 1 %}
+{{ summary.technologies }}{% if summary.technologies != report.total_technologies %} of {{ report.total_technologies }}{% endif %} technologies at {{ summary.sites }} site{{ '' if summary.sites == 1 else 's' }}.
+{% elif report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} technologies{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved technologies for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
 
 {% if filter_chips %}
 <ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ reset_url }}">Clear all</a></li></ul>
@@ -332,7 +334,10 @@ Unavailable
 
 {% if report.technologies %}
 {% if view == 'tech' and not printable %}
-{% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'technologies') }}{% endif %}
+{% if page_count > 1 %}
+{% set visible = flat_rows|length %}
+{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' technology' if visible == 1 else ' technologies') ~ ' on this page', previous_url, next_url, 'technologies') }}
+{% endif %}
 {{ flat_table() }}
 {% else %}
 {% for group in site_groups %}

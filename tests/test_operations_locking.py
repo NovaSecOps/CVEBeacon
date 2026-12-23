@@ -58,6 +58,21 @@ def test_lock_refuses_unsafe_files_without_changing_target(tmp_path, unsafe):
     assert target.read_bytes() == b"keep this content"
 
 
+def test_damaged_storage_marker_error_names_the_path(tmp_path):
+    from cvebeacon.private_storage import private_file, validate_file
+    from cvebeacon.restore_marker import MARKER
+
+    marker = tmp_path / MARKER
+    marker.mkdir()
+    with pytest.raises(CVEBeaconError, match="regular file without links") as error:
+        private_file(marker, readonly=True)
+    assert str(marker) in str(error.value)
+    with (tmp_path / "other").open("wb") as stream:
+        with pytest.raises(CVEBeaconError, match="regular file without links") as error:
+            validate_file(stream.fileno(), marker)
+    assert str(marker) in str(error.value) and marker.is_dir()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership and modes")
 def test_lock_accepts_permissive_existing_file(tmp_path):
     path = tmp_path / "run.lock"

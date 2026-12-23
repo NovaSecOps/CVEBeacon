@@ -384,15 +384,16 @@ def create_blueprint(config):
         view = request.args.get("view")
         view = view if view in REPORT_VIEWS else "site"
         flat_rows = result["technologies"]
-        page = 1
+        page = page_count = 1
         previous_url = next_url = None
         if view == "tech" and not printable:
             pages = _technology_pages(flat_rows, "cves")
-            page = min(_sync_page_number(request.args, "page"), len(pages))
+            page_count = len(pages)
+            page = min(_sync_page_number(request.args, "page"), page_count)
             flat_rows = pages[page - 1]
             if page > 1:
                 previous_url = _report_url(args, view=view, page=page - 1)
-            if page < len(pages):
+            if page < page_count:
                 next_url = _report_url(args, view=view, page=page + 1)
         site_groups = _site_groups(result, open_site=result["filters"]["site"], printable=printable)
         custom_end = "end" in request.args
@@ -422,7 +423,8 @@ def create_blueprint(config):
             status_labels=STATUS_LABELS, status_badges=STATUS_BADGES, exploitation=EXPLOITATION,
             coverage_label=coverage_label,
             page_rows=PAGE_ROWS, page_cves=PAGE_CVES_PER_ROW,
-            flat_rows=flat_rows, page=page, previous_url=previous_url, next_url=next_url,
+            flat_rows=flat_rows, page=page, page_count=page_count,
+            previous_url=previous_url, next_url=next_url,
             view=view, view_urls=view_urls, site_groups=site_groups, filter_chips=chips,
             tab_counts=result.get("tab_counts", {}),
             active_filter_count=active_filters, reset_url=reset_url,

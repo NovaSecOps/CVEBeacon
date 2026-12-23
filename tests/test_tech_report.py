@@ -2322,10 +2322,13 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
     query = dict(view="tech", window="all", show_empty="1")
     text = page(seeded, **query).text
     rows = []
+    totals = []
     for number in range(1, 7):
-        assert f"Page {number}</span>" in text
-        assert 'Showing 6 of 6 technologies' in text
-        rows.extend(re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text))
+        visible = re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text)
+        noun = "technology" if len(visible) == 1 else "technologies"
+        totals.append(int(re.search(rf"Page {number} of (\d+) · {len(visible)} {noun} on this page", text)[1]))
+        assert 'Showing 6 of 6 technologies' not in text and '6 technologies at 3 sites' in text
+        rows.extend(visible)
         link = re.search(r'href="([^"]+)">Next</a>', text)
         if not link:
             break
@@ -2335,6 +2338,7 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
         assert values["client"] == [CLIENT] and values["page"] == [str(number + 1)]
         text = seeded[1].get(url).text
         assert ">Previous</a>" in text
+    assert len(totals) > 1 and set(totals) == {len(totals)}
     exported = export(seeded, **query).json["technologies"]
     assert [unescape(row) for row in rows] == [item["technology"] for item in exported]
     assert page(seeded, **query, print="1").text.count('class="report-tech-card"') == len(rows)

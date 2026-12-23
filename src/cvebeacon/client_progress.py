@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -276,7 +277,7 @@ def _past_events(db, snapshot, key, group, recorded):
         yield finding, asset, first, score, cisa, eu, None, reason, origin
 
 
-def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
+def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False):
     """Use the client and asset indexes to process just one client at a time."""
     group = {}
     excluded = set()
@@ -337,8 +338,8 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
                 exploited = False
         finding.observe(first, score, exploited)
 
-    # Older snapshots usually have no detail rows. Project only the display
-    # fields, never fetch the evidence documents or consult current_findings.
+    # Only the newest successful run keeps its details. Monthly reports use
+    # durable events on both sides, even before the next scan drops those rows.
     recorded = set()
     details = db.execute(
         """SELECT d.asset_id,advisory_id,first_seen,
@@ -347,7 +348,7 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
                     '$.vulnerability.vulncheck_kev','$.reason') END
            FROM scan_asset_clients c CROSS JOIN scan_finding_details d USING(run_id,asset_id)
            WHERE c.run_id=? AND c.client_key=?""", (run_id, key),
-    ) if db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone() else ()
+    ) if not monthly and db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone() else ()
     for asset, original, first, fields in details:
         primary = original.strip().upper()
         finding = group.get(primary)
@@ -359,7 +360,7 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
             continue
         finding.original_id = original
         observe(finding, asset, first, *json.loads(fields))
-    if earlier and any((asset, f.advisory) not in recorded for f in group.values() for asset in f.assets):
+    if (earlier or monthly) and any((asset, f.advisory) not in recorded for f in group.values() for asset in f.assets):
         for event in _past_events(db, snapshot, key, group, recorded):
             observe(*event)
     for finding in group.values():
@@ -439,9 +440,10 @@ def _reason(asset, old, new):
     return "Scan no longer reports it as affected or needing review"
 
 
-def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions):
-    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True)
-    after, hidden_now = _observations(db, new, key, cvedb, lists)
+def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
+    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly)
+    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly)
+    end = "later" if monthly else "latest"
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still found": [], "No longer found": [], "Not compared": []}
     added = gone = held = 0
@@ -450,11 +452,11 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions):
         if not current and not missing:
             # A detection can miss a product or a whole site, so absence alone proves nothing.
             if any(asset not in new.assets and WEB_ASSET_ID.fullmatch(asset) for asset in prior.assets):
-                missing = "This web product was not in the latest scan. The earlier finding is unconfirmed."
+                missing = f"This web product was not in the {end} scan. The earlier finding is unconfirmed."
             elif any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
-                missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
+                missing = f"No results for this asset in the {end} scan. The earlier finding is unconfirmed."
             elif any(asset in exclusions and prior.advisory not in exclusions[asset] for asset in prior.assets):
-                missing = "The latest package search did not return this advisory. The earlier finding is unconfirmed."
+                missing = f"The {end} package search did not return this advisory. The earlier finding is unconfirmed."
         finding = current or prior
         if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
                 and any(asset in side.assets and asset not in side.shodan
@@ -511,31 +513,66 @@ def _totals(rows):
                 one_scan=sum(not row["comparable"] for row in rows))
 
 
-def client_progress(path: Path, *, day: date | None = None, days: int = 30,
+def _month_scans(db, month):
+    """Use UTC completion times, breaking ties in the same order as the latest view."""
+    start = month.isoformat()
+    stop = (month + timedelta(days=monthrange(month.year, month.month)[1])).isoformat()
+    completed = "SELECT run_id,completed_at FROM runs WHERE status='completed' AND completed_at<? "
+    last = "ORDER BY completed_at DESC,rowid DESC LIMIT 1"
+    end = db.execute(completed + "AND completed_at>=? " + last, (stop, start)).fetchone()
+    if not end:
+        return None, None, False
+    prior = db.execute(completed + last, (start,)).fetchone()
+    if prior:
+        return ScanInfo(*prior), ScanInfo(*end), False
+    first = db.execute(completed + "ORDER BY completed_at,rowid LIMIT 1", (stop,)).fetchone()
+    earlier = ScanInfo(*first) if first != end else None
+    return earlier, ScanInfo(*end), True
+
+
+def _known_client(db, client):
+    return db.execute(
+        "SELECT 1 FROM runs r CROSS JOIN scan_asset_clients c USING(run_id) "
+        "WHERE r.status='completed' AND c.client_key=? LIMIT 1", (client.casefold(),)
+    ).fetchone()
+
+
+def client_progress(path: Path, *, day: date | None = None, days: int = 30, month: date | None = None,
                     oldest: bool = False, client: str = "", page: int = 1,
                     printable: bool = False, cvedb: bool = False, vulncheck: bool = False):
     """Return bounded display rows and full counts from the selected scans."""
     def read(db: sqlite3.Connection):
-        latest = _latest_successful_scan(db)
-        if not latest:
-            return {}
-        target = day or date.fromisoformat(latest.completed_at[:10]) - timedelta(days=days)
-        first = db.execute(
-            "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
-            "ORDER BY completed_at,rowid LIMIT 1", (latest.run_id,)
-        ).fetchone()
-        row = first if oldest else db.execute(
-            "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
-            "AND completed_at<? ORDER BY completed_at DESC,rowid DESC LIMIT 1",
-            (latest.run_id, (target + timedelta(days=1)).isoformat()),
-        ).fetchone()
-        earlier = ScanInfo(*row) if row else None
-        if oldest and earlier:
-            target = date.fromisoformat(earlier.completed_at[:10])
-        failed = db.execute(
-            "SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1"
-        ).fetchone()[0] == "failed"
-        attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
+        if month:
+            earlier, latest, fallback = _month_scans(db, month)
+            if not earlier:
+                if client and not _known_client(db, client):
+                    return {}
+                return dict(no_pair=True, latest=latest, clients=[])
+            target = month
+            first = attempt = None
+            failed = False
+        else:
+            fallback = False
+            latest = _latest_successful_scan(db)
+            if not latest:
+                return {}
+            target = day or date.fromisoformat(latest.completed_at[:10]) - timedelta(days=days)
+            first = db.execute(
+                "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
+                "ORDER BY completed_at,rowid LIMIT 1", (latest.run_id,)
+            ).fetchone()
+            row = first if oldest else db.execute(
+                "SELECT run_id,completed_at FROM runs WHERE status='completed' AND run_id<>? "
+                "AND completed_at<? ORDER BY completed_at DESC,rowid DESC LIMIT 1",
+                (latest.run_id, (target + timedelta(days=1)).isoformat()),
+            ).fetchone()
+            earlier = ScanInfo(*row) if row else None
+            if oldest and earlier:
+                target = date.fromisoformat(earlier.completed_at[:10])
+            failed = db.execute(
+                "SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1"
+            ).fetchone()[0] == "failed"
+            attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
         old, new = _inventory(db, earlier), _inventory(db, latest)
         _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
@@ -546,15 +583,14 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
             lists.add("vulncheck")
         if earlier:
             old.reassigned = _reassigned(db, earlier)
+        if month:
+            new.reassigned = _reassigned(db, latest)
         names = sorted(old.names.keys() | new.names.keys())
         start = (page - 1) * PAGE_SIZE
         selected = names
         if client:
             selected = [client.casefold()] if client.casefold() in names else []
-            if not selected and not db.execute(
-                "SELECT 1 FROM runs r CROSS JOIN scan_asset_clients c USING(run_id) "
-                "WHERE r.status='completed' AND c.client_key=? LIMIT 1", (client.casefold(),)
-            ).fetchone():
+            if not selected and not _known_client(db, client):
                 return {}
         keys = set(selected)
         gaps = defaultdict(dict)
@@ -562,18 +598,18 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
             a, b = old.assets.get(asset), new.assets.get(asset)
             if (a and a.gap) or (b and b.gap):
                 message = " · ".join(f"{label} scan — {item.gap}" for label, item in
-                                     (("Earlier", a), ("Latest", b)) if item and item.gap)
+                                     (("Earlier", a), ("Later" if month else "Latest", b)) if item and item.gap)
                 for item in (a, b):
                     if item and item.client in keys:
                         gaps[item.client][asset] = message
         single = bool(client) or len(names) == 1
         limit = MAX_CLIENT_FINDINGS if single else 20 if printable else 0
         exclusions = _package_exclusions(db, old, new)
-        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions) for key in selected]
+        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions, bool(month)) for key in selected]
         totals = None if single else _totals(rows)
         if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]
-        return dict(latest=latest, earlier=earlier, target=target.isoformat(),
+        return dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
                     lists=[name for source, name in LISTS.items() if source in lists],
                     oldest=first[1] if first else None, total=len(names),
                     failed=failed or (attempt and attempt[0] == "failed"),

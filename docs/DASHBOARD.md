@@ -820,6 +820,10 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
+In **By technology**, the page number includes the total number of pages
+and the number of technologies on this page. Each technology stays with
+its CVEs, so pages can have different numbers of rows.
+
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
 A partial scan can leave other entries awaiting results. **Coverage unknown**
@@ -996,13 +1000,28 @@ record a client report because there is no CVEBeacon account identity.
 ### Client progress
 
 Open **Client progress** from Home or Clients with the `view` permission.
-The comparison always ends at the latest successful scan. A client with
-no assets in the current inventory is marked **No longer in the inventory**
+For a date or a day shortcut, **Latest** is the latest successful scan.
+**Earlier** is the last successful scan on or before the selected UTC day,
+excluding **Latest**. The shortcuts count back 7, 30 (default) or 90 days
+from **Latest**. If the date is too early, choose the oldest available scan.
+These views mark a client with no current assets **No longer in the inventory**
 when the inventory can be read. The counts still come from saved scans.
-**Earlier** is the last successful scan on
-or before the selected UTC day, excluding the latest successful scan itself.
-The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
-If the date is too early, choose the oldest available scan. A scan can finish
+
+**Last month** compares the previous calendar month in UTC. **Earlier** is
+the last successful scan before the month began. **Later** is the last
+successful scan in the month. If there was no earlier scan, the first
+successful scan in the month serves as the starting point. Without two
+distinct scans or a successful scan in the month, there is nothing to compare.
+The month and both scan times appear on screen and in print.
+
+Save the link to reopen the same month. For example,
+`/watch/clients/progress?month=2026-12` selects December 2026.
+Use a past or current month, without `days`, `date` or `oldest`. The current
+month can change as scans finish. Later months' scans do not change a
+finished month. Monthly reports omit today's inventory labels, links to
+current Findings and warnings about the latest attempt.
+
+A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
 required sources answered. The dashboard job then succeeds with code `4`.
 The same applies when CVEBeacon reaches its own result limit or OSV no longer
@@ -1021,8 +1040,8 @@ Another line and a note under each client count the advisories that could
 not be compared. These can change the counts without being new or no longer
 found.
 
-Select a client name for details. A single client opens directly. Follow
-an identifier seen in the latest scan to open Findings for that client.
+Select a client name for details. A single client opens directly. In date
+and day views, follow an identifier from **Latest** to open Findings for that client.
 **Still found** means both scans reported the advisory as affected or needing
 review. A returning advisory counts as new and keeps its first seen date.
 **No longer found** can follow an asset move or removal and does not prove a
@@ -1038,7 +1057,7 @@ version or commit change it can be **No longer found**. OSV searches all version
 of a package. An earlier advisory stays **Not compared** if
 the search omits it, even when other advisories return. A returned withdrawal
 needs review. An explicit exclusion can count as **No longer found**.
-If an automatically included product disappears from the latest web detection,
+If an automatically included product disappears from the later web detection,
 its advisories are **Not compared**. Removing a manual entry can put its
 advisories under **No longer found**. A site that starts answering can add
 **New** advisories because scans do not record earlier blocked requests.
@@ -1054,9 +1073,12 @@ only by Shodan are hidden on both sides.
 **CISA or EU KEV** counts affected advisories on either list. The label
 names the lists used in the comparison. CISA and EU each count if enabled in either scan. VulnCheck
 counts when currently enabled. With no lists, a dash replaces the count.
-Saved scan details take priority. For missing earlier details, the last
-matching event up to that scan can supply CVSS and CISA or EU status,
-but cannot establish VulnCheck status. A saved positive can still count
+Only the latest successful scan keeps full details. Monthly reports use
+saved events for both scans so the next scan cannot change the comparison.
+Other views use events when earlier details are missing. The last matching
+event up to each scan can supply CVSS and CISA or EU status, but cannot
+establish VulnCheck status. Changes to today's VulnCheck and Shodan CVEDB
+settings can affect all views, including saved month links. A saved positive can still count
 when a list was unavailable. **Not listed** requires a negative answer
 from every included list on every matching asset. Uncertain values appear
 as **not recorded**. A CVE can still have **Actively exploited** evidence

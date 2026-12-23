@@ -144,19 +144,34 @@ value directly. Aliases and merge keys are refused.
 ### Compare client scans
 
 From **Home** or **Clients**, open **Client progress**. Check both scan times.
-The comparison always ends at the latest successful scan. Scans in the same minute show seconds.
+Scans in the same minute show seconds.
 The default looks back 30 days from the latest successful scan. Choose **7
 days**, **90 days** or a date to use the last earlier successful scan on or
-before that day in UTC. Select a client name to open its lists. A single
-client opens directly. Select a current identifier to see its findings
-for that client.
+before that day in UTC. Read these pairs from **Earlier** to **Latest**.
+Select a client name to open its lists. A single client opens directly.
+Select a current identifier to see its findings for that client.
 
-Read paired values from earlier to latest. Each advisory counts once per
+Choose **Last month** to report on the previous calendar month in UTC.
+**Earlier** is the last successful scan before the month began. **Later**
+is the last successful scan in the month. If there was no earlier scan,
+the report starts with the month's first successful scan. It shows no
+comparison if the month has no successful scan or there is only one scan
+to use.
+
+Save the address to print the same month again. The month in the address,
+such as `?month=2026-12`, stays with client pages and print views.
+You can use any past or current month. The current month can still change.
+A finished month excludes later scans. Monthly reports leave out links to
+current Findings and today's inventory and scan warnings. Both scans use
+saved history. Missing details, including VulnCheck status, appear as
+**not recorded**. Today's VulnCheck and Shodan CVEDB settings still apply.
+
+Each advisory counts once per
 client, including dismissed findings. Assets without a client are excluded.
 **All clients** can count the same advisory for several clients. Check the
 warning above the table before comparing totals if clients joined or left.
 
-**No longer in the inventory** marks a client with no current assets.
+In date and day views, **No longer in the inventory** marks a client with no current assets.
 Its historical counts stay in the report. An advisory with both **Affected**
 and **Needs review** assets counts once as affected. Check the asset IDs
 under each status. **Assets needing review** counts distinct assets with a

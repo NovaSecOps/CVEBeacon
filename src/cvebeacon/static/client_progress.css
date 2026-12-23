@@ -11,6 +11,7 @@
 .progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
 .progress-table td:first-child { font-weight: 600; }
 #content .progress-table th { overflow-wrap: normal; }
+.progress-table td.num { overflow-wrap: normal; }
 .progress-table.review-table { table-layout: auto; }
 .progress-table thead th:first-child, .progress-table thead th:nth-child(5) { width: 17%; }
 .progress-pair { display: inline-block; }
