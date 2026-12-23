@@ -42,8 +42,6 @@ WAITING = "Run detection to check for inventory changes using the current web as
 STALE = "The proposed change is no longer available. Review the latest inventory changes."
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
-# Match the detector's display-only labels, such as GA4, which are not versions.
-_DISPLAY_LABEL = re.compile(r"[A-Za-z][A-Za-z0-9]{0,15}")
 
 
 def _now():
@@ -524,7 +522,7 @@ def _version_update(item, old):
     if len(versions) != 1:
         return None
     version = versions.pop()
-    if version == old.version or _DISPLAY_LABEL.fullmatch(version):
+    if version == old.version or actions.DISPLAY_LABEL.fullmatch(version):
         return None
     try:
         version = actions.typed_version(version)

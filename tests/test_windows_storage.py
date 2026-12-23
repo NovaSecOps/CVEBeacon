@@ -41,6 +41,8 @@ def test_windows_read_handles_share_delete_but_writers_do_not(monkeypatch, owner
     assert calls[1][2] == 3  # An active writer/lock still prevents replacement.
     module.open_file(Path("holder.json"), readonly=False, owner_only=owner_only, share_delete=True)
     assert calls[2][2] == 7  # Only explicitly opted-in metadata leases permit deletion.
+    module.open_file(Path("source"), readonly=True, owner_only=owner_only, share_write=False)
+    assert calls[3][2] == 5  # Copy readers allow read and delete sharing only.
 
 
 @pytest.mark.skipif(os.name != "nt", reason="native Windows sharing semantics")

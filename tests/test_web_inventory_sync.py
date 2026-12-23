@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import client_archive, inventory_journal, update_state, web_assets, web_inventory_sync as sync
+from cvebeacon import client_archive, inventory_journal, update_state, web_assets, web_inventory_sync as sync, web_sync_maintenance
 from cvebeacon.config import InventoryConfig, WebConfig, load_config
 from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
@@ -32,6 +32,12 @@ PATH_SITE = ("https", HOST, 443, "/about")
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 SAMPLE_CPE = "cpe:2.3:o:sample:sample:*:*:*:*:*:*:*:*"
 SCOPED_IDENTITY = ["\0".join(("product", "sample", "sample", "o", *("*",) * 7)), ""]
+
+
+@pytest.fixture(autouse=True)
+def unhurried_maintenance(monkeypatch):
+    """On a slow machine one check may stop early and continue at the next one."""
+    monkeypatch.setattr(web_sync_maintenance, "BATCH_SECONDS", 600)
 
 
 def product(name, version, *, npm=False, site=BASE_SITE, client="Acme", identity=None):
@@ -2001,6 +2007,7 @@ def test_maintenance_yields_between_expensive_entries(blank, monkeypatch):
         calls.append(client)
 
     monkeypatch.setattr(sync, "reconcile_locked", visit)
+    monkeypatch.setattr(maintenance, "BATCH_SECONDS", 0.25)
     monkeypatch.setattr(maintenance, "monotonic", lambda: 10 * len(calls))
     for count in (1, 2, 3):
         clock.tick()

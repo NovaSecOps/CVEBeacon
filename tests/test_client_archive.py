@@ -30,12 +30,14 @@ from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import client_key, replace_bytes
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from test_backup_managed import shared_parent
 from test_dashboard_watch import PASSWORD, csrf, login
 from watch_support import write_config
 
 CLIENT = "Example client"
 OTHER = "Other client"
 PROBE_PREFIX = ".archive-probe-"
+DIRECTORY_LINK_ERROR = "must not be a link" if os.name == "nt" else "symbolic link|symlink"
 
 
 @pytest.fixture
@@ -410,7 +412,6 @@ def test_delete_refuses_an_unfinished_archive_then_restore_and_delete(tmp_path, 
                for entry in users.audit_entries()) == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
 def test_delete_refuses_an_archive_folder_open_to_other_accounts(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -421,10 +422,9 @@ def test_delete_refuses_an_archive_folder_open_to_other_accounts(tmp_path):
                       fault=_crash_after_manifest)
     archive = _only_archive(config)
     folder = _archive_folder(config, archive.name)
-    folder.chmod(0o777)
-
-    with pytest.raises(ConfigurationError, match="Inspect the invalid client archive") as caught:
-        delete_client(config, key, CLIENT, users=users, actor="admin")
+    with shared_parent(folder, 0o777):
+        with pytest.raises(ConfigurationError, match="Inspect the invalid client archive") as caught:
+            delete_client(config, key, CLIENT, users=users, actor="admin")
     assert archive.name in str(caught.value) and "restore-client" not in str(caught.value)
     for filename, data in payloads.items():
         assert (config.inventory_directory / filename).read_bytes() == data
@@ -704,7 +704,6 @@ def test_delete_refuses_an_archive_folder_on_another_volume(tmp_path, monkeypatc
     assert [entry.action for entry in users.audit_entries()] == before
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_cleanup_probes_skips_a_symlinked_archive_folder(tmp_path):
     config = write_config(tmp_path, inventory=False)
     outside = tmp_path / "outside"
@@ -1150,7 +1149,6 @@ def test_restore_refuses_a_half_linked_file_with_an_extra_link(tmp_path):
         assert (folder / filename).read_bytes() == data
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes")
 def test_restore_refuses_a_public_inventory_directory(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -1158,10 +1156,9 @@ def test_restore_refuses_a_public_inventory_directory(tmp_path):
     key, payloads = write_client(config, CLIENT)
     archive = delete_client(config, key, CLIENT, users=users, actor="admin")
     folder = _archive_folder(config, archive)
-    config.inventory_directory.chmod(0o777)
-
-    with pytest.raises(StateError, match="owner-only"):
-        restore_client(config, archive, users=users, actor="admin")
+    with shared_parent(config.inventory_directory, 0o777):
+        with pytest.raises(StateError, match="owner-only"):
+            restore_client(config, archive, users=users, actor="admin")
     for filename, data in payloads.items():
         assert (folder / filename).read_bytes() == data
         assert not (config.inventory_directory / filename).exists()
@@ -1232,7 +1229,6 @@ def test_restore_refuses_unexpected_files_before_moving_anything(tmp_path):
                for entry in users.audit_entries()) == 1
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_list_archives_marks_a_symlinked_member_invalid_and_restore_refuses(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -1254,7 +1250,6 @@ def test_list_archives_marks_a_symlinked_member_invalid_and_restore_refuses(tmp_
     assert not (config.inventory_directory / f"{key}.json").exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_unfinished_archives_refuses_a_symlinked_inventory_directory(tmp_path):
     config = write_config(tmp_path, inventory=False)
     key = managed_client_key(CLIENT)
@@ -1270,11 +1265,10 @@ def test_unfinished_archives_refuses_a_symlinked_inventory_directory(tmp_path):
     (folder / f"{key}.json").write_bytes(b"ARCHIVED")
     config.inventory_directory.symlink_to(outside, target_is_directory=True)
 
-    with pytest.raises(StateError, match="symbolic link|symlink"):
+    with pytest.raises(StateError, match=DIRECTORY_LINK_ERROR):
         unfinished_archives(config.inventory_directory)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_list_archives_refuses_a_symlinked_inventory_directory(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -1285,7 +1279,7 @@ def test_list_archives_refuses_a_symlinked_inventory_directory(tmp_path):
     config.inventory_directory.rename(real)
     config.inventory_directory.symlink_to(real, target_is_directory=True)
 
-    with pytest.raises(StateError, match="symbolic link|symlink"):
+    with pytest.raises(StateError, match=DIRECTORY_LINK_ERROR):
         list_archives(config)
 
 
@@ -1311,7 +1305,6 @@ def test_list_archives_refuses_a_junction_archive_root(tmp_path):
         list_archives(config)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_restore_refuses_a_symlinked_archive_directory_and_keeps_external_files(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)

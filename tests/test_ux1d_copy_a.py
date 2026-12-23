@@ -527,6 +527,7 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     backup = flat("BACKUP.md")
     dashboard = flat("DASHBOARD.md")
     assert "Upgrading from 0.2.x to 0.3.0" in upgrading
+    assert "Upgrading from 0.3.x to 0.4.0" in upgrading
     assert "the state and watch schemas are unchanged from 0.2.x" in upgrading
     assert "cvebeacon>=0.3.0,<0.4" in upgrading
     assert "Backup format version 2" in upgrading
@@ -614,37 +615,50 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "inside `web-inventory/`",
         "Restore writes to the database paths recorded in the backup",
         "Restore with the configuration that names those same paths",
+        "The `web-exposure/` directory holds informational host-exposure results",
+        "It does not need to be copied for a complete backup",
+        "do not copy or restore `restore-generation`",
     ):
         assert sentence in backup
 
 
-def test_release_notes_include_the_030_operator_notes():
-    notes = (Path(__file__).resolve().parents[1] / ".github/release-notes.md").read_text(
-        encoding="utf-8"
-    )
-    assert "## What's new in 0.3.0" in notes
-    for lead in (
-        "Inventory first; a client is optional.",
-        "Web assets section.",
-        "Optional sources.",
-        "Findings page redesign.",
-        "Configuration editor.",
-        "Home.",
-        "Reliability.",
-        "Version pairing.",
+def test_040_upgrade_setting_checks_come_before_downtime():
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    upgrading = (docs / "UPGRADING.md").read_text(encoding="utf-8")
+    section = upgrading.split("## Upgrading from 0.3.x to 0.4.0", 1)[1]
+    preflight = " ".join(section.split("### Before the upgrade", 1)[0].split())
+    for guidance in (
+        "`inventories/.archive/`",
+        "update `[inventory].path`",
+        '`shodan_internetdb_enabled = "off"`',
+        "`shodan_internetdb_enabled = false`",
+        "exit 2",
     ):
-        assert f"- **{lead}**" in notes
-    assert "No database migration." in notes
-    assert "Automation also requires the matching Extensions package" in notes
-    assert (
-        "A backup holds the databases and the configuration file; copy the "
-        "inventory, Web assets, `web-fingerprints/` and any Web allowlist CA bundle "
-        "stored outside those folders as listed in the backup guide"
-    ) in notes
-    assert "managed inventories, Web assets data and archived clients" not in notes
-    assert "docs/UPGRADING.md#upgrading-from-02x-to-030" in notes
-    assert "docs/BACKUP.md" in notes
-    assert "**Upgrading from 0.2.x to 0.3.0.**" in notes
+        assert guidance in preflight
+
+
+def test_release_notes_include_the_040_operator_notes():
+    root = Path(__file__).resolve().parents[1]
+    notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
+    assert "## What's new in 0.4.0" in notes and "## Before you upgrade from 0.3.x" in notes
+    for fact in (
+        "cvebeacon inventory restore-client ARCHIVE", "backup create --no-managed",
+        "sources.shodan_internetdb_enabled", "internetdb.shodan.io", "off by default",
+        "inventories/.archive/", "`>=0.4.0,<0.5`", "`*.web-sync`", "one new detection per client",
+        "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-03x-to-040",
+        "docs/UPGRADING.md#upgrading-from-02x-to-030",
+    ):
+        assert fact in notes
+    upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    section = " ".join(upgrading.split("## Upgrading from 0.3.x to 0.4.0")[1]
+                       .split("## Upgrading from 0.2.x to 0.3.0")[0].split())
+    for fact in (
+        "cvebeacon>=0.4.0,<0.5", "cvebeacon-extensions>=0.4.0,<0.5", "cb_exposure_consent",
+        "shodan_internetdb_enabled", "one new detection per client", "`web-exposure/`",
+        "Web inventory sync state could not be read. No sync changes were made.",
+        "0.3.0 does not honor the restore marker",
+    ):
+        assert fact in section
     rendered = (notes.replace("{{VERSION}}", "9.9.9")
                 .replace("{{DATE}}", "2026-01-01")
                 .replace("{{IMAGE_DIGEST}}", "sha256:0"))

@@ -1,5 +1,4 @@
 """Update discovery rejects symlinked client archive paths."""
-import os
 
 import pytest
 
@@ -8,7 +7,6 @@ from cvebeacon.private_storage import private_directory
 from watch_support import write_config
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_update_discovery_refuses_a_symlinked_archive_root(tmp_path):
     config = write_config(tmp_path, inventory=False)
     outside = tmp_path / "outside"
@@ -20,7 +18,6 @@ def test_update_discovery_refuses_a_symlinked_archive_root(tmp_path):
         update_state.databases(config, tmp_path)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
 def test_update_discovery_refuses_a_symlink_to_the_archive_root(tmp_path):
     config = write_config(tmp_path, inventory=False)
     private_directory(config.inventory_directory / ".archive", owner_only=True)

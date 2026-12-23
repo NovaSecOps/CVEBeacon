@@ -118,11 +118,18 @@ not check these separate copies. A separate configured inventory file, custom
 snapshot files and external fingerprint or CA files still need their own
 protected copies.
 
+The `web-exposure/` directory holds informational host-exposure results and the
+restore generation, not monitoring or inventory data. It does not need to be
+copied for a complete backup and scans, findings and alerts do not use it. If
+you want to keep the stored results and last-run times, copy only its
+`<client-key>.json` files; do not copy or restore `restore-generation` or
+`consent.lock` (see the restore note below).
+
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths, for example on the same machine and folder layout. If
-the data folder has moved since the backup, use `--no-managed`. The managed
-files can only be restored to the layout they were saved from.
+names those same paths on the original operating system. If only the managed
+folders have moved, `--no-managed` skips them but does not translate database
+paths between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
 configuration, included password and key files and any included managed data.
 In a dashboard restore, the live account database and job-history database
@@ -221,9 +228,10 @@ backup and copied under `secrets/` only when secret inclusion is selected.
 Configuration backups and rollback diffs contain only the file references, not
 the token or key contents.
 
-Included secret files are restored with the databases. A secret path that is no
-longer configured and is outside the data directory is refused rather than
-written.
+Included secret files are restored with the databases. An external key can be
+restored if either the current or the saved configuration names it. On Windows,
+close programs writing to the configuration or key files and clear any read-only
+attributes on those targets before restoring.
 
 ## Settings
 
@@ -293,9 +301,16 @@ Create, verify, restore, prune and dashboard download take the shared run
 locks. Restore is refused while another run or a dashboard job is active, and
 says what to stop or wait for.
 
-`restore` takes the shared run lock before verification, validation or any
-filesystem work, then verifies the selected backup contents and validates the backed-up
-configuration with the running loader before changing anything. It refuses a
+`restore` first checks the saved state database path. It refuses a change of
+data folder even with `--no-managed`, because that would hide the recovery
+record of an interrupted restore. To restore a backup that keeps its data in
+another folder, use a configuration file with the original file name. Set
+`[state] database` to the path named in the message and `[backup] directory` to
+the folder that holds the backup, then restore again.
+If it then refuses the managed files, restore with `--no-managed` first, set
+`[backup] directory` again and repeat the restore for the managed files.
+Under the shared run lock, it verifies the selected backup contents and
+validates the backed-up configuration with the running loader. It refuses a
 configuration that this version cannot load and a backup whose state or watch
 schema is newer than the running code. It then keeps an automatic `pre-restore`
 safety backup and stages every replacement in a private temporary file beside
@@ -313,11 +328,12 @@ names the safety backup for manual recovery.
 After validation and before replacing live files, restore writes a new
 host-exposure restore generation
 in the data directory. That private file is not part of any backup, so a
-restore or rollback cannot bring an older generation back. Every host-exposure
-consent recorded before the restore is inactive afterwards, including one
-restored from the backup or from the safety rollback, and it stays inactive if
-the restore fails. Review the disclosure and enable the client again only if
-you choose to.
+restore or rollback cannot bring an older generation back. Do not restore a
+separately copied `web-exposure/restore-generation` file over it. Every
+host-exposure consent recorded before the restore is inactive afterwards,
+including one restored from the backup or from the safety rollback, and it
+stays inactive if the restore fails. Review the disclosure and enable the
+client again only if you choose to.
 
 Absent records are not destructive: if the backup recorded a database or secret
 as absent and live data now exists at that path, restore leaves it in place and
@@ -346,6 +362,9 @@ Run the command shown to administrators, keeping any `--config` and
 locates every original folder. Undo restores the original databases, keys and
 configuration, removes files that were absent before the attempt, puts the
 folders back and clears the marker. If interrupted again, repeat that step.
+Undo removes recorded staging files only when their identities still match.
+Finish recovery before changing versions and inspect older `.backup-*` files
+and validation folders for leftover keys.
 **Choose the safety backup ID for undo only.** Any other ID starts a fresh
 restore with its own checks and safety copy after undo finishes. A refusal at
 that point leaves the original state in place.
@@ -386,6 +405,11 @@ before typing its identifier. The table shows the
 managed-data status of each backup. Check the date, replacement scope, included
 keys and live-only clients before confirming. Only administrators see backup
 and restore job output, including restore warnings.
+
+After an interrupted restore, an administrator can use **Finish restore** in
+the warning to open the matching backup. Type its identifier and choose
+**Restore** to finish. While recovery is pending, **Create backup**, **Verify**,
+**Download** and **Delete expired backups** are hidden.
 
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the

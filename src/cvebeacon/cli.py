@@ -34,14 +34,14 @@ from .http import HttpClient
 from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
-from .models import Asset, HealthStatus
+from .models import Applicability, Asset, HealthStatus
 from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
 from .scheduling import default_command, describe, install, make_plan, remove, status
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import StateStore
+from .state import AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -1743,10 +1743,22 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
             channels = configured_channels(config)
-            run_id, events = store.record_scan(
-                results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings),
-            )
+            observations = list(results)
+            while True:
+                try:
+                    run_id, events = store.record_scan(
+                        observations, channels=channels, attempt_id=attempt_id,
+                        inventory_incomplete=bool(managed_warnings),
+                    )
+                    break
+                except AliasCollision as exc:
+                    # The transaction rolled back. Retain the affected asset's
+                    # baseline and report both claims, then save the other assets.
+                    index = exc.index
+                    results[index] = replace(results[index], coverage=Applicability.COVERAGE_UNKNOWN,
+                                             coverage_reason=str(exc))
+                    observations[index] = replace(results[index], findings=())
+                    LOG.warning("%s for asset %s; previous findings retained", exc, results[index].asset.asset_id)
             failures = []
             with HttpClient(config.http) as http:
                 for channel in channels:

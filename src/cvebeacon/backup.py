@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -22,7 +23,7 @@ import tomllib
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO
 
 from . import backup_managed as managed
@@ -30,8 +31,8 @@ from . import backup_managed_payload as managed_payload
 from . import backup_restore as folders
 from . import restore_marker, shodan_internetdb
 from .client_archive import ARCHIVE_DIRECTORY
-from .config import AppConfig, load_config
-from .errors import CVEBeaconError
+from .config import AppConfig, load_config, state_database_path
+from .errors import CVEBeaconError, StateError
 from .locking import (
     DASHBOARD_LOCK_CONFLICT_EXIT,
     OperationLock,
@@ -39,7 +40,7 @@ from .locking import (
     dashboard_job_id,
 )
 from .private_storage import private_directory, private_file
-from .publication import replace_file
+from .publication import PublicationTimeout, replace_file, retry_windows
 from .snapshot import (
     SnapshotError,
     copy_sqlite,
@@ -181,30 +182,40 @@ def _configured_databases(config: AppConfig) -> list[tuple[Path, str | None]]:
     ]
 
 
-def _remove_staging(path, protected):
-    if path in protected:
-        return
+def _file_identity(descriptor):
+    info = os.fstat(descriptor)
+    return info.st_dev, info.st_ino
+
+
+def _check_staging(path, identity, protected=()):
+    info = path.lstat()
+    if (path in protected or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or managed.client_archive._reparse(info) or not info.st_ino
+            or (info.st_dev, info.st_ino) != identity):
+        raise BackupError(f"Staged file cannot be identified safely. Inspect {path}")
+
+
+def _remove_staging(path, identity, protected=()):
     try:
-        info = path.lstat()
-        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not managed.client_archive._reparse(info):
-            path.unlink()
+        _check_staging(path, identity, protected)
+        path.unlink()
     except FileNotFoundError:
         pass
 
 
-def _sqlite_files(root: Path, excluded, protected) -> set[Path]:
+def _sqlite_files(root: Path, excluded) -> set[Path]:
     result: set[Path] = set()
     try:
         root = root.resolve(strict=True)
     except OSError:
         return result
-    managed_folders = {*folders.ROOTS, folders.KEPT}
+    managed_folders = {root / name for name in (*folders.ROOTS, folders.KEPT)}
     count = 0
     for parent, directories, files in os.walk(root, followlinks=False):
         here = Path(parent)
         directories[:] = [
             name for name in directories
-            if not (here == root and name in managed_folders)
+            if here / name not in managed_folders
             and not (here / name).is_symlink()
             and not _inside((here / name).resolve(), excluded)
             and not _backup_store(here / name)
@@ -216,7 +227,6 @@ def _sqlite_files(root: Path, excluded, protected) -> set[Path]:
         for name in files:
             path = here / name
             if STAGING_FILE.fullmatch(name):
-                _remove_staging(path, protected)
                 continue
             if path.is_symlink() or _inside(path.resolve(), excluded):
                 continue
@@ -378,28 +388,29 @@ def _reserve(config, root):
     raise BackupError(f"No backup identifier available in {root} for {stamp}")
 
 
-def _cleanup_staging(config):
+def _private_backup_directory(path, *, create):
+    try:
+        private_directory(path, owner_only=True, create=create)
+    except StateError:
+        advice = "" if create else " Inspect the old validation folder before removing it."
+        raise BackupError(f"{path} must be a real folder with owner-only access for the "
+                          f"CVEBeacon account.{advice}") from None
+
+
+def _check_old_validation_folders(config):
     base = config.config_path.parent
     for path in base.glob(".backup-validate-*"):
         if (re.fullmatch(r"\.backup-validate-[a-z0-9_]{8}", path.name)
                 and managed._directory_chain(path)
                 and all(p.name.isdecimal() and p.is_file() and not p.is_symlink() for p in path.iterdir())):
-            private_directory(path, owner_only=True, create=False)
-            shutil.rmtree(path)
-    kept = config.database_path.parent / folders.KEPT
-    if kept.is_dir() and not managed.client_archive._reparse(kept.lstat()):
-        for child in kept.iterdir():
-            path = child / ".new"
-            if BACKUP_ID.fullmatch(child.name) and os.path.lexists(path) and managed._directory_chain(path):
-                private_directory(path, owner_only=True, create=False)
-                shutil.rmtree(path)
+            _private_backup_directory(path, create=False)
 
 
 def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
-            extra_databases=(), extra_secret_paths=(), protected_paths=(),
+            extra_databases=(), extra_secret_paths=(),
             include_managed: bool = True, publication=None) -> Backup:
     root = backup_root(config)
-    private_directory(root, owner_only=True)
+    _private_backup_directory(root, create=True)
     destination = _reserve(config, root)
     identifier = destination.name
     root = root.resolve()
@@ -419,17 +430,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             seen.add(path)
             targets.append((path, role))
         data = Path(config.database_path).parent
-        protected = {*seen, config.config_path, *_secret_files(config), *extra_databases, *extra_secret_paths}
-        staging_directories = {path.parent for path in protected} - {data}
-        protected.update(protected_paths)
-        if config.inventory and config.inventory.path:
-            protected.add(config.inventory.path.resolve())
-        for directory in staging_directories:
-            if directory.is_dir() and not directory.is_symlink():
-                for path in directory.iterdir():
-                    if STAGING_FILE.fullmatch(path.name):
-                        _remove_staging(path, protected)
-        for path in sorted(_sqlite_files(data, root, protected)):
+        for path in sorted(_sqlite_files(data, root)):
             if path in seen:
                 continue
             seen.add(path)
@@ -497,7 +498,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                     continue
                 name = f"secrets/{index}"
                 target = destination / name
-                target.parent.mkdir(mode=0o700, exist_ok=True)
+                private_directory(target.parent, owner_only=True)
                 secrets_directory = True
                 os.close(private_file(target, create=True, exclusive=True))
                 shutil.copyfile(path, target)
@@ -540,6 +541,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
         if secrets_directory:
             _sync_directory(destination / "secrets")
         _sync_directory(destination)
+        manifest_error = None
         if not include_managed:
             _write_manifest(destination, build_manifest(1))
         else:
@@ -560,12 +562,14 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                 manifest = build_manifest(2, _managed_failure(exc))
             try:
                 _write_manifest(destination, manifest)
-            except Exception:
-                pass  # The manifest on disk is complete and is the one reported.
+            except Exception as exc:
+                manifest_error = f"Could not replace {destination / BACKUP_MANIFEST} ({_detail(exc)})"
         sync()
         saved = _saved(destination, identifier)
         if saved is None or not saved.valid:
             raise BackupError("backup manifest is unreadable")
+        if manifest_error and saved.managed == "failed":
+            saved = replace(saved, managed_reason=f"{saved.managed_reason}. {manifest_error}")
     except BaseException:
         saved = _saved(destination, identifier)
         if saved is None:
@@ -611,7 +615,7 @@ def _write_manifest(destination: Path, manifest: dict) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, destination / BACKUP_MANIFEST)
+        replace_file(temporary, destination / BACKUP_MANIFEST)
     finally:
         try:
             temporary.unlink()
@@ -736,6 +740,18 @@ def _unique_pairs(items):
     return result
 
 
+def _absolute_backup_path(value):
+    if not isinstance(value, str):
+        return False
+    if Path(value).is_absolute():
+        return True
+    if PureWindowsPath(value).is_absolute() or PurePosixPath(value).is_absolute():
+        raise BackupError("This backup was made on another operating system. Restore it on the "
+                          "original operating system with the same configured paths. "
+                          "--no-managed does not translate database paths.")
+    return False
+
+
 def _load_manifest(source: Path, *, summary_only=False) -> dict:
     manifest = _read_manifest(source / BACKUP_MANIFEST)
     version = manifest.get("version")
@@ -764,7 +780,7 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
         if not isinstance(row, dict):
             raise BackupError("invalid backup database entry")
         path = row.get("path")
-        if not isinstance(path, str) or not Path(path).is_absolute() or path in seen_paths:
+        if not _absolute_backup_path(path) or path in seen_paths:
             raise BackupError("invalid backup database path")
         seen_paths.add(path)
         if type(row.get("exists")) is not bool:
@@ -793,7 +809,7 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
         raise BackupError("invalid backup configuration checksum")
     if type(config_row.get("mode")) is not int:
         raise BackupError("invalid backup configuration mode")
-    if not isinstance(config_row.get("source"), str) or not Path(config_row["source"]).is_absolute():
+    if not _absolute_backup_path(config_row.get("source")):
         raise BackupError("invalid backup configuration path")
     expected["config.toml"] = (config_row["size"], config_row["sha256"])
     secrets = manifest.get("secrets")
@@ -812,7 +828,7 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
                 or any(not isinstance(item, str) or not item for item in references)
                 or references[0] != row["reference"]):
             raise BackupError("invalid backup secret references")
-        if not isinstance(row.get("path"), str) or not Path(row["path"]).is_absolute():
+        if not _absolute_backup_path(row.get("path")):
             raise BackupError("invalid backup secret path")
         if not _valid_size(row.get("size")) or not _valid_hash(row.get("sha256")) or type(row.get("mode")) is not int:
             raise BackupError("invalid backup secret checksum")
@@ -936,6 +952,14 @@ def _locked(config: AppConfig, operation: str):
         lock.release()
 
 
+def _open_copy_source(path, *, owner_only=True):
+    try:
+        return retry_windows(private_file, path, readonly=True, owner_only=owner_only,
+                             share_write=False, sharing_only=True)
+    except PublicationTimeout:
+        raise managed._in_use(path) from None
+
+
 def _at(path, operation, *args, **kwargs):
     """Some file descriptor and SQLite operations omit the filename."""
     try:
@@ -949,8 +973,15 @@ def _at(path, operation, *args, **kwargs):
 def _detail(exc):
     if isinstance(exc, (BackupError, managed.ManagedSourceError)):
         return str(exc)
+    if isinstance(exc, PublicationTimeout):
+        return f"{exc.args[0]} ({exc.filename})" if exc.filename else str(exc)
     if isinstance(exc, OSError) and exc.strerror:
-        return str(exc)
+        # OSError quotes filenames with repr(), doubling Windows separators.
+        text = str(exc)
+        for path in (exc.filename, exc.filename2):
+            if isinstance(path, str) and path.isprintable():
+                text = text.replace(repr(path), path)
+        return text
     return type(exc).__name__
 
 
@@ -965,7 +996,7 @@ def create(config: AppConfig, *, include_secrets: bool = False, created_by: str 
         with _locked(config, "backup-create"):
             if warning := folders.warning(config):
                 raise BackupError(warning)
-            _cleanup_staging(config)
+            _check_old_validation_folders(config)
             return _create(config, include_secrets=include_secrets, created_by=created_by,
                            include_managed=include_managed, publication=publication)
     except BaseException as exc:
@@ -1017,6 +1048,7 @@ class _StagedFile:
     kind: str
     target: Path
     temporary: Path
+    identity: tuple[int, int]
     reference: str | None = None
 
 
@@ -1035,7 +1067,20 @@ def _rewrite_secret_paths(node, base: Path, copies: dict[Path, Path]) -> None:
             _rewrite_secret_paths(item, base, copies)
 
 
-def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
+def _staging_file(directory, prefix, *, folder=False):
+    for _ in range(100):
+        path = directory / (prefix + secrets.token_hex(4))
+        try:
+            if folder:
+                _exclusive_directory(path)
+                return path
+            return private_file(path, create=True, exclusive=True), path
+        except FileExistsError:
+            continue
+    raise BackupError(f"Cannot reserve a staging name in {directory}")
+
+
+def _validate_restored_config(config: AppConfig, source: Path, manifest: dict, cleanup):
     """Load the backed-up configuration with the running loader.
 
     Secret file references are validated against private copies of the files
@@ -1043,18 +1088,24 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
     complete backup and no live path is touched.
     """
     base = Path(config.config_path).parent
-    directory = None
     copies: dict[Path, Path] = {}
-    validation = None
     try:
         if manifest["secrets"]:
-            directory = tempfile.TemporaryDirectory(prefix=".backup-validate-", dir=base)
+            directory = _staging_file(base, ".backup-validate-", folder=True)
+            identity = folders._identity(directory)
+
+            def remove_empty():
+                if folders._identity(directory) == identity and not any(directory.iterdir()):
+                    directory.rmdir()
+
+            cleanup.callback(remove_empty)
             for index, row in enumerate(manifest["secrets"]):
                 target = Path(row["path"]).expanduser().resolve()
-                staged = Path(directory.name) / str(index)
-                os.close(private_file(staged, create=True, exclusive=True))
-                shutil.copyfile(source / row["file"], staged)
-                staged.chmod(0o600)
+                staged = directory / str(index)
+                with os.fdopen(private_file(staged, create=True, exclusive=True), "wb") as output:
+                    cleanup.callback(_remove_staging, staged, _file_identity(output.fileno()))
+                    with (source / row["file"]).open("rb") as stream:
+                        shutil.copyfileobj(stream, output)
                 copies[target] = staged
         raw = (source / manifest["config"]["name"]).read_bytes()
         document = tomllib.loads(raw.decode("utf-8"))
@@ -1062,31 +1113,36 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
         from .dashboard_config import dumps
 
         content = dumps(document).encode("utf-8")
-        descriptor, name = tempfile.mkstemp(prefix=".backup-config-", dir=base)
-        validation = Path(name)
+        descriptor, validation = _staging_file(base, ".backup-config-")
         with os.fdopen(descriptor, "wb") as stream:
+            cleanup.callback(_remove_staging, validation, _file_identity(descriptor))
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        validation.chmod(0o600)
-        restored = load_config(validation, allow_state_only=True)
-        return restored, directory, copies
-    except BaseException as exc:
-        if directory is not None:
-            directory.cleanup()
-        if not isinstance(exc, (CVEBeaconError, ValueError, UnicodeError)):
-            raise
+        return load_config(validation, allow_state_only=True), copies
+    except (CVEBeaconError, ValueError, UnicodeError):
         raise BackupError("backup configuration is not compatible with this version") from None
-    finally:
-        if validation is not None:
-            validation.unlink(missing_ok=True)
 
 
-def _allowed_paths(config: AppConfig):
-    data = Path(config.database_path).parent.resolve()
-    configured = {path.expanduser().resolve() for path, _ in _configured_databases(config)}
-    secrets = {path.resolve() for path in _secret_files(config)}
-    return data, configured, secrets
+def _check_data_folder(config, database):
+    if database.parent.resolve() != config.database_path.parent.resolve():
+        raise BackupError(f"This backup keeps its data in {database.parent}, but this installation uses the data folder "
+                          f"{config.database_path.parent}. Set [state] database to {database} and [backup] directory "
+                          f"to {backup_root(config)}, then restore again.")
+
+
+def _preflight_data_folder(config, backup_id):
+    # Even taking the run lock can create the data folder. Recheck under
+    # the lock with the verified configuration before allowing publication.
+    if restore_marker.present(config.database_path.parent):
+        return  # Undo comes first, even if the next choice is unavailable.
+    try:
+        path = backup_path(config, backup_id) / "config.toml"
+        with os.fdopen(private_file(path, readonly=True, owner_only=False), "rb") as stream:
+            database = state_database_path(config.config_path.parent, tomllib.load(stream))
+    except (OSError, CVEBeaconError, ValueError, TypeError):
+        return  # Let the locked verifier report invalid or missing backups.
+    _check_data_folder(config, database)
 
 
 def _preserved_absent(manifest: dict) -> list[str]:
@@ -1098,14 +1154,14 @@ def _preserved_absent(manifest: dict) -> list[str]:
 
 
 def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
-                      validation_copies: dict[Path, Path], *, include_managed: bool) -> set[Path]:
+                      validation_copies: dict[Path, Path], *, include_managed: bool) -> None:
     """Refuse every unsafe target before the first write."""
-    current_data, current_configured, current_secrets = _allowed_paths(config)
-    restored_data, restored_configured, restored_secrets_by_path = _allowed_paths(restored)
+    _check_data_folder(config, restored.database_path)
+    current_data = config.database_path.parent.resolve()
+    configured = {p.resolve() for cfg in (config, restored) for p, _ in _configured_databases(cfg)}
     staged_to_target = {staged: target for target, staged in validation_copies.items()}
-    restored_secrets = {
-        staged_to_target.get(path, path) for path in restored_secrets_by_path
-    }
+    secrets = {p.resolve() for p in _secret_files(config)}
+    secrets.update(staged_to_target.get(p, p) for p in map(Path.resolve, _secret_files(restored)))
     seen: set[Path] = {Path(config.config_path).resolve()}
     backup_directory = backup_root(config).resolve()
     archive_roots = {
@@ -1114,6 +1170,10 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
     }
     exposure = {shodan_internetdb.exposure_directory(cfg).resolve() for cfg in (config, restored)}
     databases = [row for row in manifest["databases"] if row["exists"]]
+    if os.name == "nt":
+        for path in [config.config_path, *(Path(row["path"]) for row in manifest["secrets"])]:
+            if path.exists() and path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                raise BackupError(f"{path} is read-only. Clear the read-only attribute and retry.")
     for index, row in enumerate(databases + manifest["secrets"]):
         raw = Path(row["path"])
         if raw.is_symlink():
@@ -1130,11 +1190,10 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
             # Safety copies also hold key files that only the chosen backup refers to.
             legacy = (manifest["created_by"] == "pre-restore"
                       and row["reference"] == "restore-target"
-                      and (_inside(target, current_data) or _inside(target, restored_data)))
-            if target not in current_secrets | restored_secrets and not legacy:
+                      and _inside(target, current_data))
+            if target not in secrets and not legacy:
                 raise BackupError("restore target is outside the configured secret files")
-        elif not (_inside(target, current_data) or _inside(target, restored_data)
-                  or target in current_configured or target in restored_configured):
+        elif not (_inside(target, current_data) or target in configured):
             raise BackupError("restore target is outside the configured state")
         if target.exists() and not target.is_file():
             raise BackupError("restore target is not a regular file")
@@ -1142,11 +1201,11 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
         raise BackupError("restore target must not be inside host exposure storage")
     if any(p.is_relative_to(current_data / folders.KEPT) or p == current_data / folders.MARKER for p in seen):
         raise BackupError("restore target overlaps restore storage")
-    inputs = seen | current_configured | restored_configured | current_secrets | restored_secrets
-    for cfg in (config, restored):
-        if cfg.inventory and cfg.inventory.path:
-            inputs.add(cfg.inventory.path.resolve())
     if include_managed:
+        inputs = seen | configured | secrets
+        for cfg in (config, restored):
+            if cfg.inventory and cfg.inventory.path:
+                inputs.add(cfg.inventory.path.resolve())
         roots = [(current_data / role).resolve() for role in folders.ROOTS]
         inputs.add(backup_root(restored).resolve())
         for path in inputs:
@@ -1154,7 +1213,6 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
                 raise BackupError(f"{path} overlaps managed folders. For a live input, move it out and change "
                                   "the setting. For a saved setting use --no-managed, then restore the separate "
                                   "input or reapply its new path.")
-    return inputs
 
 
 def _check_layout(config: AppConfig, restored: AppConfig, manifest: dict) -> None:
@@ -1168,25 +1226,22 @@ def _check_layout(config: AppConfig, restored: AppConfig, manifest: dict) -> Non
                           "Restore the rest with --no-managed")
 
 
-def _stage_file(source: Path, target: Path, expected: str, *, prefix: str) -> Path:
+def _stage_file(source: Path, target: Path, expected: str, *, prefix: str, remember) -> tuple[Path, tuple[int, int]]:
     try:
         private_directory(target.parent)
     except (CVEBeaconError, OSError) as exc:
         raise BackupError(f"cannot create restore directory {target.parent} ({_detail(exc)})") from None
-    descriptor, name = tempfile.mkstemp(prefix=prefix, dir=target.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(descriptor, "wb") as output, source.open("rb") as stream:
+    descriptor, temporary = _staging_file(target.parent, prefix)
+    with os.fdopen(descriptor, "wb") as output:
+        identity = _file_identity(descriptor)
+        remember(target, temporary, identity)
+        with source.open("rb") as stream:
             shutil.copyfileobj(stream, output, length=1024 * 1024)
-            output.flush()
-            os.fsync(output.fileno())
-        temporary.chmod(0o600)
-        if digest(temporary) != expected:
-            raise BackupError("staged restore file checksum differs")
-        return temporary
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
+        output.flush()
+        os.fsync(output.fileno())
+    if digest(temporary) != expected:
+        raise BackupError("staged restore file checksum differs")
+    return temporary, identity
 
 
 def _restore_database_content(source: Path, target: Path) -> None:
@@ -1208,24 +1263,31 @@ def _restore_database_content(source: Path, target: Path) -> None:
 
 
 def _replace_staged(item: _StagedFile) -> None:
+    _check_staging(item.temporary, item.identity)
     if item.kind == "database":
         _restore_database_content(item.temporary, item.target)
         return
-    replace_file(item.temporary, item.target)
+    _at(item.target, replace_file, item.temporary, item.target)
     _sync_directory(item.target.parent)
 
 
-def _stage_restore(source, manifest, config, skip_roles, cleanup, *, undo=False):
+def _stage_restore(source, manifest, config, record, cleanup, *, undo=False):
     items = []
+    record["staged"] = {}
+
+    def remember(target, temporary, identity):
+        record["staged"][str(target)] = [temporary.name, *identity]
+        cleanup.callback(_remove_staging, temporary, identity)
+        folders.write_marker(config.database_path.parent / folders.MARKER, record)
 
     def stage(kind, name, target, row, reference):
-        temporary = _at(target, _stage_file, source / name, target, row["sha256"],
-                        prefix=f".backup-{'db' if kind == 'database' else kind}-")
-        cleanup.callback(temporary.unlink, missing_ok=True)
-        items.append(_StagedFile(kind, target, temporary, reference))
+        prefix = f".backup-{'db' if kind == 'database' else kind}-"
+        temporary, identity = _at(target, _stage_file, source / name, target, row["sha256"],
+                                  prefix=prefix, remember=remember)
+        items.append(_StagedFile(kind, target, temporary, identity, reference))
 
     for row in manifest["databases"]:
-        if row["exists"] and row["role"] not in skip_roles:
+        if row["exists"] and row["role"] not in record["skip"]:
             stage("database", row["backup"], Path(row["path"]), row, row["role"])
             if row["role"] == "jobs":
                 from .dashboard_jobs import restore_history
@@ -1234,6 +1296,32 @@ def _stage_restore(source, manifest, config, skip_roles, cleanup, *, undo=False)
         stage("secret", row["file"], Path(row["path"]), row, row["reference"])
     stage("config", manifest["config"]["name"], config.config_path, manifest["config"], "config")
     return items
+
+
+def _remove_interrupted_staging(config, record, manifest):
+    # Older markers contain no names. Never infer them from a directory listing.
+    if not record.get("staged"):
+        return
+    targets = {config.config_path, *map(Path, record["absent"])}
+    targets.update(Path(row["path"]) for row in manifest["databases"] + manifest["secrets"])
+    protected = targets | set(_secret_files(config)) | {p for p, _ in _configured_databases(config)}
+    if config.inventory and config.inventory.path:
+        protected.add(config.inventory.path.resolve())
+    leftovers = []
+    for destination, entry in record["staged"].items():
+        target = Path(destination)
+        if target not in targets:
+            raise BackupError(f"Invalid staging record for {target}")
+        # A name alone from an older marker cannot identify a file for deletion.
+        name, *identity = [entry] if isinstance(entry, str) else entry
+        path = target.with_name(name)
+        try:
+            if managed._directory_chain(path.parent):
+                _remove_staging(path, tuple(identity), protected)
+        except (OSError, CVEBeaconError):
+            leftovers.append(str(path))
+    if leftovers:
+        raise BackupError("Cannot safely remove staged files. Inspect " + ", ".join(leftovers))
 
 
 def _rollback(config, record, *, core=True):
@@ -1245,8 +1333,9 @@ def _rollback(config, record, *, core=True):
             raise BackupError(f"Safety backup does not match the marker at {safety.path}")
         plan = folders.Folders(config, None, safety, None)
         moves = plan.check_undo(record["roots"])
+        _remove_interrupted_staging(config, record, manifest)
         with ExitStack() as cleanup:
-            items = _stage_restore(safety.path, manifest, config, record["skip"], cleanup, undo=True) if core else []
+            items = _stage_restore(safety.path, manifest, config, record, cleanup, undo=True) if core else []
             for item in items:
                 _replace_staged(item)
             databases = {row["path"] for row in manifest["databases"]}
@@ -1255,7 +1344,10 @@ def _rollback(config, record, *, core=True):
                     for suffix in ("-wal", "-shm", "-journal"):
                         Path(name + suffix).unlink(missing_ok=True)
                 Path(name).unlink(missing_ok=True)
-                _sync_directory(Path(name).parent)
+                try:
+                    _sync_directory(Path(name).parent)
+                except FileNotFoundError:
+                    pass  # The retired key's entire folder may already be gone.
             plan.undo(moves)
     except BaseException as exc:
         raise BackupError(restore_marker.manual(config, record, f"Cannot undo restore ({_detail(exc)})")) from None
@@ -1276,9 +1368,12 @@ def restore(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
     """Finish undo under the same lock before considering a new restore."""
     progress = _Publication()
     try:
+        _preflight_data_folder(config, backup_id)
         with _locked(config, "backup-restore"), ExitStack() as cleanup:
-            for lock in _acquire_consent_locks([config]):
-                cleanup.callback(lock.release)
+            lock = shodan_internetdb.try_consent_lock(config, wait=shodan_internetdb.CONSENT_LOCK_TIMEOUT)
+            if lock is None:
+                raise BackupError("Exposure consent is being changed; try the restore again.")
+            cleanup.callback(lock.release)
             record = folders.pending_restore(config)
             if record:
                 if record.get("unreadable"):
@@ -1289,7 +1384,7 @@ def restore(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
                 if backup_id == safety.id:
                     progress.result = dict(undo=True, restored=backup_id, safety=safety.id,
                                            safety_path=str(safety.path), kept=str(kept))
-            _cleanup_staging(config)
+            _check_old_validation_folders(config)
             if not progress.result:
                 _restore_locked(config, backup_id, include_managed, cleanup, progress)
                 if record:
@@ -1321,29 +1416,6 @@ def restore(config: AppConfig, backup_id: str, *, include_managed=True) -> dict:
         raise BackupError(message) from None
 
 
-def _acquire_consent_locks(configs) -> list:
-    """Take one exposure consent lock per data folder in canonical order."""
-    locks = []
-    try:
-        for config in sorted(
-            configs,
-            key=lambda item: str(shodan_internetdb.restore_generation_path(item).resolve()),
-        ):
-            lock = shodan_internetdb.try_consent_lock(
-                config, wait=shodan_internetdb.CONSENT_LOCK_TIMEOUT
-            )
-            if lock is None:
-                raise BackupError(
-                    "Exposure consent is being changed; try the restore again."
-                )
-            locks.append(lock)
-    except BaseException:
-        for lock in reversed(locks):
-            lock.release()
-        raise
-    return locks
-
-
 def _require_idle(config, own_job):
     active = [job for job in _active_jobs(config) if job["id"] != own_job]
     if active:
@@ -1360,24 +1432,14 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
     backup, manifest = _verify(config, backup_id, include_managed=include_managed)
     _refuse_newer(manifest)
     section = manifest.get("managed") if include_managed and backup.managed == "included" else None
-    restored, directory, copies = _validate_restored_config(config, backup.path, manifest)
-    try:
-        protected = _validate_restore(config, restored, manifest, copies, include_managed=bool(section))
+    with ExitStack() as validation:
+        restored, copies = _validate_restored_config(config, backup.path, manifest, validation)
+        _validate_restore(config, restored, manifest, copies, include_managed=bool(section))
         if section:
             _check_layout(config, restored, manifest)
-    finally:
-        if directory is not None:
-            directory.cleanup()
     own_job = dashboard_job_id()
     _require_idle(config, own_job)
     skip = ["jobs", "users"] if own_job is not None else []
-    target = shodan_internetdb.restore_generation_path(restored).resolve()
-    if target != shodan_internetdb.restore_generation_path(config).resolve():
-        if _inside(target, backup_root(config).resolve()):
-            raise BackupError("restore generation must not be inside the backup store")
-        for lock in _acquire_consent_locks([restored]):
-            cleanup.callback(lock.release)
-        shodan_internetdb.reset_restore_generation(restored)
     shodan_internetdb.reset_restore_generation(config)
     preserved = _preserved_absent(manifest)
     databases = {Path(row["path"]) for row in manifest["databases"] if row["exists"] and row["role"] not in skip}
@@ -1386,7 +1448,7 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
         databases.add(restored.watch.database)
     secrets = {Path(row["path"]) for row in manifest["secrets"]}
     safety = _create(config, include_secrets=bool(secrets), created_by="pre-restore",
-                     protected_paths=protected, publication=progress,
+                     publication=progress,
                      extra_databases=databases, extra_secret_paths=secrets)
     plan = folders.Folders(config, backup, safety, section)
     plan.record.update(skip=skip, absent=[str(p) for p in databases | secrets if not p.exists()])
@@ -1397,7 +1459,7 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
         _at(plan.marker, plan.mark)
         _require_idle(config, own_job)
         plan.swap()
-        items = _stage_restore(backup.path, manifest, config, skip, cleanup)
+        items = _stage_restore(backup.path, manifest, config, plan.record, cleanup)
         progress.temporary.extend(item.temporary for item in items)
         progress.stage = "publishing"
         for item in items:

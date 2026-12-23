@@ -370,11 +370,11 @@ failed rows have reached the attempt cap, the line adds
 
 ## Reported to clients
 
-A per-CVE mark records that clients have been informed, so the same CVE is not
-reported twice. The mark is append-only: every report or withdrawal is kept,
-and the latest row is the current state. A single reporting service binds the
-configured identity policy and user store for every front end; the raw store
-write methods are private.
+A report mark applies to the CVE for all clients. Use it to track reports you
+have made. The mark does not confirm receipt. Every report or withdrawal is
+kept, and the latest entry is the current state. A single reporting service
+binds the configured identity policy and user store for every front end; the
+raw store write methods are private.
 
 ```console
 cvebeacon --config cvebeacon.toml watch report CVE-2026-1234
