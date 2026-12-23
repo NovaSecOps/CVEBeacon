@@ -646,19 +646,22 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_040_operator_notes():
+def test_release_notes_include_the_050_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.4.0" in notes and "## Before you upgrade from 0.3.x" in notes
+    assert "## What's new in 0.5.0" in notes and "## Before you upgrade from 0.4.0" in notes
     for fact in (
-        "cvebeacon inventory restore-client ARCHIVE", "backup create --no-managed",
-        "sources.shodan_internetdb_enabled", "internetdb.shodan.io", "off by default",
-        "inventories/.archive/", "`>=0.4.0,<0.5`", "`*.web-sync`", "one new detection per client",
-        "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-03x-to-040",
-        "docs/UPGRADING.md#upgrading-from-02x-to-030",
+        "`>=0.5.0,<0.6`", "`*.web-sync`", "Only administrators can dismiss findings", "code `4`",
+        "`--reuse-archive ARCHIVE`", "two successful scans", "sent again",
+        "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-04x-to-050",
+        "docs/UPGRADING.md#upgrading-from-03x-to-040", "docs/UPGRADING.md#upgrading-from-02x-to-030",
     ):
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    current = " ".join(upgrading.split("## Upgrading from 0.4.x to 0.5.0")[1]
+                       .split("## Upgrading from 0.3.x to 0.4.0")[0].split())
+    for fact in ("cvebeacon>=0.5.0,<0.6", "cvebeacon-extensions>=0.5.0,<0.6", "`dismiss_findings`", "--reuse-archive"):
+        assert fact in current
     section = " ".join(upgrading.split("## Upgrading from 0.3.x to 0.4.0")[1]
                        .split("## Upgrading from 0.2.x to 0.3.0")[0].split())
     for fact in (

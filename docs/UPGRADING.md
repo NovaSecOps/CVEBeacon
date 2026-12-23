@@ -9,11 +9,13 @@ before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). Do not run an older executable against newer
 state; each section below states what an older release can and cannot read.
 
-## Upgrading from 0.4.0
+## Upgrading from 0.4.x to 0.5.0
 
 Before upgrading, keep a verified backup that includes managed data and
 separate copies of the configuration and any inputs outside the backup.
-Install matching versions of Core and any companion packages you use.
+Install matching versions of Core and any companion packages you use. Extensions
+requires `cvebeacon>=0.5.0,<0.6`, and Automation also requires
+`cvebeacon-extensions>=0.5.0,<0.6`. The native updater installs them together.
 
 **Run an inventory scan after upgrading.** Only administrators can dismiss
 findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
