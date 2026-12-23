@@ -379,10 +379,11 @@ summary entry, in the same transaction that rechecks your permission.
 
 The Detected products list on **Products** groups results by site by default and
 sorts each site by category and display name. **Previous** and **Next** keep
-your filters and show up to 500 rows per page. Counts and group totals cover
-all matching products across pages. The By category view groups a
-product once under its primary category, and By technology aggregates the same
-filtered rows into one row per technology. By site and By category show
+your filters. Counts and group totals cover all matching products across pages.
+By site and By category show up to 500 rows per page. By category lists each
+product once under its primary category. **By technology** keeps all matching
+sites for a technology together. Each page covers up to 500 products, with a
+larger technology on a page of its own. By site and By category show
 **Version unknown** when no version was observed. Evidence labels include
 response header, page markup, linked file, script file and stylesheet. An
 **Evidence** disclosure shows the source and a short matched excerpt as text;
@@ -685,7 +686,9 @@ failed and leaves client pages on the last successful scan. If no other asset
 can be read, it stops with code `2`. Reports wait until every snapshot can be
 read. STIX exports keep using the last successful scan. Run detection again to
 repair it. If the site no longer answers, use **Remove all sites and results**
-for that client.
+for that client. When web snapshots are enabled, **Inventory** names each unreadable
+detection by client or file and counts only readable results. Restoring a client also stops and
+identifies the damaged detection if it prevents a check for duplicate assets.
 Saved snapshots are retained observations with their original timestamps; they
 are not refreshed automatically or removed by an age limit. Review their age and
 rerun detection as needed. Removing one asset retains observations and shows
@@ -865,8 +868,10 @@ and filter header and three sheets:
 
 CSV includes a status row with empty CVE fields for each exported technology
 without matching findings. JSON nests CVEs under each technology and includes
-the window and filters. The page shows up to 1,000 technologies and 200 CVEs per
-technology. Exports include up to 50,000 CVE entries across all technologies.
+the window and filters. The report displays up to 1,000 technologies and 200 CVEs per
+technology. **By technology** splits long tables into pages and keeps each row's
+CVE details together. **Previous** and **Next** preserve the filters. Summary
+counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
 
 **Printable view** shows a card for each displayed technology and the same
 site totals as the report. Use the browser's Print command and choose **Save
@@ -1014,10 +1019,15 @@ repair. **Inconclusive assets** counts unknown coverage and coverage needing
 review in each scan. **No results** counts assets whose searches returned nothing.
 An earlier finding followed by an empty search is **Not compared** if the
 asset still has the same version or the product could not be identified. After a
-version or commit change it is **No longer found**. A package stays **Not
-compared**, because its search covers all versions. A product missing from the
-latest saved web detection is **Not compared** too, because a site can block a
-request or hide a product. Packages that OSV cannot look up count as incomplete
+version or commit change it can be **No longer found**. OSV searches all versions
+of a package. After an upgrade, an earlier advisory stays **Not compared** if
+the search omits it, even when other advisories return. A returned withdrawal
+needs review. An explicit exclusion can count as **No longer found**.
+If an automatically included product disappears from the latest web detection,
+its advisories are **Not compared**. Removing a manual entry can put its
+advisories under **No longer found**. A site that starts answering can add
+**New** advisories because scans do not record earlier blocked requests.
+Packages that OSV cannot look up count as incomplete
 checks. **Assets with incomplete checks** counts each asset once per client
 across both scans. A source, version or scan detail may be missing. **Not compared** also covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a

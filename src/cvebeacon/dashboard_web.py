@@ -554,6 +554,20 @@ def _technology_rows(rows, products):
     return result
 
 
+def _technology_pages(groups, details):
+    """Count nested sites or CVEs, keeping each technology and its totals together."""
+    pages = [[]]
+    size = 0
+    for group in groups:
+        count = max(1, len(group[details]))
+        if size and size + count > _ROW_LIMIT:
+            pages.append([])
+            size = 0
+        pages[-1].append(group)
+        size += count
+    return pages
+
+
 def _severity_level(score):
     if score is None:
         return "unknown"
@@ -1085,14 +1099,17 @@ def create_web_blueprint(config):
 
             by_category = flt["view"] == "category"
             by_tech = flt["view"] == "tech"
-            rows = _technology_rows(matched, products) if by_tech else matched
-            product_pages = math.ceil(len(rows) / _ROW_LIMIT)
-            product_page = min(_sync_page_number(filters, "page"), product_pages)
-            start = (product_page - 1) * _ROW_LIMIT
             if by_tech:
-                tech_rows = rows[start:start + _ROW_LIMIT]
+                pages = _technology_pages(_technology_rows(matched, products), "items")
+                product_pages = len(pages)
+            else:
+                product_pages = math.ceil(len(matched) / _ROW_LIMIT)
+            product_page = min(_sync_page_number(filters, "page"), product_pages)
+            if by_tech:
+                tech_rows = pages[product_page - 1]
                 visible = [item for group in tech_rows for item in group["items"]]
             else:
+                start = (product_page - 1) * _ROW_LIMIT
                 buckets = {}
                 for item in matched:
                     key = _primary_category(item) if by_category else _site_label(item)
@@ -1327,7 +1344,7 @@ def create_web_blueprint(config):
                                versions_hidden=versions_hidden, reason_labels=_REASON_LABELS,
                                prefill_entry=prefill_entry, prefill_url=prefill_url, flt=flt, chips=chips,
                                categories=categories, site_names=site_names, matched_count=len(matched),
-                               total_products=len(products), tech_rows=tech_rows, row_limit=_ROW_LIMIT,
+                               total_products=len(products), tech_rows=tech_rows, row_limit=_ROW_LIMIT, visible_count=len(visible),
                                product_page=product_page, product_pages=product_pages, product_url=_product_url,
                                confidence_choices=_CONFIDENCE_CHOICES,
                                can_add=can_add, can_report=can_report, ready_shown=ready_shown,

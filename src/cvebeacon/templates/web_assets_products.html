@@ -112,7 +112,7 @@
 {% if product_pages > 1 %}
 <nav class="pagination" aria-label="Product pages">
 {% if product_page > 1 %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page-1) }}">Previous</a>{% endif %}
-<span>Page {{ product_page }} of {{ product_pages }} · {{ row_limit }} rows per page</span>
+<span>Page {{ product_page }} of {{ product_pages }} · {% if tech_rows %}{{ visible_count }} product{{ '' if visible_count == 1 else 's' }} on this page{% else %}{{ row_limit }} rows per page{% endif %}</span>
 {% if product_page < product_pages %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page+1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}

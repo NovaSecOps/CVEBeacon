@@ -14,7 +14,8 @@ import unicodedata
 from .errors import ConfigurationError, InventoryValidationError, StateError, ValidationIssue
 from .private_storage import private_directory
 from .inventory_journal import (
-    ARCHIVE, MARKER, PARTS, SYNC_STATE_NAME, UNASSIGNED_KEY, pending_exists, recover, stage_change, sync_directory,
+    ARCHIVE, MARKER, PARTS, SYNC_STATE_NAME, UNASSIGNED_KEY, UNREADABLE_LISTS,
+    pending_exists, recover, stage_change, sync_directory,
 )
 from .web_assets import client_key as web_client_key, client_label
 from .web_inventory import MAX_BYTES, decode_json, read_bytes, read_contract
@@ -60,6 +61,8 @@ def _names(directory):
             LOG.warning("Skipping managed inventory storage because it is a symbolic link.")
             return ()
         return tuple(directory.iterdir())
+    except PermissionError:
+        raise StateError(UNREADABLE_LISTS) from None
     except FileNotFoundError:
         return ()
     except NotADirectoryError:

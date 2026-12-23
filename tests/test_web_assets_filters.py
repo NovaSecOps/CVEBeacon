@@ -191,3 +191,20 @@ def test_versions_of_one_technology_group_into_a_single_row(web):
     assert names(table) == ["Swiper"]
     assert 'web-version-badge">8.4.5</span>' in table and 'web-version-badge">8.4.6</span>' in table
     assert '<td class="num" data-label="Sites">2</td>' in table
+
+
+def test_technology_pages_count_site_rows_and_keep_whole_groups(web, monkeypatch):
+    from cvebeacon import dashboard_web
+
+    monkeypatch.setattr(dashboard_web, "_ROW_LIMIT", 4)
+    client = seed(web, [product(f"h{i}.example", name, versions=["1"]) for name, count in
+                        (("Alpha", 5), ("Beta", 3), ("Gamma", 2), ("Delta", 1)) for i in range(count)])
+    page = client.get("/web-assets/products?client=Acme&view=tech&version=with").text
+    for number, expected in enumerate((["Alpha"], ["Beta"], ["Gamma", "Delta"]), 1):
+        assert f"Page {number} of 3" in page
+        assert names(page.split('id="detected-products"', 1)[1]) == expected
+        assert "Showing 11 of 11 products" in page
+        if number < 3:
+            link = html.unescape(re.search(r'href="([^"]+)">Next</a>', page)[1])
+            assert "view=tech" in link and "version=with" in link
+            page = client.get(link).text

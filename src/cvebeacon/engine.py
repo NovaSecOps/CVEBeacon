@@ -211,7 +211,7 @@ class QueryEngine:
             health.append(now_health("euvd", HealthStatus.DISABLED, "disabled by configuration"))
 
         identifiers = sorted(claims)
-        missing_records = set()
+        missing_records = 0
         if self.config.sources.cve_enabled:
             failures = 0
             for identifier in identifiers:
@@ -230,14 +230,14 @@ class QueryEngine:
                     # Findings from earlier scans count too. EUVD may no longer list them.
                     if (getattr(exc, "status_code", None) == 404
                             and identifier not in nvd_ids and self._absent_from_nvd(identifier)):
-                        missing_records.add(identifier)
+                        missing_records += 1
                     else:
                         failures += 1
                     decisions[identifier].append(Decision(Applicability.NEEDS_REVIEW, "official CVE applicability record could not be retrieved or parsed"))
             status = HealthStatus.OK if failures == 0 else HealthStatus.DEGRADED
-            message = f"{len(identifiers) - failures - len(missing_records)}/{len(identifiers)} records retrieved"
+            message = f"{len(identifiers) - failures - missing_records}/{len(identifiers)} records retrieved"
             if missing_records:
-                message += f"; {len(missing_records)} possibly unpublished CVEs"
+                message += f"; {missing_records} possibly unpublished CVEs"
             health.append(now_health("cve_list", status, message))
         else:
             health.append(now_health("cve_list", HealthStatus.DISABLED, "disabled by configuration"))
@@ -329,8 +329,7 @@ class QueryEngine:
         else:
             coverage, reason = None, None
         return QueryResult(asset, tuple(findings), tuple(health), coverage, reason,
-                           discovery_inconclusive=inconclusive, capped_source="nvd" if capped else None,
-                           missing_official=frozenset(missing_records))
+                           discovery_inconclusive=inconclusive, capped_source="nvd" if capped else None)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]

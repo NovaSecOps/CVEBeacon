@@ -171,8 +171,16 @@ lower count. **No results** means the searches returned nothing. An earlier
 finding followed by an empty answer goes under **Not compared**, unless the
 product has a new version or commit. If only EUVD found the advisory, a new
 version still needs a nonempty EUVD product search to confirm the change.
-Packages stay under **Not compared**, and so
-do products missing from the latest saved web detection. Expand **How to read this page** for the column definitions.
+OSV searches all versions of a package. After an upgrade, a missing advisory
+stays under **Not compared** even if other advisories return. A returned
+withdrawal needs review. The scan must rule out the advisory for the installed
+version to count it as **No longer found**.
+
+Products included automatically from a web detection can disappear when a
+site blocks a request. Their advisories go under **Not compared**. A product
+removed by hand from a client list can count as **No longer found**. When a
+site starts answering, its advisories can count as **New**. Expand **How to
+read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
@@ -545,7 +553,7 @@ Source health is recorded per asset and source. Home summarises observations by 
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
-During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. The same applies when an official CVE record disappears: the earlier result stays and no alert is sent. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
+During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
 
 When a core source or KEV list recovers for the same target, monitoring updates the evidence silently if applicability, rejection status, score, CVSS version and positive KEV listings are unchanged. Changes to affected versions still trigger alerts during an EPSS outage or a package metadata outage when OSV is healthy.
 
@@ -565,6 +573,8 @@ cvebeacon source-status
 
 Common failures:
 
+- If `doctor` or `scan` cannot open the folder with client lists, it exits with
+  code `2`. Check that the service account can enter and list the folder.
 - `coverage_unknown`: verify vendor/product spelling and add a verified product mapping if CPE resolution is ambiguous.
 - HTTP 429: keep default pacing, reduce concurrent external use, or configure an NVD API key.
 - certificate errors: verify the host trust store, corporate proxy, and TLS-inspection CA; do not disable TLS verification.

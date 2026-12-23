@@ -26,7 +26,7 @@ from .locking import OperationLock
 from .managed_inventory import KEY, ManagedInventoryCollision, client_key, normalized_client, read_inventory, read_profile
 from .private_storage import private_directory, private_file
 from .snapshot import sync_directory
-from .web_inventory import decode_json, read_bytes
+from .web_inventory import UnreadableSnapshot, decode_json, read_bytes
 
 ARCHIVE_DIRECTORY = ".archive"
 MANIFEST_NAME = "manifest.json"
@@ -875,6 +875,8 @@ def _check_current(config, manifest, name, *, linked=False):
         return rows
     except ManagedInventoryCollision as exc:
         raise RestoreWarning("A duplicate asset ID prevents restore. Give each asset a unique ID.") from exc
+    except UnreadableSnapshot as exc:
+        raise RestoreWarning(str(exc)) from exc
     except (CVEBeaconError, OSError, ValueError) as exc:
         raise RestoreWarning("An inventory could not be read or validated. Check the inventory files.") from exc
 

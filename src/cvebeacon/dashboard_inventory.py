@@ -38,7 +38,7 @@ from .managed_inventory import (
     read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
-from .web_inventory import MAX_BYTES, read_bytes, read_web_snapshot
+from .web_inventory import MAX_BYTES, _unreadable_snapshot, read_bytes, read_web_snapshot
 from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
@@ -479,21 +479,26 @@ def create_blueprint(config):
         directory = config.database_path.parent / "web-inventory"
         total = 0
         last_saved = None
+        warnings = []
         try:
-            for path in sorted(directory.glob("*.json")):
-                if path.name.endswith(".manifest.json"):
+            for path in sorted(directory.iterdir()):
+                if not path.match("*.json") or path.name.endswith((".manifest.json", ".review.json", ".reported.json")):
                     continue
                 try:
                     assets, _ = read_web_snapshot(path)
                 except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                    if config.inventory and config.inventory.web_snapshots:
+                        warnings.append(_unreadable_snapshot(path))
                     continue
                 total += len(assets)
                 saved = _saved_at(path)
                 if saved and (not last_saved or saved > last_saved):
                     last_saved = saved
-        except OSError:
+        except FileNotFoundError:
             pass
-        return total, last_saved
+        except OSError:
+            warnings.append("The folder with saved web detections could not be read. Check its permissions.")
+        return total, last_saved, warnings
 
     @bp.get("/inventory")
     @requires("view")
@@ -562,8 +567,8 @@ def create_blueprint(config):
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 configured = {"count": None, "readable": False}
             configured["last_saved"] = _saved_at(config.inventory.path)
-        web_count, web_saved = web_results()
-        has_inventory = bool(no_client or clients or configured or web_count or storage_warning)
+        web_count, web_saved, web_warnings = web_results()
+        has_inventory = bool(no_client or clients or configured or web_count or storage_warning or web_warnings)
         can_manage = bool(
             config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
         )
@@ -571,7 +576,7 @@ def create_blueprint(config):
             "inventory.html", no_client=no_client,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
             configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
-            can_manage=can_manage, storage_warning=storage_warning,
+            can_manage=can_manage, storage_warning=storage_warning, web_warnings=web_warnings,
         )
 
     def inventory_client_names():

@@ -2310,3 +2310,28 @@ def test_matched_group_keeps_only_scanned_versions_with_its_results(seeded):
     assert row["coverage"] == "coverage_unknown" and not row["inventory_versions"]
     assert row["versions"] == ["1.25.3"] and [c["cve_id"] for c in row["cves"]] == [id_for(50)]
     assert "detected 2.6, inventory 1.4" in products_page(seeded)
+
+
+def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeypatch):
+    from cvebeacon import dashboard_web
+
+    monkeypatch.setattr(dashboard_web, "_ROW_LIMIT", 2)
+    query = dict(view="tech", window="all", show_empty="1")
+    text = page(seeded, **query).text
+    rows = []
+    for number in range(1, 7):
+        assert f"Page {number}</span>" in text
+        assert 'Showing 6 of 6 technologies' in text
+        rows.extend(re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text))
+        link = re.search(r'href="([^"]+)">Next</a>', text)
+        if not link:
+            break
+        url = unescape(link[1])
+        values = parse_qs(urlsplit(url).query)
+        assert values["view"] == ["tech"] and values["window"] == ["all"]
+        assert values["client"] == [CLIENT] and values["page"] == [str(number + 1)]
+        text = seeded[1].get(url).text
+        assert ">Previous</a>" in text
+    exported = export(seeded, **query).json["technologies"]
+    assert [unescape(row) for row in rows] == [item["technology"] for item in exported]
+    assert page(seeded, **query, print="1").text.count('class="report-tech-card"') == len(rows)

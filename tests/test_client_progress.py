@@ -898,3 +898,27 @@ def test_seconds_only_for_distinct_visible_scans_in_the_same_minute(tmp_path, mo
     scan(store, NOW, result("a", "FOUR"))
     assert "12:15 UTC" in browser.get("/history").text
     assert "23:59 UTC" in body(browser, oldest="yes")
+
+
+def test_help_distinguishes_automatic_web_products_from_manual_removals(page):
+    path, browser = page
+    store = StateStore(path)
+    web = "web-" + "a" * 32
+    scan(store, THEN, result(web, "AUTOMATIC"), result(web + "-m", "MANUAL"))
+    scan(store, NOW, result("other"))
+    for query in ({}, {"print": "yes"}):
+        text = plain(body(browser, **query))
+        assert "No longer found · 1" in text and "Not compared · 1" in text
+        assert "automatically" in text and "removed by hand" in text
+
+
+def test_missing_package_name_cannot_confirm_removal(page):
+    path, _ = page
+    store = StateStore(path)
+    scan(store, THEN, result("a", "EARLIER", "STILL"))
+    now = scan(store, NOW, result("a", "STILL", version="2"))
+    with store.transaction() as db:
+        db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json,'$.asset.ecosystem','NuGet')")
+        db.execute("UPDATE scan_assets SET payload_json=json_remove(payload_json,'$.asset.product') WHERE run_id=?", (now,))
+    row, = client_progress(path, oldest=True)["clients"]
+    assert row["gone"] == 0 and row["gaps"] == 1

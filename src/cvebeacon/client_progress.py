@@ -15,6 +15,7 @@ import sqlite3
 
 from .applicability import UNIDENTIFIED_REASON, known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
+from .identity import name_key
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
 from .sources.osv import UNSUPPORTED_IDENTITY
@@ -33,7 +34,7 @@ class Asset:
     gap: str = ""
     empty: bool = False
     unidentified: bool = False
-    package: bool = False
+    package: tuple[str, str] | None = None
     commit: str = ""
 
 
@@ -93,15 +94,16 @@ def _inventory(db, run):
         return snapshot
     incomplete = 0
     version_known = lru_cache(maxsize=1024)(known_version)
-    for key, name, asset, version, commit, coverage_type, coverage, reason, answered, found, package in db.execute(
+    for key, name, asset, version, commit, coverage_type, coverage, reason, answered, found, ecosystem, product in db.execute(
         """SELECT c.client_key,c.client,c.asset_id,json_extract(a.payload_json,'$.asset.version'),
                   json_extract(a.payload_json,'$.asset.commit'),json_type(a.payload_json,'$.coverage'),
                   json_extract(a.payload_json,'$.coverage'),json_extract(a.payload_json,'$.coverage_reason'),
                   EXISTS (SELECT 1 FROM source_health h WHERE h.run_id=c.run_id AND h.asset_id=c.asset_id
                           AND h.source IN ('nvd','euvd','osv') AND h.status='ok'),
                   EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id),
-                  coalesce(json_extract(a.payload_json,'$.asset.purl'),'')
-                    || coalesce(json_extract(a.payload_json,'$.asset.ecosystem'),'')
+                  coalesce(nullif(json_extract(a.payload_json,'$.asset.ecosystem'),''),
+                           json_extract(a.payload_json,'$.asset.purl')),
+                  json_extract(a.payload_json,'$.asset.product')
            FROM scan_asset_clients c LEFT JOIN scan_assets a
              ON a.run_id=c.run_id AND a.asset_id=c.asset_id AND json_valid(a.payload_json)
            WHERE c.run_id=?""", (run.run_id,)
@@ -122,8 +124,14 @@ def _inventory(db, run):
             gap = "Version not recorded"
         if coverage_type != "null":
             snapshot.inconclusive[key] += 1
+        package = None
+        if ecosystem:
+            if isinstance(product, str) and product:
+                package = (ecosystem, name_key(ecosystem, product))
+            else:
+                gap = gap or "Package name not recorded"
         snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found),
-                                       reason == UNIDENTIFIED_REASON, bool(package), commit or "")
+                                       reason == UNIDENTIFIED_REASON, package, commit or "")
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -189,6 +197,24 @@ def _unconfirmed(asset, key, old, new):
     if previous.commit or current.commit:
         return not previous.commit or not current.commit or previous.commit == current.commit
     return current.unidentified or current.version == previous.version or not known_version(current.version)
+
+
+def _package_exclusions(db, old, new):
+    """Map each upgraded package to earlier advisories explicitly ruled out by any saved alias."""
+    excluded = {asset: set() for asset, current in new.assets.items()
+                if current.package and (previous := old.assets.get(asset))
+                and previous.client == current.client and previous.package == current.package
+                and previous.version != current.version}
+    if excluded:
+        for asset, advisory in db.execute(
+            """SELECT f.asset_id,p.advisory_id FROM scan_findings f
+               JOIN scan_findings p USING(asset_id,identifier)
+               WHERE f.run_id=? AND p.run_id=? AND f.applicability='not_affected'
+                 AND p.applicability IN ('affected','needs_review')""", (new.run.run_id, old.run.run_id)
+        ):
+            if asset in excluded:
+                excluded[asset].add(advisory)
+    return excluded
 
 
 def _euvd_unconfirmed(db, prior, key, old, new):
@@ -441,7 +467,7 @@ def _reason(asset, old, new):
     return "Scan no longer reports it as affected or needing review"
 
 
-def _compare(db, key, old, new, gaps, limit, cvedb, lists):
+def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions):
     before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True)
     after, hidden_now = _observations(db, new, key, cvedb, lists)
     then, now = key in old.names, key in new.names
@@ -457,6 +483,8 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
                 missing = "Only EUVD reported this advisory. No EUVD product results for the new version."
             elif any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
                 missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
+            elif any(asset in exclusions and prior.advisory not in exclusions[asset] for asset in prior.assets):
+                missing = "The latest package search did not return this advisory. The earlier finding is unconfirmed."
         finding = current or prior
         if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
                 and any(asset in side.assets and asset not in side.shodan
@@ -566,7 +594,8 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
                         gaps[item.client][asset] = message
         single = bool(client) or len(names) == 1
         limit = MAX_CLIENT_FINDINGS if single else 20 if printable else 0
-        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists) for key in selected]
+        exclusions = _package_exclusions(db, old, new)
+        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions) for key in selected]
         totals = None if single else _totals(rows)
         if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]

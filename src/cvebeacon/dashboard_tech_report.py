@@ -11,7 +11,7 @@ from flask import Blueprint, abort, g, render_template, request, send_file, url_
 
 from . import clients, managed_inventory, web_assets
 from .dashboard import requires
-from .dashboard_web import _managed_client
+from .dashboard_web import _managed_client, _sync_page_number, _technology_pages
 from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
@@ -383,6 +383,17 @@ def create_blueprint(config):
         printable = request.args.get("print") == "1"
         view = request.args.get("view")
         view = view if view in REPORT_VIEWS else "site"
+        flat_rows = result["technologies"]
+        page = 1
+        previous_url = next_url = None
+        if view == "tech" and not printable:
+            pages = _technology_pages(flat_rows, "cves")
+            page = min(_sync_page_number(request.args, "page"), len(pages))
+            flat_rows = pages[page - 1]
+            if page > 1:
+                previous_url = _report_url(args, view=view, page=page - 1)
+            if page < len(pages):
+                next_url = _report_url(args, view=view, page=page + 1)
         site_groups = _site_groups(result, open_site=result["filters"]["site"], printable=printable)
         custom_end = "end" in request.args
         chips = _filter_chips(result, {**args, "view": view}, custom_end=custom_end)
@@ -411,6 +422,7 @@ def create_blueprint(config):
             status_labels=STATUS_LABELS, status_badges=STATUS_BADGES, exploitation=EXPLOITATION,
             coverage_label=coverage_label,
             page_rows=PAGE_ROWS, page_cves=PAGE_CVES_PER_ROW,
+            flat_rows=flat_rows, page=page, previous_url=previous_url, next_url=next_url,
             view=view, view_urls=view_urls, site_groups=site_groups, filter_chips=chips,
             tab_counts=result.get("tab_counts", {}),
             active_filter_count=active_filters, reset_url=reset_url,

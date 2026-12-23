@@ -18,6 +18,7 @@ from .web_inventory import decode_json, read_bytes
 LOG = logging.getLogger("cvebeacon")
 
 MARKER = ".inventory-pending"
+UNREADABLE_LISTS = "The folder with client lists could not be read. Check its permissions."
 UNASSIGNED_KEY = "unassigned"
 PARTS = {kind: f"{MARKER}-{kind}" for kind in ("current", "profile", "archive", "sync")}
 SYNC_STATE_NAME = re.compile(r"[a-f0-9]{64}(?:\.[a-f0-9]{64})?\.web-sync")
@@ -42,8 +43,13 @@ def remove_file(path):
 
 
 def pending_exists(directory):
-    marker = directory / MARKER
-    return marker.exists() or marker.is_symlink()
+    try:
+        (directory / MARKER).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except PermissionError:
+        raise StateError(UNREADABLE_LISTS) from None
+    return True  # A dangling link also blocks publication.
 
 
 def _sync_target(key, client):

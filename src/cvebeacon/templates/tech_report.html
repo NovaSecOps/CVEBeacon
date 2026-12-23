@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% set nav_active = 'tech_report.index' %}
-{% from 'ui.html' import badge, button, callout, empty_state, kev_badge, link_button, severity_badge, stat_grid, stat, table_wrap %}
+{% from 'ui.html' import badge, button, callout, empty_state, kev_badge, link_button, pagination, severity_badge, stat_grid, stat, table_wrap %}
 {% from '_web_assets_chooser.html' import client_chooser with context %}
 {% set title = 'Technology report · ' ~ report.client if report else 'Technology report' %}
 {% block title %}{{ title }}{% endblock %}
@@ -175,7 +175,7 @@ Unavailable
     </tr>
   </thead>
   <tbody>
-    {% for row in report.technologies %}
+    {% for row in flat_rows %}
     <tr>
       <td class="tech-report-site" data-label="Site">{{ row.site }}</td>
       <th scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
@@ -332,6 +332,7 @@ Unavailable
 
 {% if report.technologies %}
 {% if view == 'tech' and not printable %}
+{% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'technologies') }}{% endif %}
 {{ flat_table() }}
 {% else %}
 {% for group in site_groups %}
