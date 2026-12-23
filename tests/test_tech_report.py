@@ -1825,3 +1825,44 @@ def test_compare_cpes_when_both_are_present(seeded, detected, inventory, matched
     row, = export(seeded).json["technologies"]
     assert row["current_count"] == (1 if matched else None)
     assert ("Critical" in products_page(seeded)) == matched
+
+
+@pytest.mark.parametrize("printable", [False, True])
+def test_dismissed_site_keeps_product_and_report_counts(tmp_path, printable, monkeypatch):
+    from test_dashboard_decisions import dismiss
+    monkeypatch.setattr("cvebeacon.dashboard_setup.schedule_scan_state", lambda config: "none")
+    config = write_config(tmp_path, inventory=False, extra="[sources]\ncisa_kev_enabled=false\neu_kev_enabled=false")
+    UserStore(config.watch.users_database).add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    sites = ("a.example", "b.example")
+    assets = [Asset(site + "-m", "nginx", "nginx", "1.25.3", system_id=site, client=CLIENT) for site in sites]
+    save_review(config, [dict(PRODUCTS[0], asset_id=site, hostname=site) for site in sites])
+    write_managed(config, assets, CLIENT)
+    StateStore(config.database_path).record_scan([scan_result(a, 50) for a in assets])
+    app = create_app(config)
+    client = app.test_client()
+    try:
+        login(client, "admin")
+        dismiss(client)
+        seeded = config, client
+        assert "1 dismissed finding" in client.get("/").text
+        products = products_page(seeded, view="tech")
+        assert "1 CVE" in products and "Critical" in products
+        for index, asset in enumerate(assets):
+            assert f"exact_asset={asset.asset_id}" in products
+            result = client.get("/findings", query_string={"exact_asset": asset.asset_id}).text
+            assert id_for(50) in result and ("Dismissed by admin" in result) == (index == 0)
+        text = page(seeded, print=int(printable)).text
+        assert id_for(50) in text and "Critical" in text
+        rows = export(seeded).json["technologies"]
+        assert len(rows) == 2 and all(r["current_count"] == r["window_count"] == 1 for r in rows)
+        csv_text = export(seeded, "csv").text
+        assert csv_text.count(id_for(50)) == 4
+        book = load_workbook(BytesIO(export(seeded, "xlsx").data))
+        sheets = {sheet.title: list(sheet.values) for sheet in book}
+        book.close()
+        assert sum(id_for(50) in row for row in sheets["CVEs"]) == 2
+        for output in (text, products, rows, csv_text, sheets):
+            assert "Private" not in str(output) and "Dismissed by" not in str(output)
+        assert "dismissed findings" in text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()

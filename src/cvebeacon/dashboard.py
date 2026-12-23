@@ -500,7 +500,17 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def inventory_matcher(assets):
         keys = {identifier: asset.target_key for identifier, asset in assets.items()}
-        return lambda item: keys.get(item["asset_id"]) == _inventory_target_key(item)
+        previous = result = None
+
+        def matches(item):
+            nonlocal previous, result
+            # The list projection reuses the same object for adjacent identical assets.
+            if item is not previous:
+                result = keys.get(item["asset_id"]) == _inventory_target_key(item)
+                previous = item
+            return result
+
+        return matches
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
@@ -655,7 +665,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["findings"] = findings
         if home:
             if home_decisions:
-                data["dismissed"] = decisions.assess(config, data, home_decisions, now, assets)
+                # Only the totals and their freshness bound belong in the Home cache.
+                review = data.copy()
+                data["dismissed"] = decisions.assess(config, review, home_decisions, now, assets)
+                data["ended"] = review["ended"]
+                data["oldest_confirmation"] = review.get("oldest_confirmation")
+            data.pop("answers")
             data["findings"] = []
             data["assets"] = []
         return data
@@ -865,17 +880,19 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             prior = decisions.latest(users)
             if prior is None:
                 data["decision_error"] = decisions.UNAVAILABLE
+            if not g.accounts or prior is None:
+                filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"])
             exposure = list(filter(matches, data["findings"]))
             work = filters["work"]
 
             def in_work_list(row):
                 if work == "ended":
-                    return row["ended"]
-                return not work or row["dismissed"] == (work == "dismissed")
+                    return row.get("ended")
+                return row.get("dismissed", False) == (work == "dismissed")
 
-            rows = sorted(filter(in_work_list, exposure), key=_finding_sort_key)
-            hidden = dismissed - sum(row["dismissed"] for row in rows)
+            rows = sorted(filter(in_work_list, exposure) if work else exposure, key=_finding_sort_key)
+            hidden = dismissed - sum(row.get("dismissed", False) for row in rows) if dismissed else 0
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
             selected = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]

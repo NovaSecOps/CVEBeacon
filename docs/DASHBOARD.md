@@ -167,9 +167,12 @@ dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
 A scan ends the dismissal if it finds exploitation, a first or higher CVSS
 score, a change between affected and needs review, rejection or disagreement
-about applicability. This holds even if another source fails. Home and Findings
+about applicability. A different client, site, software identity, version
+or CVE in the next observation also ends the dismissal, even if the original
+observation later returns. Home and Findings
 link to dismissals ended in the last scan. **Dismissal** shows why and when,
-with the latest 50 actions and the total. Only a new decision can dismiss it again.
+with the latest 50 actions and the total for the matching identity. Only a new
+decision can dismiss it again.
 
 The finding also appears open while the asset or its product mapping differs,
 or after eight days without confirmation or an answer from an enabled list.

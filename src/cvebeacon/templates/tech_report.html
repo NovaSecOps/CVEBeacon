@@ -232,6 +232,7 @@ Unavailable
 </div>
 {% endif %}
 
+<p class="summary-line">This report and its exports include dismissed findings.</p>
 {% for notice in report.notices %}
 {% call callout('warning') %}<p>{{ notice }}</p>{% endcall %}
 {% endfor %}

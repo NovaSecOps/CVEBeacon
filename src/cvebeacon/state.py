@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import groupby, islice
 from pathlib import Path
+from types import MappingProxyType
 from typing import Collection, Iterator, Sequence
 
 from . import restore_marker
@@ -149,22 +150,28 @@ def _display_finding(encoded: str) -> dict | None:
         return None
 
 
-def _list_finding(encoded, asset) -> dict | None:
+def _list_finding(encoded, asset):
     if asset is None or not (fields := _decode(encoded)):
         return None
     applicability, reason, conflicts, *values = fields
     vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values) if v is not None or k == "cve_id"}
-    finding = {"applicability": applicability, "reason": reason, "asset": asset, "vulnerability": vuln}
-    finding["conflicts"] = conflicts
+    finding = {"applicability": applicability, "reason": reason, "asset": asset, "vulnerability": vuln,
+               "conflicts": tuple(conflicts) if _strings(conflicts) else None}
     if not _valid_summary(finding):
         return None
-    if "cvss_score" in vuln and score_or_none(vuln["cvss_score"]) is None:
+    for key in ("aliases", "source_ids"):
+        if key in vuln:
+            vuln[key] = tuple(vuln[key])
+    score = vuln.get("cvss_score")
+    vuln["cvss_score"] = score_or_none(score)
+    if score is not None and vuln["cvss_score"] is None:
         finding["invalid_score"] = True
-    vuln["cvss_score"] = score_or_none(vuln.get("cvss_score"))
-    for key in ("cisa_kev", "eu_kev", "vulncheck_kev"):
+    for key in ("cisa_kev", "eu_kev", "vulncheck_kev", "rejected", "vulncheck_ransomware",
+                "shodan_cvedb_kev", "shodan_cvedb_ransomware"):
         if not isinstance(vuln.get(key), bool):
             vuln[key] = None
-    return finding
+    finding["vulnerability"] = MappingProxyType(vuln)
+    return MappingProxyType(finding)
 
 
 def _payload_fingerprint(finding: dict) -> str:
@@ -249,6 +256,20 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
 class StateStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+
+        # Cache only immutable projections, never the surrounding row with
+        # observation times and account decisions. Both inputs come from
+        # this read, so even in-place changes with the same ID are checked.
+        @lru_cache(maxsize=1)
+        def list_asset(encoded):
+            asset = _decode(encoded)
+            return MappingProxyType(asset) if _valid_asset(asset) else None
+
+        @lru_cache(maxsize=32768)
+        def summary(encoded, asset):
+            return _list_finding(encoded, list_asset(asset))
+
+        self._summary = summary
 
     def _connect(self) -> sqlite3.Connection:
         try:
@@ -597,14 +618,15 @@ class StateStore:
                         old_payload = _stored_finding(previous["payload_json"]) if previous else None
                         if identity in active:
                             # Check fresh evidence even if monitoring retains the prior observation.
-                            matches.append((active[identity], finding.to_dict(), bool(core_sources & failed_sources)))
+                            matches.append((active[identity], finding.to_dict(), bool(core_sources & failed_sources), old_payload))
                         if previous and core_incomplete and not finding.vulnerability.rejected:
                             # Retain the last observation rather than turn a failed
                             # applicability refresh into a resolution or new baseline.
                             # Optional fields and evidence are not authoritative, so
                             # replace only those in the current row with this scan's
                             # view; an empty result clears them.
-                            retained = old_payload
+                            # Keep the prior risk flags intact for dismissal checks.
+                            retained = {**old_payload, "vulnerability": old_payload["vulnerability"].copy()}
                             current = json.loads(json.dumps(finding.to_dict(), sort_keys=True, ensure_ascii=False))
                             retained_vulnerability = retained.get("vulnerability")
                             current_vulnerability = current.get("vulnerability", {})
@@ -798,18 +820,17 @@ class StateStore:
             def read(part, sql, values=()):
                 return db.execute(sql, values) if part in parts else ()
 
-            # Adjacent findings usually repeat the same asset. Key on the actual
-            # projected JSON so a damaged or changed row gets its own check.
-            @lru_cache(maxsize=1)
-            def list_asset(encoded):
-                asset = _decode(encoded)
-                return asset if _valid_asset(asset) else None
-
             findings = []
             incomplete = False
             for row in read("findings", findings_sql, asset_values):
-                finding = (_list_finding(row["payload"], list_asset(row["asset"])) if summarize_findings
-                           else _display_finding(row["payload"]))
+                if summarize_findings:
+                    encoded, asset = row["payload"], row["asset"]
+                    if len(encoded or "") + len(asset or "") <= 1024:
+                        finding = self._summary(encoded, asset)
+                    else:
+                        finding = self._summary.__wrapped__(encoded, asset)
+                else:
+                    finding = _display_finding(row["payload"])
                 if finding is None:
                     incomplete = True
                     continue

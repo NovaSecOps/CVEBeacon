@@ -11,11 +11,13 @@
 <p>CVSS is a 0-10 severity score; higher numbers mean more severe flaws. CVE is a public ID for one known security flaw. {% if data.vulncheck_on %}CISA, EU and VulnCheck KEV are lists of flaws known to be actively exploited.{% else %}CISA and EU KEV are lists of flaws known to be actively exploited.{% endif %} EPSS estimates the chance of exploitation in the next 30 days. Retained findings keep their original observation time. Removed assets and changed versions are labelled explicitly. The list is grouped by client and asset.</p>
 {% endcall %}
 {% if data.decision_error %}{% call callout('warning') %}{{ data.decision_error }}{% endcall %}{% endif %}
+{% if accounts and not data.decision_error %}
 <nav class="form-actions" aria-label="Work list">
 {% for value, label in [('', 'All'), ('open', 'Open work'), ('dismissed', 'Dismissed')] %}
 <a class="btn{{ ' btn-secondary' if filters.work != value }}" href="{{ findings_url(work=value) }}"{% if filters.work == value %} aria-current="page"{% endif %}>{{ label }}</a>
 {% endfor %}
 </nav>
+{% endif %}
 {% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 {% if hidden %}<p class="summary-line">{{ hidden }} dismissed hidden by filters. <a href="{{ url_for('findings', work='dismissed') }}">Show all dismissed</a></p>{% endif %}
 <p>Exposure totals, alerts, reports, exports, STIX and command line results include dismissed findings.</p>

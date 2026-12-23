@@ -404,7 +404,7 @@ def test_outputs_unchanged(ready, tmp_path):
         with ZipFile(write_xlsx([value], tmp_path / "out.xlsx")) as archive:
             sheets = [archive.read(f) for f in archive.namelist() if f.startswith("xl/")]
         bundle = export_stix(store.path, tmp_path / "bundle.json", generated_at=stamp).read_bytes()
-        technology = tech_report._read_findings(config.database_path, "Example", ["a"])
+        technology = tech_report._read_findings(config.database_path, "Example", {"a": value.asset.target_key})
         assert all(CVE in str(output) for output in (alerts, report, sheets, bundle, technology))
         return alerts, report, sheets, bundle, technology, dump(store)
 
@@ -424,11 +424,13 @@ def test_restore_mismatch_then_matching_account_backup(ready, monkeypatch):
         patch.setattr(backup, "dashboard_job_id", lambda: 1)
         backup.restore(config, old.id)
     assert not active(client)
-    assert "higher" in client.get(ASSET).text
+    assert "Backup restored" in client.get(ASSET).text
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 9.9
     backup.restore(config, matching.id)
     fresh = dashboard.create_app(config).test_client()
     login(fresh, "admin")
-    assert active(fresh) and "Private" in detail(fresh).text
+    assert not active(fresh) and "Private" in detail(fresh).text
+    assert "Backup restored" in detail(fresh).text
 
 
 @pytest.mark.real_password_scheme
@@ -466,7 +468,133 @@ def test_previous_release_round_trip(setup, tmp_path, caplog):
     assert UserStore(config.watch.users_database).verify_audit() is None
 
 
+@pytest.mark.parametrize("change", ["cve_id", "aliases", "source_ids", "asset_id"])
+def test_decision_cannot_follow_another_identifier(ready, change):
+    _, store, _, client = ready
+    dismiss(client)
+    other = "CVE-2026-5678"
+    if change == "asset_id":
+        with store.transaction() as db:
+            db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.asset.asset_id','b')")
+    else:
+        store.record_scan([observation(advisory_id=CVE, **{change: other if change == "cve_id" else (other,)})])
+    assert not active(client)
+    assert "1 dismissed" not in client.get("/").text
+    assert "Dismissed by" not in client.get(ASSET).text
+    assert CVE in client.get("/findings?work=open").text
+    assert "Private" not in detail(client).text
+
+
+@pytest.mark.parametrize("change", ["client", "system_id", "product", "version", "cve_id"])
+def test_scan_ends_reused_binding_and_separates_notes(ready, change):
+    config, store, users, client = ready
+    dismiss(client)
+    original = observation()
+    if change == "cve_id":
+        changed = observation(cve_id="CVE-2026-5678", advisory_id=CVE)
+    else:
+        asset = replace(original.asset, **{change: "different"})
+        changed = replace(original, asset=asset, findings=(replace(original.findings[0], asset=asset),))
+        config.inventory.path.write_text("asset_id,vendor,product,version,client,system_id\n"
+            f"a,Acme,{asset.product},{asset.version},{asset.client},{asset.system_id}\n", encoding="utf-8", newline="\n")
+    store.record_scan([changed], users_database=users.path)
+    assert not active(client)
+    assert "Private" not in detail(client).text
+    inventory(config)
+    store.record_scan([original], users_database=users.path)
+    assert not active(client)
+    assert "Dismissal ended" in detail(client).text
+    assert users.verify_audit() is None
+
+
+def test_reassigned_inventory_never_exposes_prior_explanation(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    inventory(config, client="New owner")
+    page = client.get("/findings?client=New+owner&exact_asset=a&work=open")
+    assert "Scanned for Example" in page.text and CVE in page.text
+    assert "Private" not in detail(client, page).text
+
+
+def test_exact_work_list_totals_and_coverage(ready):
+    from test_dashboard_page_performance import _summary_values
+    config, store, _, client = ready
+    item = observation()
+    twin = replace(item.asset, asset_id="ab", system_id="b.example", client="Example East")
+    with config.inventory.path.open("a", encoding="utf-8", newline="\n") as out:
+        out.write("ab,Acme,Widget,1,Example East,b.example\n")
+    store.record_scan([replace(item, coverage=A.NEEDS_REVIEW),
+                       replace(item, asset=twin, findings=(replace(item.findings[0], asset=twin),))])
+    dismiss(client)
+    home = client.get("/").text
+    assert _summary_values(home)["Affected findings"] == "2"
+    assert 'href="/findings?work=open"' in home and "1 dismissed finding" in home
+    query = "work=open&current=yes&client=Example&exact_asset=a&exact_advisory=" + CVE
+    page = client.get("/findings?" + query).text
+    assert "1 dismissed hidden" in page and "0 matching findings" in page
+    assert _summary_values(page)["Affected"] == "1"
+    assert "Example East" not in page
+    assert "Dismissed by admin" in client.get("/findings?" + query.replace("open", "dismissed")).text
+    assert "1 matching finding" in client.get("/findings?work=open&exact_asset=ab").text
+    assert "Dismissed by" not in client.get("/asset?asset_id=ab").text
+    coverage = client.get("/findings?work=open&view=coverage&client=Example").text
+    assert "1 coverage record" in coverage and "Work lists do not filter coverage" in coverage
+
+
+@pytest.mark.parametrize("command", ["scan", "export"])
+def test_report_help_includes_dismissals(command, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli._parser().parse_args([command, "--help"])
+    assert exc.value.code == 0
+    assert "dismissed findings" in " ".join(capsys.readouterr().out.split())
+
+
+def test_report_notice_and_downloads(ready, monkeypatch):
+    _, _, _, client = ready
+    dismiss(client)
+    monkeypatch.setattr(cli, "_run_query", lambda *args: [observation()])
+    assert "dismissed findings" in client.get("/reports").text
+    for kind in ("xlsx", "json"):
+        response = post(client, "/reports", format=kind)
+        assert response.status_code == 200
+        if kind == "xlsx":
+            from io import BytesIO
+            with ZipFile(BytesIO(response.data)) as archive:
+                payload = b"".join(archive.read(k) for k in archive.namelist())
+        else:
+            payload = response.data
+        assert CVE.encode() in payload and b"Private" not in payload and b"dismissed" not in payload
+
+
+def test_private_decisions_do_not_change_version_summaries_or_client_impacts(ready):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon.clients import affected_clients, client_summaries, cve_findings
+    config, store, _, client = ready
+    inventory(config, version="")
+    item = observation()
+    asset = replace(item.asset, version="")
+    findings = tuple(replace(f, asset=asset, applicability=A.NEEDS_REVIEW, reason=VERSION_UNKNOWN_REASON)
+                     for f in (*item.findings, *observation(cve_id="CVE-2026-5678", eu_kev=True).findings))
+    _, ids = store.record_scan([replace(item, asset=asset, findings=findings)], channels=("teams",))
+
+    def outputs():
+        rows = store.pending_events("teams")
+        return (render_text(alert_items(rows)), [r["event_id"] for r in rows],
+                affected_clients(store.path, [CVE]), client_summaries(store.path), cve_findings(store.path, CVE))
+
+    before = outputs()
+    assert "2 possible CVEs, 1 known exploited" in before[0] and CVE in before[0]
+    assert "Example" in str(before[2:]) and set(ids) <= set(before[1])
+    dismiss(client)
+    assert before == outputs() and "Private" not in str(outputs())
+    assert "2 possible CVEs, 1 known exploited" in client.get("/").text
+    page = client.get("/findings?review_event=" + str(ids[0])).text
+    assert "2 matching findings" in page and "Dismissed by admin" in page
+    assert "Private" not in page
+
+
 def test_page_budget_and_grouping(ready, monkeypatch):
+    from cvebeacon.finding_decisions import decision_identity
     config, store, users, client = ready
     with store.transaction() as db:
         db.executemany("""INSERT INTO current_findings SELECT asset_id,?,first_seen,last_seen,fingerprint,
@@ -497,10 +625,12 @@ def test_page_budget_and_grouping(ready, monkeypatch):
     with users.transaction() as db:
         columns = [r[1] for r in db.execute("PRAGMA table_info(cb_finding_decision)") if r[1] != "id"]
         names = ",".join(columns)
-        values = ",".join("?" if c == "advisory" else c for c in columns)
+        values = ",".join("?" if c in ("advisory", "identity") else c for c in columns)
+        asset = observation().asset
         db.executemany(f"INSERT INTO cb_finding_decision({names}) SELECT {values} "
                        "FROM cb_finding_decision WHERE id=1",
-                       [(f"CVE-2026-{i}",) for i in range(10001, 12000)])
+                       [(f"CVE-2026-{i}", decision_identity(asset, {"cve_id": f"CVE-2026-{i}"}))
+                        for i in range(10001, 12000)])
     text = measure("?q=Widget&work=dismissed")
     assert "of 2000 matching findings" in text and "Example" in text
     assert "work=dismissed" in text and "page=2" in text
@@ -548,7 +678,13 @@ def test_unknown_decision_inputs_remain_open(ready, change):
     else:
         with users.transaction() as db:
             db.execute("UPDATE cb_finding_decision SET end_date='9999-12-31'")
-    assert not active(client) and CVE in client.get("/findings?work=open").text
+    assert not active(client)
+    page = client.get("/findings?work=open").text
+    if change == "rejection":
+        assert "Totals are incomplete" in page and CVE not in page
+        assert client.get("/findings/dismissal?asset=a&advisory=" + CVE).status_code == 404
+    else:
+        assert CVE in page
 
 
 def test_reopen_is_final_and_visible_after_evidence_returns(ready):
@@ -882,6 +1018,7 @@ def test_lock_then_identical_scan(ready):
 
 def test_home_cache_reused_and_invalidated(ready, monkeypatch):
     from cvebeacon import dashboard_decisions
+    from cvebeacon.dashboard_home import HOME_CACHE_EXTENSION
     _, _, _, client = ready
     calls = []
     assess = dashboard_decisions.assess
@@ -894,6 +1031,9 @@ def test_home_cache_reused_and_invalidated(ready, monkeypatch):
     for _ in range(2):
         assert "1 dismissed" in client.get("/").text
     assert len(calls) == 1
+    cached, _ = client.application.extensions[HOME_CACHE_EXTENSION]._value
+    assert not {"identities", "settings", "answers"} & cached.keys()
+    assert "Private" not in repr(cached)
     reopen = form(detail(client), "reopen")
     assert client.post(URL, data={**reopen, "note": "Recheck"}).status_code == 303
     assert "1 dismissed" not in client.get("/").text
@@ -1186,12 +1326,12 @@ def test_invalid_identifiers(ready, field, value):
     with store.transaction() as db:
         db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,?,?)",
                    ("$.vulnerability." + field, value))
-    assert "Identifiers unavailable" in client.get(ASSET).text
-    for path in (ASSET, "/findings?q=widget", "/findings/dismissal?asset=a&advisory=" + CVE):
+    assert "Totals are incomplete" in client.get(ASSET).text
+    for path, status in ((ASSET, 200), ("/findings?q=widget", 503), ("/findings/dismissal?asset=a&advisory=" + CVE, 404)):
         page = client.get(path)
-        assert page.status_code == 200 and CVE in page.text and "Dismissed by" not in page.text
+        assert page.status_code == status and CVE not in page.text and "Dismissed by" not in page.text
         assert "b, a, d" not in page.text
-        assert "unavailable" in page.text.lower() and 'value="preview"' not in page.text
+        assert 'value="preview"' not in page.text
     assert "1 dismissed" not in client.get("/").text
 
 
@@ -1251,6 +1391,28 @@ def test_stored_risk_after_interrupted_scan(ready, monkeypatch, flag):
     assert run_scan(config, monkeypatch, observation(**{flag: True})) == 0
     assert run_scan(config, monkeypatch, observation()) == 0
     assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+@pytest.mark.parametrize("change", ["score", "exploited", "affected", "optional"])
+def test_next_scan_remembers_an_interrupted_risk_increase(ready, change):
+    _, store, users, client = ready
+    original = observation()
+    higher = observation(cvss_score=9.9) if change == "score" else observation(eu_kev=True)
+    if change == "affected":
+        higher = original
+        original = replace(original, findings=(replace(original.findings[0], applicability=A.NEEDS_REVIEW),))
+        store.record_scan([original])
+    elif change == "optional":
+        from cvebeacon.models import SourceHealth
+        higher = observation(vulncheck_ransomware=True)
+        original = replace(original, source_health=(SourceHealth("nvd", HealthStatus.FAILED, utc_now(), "offline"),))
+    dismiss(client)
+    # Monitoring committed the increase before the account write could happen.
+    store.record_scan([higher])
+    assert not active(client)
+    store.record_scan([original], users_database=users.path)
+    assert not active(client) and "Dismissal ended" in detail(client).text
+    assert users.verify_audit() is None
 
 
 def test_new_score_baseline_ignores_prior_and_watch(ready, monkeypatch):
@@ -1418,3 +1580,117 @@ def test_restore_ended_dismissal(ready, monkeypatch):
     page = detail(fresh).text
     assert "Dismissal ended" in page and "exploited" in page and "Private" in page
     assert UserStore(config.watch.users_database).verify_audit() is None
+
+
+@pytest.mark.parametrize("dashboard_restore", [True, False])
+def test_restoring_accounts_cannot_reapply_a_dismissal(ready, monkeypatch, dashboard_restore):
+    config, store, users, client = ready
+    dismiss(client)
+    saved = backup.create(config, include_managed=False)
+    assert backup.verify(config, saved.id).valid
+    if dashboard_restore:
+        monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
+    result = backup.restore(config, saved.id, include_managed=False)
+    assert ("users" in result["skipped"]) == dashboard_restore
+    client = signed_in(config)
+    assert not active(client)
+    page = detail(client).text
+    assert "Backup restored" in page and "Private" in page and 'value="preview"' not in page
+    assert store.record_scan([observation()], users_database=users.path)[1] == []
+    assert not active(client) and 'value="preview"' in detail(client).text
+    assert UserStore(users.path).verify_audit() is None
+
+
+@pytest.mark.parametrize("dashboard_restore", [True, False])
+def test_restore_before_the_first_scan(accounts, monkeypatch, dashboard_restore):
+    config, users, _, _ = accounts
+    inventory(config)
+    saved = backup.create(config)
+    if dashboard_restore:
+        monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
+    assert backup.restore(config, saved.id)["restored"] == saved.id
+    assert UserStore(users.path).verify_audit() is None
+    client = signed_in(config)
+    store = StateStore(config.database_path)
+    store.record_scan([observation()], users_database=users.path)
+    dismiss(client)
+    assert active(client)
+
+
+def test_failed_restore_end_rolls_back(ready, monkeypatch):
+    config, store, users, client = ready
+    dismiss(client)
+    saved = backup.create(config)
+    store.record_scan([observation(cvss_score=8)])
+    with users.transaction() as db:
+        db.execute("""CREATE TRIGGER reject_end BEFORE INSERT ON cb_finding_decision
+            BEGIN SELECT RAISE(ABORT,'unavailable'); END""")
+    monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
+    with pytest.raises(backup.BackupError):
+        backup.restore(config, saved.id)
+    assert active(client)
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 8
+    assert users.verify_audit() is None
+
+
+def test_no_work_filter_without_decision_access(setup):
+    config, store, client = setup
+    inventory(config)
+    store.record_scan([observation()])
+    page = client.get("/findings?work=dismissed").text
+    assert CVE in page and "named account" in page and "Work list:" not in page
+    assert 'href="/findings?work=' not in page
+
+
+def test_unreadable_history_does_not_filter_work_lists(ready):
+    _, _, users, client = ready
+    dismiss(client)
+    with users.transaction() as db:
+        db.execute("ALTER TABLE cb_finding_decision RENAME TO unreadable")
+    page = client.get("/findings?work=dismissed").text
+    assert CVE in page and "Decision history unavailable" in page
+    assert "No findings match" not in page
+
+
+def test_coverage_explains_work_list_scope(ready):
+    _, store, _, client = ready
+    store.record_scan([replace(observation(), coverage=A.NEEDS_REVIEW)])
+    dismiss(client)
+    page = client.get("/findings?work=open&view=coverage").text
+    assert "1 coverage record" in page and "Work lists do not filter coverage" in page
+
+
+def test_reuse_only_identical_list_fields_never_shares_review_data(ready, monkeypatch):
+    from cvebeacon import state
+    _, store, _, client = ready
+    dismiss(client)
+    calls = []
+    original = state._decode
+
+    def counted(encoded):
+        if encoded and CVE in encoded:
+            calls.append(encoded)
+        return original(encoded)
+
+    monkeypatch.setattr(state, "_decode", counted)
+
+    def summary():
+        row, = store.dashboard_snapshot(summarize_findings=True)["findings"]
+        assert "Private" not in str(row) and "dismissed" not in row
+        return row["finding"]
+
+    first = summary()
+    with pytest.raises(TypeError):
+        first["vulnerability"]["aliases"] += ("extra",)
+    with pytest.raises(TypeError):
+        first["conflicts"] += ("different",)
+    with pytest.raises(TypeError):
+        first["asset"]["client"] = "Other"
+    second = summary()
+    assert second["asset"]["client"] == "Example"
+    assert not second["vulnerability"]["aliases"] and not second["conflicts"]
+    assert len(calls) == 1
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json=json_set(payload_json,'$.vulnerability.cvss_score',10)")
+    assert summary()["vulnerability"]["cvss_score"] == 10 and len(calls) == 2
+    assert not active(client)

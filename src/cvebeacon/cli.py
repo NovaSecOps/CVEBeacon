@@ -60,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", "--v", "--ve", "--ver", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
-    scan.add_argument("--report", choices=("xlsx", "json"), help="write an on-demand report")
+    scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
     run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
@@ -81,7 +81,8 @@ def _parser() -> argparse.ArgumentParser:
     history = commands.add_parser("history", help="show material finding history")
     history.add_argument("--asset-id"); history.add_argument("--cve-id", "--advisory-id", dest="cve_id"); history.add_argument("--limit", type=int, default=100)
     export = commands.add_parser("export", help="run a current query and write a report without committing state")
-    export.add_argument("--format", choices=("xlsx", "json"), default="xlsx")
+    export.add_argument("--format", choices=("xlsx", "json"), default="xlsx",
+                        help="report format for a fresh query, including dismissed findings")
     export.add_argument("--output")
     export_sub = export.add_subparsers(dest="export_command")
     stix = export_sub.add_parser("stix", help="export the latest successful scan as a STIX 2.1 bundle")
