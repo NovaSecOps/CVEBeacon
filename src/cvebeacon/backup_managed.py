@@ -280,6 +280,12 @@ class _Selection:
                     raise ManagedSourceError(
                         f"the client archive could not be read safely; {ARCHIVE_HINT}") from None
                 continue
+            # An archive directory can be reached as .archive on Windows
+            # even if directory enumeration returns a different spelling.
+            if (role == INVENTORIES and child == path / client_archive.ARCHIVE_DIRECTORY
+                    and (stat.S_ISDIR(entry.st_mode) or client_archive._reparse(entry))):
+                raise ManagedSourceError(
+                    f"the client archive folder has unexpected letter case; use .archive; {ARCHIVE_HINT}")
             limit = _limit(role, name)
             if limit is None:
                 self.excluded += 1
