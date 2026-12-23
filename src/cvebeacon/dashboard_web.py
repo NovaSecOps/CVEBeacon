@@ -1072,12 +1072,14 @@ def create_web_blueprint(config):
         flt = _filter_args(filters, set(categories), set(site_names))
         chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
         matched = []
+        other_filters = dict(flt, rep="any")
         for item in products:
             chips["with_version"] += item["has_version"]
             chips[item["status"]] += 1
-            chips[item["rep"]] += 1
-            if _matches(item, flt):
-                matched.append(item)
+            if _matches(item, other_filters):
+                chips[item["rep"]] += 1
+                if flt["rep"] in ("any", item["rep"]):
+                    matched.append(item)
         active_filters = _filter_params(flt)
         flt["active"] = bool(active_filters)
         can_add = bool(g.accounts and config.managed_inventory and {"view", "manage_inventory"} <= g.permissions)
@@ -1092,7 +1094,7 @@ def create_web_blueprint(config):
             if count:
                 quick.append({"levels": levels, "label": label, "count": count})
         tech_rows, product_groups, visible = [], [], []
-        group_count = 0
+        group_count = matched_sites = 0
         product_page = product_pages = 1
         if page == "products" and matched:
             from .tech_report import read_results
@@ -1100,7 +1102,10 @@ def create_web_blueprint(config):
             by_category = flt["view"] == "category"
             by_tech = flt["view"] == "tech"
             if by_tech:
-                pages = _technology_pages(_technology_rows(matched, products), "items")
+                groups = _technology_rows(matched, products)
+                group_count = len(groups)
+                matched_sites = len({_site_label(item) for item in matched})
+                pages = _technology_pages(groups, "items")
                 product_pages = len(pages)
             else:
                 product_pages = math.ceil(len(matched) / _ROW_LIMIT)
@@ -1349,7 +1354,7 @@ def create_web_blueprint(config):
                                confidence_choices=_CONFIDENCE_CHOICES,
                                can_add=can_add, can_report=can_report, ready_shown=ready_shown,
                                quick_actions=quick, reported_warning=reported_warning,
-                               product_groups=product_groups, group_count=group_count,
+                               product_groups=product_groups, group_count=group_count, matched_sites=matched_sites,
                                groups_label="site" if flt["view"] == "site" else "category",
                                groups_collapsed=not any(group["open"] for group in product_groups), product_urls=product_urls,
                                filter_chips=filter_chips, active_filter_count=len(active_filters),

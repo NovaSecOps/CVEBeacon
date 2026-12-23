@@ -29,7 +29,8 @@
 {% endcall %}
 {% endif %}
 {% if result.findings %}
-<p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {% if result.exploited is none %}Exploitation unknown{% else %}{{ result.exploited }} known exploited{% endif %}</p>
+<p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {% if result.exploited is none %}KEV status unknown{% else %}{{ result.exploited }} on KEV lists{% endif %}</p>
+{% if result.kev_lists %}<p>KEV lists checked · {{ result.kev_lists|join(', ') }}</p>{% endif %}
 <p>Highest CVSS seen · {% if result.highest is not none %}<strong>{{ result.highest }}</strong> {{ severity_badge(result.severity) }}{% else %}Unknown{% endif %} · {{ result.unscored }} unscored</p>
 {% if result.unassigned %}<p>{{ result.unassigned }} {{ 'advisory' if result.unassigned == 1 else 'advisories' }} without a CVE · {% if result.versioned %}{{ result.other_affected }} affected · {% endif %}{{ result.other_review }} {{ 'needs' if result.other_review == 1 else 'need' }} review</p>{% endif %}
 {% else %}
@@ -79,13 +80,13 @@
 {% if result %}
 </details>
 {% if result.findings %}
-{% call card('Advisories', 'Known exploitation comes first, then the highest scores. Open a row for evidence.') %}
+{% call card('Advisories', 'KEV listings come first, then the highest scores. Open a row for evidence.') %}
 {% for group in result.findings | batch(50) %}
 <details class="disclosure" name="advisories"{% if loop.first %} open{% endif %}>
 <summary>{{ loop.index0 * 50 + 1 }}–{{ loop.index0 * 50 + group | length }} of {{ result.findings | length }}</summary>
 {% for f in group %}
 <details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
-{% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
+{% for listing in f.listings %}{{ kev_badge(listing) }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
 {{ finding_detail(f, vulncheck_on, result.cvedb_on) }}
 </details>

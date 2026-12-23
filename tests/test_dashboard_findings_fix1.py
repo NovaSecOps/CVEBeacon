@@ -279,7 +279,7 @@ def test_zero_count_switches_omit_already_selected_filters(setup):
     for label in ("Affected findings", "CISA KEV findings"):
         assert stat_value(client, page, label) == "0"
         assert f'aria-label="Show these · {label}"' not in page
-    assert "Recorded as affected" not in page and "CISA known exploited" in page
+    assert "Recorded as affected" not in page and 'for="f-cisa">CISA KEV</label>' in page
     assert 'aria-label="Show these · Findings needing review"' in page
 
 

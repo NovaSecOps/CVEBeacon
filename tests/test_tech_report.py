@@ -2264,7 +2264,10 @@ def test_products_count_every_detection_across_pages(seeded, count):
                          for i in range(count)])
     for view in ("site", "category", "tech"):
         text = browser.get("/web-assets/products", query_string={"client": CLIENT, "view": view}).text
-        assert f"Showing {count} of {count} products." in text
+        if view == "tech":
+            assert f"{count} detections · {count} technologies · 1 site." in text
+        else:
+            assert f"Showing {count} of {count} products." in text
         assert "only the first 1,000" not in text
 
 
@@ -2335,3 +2338,13 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
     exported = export(seeded, **query).json["technologies"]
     assert [unescape(row) for row in rows] == [item["technology"] for item in exported]
     assert page(seeded, **query, print="1").text.count('class="report-tech-card"') == len(rows)
+
+
+def test_confidence_uses_product_colours_and_whole_heading(seeded):
+    assert "badge-conf-high" in page(seeded).text
+    css = seeded[1].get("/static/tech_report.css").text
+    for view in ("site", "flat"):
+        rule = re.search(rf"\.tech-report-{view}-table thead th\.tech-report-confidence-col {{([^}}]+)}}", css)
+        assert rule and "white-space: nowrap" in rule[1]
+    badges = re.search(r"\.tech-report-table \.badge \{([^}]+)\}", css)
+    assert badges and "max-width: 100%" in badges[1] and "white-space: normal" in badges[1]

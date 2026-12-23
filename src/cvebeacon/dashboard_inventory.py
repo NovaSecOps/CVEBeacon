@@ -65,6 +65,11 @@ class PendingUpload:
     new_client: str = ""
     file_client: str = ""
     proposed: str = ""
+    chose_unassigned: bool = False
+
+    @property
+    def needs_choice(self):
+        return self.key == UNASSIGNED_KEY and bool(self.proposed) and not self.chose_unassigned
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,10 +261,16 @@ def client_results(config, **selection):
         config.database_path, include_cvedb_only=config.cvedb_active(), scan_status=status, **selection,
     )
     status["stale"] = bool(scan and _old(scan.completed_at, datetime.now(timezone.utc)))
+    counts = current_client_counts(config)
+    status["inventory_error"] = counts is None
+    return scan, summaries, total, status, counts
+
+
+def current_client_counts(config):
     try:
         inventory = config.effective_inventory
         if inventory is None:
-            counts = Counter()
+            return Counter()
         else:
             snapshots = config.database_path.parent / "web-inventory"
             stamp = _report_inventory_stamp(inventory, snapshots)
@@ -269,11 +280,9 @@ def client_results(config, **selection):
                 assets = load_inventory(inventory, snapshot_directory=snapshots, managed_warnings=warnings)
                 return None if warnings else Counter(asset.client.casefold() for asset in assets)
 
-            counts = current_app.extensions["client_asset_counts"].get(stamp, read_counts)
+            return current_app.extensions["client_asset_counts"].get(stamp, read_counts)
     except (OSError, CVEBeaconError, UnicodeError):
-        counts = None
-    status["inventory_error"] = counts is None
-    return scan, summaries, total, status, counts
+        return None
 
 
 def create_blueprint(config):
@@ -969,7 +978,7 @@ def create_blueprint(config):
             review_url=review_url, general=general, is_unassigned=unassigned,
             token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
             pasted=pending and pending.pasted, conflict=status == 409,
-            proposed=pending.proposed if pending else "",
+            proposed=pending.proposed if pending else "", needs_choice=pending and pending.needs_choice,
             file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
 
@@ -1055,6 +1064,8 @@ def create_blueprint(config):
         pending = pending_uploads.get(token, key)
         if pending is None:
             return render_template("inventory.html", save_notice="This preview has expired."), 409
+        if action == "save" and pending.needs_choice:
+            abort(400)
         if action == "edit" and pending.pasted:
             pending_uploads.remove(token)
             paste = dict(pasted_text=pending.data.decode("utf-8"), paste_format=pending.suffix[1:])
@@ -1186,7 +1197,12 @@ def create_blueprint(config):
         pending = pending_uploads.get(token)
         if pending is None:
             return render_template("inventory.html", save_notice="This preview has expired."), 409
-        if action in {"switch", "create"}:
+        if action == "unassigned":
+            if not pending.needs_choice:
+                abort(400)
+            token = pending_uploads.add(replace(pending, chose_unassigned=True))
+            action = "preview"
+        elif action in {"switch", "create"}:
             create = action == "create"
             if not (pending.file_client or pending.proposed):
                 abort(400)
@@ -1204,6 +1220,7 @@ def create_blueprint(config):
             except (OSError, StateError):
                 return render_inventory_add(error="The upload could not be read. Check storage and retry.", status=503)
             pending = replace(pending, key=target[0], client=client, profile=profile, new_client=client if create else "",
+                              chose_unassigned=target[0] == UNASSIGNED_KEY,
                               previous=_revision(previous_data), profile_revision=revision, expires=monotonic() + PREVIEW_TTL)
             token = pending_uploads.add(pending)
         profile = pending.profile or {"name": "No client", "notes": "", "contact": ""}

@@ -1362,7 +1362,7 @@ def test_neither_needs_two_successful_checks(tmp_path):
                        [(source, NOW.isoformat()) for source in ("cisa_kev", "eu_kev")])
     assert [row.cve_id for row in store.search(kev="neither").records] == ["CVE-2026-0001"]
     assert [row.cve_id for row in store.search(kev="unknown").records] == ["CVE-2026-0002"]
-    assert "<dt>EU KEV</dt><dd>No</dd>" in client.get(path).text
+    assert "<dt>EU KEV</dt><dd>Not listed</dd>" in client.get(path).text
     response = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
     assert "Known exploited: no" in response.text and "EU KEV: no" in response.text
     app.extensions["dashboard_jobs"].shutdown()

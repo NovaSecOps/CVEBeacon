@@ -38,9 +38,11 @@ form.tech-report-filters {
 .tech-report-table { table-layout: fixed; }
 .tech-report-table th, .tech-report-table td {
   min-width: 0; overflow-wrap: anywhere; vertical-align: top;
-  padding: 8px 10px;
+  padding: 8px 6px;
 }
 .tech-report-table th { white-space: normal; }
+.tech-report-table thead th { overflow-wrap: normal; }
+.tech-report-table .badge { max-width: 100%; padding-inline: 4px; white-space: normal; overflow-wrap: normal; }
 .tech-report-table tbody th {
   background: inherit;
   color: var(--text);
@@ -51,14 +53,14 @@ form.tech-report-filters {
 .tech-report-site-table { min-width: 58rem; }
 .tech-report-flat-table { min-width: 112rem; }
 
-.tech-report-site-table thead th.tech-report-name { width: 14%; }
+.tech-report-site-table thead th.tech-report-name { width: 13%; }
 .tech-report-site-table thead th.tech-report-versions { width: 10%; }
-.tech-report-site-table thead th.tech-report-confidence-col { width: 11%; }
-.tech-report-site-table thead th.tech-report-status { width: 10%; }
-.tech-report-site-table thead th.tech-report-window { width: 16%; }
+.tech-report-site-table thead th.tech-report-confidence-col { width: 13%; white-space: nowrap; }
+.tech-report-site-table thead th.tech-report-status { width: 12%; }
+.tech-report-site-table thead th.tech-report-window { width: 11%; }
 .tech-report-site-table thead th.tech-report-severity { width: 10%; }
 .tech-report-site-table thead th.tech-report-kev { width: 9%; }
-.tech-report-site-table thead th.tech-report-exploit { width: 12%; }
+.tech-report-site-table thead th.tech-report-exploit { width: 14%; }
 .tech-report-site-table thead th.tech-report-epss { width: 8%; }
 
 .report-tech-cards { display: none; }
@@ -66,14 +68,14 @@ form.tech-report-filters {
 .tech-report-flat-table thead th.tech-report-site { width: 9rem; }
 .tech-report-flat-table thead th.tech-report-name { width: 10rem; }
 .tech-report-flat-table thead th.tech-report-versions { width: 8rem; }
-.tech-report-flat-table thead th.tech-report-confidence-col { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-confidence-col { width: 8rem; white-space: nowrap; }
 .tech-report-flat-table thead th.tech-report-status { width: 9rem; }
-.tech-report-flat-table thead th.tech-report-window { width: 17rem; }
+.tech-report-flat-table thead th.tech-report-window { width: 15rem; }
 .tech-report-flat-table thead th.tech-report-current { width: 6rem; }
 .tech-report-flat-table thead th.tech-report-severity { width: 7rem; }
 .tech-report-flat-table thead th.tech-report-cvss { width: 5rem; }
 .tech-report-flat-table thead th.tech-report-kev { width: 7rem; }
-.tech-report-flat-table thead th.tech-report-exploit { width: 7rem; }
+.tech-report-flat-table thead th.tech-report-exploit { width: 8rem; }
 .tech-report-flat-table thead th.tech-report-epss { width: 6rem; }
 .tech-report-flat-table thead th.tech-report-published { width: 7rem; }
 .tech-report-flat-table thead th.tech-report-found { width: 7rem; }

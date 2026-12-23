@@ -75,7 +75,7 @@
       {{ field(label, name, type='date', value=filters[name]) }}
       {% endfor %}
     </div>
-    <div class="field"><label for="filter-clients">Affected clients, one exact name per line</label><textarea id="filter-clients" name="client_names" rows="3" maxlength="2569">{{ filters.client|join('\n') }}</textarea></div>
+    <div class="field"><label for="filter-clients">Clients with matching assets, one exact name per line</label><textarea id="filter-clients" name="client_names" rows="3" maxlength="2569">{{ filters.client|join('\n') }}</textarea></div>
     <div class="field field-check"><input id="filter-unassigned" type="checkbox" name="unassigned" value="yes" {{ 'checked' if filters.unassigned }}><label for="filter-unassigned">No client</label></div>
     <div class="explorer-fields">
       <div class="field"><label for="filter-vendors">Vendors, one exact name per line</label><textarea id="filter-vendors" name="vendor_names" rows="3" maxlength="2419">{{ filters.vendor_names|join('\n') }}</textarea></div>
@@ -135,7 +135,7 @@
   <td class="num">{% set highest = item.highest_score %}{% if highest %}<details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}</summary>{{ cvss_scores(item.cvss_scores) }}{% if item.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}</details>{% else %}Not available{% endif %}</td>
   <td class="num">{{ item.epss if item.epss is not none else 'Not available' }}</td>
   <td>{% for name, added in [('CISA', item.cisa_kev_added), ('EU', item.eu_kev_added)] %}
-    {% if added %}{{ kev_badge(name) }}{% else %}{{ name }}: {{ 'Unknown' if (item.cve_id, name) in result.unchecked else 'No' }}{% endif %}
+    {% if added %}{{ kev_badge(name) }}{% else %}{{ name }}: {{ 'Unknown' if (item.cve_id, name) in result.unchecked else 'Not listed' }}{% endif %}
   {% endfor %}</td>
   <td>{{ exploitation(item) }}</td>
 </tr>
@@ -146,5 +146,5 @@
 {{ empty_state('No CVEs match these filters.', 'Change or clear the filters to see other stored CVEs.') }}
 {% endif %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'CVEs') }}{% endif %}
-{% if result.records %}<p class="help">Exploitation shows what sources report. “None” does not prove a flaw is not exploited, and “Unknown” means no source has assessed it. KEV “No” means no list entry was found, not that the flaw is unused.</p>{% endif %}
+{% if result.records %}<p class="help">Exploitation shows what sources report. “None” does not prove a flaw is not exploited, and “Unknown” means no source has assessed it. “Not listed” means the KEV list has no entry. Other sources can still report active exploitation.</p>{% endif %}
 {% endblock %}

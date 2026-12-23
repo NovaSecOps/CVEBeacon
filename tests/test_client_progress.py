@@ -154,7 +154,7 @@ def test_reasons_mixed_status_and_private_print(page):
     assert "<article" not in text and "First seen" not in text
     detail = body(browser, client="Alder")
     assert "2026-10-01" in plain(detail).split("First seen", 1)[1]
-    assert "also needs review" in detail.lower()
+    assert "Needs review (1) · e" in plain(detail)
     one = body(browser, client="ALDER", print="yes")
     assert "Birch" not in one and "PRIVATE" not in one and "<form" not in one
     for words in ("Version changed", "1 → 2", "Asset removed", "Moved to another client",
@@ -235,8 +235,8 @@ def test_partial_checks_and_absent_clients(page):
     for output in (body(browser), text):
         assert "5 advisories not compared" in output
         assert overview(output)[-1][-3:] == ("0", "0", "3")
-        assert overview(output)[1][0] == "Earlier 1 not compared"
-        assert overview(output)[2][0] == "Later 1 not compared"
+        assert overview(output)[1][0] == "Earlier No longer in the inventory 1 not compared"
+        assert overview(output)[2][0] == "Later No longer in the inventory 1 not compared"
     assert "Asset removed" not in text
 
 
@@ -249,7 +249,7 @@ def test_progress_key_and_running_print_header(page):
         for output in ({}, {"print": "yes"}):
             text = body(browser, **selection, **output)
             assert "source, version or scan detail" in text and "missed a required source" not in text
-            assert "Known exploited counts affected advisories on the CISA or EU" in text
+            assert "CISA or EU KEV counts affected advisories" in text
             assert "CVSS rates severity from 0 to 10" in text and "New includes" in text
             assert "only comparable advisories" in text
             if output:
@@ -285,7 +285,7 @@ def test_uncompared_detail_keeps_both_observations_without_a_trend(page):
         section = plain(body(browser, **query).split("Not compared · 1")[1])
         assert "→" not in section
         assert "CVSS earlier 8.5 · latest 5.0" in section
-        assert "Known exploited earlier Yes · latest No" in section
+        assert "CISA or EU KEV earlier Yes · latest Not listed" in section
 
 
 def test_ambiguous_aliases_and_changed_status(page):
@@ -360,7 +360,7 @@ def package(row, **statuses):
 
 
 @pytest.mark.parametrize("old,new,expected", [
-    (True, False, "Yes → not recorded"), (False, True, "not recorded → No"),
+    (True, False, "Yes → not recorded"), (False, True, "not recorded → Not listed"),
 ])
 def test_unchecked_list_cannot_prove_no(page, old, new, expected):
     path, browser = page
@@ -370,7 +370,7 @@ def test_unchecked_list_cannot_prove_no(page, old, new, expected):
     scan(store, NOW, health(risk(eu=False if new else None),
                             cisa_kev="ok", eu_kev="ok" if new else "disabled"))
     text = plain(body(browser))
-    assert f"Known exploited {expected}" in text
+    assert f"CISA or EU KEV {expected}" in text
     assert "CISA or EU" in text
 
 
@@ -382,14 +382,14 @@ def test_list_switched_off_retains_only_positive_detail(page):
     scan(store, NOW, *(health(risk(asset, name, eu=None), cisa_kev="ok", eu_kev="disabled")
                        for asset, name in [("a", "POSITIVE"), ("b", "NEGATIVE")]))
     text = plain(body(browser))
-    assert "Known exploited 1 → 1 (1 not recorded)" in text
-    assert "POSITIVE Known exploited Yes → Yes" in text
-    assert "NEGATIVE Known exploited No → not recorded" in text
+    assert "CISA or EU KEV 1 → 1 (1 not recorded)" in text
+    assert "POSITIVE CISA or EU KEV Yes → Yes" in text
+    assert "NEGATIVE CISA or EU KEV Not listed → not recorded" in text
 
 
 @pytest.mark.parametrize("cisa,eu,vc,lists,answer", [
-    (False, None, False, "CISA", "No → No"),
-    (None, False, False, "EU", "No → No"),
+    (False, None, False, "CISA", "Not listed → Not listed"),
+    (None, False, False, "EU", "Not listed → Not listed"),
     (None, None, True, "VulnCheck", "not recorded → Yes"),
     (None, None, False, "", None),
 ])
@@ -405,11 +405,11 @@ def test_only_enabled_lists_count(page, monkeypatch, cisa, eu, vc, lists, answer
                                   eu_kev="disabled" if eu is None else "ok"))
     text = plain(body(browser))
     if answer:
-        assert f"Known exploited {answer}" in text
-        assert f"Known exploited counts affected advisories on the {lists} list." in text
+        assert f"{lists} KEV {answer}" in text
+        assert f"{lists} KEV counts affected advisories" in text
     else:
-        assert "No exploitation lists enabled" in text and "Known exploited 0" not in text
-        assert "Known exploited Yes" not in text
+        assert "No KEV lists enabled" in text and "KEV lists 0" not in text
+        assert "KEV lists Yes" not in text
 
 
 def shodan(asset="one"):
@@ -532,8 +532,8 @@ def test_first_scan_outage_does_not_hide_later_complete_answers(page, source, ci
     scan(store, NOW, health(risk(), **complete))
     with store.transaction() as db:
         assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (prior,)).fetchone()
-    assert "Known exploited 0 → 0" in plain(body(browser))
-    assert "Known exploited No → No" in plain(body(browser))
+    assert "CISA or EU KEV 0 → 0" in plain(body(browser))
+    assert "CISA or EU KEV Not listed → Not listed" in plain(body(browser))
 
 
 def test_overview_names_findings_that_were_not_compared(page, monkeypatch):
@@ -545,8 +545,8 @@ def test_overview_names_findings_that_were_not_compared(page, monkeypatch):
     scan(store, NOW, health(result("one"), shodan_cvedb="failed"), health(other, shodan_cvedb="failed"))
     for query in ({}, {"print": "yes"}):
         text = body(browser, **query)
-        assert overview(text)[0][0] == "Alder 1 not compared" and overview(text)[0][3] == "1 → 0"
-        assert overview(text)[1][0] == "Birch"
+        assert overview(text)[0][0] == "Alder No longer in the inventory 1 not compared" and overview(text)[0][3] == "1 → 0"
+        assert overview(text)[1][0] == "Birch No longer in the inventory"
         assert text.index("1 advisory not compared") < text.index("<table")
 
 
@@ -585,6 +585,7 @@ def test_print_and_mobile_keep_labels_whole(page):
     assert re.search(r"td::before\s*\{[^}]*overflow-wrap: normal", screen)
     assert re.search(r"\.progress-table th\s*\{[^}]*overflow-wrap: normal", css)
     assert ".progress-overview + .progress-client" in paper
+    assert "line-height: 1.25" in paper
 
 
 def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):
@@ -604,7 +605,7 @@ def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):
     scan(store, NOW, risk(score=6.2), risk("other", client="Birch"))
     assert overview(body(browser))[0][2] == "1 → 0"
     text = plain(body(browser, client="Alder"))
-    assert "CVSS 7.4 → 6.2" in text and "Known exploited Yes → No" in text
+    assert "CVSS 7.4 → 6.2" in text and "CISA or EU KEV Yes → Not listed" in text
     assert "9.9" not in text and "2.1" not in text
     scan(store, "2026-11-01", result("one"), risk("other", client="Birch"))
     text = plain(body(browser, client="Alder", date="2026-10-01"))
@@ -665,13 +666,14 @@ def test_retained_risk_is_not_a_fresh_observation(page, source):
                                          source_health=(health,)))
     scan(store, NOW, result("one"))
     text = plain(body(browser))
-    assert "Earlier scan 2026-09-10" in text and "CVSS 3.1" in text and "Known exploited Yes" in text
+    assert "Earlier scan 2026-09-10" in text and "CVSS 3.1" in text and "CISA or EU KEV Yes" in text
     with store.transaction() as db:
         assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (previous,)).fetchone()
         # A restored history may label a partial scan as completed.
         db.execute("UPDATE runs SET status='completed' WHERE run_id=?", (previous,))
     text = plain(body(browser))
-    assert "Not compared · 1" in text and "Known exploited not recorded" in text
+    lists = "CISA" if source == "cisa_kev" else "CISA or EU"
+    assert "Not compared · 1" in text and f"{lists} KEV not recorded" in text
     assert ("CVSS not recorded" if source == "nvd" else "CVSS 3.1") in text
 
 
@@ -687,7 +689,7 @@ def test_prior_primary_reassignment_breaks_event_continuity(page):
     with store.transaction() as db:
         db.execute("UPDATE scan_findings SET advisory_id='CVE-2026-1300' WHERE run_id=?", (merged,))
     text = plain(body(browser))
-    assert "CVSS not recorded" in text and "Known exploited not recorded" in text
+    assert "CVSS not recorded" in text and "CISA or EU KEV not recorded" in text
 
 
 def test_unreadable_history_on_a_client_request(page):
@@ -708,7 +710,7 @@ def test_overview_total_and_latest_only_links(page):
     text = body(browser, date="2026-10-02")
     assert "<article" not in text and "CVE-2026-1200" not in text
     assert overview(text)[-1] == ("All clients", "3 → 3", "2 (1 not recorded) → 2 (1 not recorded)",
-                                  "0 → 0", "0 → 0", "1", "1", "0")
+                                  "0 → 0", "0 → 0", "0 → 0", "1", "1", "0")
     link = unescape(re.search(r'<a href="([^"]+)">Alder &amp; Co</a>', text)[1])
     assert "date=2026-10-02" in link
     detail = browser.get(link).text
@@ -805,9 +807,12 @@ def expected(client, old, new, past, latest):
         return f"{left if before else '—'} → {right if after else '—'}"
 
     held = len(groups["Not compared"])
-    row = (client + (" Partial checks" if partial else "") + (f" {held} not compared" if held else ""), pair(len(confirmed), len(affected)),
+    def review(assets, owned):
+        return sum(False in assets[a][3].values() for a in owned)
+
+    row = (client + " No longer in the inventory" + (" Partial checks" if partial else "") + (f" {held} not compared" if held else ""), pair(len(confirmed), len(affected)),
            pair(sum(any(past[n][1:]) for n in confirmed), sum(any(latest[n][1:]) for n in affected)),
-           pair(len(prior - confirmed), len(current - affected)), pair(0, 0),
+           pair(len(prior - confirmed), len(current - affected)), pair(0, 0), pair(review(old, before), review(new, after)),
            *(str(len(groups[label])) if before and after else "—" for label in ("New", "No longer found")),
            str(len(partial)))
     return row, groups, prior, current
@@ -867,7 +872,7 @@ def test_random_histories_against_rendered_page(page):
                         held_pair = title == "Not compared" and len(values) == 2
                         prefix, divider = ("earlier ", " · latest ") if held_pair else ("", " → ")
                         assert "CVSS " + prefix + divider.join(str(v[0]) for v in values) in plain(item)
-                        assert "Known exploited " + prefix + divider.join("Yes" if any(v[1:]) else "No" for v in values) in plain(item)
+                        assert "CISA or EU KEV " + prefix + divider.join("Yes" if any(v[1:]) else "Not listed" for v in values) in plain(item)
                         if title == "No longer found":
                             assets = sorted(a for a, fields in old.items() if fields[0] == name and n in fields[3])
                             for asset in assets[:3]:
@@ -925,3 +930,38 @@ def test_missing_package_name_cannot_confirm_removal(page):
         db.execute("UPDATE scan_assets SET payload_json=json_remove(payload_json,'$.asset.product') WHERE run_id=?", (now,))
     row, = client_progress(path, oldest=True)["clients"]
     assert row["gone"] == 0 and row["gaps"] == 1
+
+
+def test_mixed_assets_and_list_membership_in_both_views(page):
+    path, browser = page
+    store = StateStore(path)
+    for stamp in (THEN, NOW):
+        review = risk("review-id")
+        scan(store, stamp, risk("affected-id"),
+             replace(review, findings=(replace(review.findings[0], applicability=Applicability.NEEDS_REVIEW),)),
+             result("other", client="Birch"))
+    for options in ({}, {"print": "yes"}):
+        for client in (None, "Alder"):
+            markup = body(browser, **options, **({"client": client} if client else {}))
+            text = plain(markup)
+            assert "CISA or EU KEV" in text and "Assets needing review" in text
+            assert "Inconclusive assets have missing or unknown coverage, or coverage needing review" in text
+            if not client:
+                assert overview(markup)[0][3:6] == ("0 → 0", "0 → 0", "1 → 1")
+            if client or options:
+                assert "Affected advisories 1 → 1" in text
+                assert "Advisories needing review 0 → 0" in text
+                assert "Affected (1) · affected-id" in text
+                assert "Needs review (1) · review-id" in text
+                assert "Not listed → Not listed" in text
+
+
+def test_comparison_end_and_removed_client(page, monkeypatch):
+    path, browser = page
+    scan(StateStore(path), NOW, result("a", "CVE-2026-1122"), result("b", client="Birch"))
+    assert "always ends at the latest successful scan" in body(browser).split("</form>", 1)[0]
+    for query in ({}, {"client": "Alder"}, {"client": "Alder", "print": "yes"}):
+        assert "No longer in the inventory" in body(browser, **query)
+    for counts in (None, {"alder": 1}):
+        monkeypatch.setattr("cvebeacon.dashboard_inventory.current_client_counts", lambda config: counts)
+        assert "No longer in the inventory" not in body(browser, client="ALDER")

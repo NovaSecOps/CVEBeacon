@@ -99,7 +99,7 @@ def test_ordinary_inventory_updates_clients_home_alerts_and_exports(mixed):
     assert 'href="/findings?view=coverage"' in home
     assert "of 196 coverage records" in browser.get("/findings?view=coverage").text
     totals = client_progress(config.database_path, oldest=True)["totals"]
-    assert totals["then"] == totals["now"] == (16, 0, 0, 0, 196, 148)
+    assert totals["then"] == totals["now"] == (16, 0, 0, 0, 196, 148, 48)
     assert totals["gaps"] == 0
     for url in ("/watch/clients", f"/watch/clients/{client_key('Client-0')}?name=Client-0"):
         text = plain(browser.get(url).text)
@@ -157,7 +157,7 @@ def test_answered_empty_search_is_quiet_but_lost_results_are_held(mixed):
     assert cli._run_scan(config) == 4
     report = client_progress(config.database_path, oldest=True, printable=True)
     assert report["totals"]["gaps"] == report["totals"]["gone"] == 0
-    assert report["totals"]["held"] == 1 and report["totals"]["now"][-2:] == (4, 4)
+    assert report["totals"]["held"] == 1 and report["totals"]["now"][4:] == (4, 4, 0)
     assert not read_latest_successful_scan(config.database_path).findings
     for mode in ("", "&print=yes"):
         text = plain(browser.get(URL + "?oldest=yes" + mode).text)
