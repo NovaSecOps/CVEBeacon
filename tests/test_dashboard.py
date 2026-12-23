@@ -136,7 +136,7 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     store.record_scan([result()])
     store.record_scan([result(status=A.NOT_AFFECTED, health=H.DEGRADED)])
     text = client.get("/findings").text
-    assert "One finding per asset and advisory. Use the Observation filter to separate the latest scan from retained findings and incomplete checks." in text
+    assert "Findings recorded for your inventory, including retained observations from earlier scans." in text
     assert "Every known vulnerability" not in text
     assert "Stored observations, grouped by client and asset." in text
     assert "newest evidence first" not in text
@@ -146,7 +146,7 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     assert "unknown coverage is not the same as no vulnerabilities" in text
     assert "Retained observations are not proof of current coverage" in text
     assert '<span class="badge badge-warning">Retained observation</span>' in text
-    assert "The latest check was incomplete. Current status is unknown." in text
+    assert "Not refreshed in the latest scan or over 24 hours old" in text
 
 
 def test_findings_historical_row_keeps_warning_badge(setup):
@@ -304,7 +304,7 @@ def test_findings_summary_and_chips_preserve_filters(setup):
     store.record_scan([result()])
     text = client.get("/findings?q=Widget").text
     assert '<a class="stat stat-critical" href="/findings?q=Widget&amp;applicability=affected"><span class="stat-value">1</span>' in text
-    assert '<a class="stat" href="/findings?q=Widget&amp;cisa=yes"><span class="stat-value">1</span><span class="stat-label">CISA KEV findings</span>' in text
+    assert '<a class="stat" href="/findings?q=Widget&amp;cisa=yes"><span class="stat-value">1</span><span class="stat-label">KEV</span>' in text
     assert '<a class="filter-chip" href="/findings">Search: Widget' in text
     assert "Filters (1 active)" in text
     assert "data-active-filters" in text
@@ -328,8 +328,8 @@ def test_findings_group_by_client_and_asset_with_row_details(setup):
     assert text.count('<section class="finding-asset"') == 2
     assert text.count('<details class="row-details">') == 2
     assert "first reason" in text and "second reason" in text
-    assert '<span class="badge badge-danger">1 finding · affected</span>' in text
-    assert '<span class="badge badge-warning">1 finding · needs review</span>' in text
+    assert '<span class="badge badge-danger">1 affected</span>' in text
+    assert '<span class="badge badge-warning">1 needs review</span>' in text
 
 
 def test_findings_coverage_callout_links_to_filtered_views(setup):

@@ -4,6 +4,11 @@
 {% block title %}Manual query · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('Manual query', 'Check one product or package without saving findings or changing alerts.') }}
+{% if changed_client %}
+{% call callout('warning', 'This detection has changed') %}
+<p>Open <a href="{{ url_for('web.products', client=changed_client) }}">Products</a> and choose <strong>Check</strong> again to use the current detection. You can also check the entries below without a client or site.</p>
+{% endcall %}
+{% endif %}
 {% if web %}
 <p class="break">Detected on {{ web.site }} for {{ web.client }}{% if web.product and mode == 'package' %} · {{ web.product }}{% endif %}. Only software details go to public sources.</p>
 {% endif %}
@@ -56,12 +61,12 @@
   'cpe': 'For example, cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*'
 } %}
 {% call card('Describe what to check', 'Only enter public software details. The check sends them to enabled public sources and may take several minutes.') %}
-{% if errors.mode %}
+{% if errors.mode or changed_client %}
 {% for key in labels if key not in values and request.form.getlist(key) | length == 1 %}
 {{ field(labels[key], key, value=request.form[key], help='This entry is outside the selected mode and will be left out.') }}
 {% endfor %}
 {% endif %}
-<form method="post" class="stack">
+<form method="post" class="stack"{% if changed_client %} action="{{ url_for('query') }}"{% endif %}>
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">
 {% for key, value in values.items() %}
@@ -82,7 +87,7 @@
 <details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
 {% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
-{{ finding_detail(f, vulncheck_on, result.cvedb_on) }}
+{{ finding_detail(f, vulncheck_on) }}
 </details>
 {% endfor %}
 </details>

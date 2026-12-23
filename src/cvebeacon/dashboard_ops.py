@@ -10,6 +10,7 @@ import stat
 import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from flask import (
     Blueprint, abort, current_app, g, redirect, render_template, request,
@@ -17,6 +18,7 @@ from flask import (
 )
 
 from . import scheduling
+from .clients import latest_successful_scan
 from .config import AppConfig
 from .dashboard_jobs import (
     FULL_HISTORY_OPERATIONS,
@@ -222,11 +224,13 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
     try:
         active = manager.store.active()
         queue_details = manager.queue_details()
+        last_failures = manager.store.last_failures()
     except JobHistoryUnavailable:
-        active, queue_details = None, {}
+        active, queue_details, last_failures = None, {}, ()
     return {
         "error": error,
         "active": active,
+        "last_failures": last_failures,
         "external_runs": external_runs,
         "schedule_summary": schedule,
         "schedule_state": schedule_state,
@@ -242,6 +246,18 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
             operation: _operation_label(operation) for operation in RETRY_OPERATIONS
         },
     }
+
+
+def _scan_since(config: AppConfig, job):
+    """The latest completed scan, if this finished job or a later one stored it."""
+    # Results are stored even when coverage is uncertain or a delivery fails.
+    if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"} or job.exit_code not in {0, 3, 4}:
+        return None
+    scan = latest_successful_scan(config.database_path)
+    try:
+        return scan if datetime.fromisoformat(scan.completed_at) >= datetime.fromisoformat(job.started_at) else None
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def _operation_label(operation: str) -> str:
@@ -579,7 +595,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
         if job is None:
             abort(404)
         return render_template(
-            "job.html", job=job, show_output=show_output(job),
+            "job.html", job=job, scan=_scan_since(config, job), show_output=show_output(job),
             log=_manager().store.log_tail(job) if show_output(job) else "",
             queue_detail=_manager().queue_details().get(job.id) if show_output(job) else None,
         )

@@ -62,6 +62,7 @@ class PendingUpload:
     mapping: tuple[tuple[str, str], ...] = ()
     pasted: bool = False
     new_client: str = ""
+    file_client: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +141,13 @@ def _replacement_counts(previous, client, assets):
         elif old != asset:
             changed += 1
     return added, changed, len(remaining)
+
+
+def _same_client(name, client):
+    try:
+        return bool(client) and client_key(name) == client_key(client)
+    except (ConfigurationError, ValueError):
+        return False
 
 
 def _users():
@@ -617,6 +625,39 @@ def create_blueprint(config):
             profile = {"name": name, "notes": "", "contact": ""}
         return key, name, profile
 
+    def file_target(preview):
+        """The existing client that every row of the file names, if there is one."""
+        if len(preview.clients) != 1 or preview.unnamed:
+            return None
+        try:
+            target = resolve_inventory_target(preview.clients[0], "")
+        except (ConfigurationError, ValueError):
+            return None
+        return target if active_path(target[0]) is not None else None
+
+    def read_target(key, client, profile):
+        """Read the current list, keeping the label of one saved before profiles existed."""
+        path = active_path(key)
+        if directory.exists() or directory.is_symlink():
+            private_directory(directory, owner_only=True)
+        previous_data = _current(path)
+        if key != UNASSIGNED_KEY and previous_data is not None:
+            profile_path = path.with_suffix(".client")
+            if not profile_path.exists() and not profile_path.is_symlink():
+                # A keyed inventory saved before profiles existed fixes its
+                # label in the file. Preview and profile use that label from
+                # the same bytes that produce the preview revision.
+                try:
+                    stored = normalized_client(read_inventory(previous_data)[0].client)
+                    if client_key(stored) != key:
+                        raise ValueError("file key does not match the client label")
+                except (ValueError, InventoryValidationError):
+                    pass
+                else:
+                    client = stored
+                    profile = {"name": stored, "notes": "", "contact": ""}
+        return client, profile, previous_data
+
     def read_upload_payload():
         files = request.files.getlist("inventory")
         pasted_values = request.form.getlist("pasted_rows")
@@ -867,6 +908,7 @@ def create_blueprint(config):
                 # An unreadable inventory may still be replaced after review.
                 pass
         target_name = "No client" if unassigned else client
+        ignored = [name for name in preview.clients if not _same_client(name, client)]
         if general:
             back_url = url_for(".index")
             back_label = "Back to Inventory"
@@ -881,12 +923,11 @@ def create_blueprint(config):
             review_url=review_url, general=general, is_unassigned=unassigned,
             token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
             pasted=pending and pending.pasted, conflict=status == 409,
+            file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
 
     def handle_upload(key, client, profile, *, general=False, selected_client="", new_client=""):
-        unassigned = key == UNASSIGNED_KEY
-        path = active_path(key)
-        if path is None:
+        if active_path(key) is None:
             abort(409)
         keep_pasted_text = ""
         paste_format = "csv"
@@ -902,33 +943,20 @@ def create_blueprint(config):
             paste_format = format_values[0].strip().casefold()
         try:
             data, suffix, keep_pasted_text, paste_format = read_upload_payload()
-            if directory.exists() or directory.is_symlink():
-                private_directory(directory, owner_only=True)
-            previous_data = _current(path)
-            if not unassigned and previous_data is not None:
-                profile_path = path.with_suffix(".client")
-                if not profile_path.exists() and not profile_path.is_symlink():
-                    # A keyed inventory saved before profiles existed fixes its
-                    # label in the file. Preview and profile use that label from
-                    # the same bytes that produce the preview revision.
-                    try:
-                        stored = normalized_client(read_inventory(previous_data)[0].client)
-                        if client_key(stored) != key:
-                            raise ValueError("file key does not match the client label")
-                    except (ValueError, InventoryValidationError):
-                        pass
-                    else:
-                        client = stored
-                        profile = {"name": stored, "notes": "", "contact": ""}
-            previous = _revision(previous_data)
+            client, profile, previous_data = read_target(key, client, profile)
             preview = _preview(data, suffix, client)
+            found = file_target(preview) if key == UNASSIGNED_KEY else None
+            if found:
+                key = found[0]
+                client, profile, previous_data = read_target(*found)
+                preview = _preview(data, suffix, client)
             token = pending_uploads.add(PendingUpload(
-                g.sid, key, data, suffix, previous, monotonic() + PREVIEW_TTL,
+                g.sid, key, data, suffix, _revision(previous_data), monotonic() + PREVIEW_TTL,
                 client=client, profile=profile, mapping=tuple(preview.mapping.items()),
-                pasted=bool(keep_pasted_text), new_client=new_client,
+                pasted=bool(keep_pasted_text), new_client=new_client, file_client=client if found else "",
             ))
             return preview_page(
-                key, profile, client, preview, token, "add", general=general, unassigned=unassigned,
+                key, profile, client, preview, token, "add", general=general, unassigned=key == UNASSIGNED_KEY,
                 previous_data=previous_data,
             )
         except ConfigurationError as exc:
@@ -992,7 +1020,8 @@ def create_blueprint(config):
                                             new_client=pending.new_client, **paste)
             return render_detail(key, profile, **paste)
         mode = _text(request.form, "mode", required=True)
-        if mode not in {"replace", "add"} or action not in {"preview", "previous", "next", "jump", "save"}:
+        if mode not in {"replace", "add"} or action not in {
+                "preview", "previous", "next", "jump", "save", *(("switch",) if general else ())}:
             abort(400)
         page_text = _text(request.form, "jump_page" if action == "jump" else "page", limit=6)
         if not page_text.isascii() or not page_text.isdecimal():
@@ -1072,6 +1101,20 @@ def create_blueprint(config):
         pending = pending_uploads.get(token)
         if pending is None:
             return render_inventory_add(error="This preview has expired. Upload the file again.", status=409)
+        if request.form.get("action") == "switch":
+            if not pending.file_client:
+                abort(400)
+            try:
+                target = (resolve_inventory_target(pending.file_client, "") if pending.key == UNASSIGNED_KEY
+                          else (UNASSIGNED_KEY, "", None))
+                client, profile, previous_data = read_target(*target)
+            except ConfigurationError as exc:
+                return render_inventory_add(error=str(exc), status=409)
+            except (OSError, StateError):
+                return render_inventory_add(error="The upload could not be read. Check storage and retry.", status=503)
+            pending = replace(pending, key=target[0], client=client, profile=profile,
+                              previous=_revision(previous_data), expires=monotonic() + PREVIEW_TTL)
+            token = pending_uploads.add(pending)
         profile = pending.profile or {"name": "No client", "notes": "", "contact": ""}
         return review_flow(pending.key, profile, pending.client, token, general=True)
 

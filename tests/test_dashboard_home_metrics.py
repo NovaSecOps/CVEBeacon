@@ -239,7 +239,7 @@ def test_kev_fix_preserves_affected_severity_and_needs_review_without_cve_ids(tm
     assert ('<span class="stat-value">3</span>'
             '<span class="stat-label">Affected findings</span>') in kpis
     assert ('<span class="stat-value">1</span>'
-            '<span class="stat-label">Findings needing review</span>') in kpis
+            '<span class="stat-label">Needs review</span>') in kpis
     secondary = home_secondary(page)
     for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
         assert (f'<strong class="home-secondary-value">1</strong>'
@@ -281,7 +281,7 @@ def test_home_shows_four_linked_kpis_and_four_secondary_numbers(tmp_path):
     assert kpis.count('<a class="stat') == 4
     for title in (
         "Affected findings",
-        "Findings needing review",
+        "Needs review",
         "Assets with unknown coverage",
         "Watch deliveries needing attention",
     ):
@@ -315,7 +315,7 @@ def test_partial_inventory_sources_hide_all_three_inventory_card_counts(tmp_path
 
     page = client.get("/")
     kpis = home_kpis(page.text)
-    for title in ("Affected findings", "Findings needing review", "Assets with unknown coverage"):
+    for title in ("Affected findings", "Needs review", "Assets with unknown coverage"):
         assert f'<span class="stat-value">Could not check</span><span class="stat-label">{title}</span>' in kpis
     assert client.get("/").text.count("An inventory source could not be read.") == 1
     assert kpis.count('href="/inventory"') == 3
@@ -366,7 +366,7 @@ def test_home_counts_only_matching_inventory_identity_and_version(
     )
     kpis = home_kpis(client.get("/").text)
     assert f'<span class="stat-value">{expected_affected}</span><span class="stat-label">Affected findings</span>' in kpis
-    assert f'<span class="stat-value">{expected_review}</span><span class="stat-label">Findings needing review</span>' in kpis
+    assert f'<span class="stat-value">{expected_review}</span><span class="stat-label">Needs review</span>' in kpis
     assert f'<span class="stat-value">{expected_unknown}</span><span class="stat-label">Assets with unknown coverage</span>' in kpis
     if expected_affected == "0":
         assert "No affected findings recorded for this inventory." in kpis
@@ -392,7 +392,7 @@ def test_home_inventory_read_error_shows_unknown_not_zero(tmp_path):
     config, _, client = make_home(tmp_path)
     config.inventory.path.write_text("not a valid inventory file\n", encoding="utf-8", newline="\n")
     kpis = home_kpis(client.get("/").text)
-    for title in ("Affected findings", "Findings needing review", "Assets with unknown coverage"):
+    for title in ("Affected findings", "Needs review", "Assets with unknown coverage"):
         assert f'<span class="stat-value">Could not check</span><span class="stat-label">{title}</span>' in kpis
     assert client.get("/").text.count("An inventory source could not be read.") == 1
     assert kpis.count('href="/inventory"') == 3
@@ -412,7 +412,7 @@ def test_home_marks_stale_inventory_counts_with_age_and_warning(tmp_path):
     page = client.get("/").text
     kpis = home_kpis(page)
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
-    assert '<span class="stat-value">Not known</span><span class="stat-label">Findings needing review</span>' in kpis
+    assert '<span class="stat-value">Not known</span><span class="stat-label">Needs review</span>' in kpis
     assert '<span class="stat-value">0</span>' not in kpis
     assert page.count("come from the last stored result and may be incomplete") == 1
     assert page.count("Stale scan data") == 1
@@ -435,7 +435,7 @@ def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     page = client.get("/").text
     kpis = home_kpis(page)
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
-    assert '<span class="stat-value">2</span><span class="stat-label">Findings needing review</span>' in kpis
+    assert '<span class="stat-value">2</span><span class="stat-label">Needs review</span>' in kpis
     assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
     assert home_severity(page).count(">Not known<") == 10
     assert page.count("coverage was incomplete") == 1

@@ -1289,10 +1289,6 @@ def _stage_restore(source, manifest, config, record, cleanup, *, undo=False):
     for row in manifest["databases"]:
         if row["exists"] and row["role"] not in record["skip"]:
             stage("database", row["backup"], Path(row["path"]), row, row["role"])
-            if row["role"] == "state" and not undo:
-                with closing(sqlite3.connect(items[-1].temporary)) as db, db:
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_changes'").fetchone():
-                        db.execute("DELETE FROM review_changes")
             if row["role"] == "jobs":
                 from .dashboard_jobs import restore_history
                 restore_history(items[-1].temporary, items[-1].target, undo=undo)
@@ -1473,9 +1469,6 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
         from .update_state import migrate
 
         _at(restored.database_path, migrate, load_config(config.config_path, allow_state_only=True))
-        if "state" in preserved:
-            with closing(sqlite3.connect(restored.database_path)) as db, db:
-                db.execute("DELETE FROM review_changes")
         progress.result = dict(
             restored=backup_id, safety=safety.id, safety_path=str(safety.path), kept=str(plan.kept),
             databases=sum(1 for item in items if item.kind == "database"),

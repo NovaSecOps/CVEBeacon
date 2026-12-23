@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'watch_macros.html' import stamp %}
-{% from 'macros.html' import client_warning, current_assets, review_assets %}
+{% from 'macros.html' import client_warning, current_assets %}
 {% from 'ui.html' import page_header, card, callout, empty_state, link_button, pagination %}
 {% block title %}Clients · CVEBeacon{% endblock %}
 {% block content %}
@@ -61,7 +61,7 @@
 {% if scan %}
 <p class="muted">Latest successful inventory scan completed {{ stamp(scan.completed_at) }}. {{ total }} client{{ '' if total == 1 else 's' }}.</p>
 {% if clients %}
-{% call card('At last successful scan', 'Each advisory counts once per client. If any asset is affected, other assets can still need review. Counts include dismissed findings.') %}
+{% call card('At last successful scan') %}
 <a class="client-expand" href="{{ url_for('watch.clients', page=page, expand=none if expanded else 'yes') }}">{{ 'Collapse all findings' if expanded else 'Show all findings' }}</a>
 {% for client in clients %}
 {% set client_query = '?client=' ~ (client.name|urlencode) if client.name.strip() else '' %}
@@ -72,7 +72,7 @@
     <span class="muted">{{ client.assets }} asset{{ '' if client.assets == 1 else 's' }} scanned</span>
     {% if detail %}<br>{{ current_assets(client.name, current_counts[client.name.casefold()] if current_counts is not none else none) }}{% endif %}
   </div>
-  {% for status, label, anchor, count in [('affected', 'Affected advisories', 'affected', client.affected), ('needs_review', 'Advisories needing review', 'needs-review', client.needs_review)] %}
+  {% for status, label, anchor, count in [('affected', 'Affected', 'affected', client.affected), ('needs_review', 'Needs review', 'needs-review', client.needs_review)] %}
   <div>
     <strong>{{ label }} · {% if detail %}<a aria-label="{{ client.name }} · {{ label }} · {{ count }}" href="{{ detail }}#{{ anchor }}">{{ count }}</a>{% else %}{{ count }}{% endif %}</strong>
     {% set items = findings[client.name][status] %}
@@ -87,10 +87,9 @@
     {% endif %}
   </div>
   {% endfor %}
-  <div><strong>Assets needing review · {% if detail %}{{ review_assets(client) }}{% else %}{{ client.review_assets }}{% endif %}</strong></div>
   {% if detail %}<div><a href="{{ url_for('watch.events', client=client.name) }}" aria-label="View alerts for {{ client.name }}">View alerts</a><br>
     <a href="{{ url_for('web.index', client=client.name) }}" aria-label="Web assets for {{ client.name }}">Web assets</a></div>{% endif %}
-  {% if client.omitted_findings %}<p class="muted">{{ client.findings|length }} advisories shown and {{ client.omitted_findings }} more.</p>{% endif %}
+  {% if client.omitted_findings %}<p class="muted">{{ client.findings|length }} findings shown and {{ client.omitted_findings }} more.</p>{% endif %}
 </article>
 {% endfor %}
 {% endcall %}

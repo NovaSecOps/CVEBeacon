@@ -151,10 +151,12 @@ def _evidence(
 
 
 def _merged_flag(records: Iterable[Any], field: str) -> bool | None:
-    values = [getattr(record, field, None) for record in records]
+    values = [getattr(record, field) for record in records]
     if any(value is True for value in values):
         return True
-    return False if all(value is False for value in values) else None
+    if any(value is False for value in values):
+        return False
+    return None
 
 
 def _vulncheck(
@@ -262,23 +264,25 @@ def _cvedb(
             cves.setdefault(record.cve_id.upper(), QueryCVE()).catalogs["shodan_cvedb_kev"] = record.kev
     enriched: list[Finding] = []
     for finding in findings:
-        matched = [records.get(identifier) for identifier in cve_ids(finding.vulnerability)]
-        if not any(matched):
+        identifiers = cve_ids(finding.vulnerability)
+        matched = [identifier for identifier in identifiers if identifier in records]
+        if not matched:
             enriched.append(finding)
             continue
+        metadata = [records[identifier] for identifier in matched]
         vulnerability = replace(
             finding.vulnerability,
-            shodan_cvedb_kev=_merged_flag(matched, "kev"),
-            shodan_cvedb_ransomware=_merged_flag(matched, "ransomware"),
+            shodan_cvedb_kev=_merged_flag(metadata, "kev"),
+            shodan_cvedb_ransomware=_merged_flag(metadata, "ransomware"),
         )
         evidence = finding.evidence + tuple(
             _evidence(
-                record,
+                records[identifier],
                 cisa=finding.vulnerability.cisa_kev is True,
                 eu=finding.vulnerability.eu_kev is True,
                 epss_score=finding.vulnerability.epss_score,
             )
-            for record in matched if record is not None
+            for identifier in matched
         )
         enriched.append(replace(finding, vulnerability=vulnerability, evidence=evidence))
 

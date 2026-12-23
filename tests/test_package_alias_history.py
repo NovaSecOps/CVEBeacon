@@ -8,12 +8,12 @@ import pytest
 
 from cvebeacon import cli
 from cvebeacon.clients import affected_clients
-from cvebeacon.errors import SourceError
+from cvebeacon.errors import StateError
 from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.sources.osv import OSVResult
 from cvebeacon.state import StateStore, _payload_fingerprint
 from test_osv import record
-from test_package_engine import engine, package, risk_sources
+from test_package_engine import engine, package
 
 
 X, Y = "CVE-2026-1001", "CVE-2026-1002"
@@ -171,143 +171,8 @@ def test_stored_groups_cannot_introduce_an_unobserved_cve(tmp_path):
     with store.transaction() as db:
         db.execute("UPDATE current_findings SET payload_json=json_insert(payload_json, "
                    "'$.package_groups[0][#]', ?)", (X,))
-    unreadable = {}
-    saved, = store.latest_findings(unreadable=unreadable)
-    assert saved["applicability"] == A.NEEDS_REVIEW and "stored finding" in saved["reason"]
-    assert unreadable == {OLD.asset_id: {"OSV-A", "OSV-B"}}
-    assert X not in str(saved) and "package_groups" not in saved
-    # The saved link alone keeps the two records together, so the asset can still be scanned.
-    assert set(saved["stored_aliases"]) == {"OSV-A", "OSV-B"}
-    with engine(tmp_path) as query:
-        results, events = scan(query, store, [NEW], {"example": PAIR})
-        assert len(results[0].findings) == 1
-    healed, = store.latest_findings()
-    assert healed["applicability"] == A.AFFECTED and "stored finding" not in healed["reason"]
-
-
-@pytest.mark.parametrize("listed", [False, True])
-def test_partial_refresh_of_split_advisories_keeps_each_groups_aliases(tmp_path, listed):
-    store = StateStore(tmp_path / "state.db")
-    with engine(tmp_path) as query:
-        risk_sources(query)
-        scan(query, store, [OLD], {"example": LINKED})
-        scan(query, store, [NEW], {"example": SEPARATE})
-    added = "CVE-2026-1003"
-    records = [advisory("OSV-A", X, added), SEPARATE[1]]
-    with engine(tmp_path, records, error="incomplete") as query:
-        risk_sources(query, eu=[added] if listed else [])
-        partial = query.scan([NEW], known_findings=store.latest_findings())
-        assert len(store.record_scan(partial)[1]) == int(listed)
-    saved, = store.latest_findings()
-    assert saved["applicability"] == A.AFFECTED
-    assert {frozenset(group) for group in saved["package_groups"]} == {
-        frozenset({"OSV-A", X, added}), frozenset({"OSV-B", Y})}
-    with engine(tmp_path, PAIR) as query:
-        risk_sources(query, eu=[added])
-        recovered = query.scan([NEW], known_findings=[saved])
-        assert len(store.record_scan(recovered)[1]) == int(not listed)
-    saved, = store.latest_findings()
-    assert saved["vulnerability"]["eu_kev"] is True
-
-
-@pytest.mark.parametrize("second_cve", [False, True])
-def test_withdrawal_during_partial_refresh_preserves_separate_sources(tmp_path, second_cve):
-    store = StateStore(tmp_path / "state.db")
-    initial = [advisory("OSV-A", "OSV-B", "OSV-C")]
-    separate = [SEPARATE[0], SEPARATE[1] if second_cve else PAIR[1], advisory("OSV-C")]
-    with engine(tmp_path) as query:
-        scan(query, store, [OLD], {"example": initial})
-        scan(query, store, [NEW], {"example": separate})
-
-    def unavailable(identifier):
-        assert identifier == "OSV-C"
-        raise SourceError("osv", "record unavailable")
-
-    partial = [dict(separate[0], withdrawn="2026-09-21T00:00:00Z"), separate[1]]
-    with engine(tmp_path, partial) as query:
-        query.osv.record = unavailable
-        current = query.scan([NEW], known_findings=store.latest_findings())
-        assert len(store.record_scan(current)[1]) == 1
-    unreadable = {}
-    saved, = store.latest_findings(unreadable=unreadable)
-    assert not unreadable and saved["vulnerability"]["rejected"]
-    assert saved["vulnerability"]["source_ids"] == ["OSV-A", "OSV-B", "OSV-C"]
-    assert {frozenset(group) for group in saved["package_groups"]} == {
-        frozenset([item["id"], *item["aliases"]]) for item in separate}
-
-
-def test_partial_withdrawal_on_new_version_does_not_refresh_old_sources(tmp_path):
-    store = StateStore(tmp_path / "state.db")
-    with engine(tmp_path) as query:
-        scan(query, store, [OLD], {"example": SHARED})
-    withdrawn = [dict(SHARED[0], withdrawn="2026-09-21T00:00:00Z")]
-    with engine(tmp_path, withdrawn, error="incomplete") as query:
-        result = query.scan([NEW], known_findings=store.latest_findings())
-        assert len(store.record_scan(result)[1]) == 1
-    with engine(tmp_path) as query:
-        scan(query, store, [NEW], {"example": withdrawn})
-
-
-def test_lowercase_alias_keeps_confirmed_listing_during_outage(tmp_path):
-    store = StateStore(tmp_path / "state.db")
-    records = [advisory("OSV-A", X.lower())]
-    with engine(tmp_path, records) as query:
-        risk_sources(query)
-        store.record_scan(query.scan([OLD]))
-    with engine(tmp_path, records, error="incomplete") as query:
-        risk_sources(query, cisa=[X])
-        result, = query.scan([OLD], known_findings=store.latest_findings())
-        assert result.findings[0].vulnerability.cisa_kev is True
-        assert len(store.record_scan([result])[1]) == 1
-        assert not store.record_scan([result])[1]
-    saved, = store.latest_findings()
-    assert saved["vulnerability"]["cisa_kev"] is True and saved["vulnerability"]["cve_id"] == X.lower()
-
-
-@pytest.mark.parametrize("risk", [{"scores": {X: 9.0}}, {"cisa": [X]}, {"eu": [X]}])
-def test_incomplete_osv_answer_is_no_news_for_an_excluded_advisory(tmp_path, risk):
-    store = StateStore(tmp_path / "state.db")
-    records = [advisory("OSV-A", X), advisory("OSV-B", Y)]
-    fixed = replace(OLD, purl="pkg:pypi/example@9.0.0", version="9.0.0")
-    for error, first in ((None, 2), ("one record unavailable", 0), (None, 0), ("one record unavailable", 0), (None, 0)):
-        with engine(tmp_path, records, error) as query:
-            risk_sources(query, **risk)
-            result, = query.scan([fixed], known_findings=store.latest_findings())
-            _, events = store.record_scan([result])
-        assert len(events) == first
-        assert {item["applicability"] for item in store.latest_findings()} == {A.NOT_AFFECTED}
-
-
-def test_unrelated_osv_failure_does_not_create_a_dispute_between_split_records(tmp_path):
-    store = StateStore(tmp_path / "state.db")
-    with engine(tmp_path) as query:
-        scan(query, store, [OLD], {"example": LINKED})
-        scan(query, store, [NEW], {"example": SEPARATE})
-    with engine(tmp_path, SEPARATE, error="unrelated record unavailable") as query:
-        partial, = query.scan([NEW], known_findings=store.latest_findings())
-        assert partial.coverage == A.COVERAGE_UNKNOWN
-        finding, = partial.findings
-        assert not finding.conflicts and finding.applicability == A.AFFECTED
-        run, events = store.record_scan([partial])
-        assert not events
-    with store.reading() as db:
-        assert not db.execute("SELECT 1 FROM review_changes WHERE asset_id=? AND run_id=?",
-                              (NEW.asset_id, run)).fetchone()
-
-
-def test_partial_upgrade_does_not_carry_obsolete_aliases_to_the_new_version(tmp_path):
-    store = StateStore(tmp_path / "state.db")
-    with engine(tmp_path) as query:
-        risk_sources(query)
-        scan(query, store, [OLD], {"example": [advisory("OSV-A", X, Y)]})
-    with engine(tmp_path, [advisory("OSV-A", X)], error="incomplete") as query:
-        risk_sources(query, eu=[X])
-        assert len(store.record_scan(query.scan([NEW], known_findings=store.latest_findings()))[1]) == 1
-    with engine(tmp_path, [advisory("OSV-A", X)]) as query:
-        risk_sources(query, eu=[X])
-        current, = query.scan([NEW], known_findings=store.latest_findings())
-        assert set(current.cves) == {X}
-        assert not store.record_scan([current])[1]
+    with pytest.raises(StateError, match="stored finding"):
+        store.latest_findings()
 
 
 def test_transitive_split_joins_both_saved_groups_without_reviving_old_ids(tmp_path):
@@ -520,7 +385,7 @@ def test_scan_isolates_an_unexpected_collision_and_reports_incomplete_coverage(t
         other = replace(NEW, asset_id="other", purl="pkg:pypi/other@1.1.0", product="other")
         records = {"example": PAIR, "other": [advisory("OSV-D", name="other")]}
         query.osv.query_many = lambda targets: {a.target_key: OSVResult(tuple(records[a.product])) for a in targets}
-        monkeypatch.setattr(cli.StateStore, "latest_findings", lambda self, *, unreadable: [])
+        monkeypatch.setattr(cli.StateStore, "latest_findings", lambda self: [])
         monkeypatch.setattr(cli, "_load_inventory", lambda *a, **kw: [other, NEW])
         monkeypatch.setattr(cli, "QueryEngine", lambda config: query)
         report = tmp_path / "report.json"

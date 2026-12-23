@@ -287,6 +287,36 @@ def _metadata(info):
             info.st_nlink, info.st_uid, info.st_mode)
 
 
+def _manifest_draft(folder):
+    """Before the first move, the only possible file is the unpublished manifest."""
+    error = StateError(f"Inspect the files and missing manifest in client archive {folder.name}.")
+    with os.scandir(folder) as entries:
+        first = next(entries, None)
+        if first is None:
+            return None
+        if next(entries, None) or not re.fullmatch(r"\.manifest-[0-9a-f]{16}\.tmp", first.name):
+            raise error
+    path = folder / first.name
+    # A short write may stop anywhere in the fixed header, even before byte one.
+    prefix = f'{{"version":{MANIFEST_VERSION},"client_key":"{folder.name[:64]}","client":'.encode()
+    with os.fdopen(private_file(path, readonly=True), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if (before.st_size > MAX_MANIFEST_BYTES or stream.read(len(prefix)) != prefix[:before.st_size]
+                or _metadata(path.lstat()) != _metadata(before)):
+            raise error
+    return path
+
+
+def _discard_unpublished(folder):
+    """Only under the inventory lock, after inspection found no manifest or payload."""
+    private_directory(folder, owner_only=True, create=False)
+    draft = _manifest_draft(folder)
+    if draft:
+        draft.unlink()
+    folder.rmdir()
+    sync_directory(folder.parent)
+
+
 def _inspect(folder, *, owner_only=True, budget=None):
     """Classify a stable set of names without reading any archived payload."""
     match = ARCHIVE_NAME.fullmatch(folder.name)
@@ -298,7 +328,8 @@ def _inspect(folder, *, owner_only=True, budget=None):
     try:
         original = _metadata(path.lstat())
     except FileNotFoundError as exc:
-        if not any(folder.iterdir()) and _metadata(folder.lstat()) == before:
+        _manifest_draft(folder)
+        if _metadata(folder.lstat()) == before:
             return ArchiveEntry(folder.name, "", match["key"], "", 0, "unfinished"), None
         raise StateError("the client archive manifest is missing") from exc
     manifest = _read_manifest(folder, match["key"], owner_only=owner_only, budget=budget)
@@ -421,7 +452,7 @@ def _unfinished(directory, *, config=None, key=None, skip=None):
         if folder == skip or not matches:
             continue
         entry = _entry(folder, config=config, owner_only=owner_only, budget=budget)
-        if entry.state != "complete":
+        if entry.state != "complete" and not (skip and entry.state == "unfinished" and not entry.files):
             yield entry
 
 
@@ -430,8 +461,9 @@ def unfinished_archives(directory: Path):
     return tuple(entry.name for entry in _unfinished(directory))
 
 
-def blocking_archive(config, key=None):
-    return next(_unfinished(config.inventory_directory, config=config, key=key), None)
+def blocking_archive(config, key=None, *, allow_empty=False):
+    entries = _unfinished(config.inventory_directory, config=config, key=key)
+    return next((e for e in entries if not allow_empty or e.state == "invalid" or e.files), None)
 
 
 def archive_warning(entry):
@@ -443,7 +475,7 @@ def archive_warning(entry):
 
 def require_no_unfinished_archive(config, key: str):
     """Refuse a managed-file write while a delete or restore is unfinished."""
-    entry = blocking_archive(config, key)
+    entry = blocking_archive(config, key, allow_empty=True)
     if entry:
         raise ConfigurationError(archive_warning(entry))
 
@@ -699,7 +731,10 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
         raise ConfigurationError("This client has no managed inventory files to delete.")
     private_directory(directory, owner_only=True)
     _cleanup_probes(directory)
-    require_no_unfinished_archive(config, key)
+    for entry in list(_unfinished(directory, config=config, key=key)):
+        if entry.state == "invalid" or entry.files:
+            raise ConfigurationError(archive_warning(entry))
+        _discard_unpublished(directory / ARCHIVE_DIRECTORY / entry.name)
     _validate_sources(directory, current)
     root_present = _present(directory / ARCHIVE_DIRECTORY)
     folder, payload = _new_archive(directory, key, client, actor, current)
@@ -814,7 +849,6 @@ def _check_current(config, manifest, name, *, linked=False):
         rows = read_inventory(data, client=manifest.client)
         load_inventory(config.inventory_for_management(), managed_candidate=(target, rows),
                        snapshot_directory=config.database_path.parent / "web-inventory", require_all=True)
-        return rows
     except ManagedInventoryCollision as exc:
         raise RestoreWarning("A duplicate asset ID prevents restore. Give each asset a unique ID.") from exc
     except (CVEBeaconError, OSError, ValueError) as exc:
@@ -977,16 +1011,13 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
         _cleanup_probes(directory)
         entry, manifest = _inspect(folder)
         if manifest is None:
-            # CLI retry after removing the manifest but before removing the folder.
-            folder.rmdir()
-            sync_directory(directory / ARCHIVE_DIRECTORY)
+            _discard_unpublished(folder)
             return folder.name
     plan = _restore_plan(config, manifest)
     current = f"{manifest.key}.json"
     linked = ("unlink", current) in plan
-    rows = ()
     if linked or ("move", current) in plan:
-        rows = _check_current(config, manifest, current, linked=linked)
+        _check_current(config, manifest, current, linked=linked)
     if preview is not None:
         with users.transaction() as db:
             actor = authorize(db).username
@@ -1001,13 +1032,6 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
     with users.transaction() if preview is not None else nullcontext() as db:
         if preview is not None:
             actor = authorize(db).username
-        if rows and config.database_path.exists():
-            # Break continuity before any restored row becomes visible, even on an interrupted move.
-            from .state import StateStore
-            with StateStore(config.database_path).transaction() as state:
-                if state.execute("PRAGMA table_info(review_changes)").fetchone():
-                    state.executemany("DELETE FROM review_changes WHERE asset_id=?",
-                                      ((asset.asset_id,) for asset in rows))
         _move_files(directory, manifest, plan, fault)
     if not _audit_exists(users, "client_deleted", folder.name):
         _audit(

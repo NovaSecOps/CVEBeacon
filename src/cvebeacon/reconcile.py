@@ -15,8 +15,6 @@ def _claim_order(item: Vulnerability):
             text_or_none(item.cvss_version) or "", text_or_none(item.cvss_vector) or "",
             text_or_none(item.summary) or "", text_or_none(item.modified) or "")
 
-CVSS_CONFLICT = "CVSS claims differ; the highest reported base score is displayed; see source evidence"
-
 
 def merge_vulnerabilities(values: Iterable[Vulnerability]) -> Vulnerability:
     items = list(values)

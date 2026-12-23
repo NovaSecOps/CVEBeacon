@@ -358,6 +358,17 @@ class JobStore:
             )
         )
 
+    def last_failures(self) -> tuple[Job, ...]:
+        """Failed jobs with no later success of the same kind; a cancelled job settles nothing."""
+        return tuple(
+            self._job(row)
+            for row in self._rows(
+                "SELECT * FROM dashboard_job WHERE status='failed' AND id IN "
+                "(SELECT max(id) FROM dashboard_job WHERE status IN ('succeeded','failed') "
+                "GROUP BY operation) ORDER BY id DESC"
+            )
+        )
+
     def fail_interrupted(self) -> int:
         """Mark jobs abandoned by a previous dashboard process as failed."""
         with closing(self._connect()) as db, db:
@@ -1210,9 +1221,9 @@ class JobManager(_JobLane):
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)
-            if (job.operation in {"scan", "run"}
-                    and f"warning: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
-                message = f"{message}. {STORED_FINDING_ERROR}"
+            if (code == 2 and job.operation in {"scan", "run"}
+                    and f"error: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
+                message = STORED_FINDING_ERROR
         if job.operation == "backup-restore":
             details = [line for line in self.store.log_tail(job).splitlines()
                        if line.startswith(("restored ", "Managed files ", "warning:", "error:", "restore failed"))]

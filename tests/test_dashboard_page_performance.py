@@ -367,11 +367,11 @@ def test_findings_filters_summary_and_rows_match_old_output_on_mixed_fixture(tmp
             f"CVE-2026-{index:04d}" for index in range(1, 7)
         ]
         assert _summary_values(page.text) == {
-            "Affected findings": "2",
-            "Findings needing review": "2",
-            "Findings with unknown coverage": "1",
-            "CISA KEV findings": "3",
-            "Findings marked not affected": "1",
+            "Affected": "2",
+            "Needs review": "2",
+            "Coverage unknown": "1",
+            "KEV": "3",
+            "Not affected": "1",
         }
         assert "Showing 1–6 of 6 matching findings in 4 assets" in page.text
         assert '<span class="group-title">ClientA</span>' in page.text
@@ -386,11 +386,11 @@ def test_findings_filters_summary_and_rows_match_old_output_on_mixed_fixture(tmp
             "CVE-2026-0004",
         ]
         assert _summary_values(filtered.text) == {
-            "Affected findings": "2",
-            "Findings needing review": "1",
-            "Findings with unknown coverage": "0",
-            "CISA KEV findings": "2",
-            "Findings marked not affected": "1",
+            "Affected": "2",
+            "Needs review": "1",
+            "Coverage unknown": "0",
+            "KEV": "2",
+            "Not affected": "1",
         }
         assert "Showing 1–4 of 4 matching findings in 2 assets" in filtered.text
         assert "No client" not in filtered.text
@@ -413,7 +413,7 @@ def test_findings_summary_counts_use_one_pass_over_rows(tmp_path, monkeypatch):
         page = client.get("/findings?q=Widget&severity=medium")
         assert page.status_code == 200
         assert len(_finding_cves(page.text)) == 100
-        assert _summary_values(page.text)["Affected findings"] == "120"
+        assert _summary_values(page.text)["Affected"] == "120"
         assert calls == 120
     finally:
         app.extensions["dashboard_jobs"].shutdown()
@@ -548,8 +548,8 @@ def test_findings_hides_disabled_optional_source_fields_and_evidence(tmp_path):
         page = client.get("/findings?q=Acme")
         assert page.status_code == 200
         assert "CVE-2026-0001" in page.text
-        assert _summary_values(page.text)["Affected findings"] == "1"
-        assert _summary_values(page.text)["CISA KEV findings"] == "0"
+        assert _summary_values(page.text)["Affected"] == "1"
+        assert _summary_values(page.text)["KEV"] == "0"
         assert "Hidden VulnCheck" not in page.text
         assert "Hidden Shodan" not in page.text
         assert "VulnCheck" not in page.text

@@ -183,54 +183,6 @@ def test_snapshot_products_are_already_monitored(site):
     assert "/web-assets/inventory/save" not in preview(env[1], action="all").text
 
 
-@pytest.mark.parametrize("site", [False, True], indirect=True)
-def test_versionless_web_dismissal_keeps_exposure_totals(site, monkeypatch):
-    from test_dashboard_decisions import day, detail, dismiss, preview as decision_preview
-    from test_dashboard_page_performance import _summary_values
-
-    env, detect = site
-    config, browser = env
-    assert post(browser, "mode", mode="auto").status_code == 303
-    html_rules(monkeypatch, {"widget": {"cpe": "cpe:2.3:a:sample:widget:*:*:*:*:*:*:*:*"}})
-    item, = detect({"/": ("", "widget=")}, run=1)
-    if not (config.inventory and config.inventory.web_snapshots):
-        assert save_inventory(browser, preview(browser, without_version=[item["asset_id"]])).status_code == 303
-    asset, = scan(config)
-    assert not asset.version
-    assert f'max="{day(7)}"' in detail(browser).text
-    assert decision_preview(browser, end=day(8)).status_code == 400
-    dismiss(browser, end=day(7))
-    home = browser.get("/").text
-    assert "1 dismissed finding" in home and _summary_values(home)["Findings needing review"] == "1"
-    products = products_page(env, "Acme", "tech")
-    assert "1 CVE" in products and f"exact_asset={asset.asset_id}" in products
-    query = {"current": "web", "exact_asset": asset.asset_id}
-    page = browser.get("/findings", query_string=query).text
-    assert _summary_values(page)["Findings needing review"] == "1"
-    assert id_for(50) in page and "Dismissed by admin" in page
-    assert id_for(50) not in browser.get("/findings", query_string={**query, "work": "open"}).text
-
-
-def test_auto_web_dismissal_keeps_all_exposures_and_one_open_item(site):
-    from test_dashboard_decisions import dismiss
-    from test_dashboard_page_performance import _summary_values
-
-    env, detect = site
-    config, browser = env
-    assert post(browser, "mode", mode="auto").status_code == 303
-    detect({"/": ("nginx/1.2.3", JQUERY)}, run=1)
-    assert len(scan(config)) == 2
-    dismiss(browser)
-    home = browser.get("/").text
-    assert "1 dismissed finding" in home and _summary_values(home)["Affected findings"] == "2"
-    assert 'aria-label="Acme · Affected advisories · 2"' in browser.get("/watch/clients").text
-    assert products_page(env, "Acme", "tech").split("</table>")[0].count("1 CVE</a>") == 2
-    for query, count in (("", "2"), ("work=open", "1"), ("work=dismissed", "1")):
-        page = browser.get("/findings?" + query).text
-        assert _summary_values(page)["Affected findings"] == "2"
-        assert f"{count} matching finding" in page
-
-
 def test_hidden_login_version_cannot_explain_old_inventory(site):
     env, detect = site
     products = detect({"/": ("", '<meta name="generator" content="WordPress 6.5">'),

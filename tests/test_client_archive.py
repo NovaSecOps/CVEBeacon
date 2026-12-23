@@ -153,6 +153,88 @@ def _crash_before_audit(label):
         raise Crash(label)
 
 
+@pytest.mark.parametrize("stage", ["folder", "opened", "partial", "flushed"])
+@pytest.mark.parametrize("retry", ["delete", "restore"])
+def test_stopped_before_manifest_publication(tmp_path, stage, retry):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    if stage != "folder":
+        client_archive._write_manifest(folder, dict(version=1, client_key=key, client=CLIENT,
+                                       created_at="2026-01-01T12:00:00+00:00", created_by="admin", files=list(payloads)))
+        draft = (folder / "manifest.json").rename(folder / ".manifest-0123456789abcdef.tmp")
+        if stage != "flushed":
+            draft.write_bytes(b"" if stage == "opened" else draft.read_bytes()[:50])
+    assert _only_archive(config).state != "invalid"
+    if retry == "delete":
+        archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+        _assert_no_loss(config, key, payloads)
+        assert restore_client(config, archive, users=users, actor="admin") == archive
+    else:
+        assert restore_client(config, folder.name, users=users, actor="admin") == folder.name
+        assert not any(row.action.startswith("client_") for row in users.audit_entries())
+    assert not folder.exists() and not list_archives(config)
+    assert {name: (config.inventory_directory / name).read_bytes() for name in payloads} == payloads
+
+
+@pytest.mark.parametrize("damage", ["extra", "name", "linked", "directory", "oversize", "payload"])
+def test_uncertain_manifest_draft_stays_blocked(tmp_path, damage):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    key, payloads = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    draft = folder / ".manifest-0123456789abcdef.tmp"
+    if damage == "directory":
+        private_directory(draft, owner_only=True)
+    else:
+        _write(folder, draft.name, b"")
+        if damage == "extra":
+            _write(folder, f"{key}.json", b"archived")
+        elif damage == "name":
+            draft.rename(folder / ".manifest-short.tmp")
+        elif damage == "linked":
+            os.link(draft, tmp_path / "linked")
+        elif damage == "oversize":
+            draft.write_bytes(b" " * (MAX_MANIFEST_BYTES + 1))
+        else:
+            draft.write_bytes(b"unidentified content")
+    original = set(folder.iterdir())
+    assert _only_archive(config).state == "invalid"
+    with pytest.raises(ConfigurationError, match=folder.name) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert "manifest" in str(caught.value)
+    with pytest.raises((StateError, ConfigurationError)):
+        restore_client(config, folder.name, users=users, actor="admin")
+    assert set(folder.iterdir()) == original
+    assert {name: (config.inventory_directory / name).read_bytes() for name in payloads} == payloads
+
+
+def test_removed_clients_explains_draft_without_a_move(deployment):
+    config, _, _, browser = deployment
+    key, _ = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    for url in (REMOVED, f"{REMOVED}/{folder.name}"):
+        page = browser.get(url).text
+        assert "No client files are in this folder" in page and "retry the deletion" in page
+        assert folder.name in page and "Invalid archive" not in page
+        assert draft.read_bytes() == b'{"version":1,'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_draft_cleanup_rechecks_the_archive_directory(tmp_path):
+    folder = tmp_path / f"{managed_client_key(CLIENT)}-20260101T120000000000Z"
+    other = tmp_path / "other"
+    draft = _write(other, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    folder.symlink_to(other, target_is_directory=True)
+    with pytest.raises(StateError):
+        client_archive._discard_unpublished(folder)
+    assert draft.read_bytes() == b'{"version":1,'
+
+
 def _crash_after_link(label):
     if label.startswith("linked:"):
         raise Crash(label)
@@ -1663,57 +1745,6 @@ def restore_form(browser, archive, name=CLIENT):
         field: re.search(fr'name="{field}" value="([^"]+)"', page.text)[1]
         for field in ("token", "csrf")
     }}
-
-
-@pytest.mark.parametrize("route", ["dashboard", "retry", "cli"])
-def test_restoring_a_client_reopens_only_its_findings(deployment, monkeypatch, route):
-    from test_dashboard_decisions import CVE, NOTE, URL, form, observation
-
-    config, users, app, manager = deployment
-    monkeypatch.setattr("cvebeacon.dashboard_setup.schedule_scan_state", lambda config: "none")
-    admin = app.test_client()
-    login(admin, "admin")
-    key, _ = write_client(config, CLIENT, sync=0)
-    write_client(config, OTHER, sync=0)
-    assets = {asset.client: asset for asset in load_inventory(config.effective_inventory)}
-    example = observation()
-    results = [replace(example, asset=asset, findings=(replace(example.findings[0], asset=asset),))
-               for asset in assets.values()]
-    store = StateStore(config.database_path)
-    store.record_scan(results)
-
-    def decision(name):
-        return admin.get("/findings/dismissal", query_string={"asset": assets[name].asset_id, "advisory": CVE})
-
-    for name in (CLIENT, OTHER):
-        data = form(decision(name))
-        page = admin.post(URL, data=dict(data, reason="Risk accepted", note=NOTE))
-        assert admin.post(URL, data=form(page, "confirm")).status_code == 303
-    assert "2 dismissed findings" in admin.get("/").text
-    before = store.latest_findings()
-    archive = delete_client(config, key, CLIENT, users=users, actor="manager")
-    if route == "dashboard":
-        assert manager.post(RESTORE, data=restore_form(manager, archive)).status_code == 303
-    else:
-        if route == "retry":
-            with pytest.raises(Crash):
-                restore_client(config, archive, fault=_crash_after_link)
-        assert cli.main(["--config", str(config.config_path), "inventory", "restore-client", archive]) == 0
-    assert "Dismissed by admin" not in decision(CLIENT).text
-    assert "client or backup was restored" in decision(CLIENT).text
-    assert 'value="preview"' not in decision(CLIENT).text
-    assert "Dismissed by admin" in decision(OTHER).text
-    assert "1 dismissed finding" in admin.get("/").text
-    assert store.latest_findings() == before and not store.record_scan(results)[1]
-    assert "Dismissed by admin" not in decision(CLIENT).text
-    assert 'value="preview"' in decision(CLIENT).text and "Dismissed by admin" in decision(OTHER).text
-    audit = admin.get("/audit").text
-    assert all(label in audit for label in ("Finding dismissed", "Client removed", "Client restore started",
-                                            "Client restored"))
-    assert "Private" not in audit and users.verify_audit() is None
-    roles = admin.get("/roles").text
-    assert "Restoring a client with View and Manage inventory ends its dismissals" in roles
-    assert "View and either Dismiss findings or View audit" in roles
 
 
 def test_restore_rechecks_inventory_after_settings_confirmation(deployment, monkeypatch):

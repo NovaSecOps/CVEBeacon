@@ -1,8 +1,8 @@
 """Forms and results for explicitly authorised client web assets."""
 
+from base64 import urlsafe_b64encode
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import hashlib
 import hmac
 import json
 import math
@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, abort, current_app, g, has_request_context, redirect, render_template, request, url_for
 
 from .clients import client_name, client_page
-from .dashboard import _text, requires
+from .dashboard import DetectionChanged, _text, requires
 from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, inventory_lock
 from .dashboard_jobs import JobHistoryUnavailable, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
@@ -446,10 +446,12 @@ def _check_fields(item):
     return fields
 
 
-def _check_key(item):
+def _check_key(client, item):
     # Keep long names out of the URL and never open a different detection after a refresh.
     identity = [item.get(k) for k in ("hostname", "vendor", "product", "ecosystem", "package", "cpe", "versions")]
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    data = json.dumps(["check", g.user.id, client, identity]).encode()
+    digest = hmac.digest(current_app.secret_key, data, "sha256")
+    return urlsafe_b64encode(digest[:16]).rstrip(b"=").decode("ascii")
 
 
 def query_product(config):
@@ -465,12 +467,14 @@ def query_product(config):
         review = decode_json(read_bytes(output.with_name(output.name + ".review.json")))
         products, _, _ = _review_metadata(review, client)
     except (CVEBeaconError, OSError, ValueError):
-        abort(404)
+        products = ()
     for item in products:
-        if _check_key(item) == key and (fields := _check_fields(item)):
+        if _check_key(client, item) == key and (fields := _check_fields(item)):
             mode = "package" if "ecosystem" in fields else "cpe" if "cpe" in fields else "product"
             return dict(client=client, site=item.get("hostname", ""), key=key, mode=mode,
                         product=item.get("product", ""), fields=fields)
+    if request.method == "POST":
+        raise DetectionChanged
     abort(404)
 
 
@@ -1109,7 +1113,8 @@ def create_web_blueprint(config):
             for item in visible:
                 item["check_url"] = None
                 if can_check and item["status"] in {"ready", "review"} and _check_fields(item):
-                    item["check_url"] = url_for("query", client=client, web=_check_key(item))
+                    item["check_key"] = _check_key(client, item)
+                    item["check_url"] = url_for("query", client=client, web=item["check_key"])
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
@@ -1817,6 +1822,16 @@ def create_web_blueprint(config):
                                     sync_page=sync_page if sync_page > 1 else None), code=303)
         return redirect(url_for("web.changes", client=client, sync_result=action,
                                 sync_page=sync_page if sync_page > 1 else None), code=303)
+
+    @blueprint.post("/products/check")
+    @requires(("view", "run"))
+    def check_version():
+        """Open Check with the version typed beside the product; the query page validates the rest."""
+        asset = _text(request.args, "asset", required=True)
+        return redirect(url_for(
+            "query", client=_text(request.args, "client", required=True, limit=120),
+            web=_text(request.args, "web", required=True, limit=64),
+            version=_text(request.form, "v-" + asset, limit=100) or None), code=303)
 
     @blueprint.post("/inventory/preview")
     @requires(MANAGE)
