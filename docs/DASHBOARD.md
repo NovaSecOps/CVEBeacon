@@ -681,9 +681,11 @@ contract, hash-bound manifest and rows with its public inventory validator,
 accepts partial snapshots with a warning, skips corrupt snapshots with a warning,
 and refuses an asset ID collision. An empty web-only inventory fails validation.
 A scan that skipped a snapshot is incomplete: it exits with code `4`, counts as
-failed and leaves client pages on the last successful scan. Reports and exports
-wait until every snapshot can be read. Run detection again to repair it. If the
-site no longer answers, use **Remove all sites and results** for that client.
+failed and leaves client pages on the last successful scan. If no other asset
+can be read, it stops with code `2`. Reports wait until every snapshot can be
+read. STIX exports keep using the last successful scan. Run detection again to
+repair it. If the site no longer answers, use **Remove all sites and results**
+for that client.
 Saved snapshots are retained observations with their original timestamps; they
 are not refreshed automatically or removed by an age limit. Review their age and
 rerun detection as needed. Removing one asset retains observations and shows
