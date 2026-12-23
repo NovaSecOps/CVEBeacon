@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% set nav_active = 'client_inventory.index' if is_unassigned else 'watch.clients' %}
 {% from 'watch_macros.html' import stamp %}
+{% from 'macros.html' import client_warning, current_assets %}
 {% from 'ui.html' import button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
@@ -39,17 +40,19 @@
 {% call callout('warning', 'Uploads are unavailable') %}<p>Ask an administrator to check inventory settings.</p>{% endcall %}
 {% endif %}
 
+{{ client_warning(scan_status) }}
+{% if summary %}<h2 class="section-heading">At last successful scan</h2>{% endif %}
 <div class="card client-summary">
 <dl>
   {% if not is_unassigned %}
   <div><dt>Affected</dt><dd>{% if summary %}<a href="#affected">{{ summary.affected }}</a>{% else %}—{% endif %}</dd></div>
   <div><dt>Needs review</dt><dd>{% if summary %}<a href="#needs-review">{{ summary.needs_review }}</a>{% else %}—{% endif %}</dd></div>
   {% endif %}
-  <div><dt>Assets{% if count is not none %}<span class="visually-hidden"> in the uploaded inventory</span>{% elif summary %} scanned{% endif %}</dt>
-    <dd>{% if count is not none %}<a href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}<a href="{{ url_for('assets', q=profile.name) }}">{{ summary.assets }}</a>{% else %}—{% endif %}</dd></div>
+  <div><dt>Assets{% if count is not none %}<span class="visually-hidden"> in the uploaded inventory</span>{% endif %}</dt>
+    <dd>{% if count is not none %}<a href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
 </dl>
 <dl class="client-dates">
-  <dt>Last inventory change</dt><dd>{{ stamp(last_saved) }}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
+  <dt>Last inventory change</dt><dd>{% if restored %}Restored {% endif %}{% if last_saved %}<time>{{ stamp(last_saved) }}</time>{% else %}{{ stamp(last_saved) }}{% endif %}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
   {% if not is_unassigned %}<dt>Last successful scan</dt><dd>{{ stamp(scan.completed_at if summary else none) }}</dd>{% endif %}
   <dt>Scan schedule</dt>
   <dd>{% if scan_schedule == 'scan' and count is none %}Scans are scheduled.
@@ -62,24 +65,26 @@
 </dl>
 </div>
 
+{% if not is_unassigned and count is not none and current_count %}<p>{{ current_assets(profile.name, current_count) }}</p>{% endif %}
 {% if summary %}
 {% call card('Latest findings for ' ~ profile.name, id='client-findings') %}
 {% for status, label, anchor, count_for_status in [('affected', 'Affected', 'affected', summary.affected), ('needs_review', 'Needs review', 'needs-review', summary.needs_review)] %}
   <h3 id="{{ anchor }}">{{ label }}</h3>
   {% set items = summary.findings|selectattr('status', 'equalto', status)|list %}
   {% for finding in items %}
-    {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id) }}">{{ finding.cve_id }}</a>{% else %}<span class="break">{{ finding.cve_id }}</span>{% endif %}{% if not loop.last %} · {% endif %}
+    {% if finding.is_cve %}<a href="{{ url_for('watch.cve', cve_id=finding.cve_id, client=profile.name) }}">{{ finding.cve_id }}</a>{% else %}<span class="break">{{ finding.cve_id }}</span>{% endif %}{% if not loop.last %} · {% endif %}
   {% else %}{% if not count_for_status %}None in this scan.{% endif %}{% endfor %}
   {% if count_for_status > items|length %}<p class="muted">{{ count_for_status - items|length }} more findings not shown.</p>{% endif %}
 {% endfor %}
 <p class="muted">The latest successful scan covered {{ summary.assets }} asset{{ '' if summary.assets == 1 else 's' }}. Missing results are not proof that the client is unaffected.</p>
+{% if current_count %}{{ link_button('View findings for this client', url_for('findings', client=profile.name), kind='secondary') }}{% endif %}
 {{ link_button('View alerts for this client', url_for('watch.events', client=summary.name), kind='secondary') }}
 {% endcall %}
 {% elif not is_unassigned %}
 {{ empty_state('No scan results for ' ~ profile.name, 'Run a successful inventory scan to see findings for this client.') }}
 {% endif %}
 
-{% if count is none and not warning %}
+{% if count is none and not warning and not summary and not scan_status.inventory_error %}
 {% if is_unassigned %}{{ empty_state('No inventory yet', 'No inventory has been saved without a client. Add a list of the assets you want CVEBeacon to check.' if can_manage else 'No inventory has been saved without a client.') }}{% else %}{{ empty_state('No inventory yet', 'No inventory has been uploaded for this client. Upload a list of their software to get started.' if can_manage else 'No inventory has been uploaded for this client.') }}{% endif %}
 {% endif %}
 
@@ -183,7 +188,7 @@
 
 {% if can_manage and can_delete %}
 {% call card('Delete client', tone='danger') %}
-<p>The client's inventory files move to an archive. Web assets data and scan history are kept. An administrator can restore the client with <code>cvebeacon inventory restore-client</code>.</p>
+<p>The client's inventory files move to an archive. Web assets data and scan history are kept. You can restore the client from <a href="{{ url_for('client_inventory.removed') }}">Removed clients</a>. For an interrupted move, use <code>cvebeacon inventory restore-client</code> with the archive ID.</p>
 <details class="disclosure">
 <summary>Delete this client</summary>
 <form method="post" class="stack" action="{{ url_for('client_inventory.delete', key=key, name=profile.name) }}">

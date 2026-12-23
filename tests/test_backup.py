@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -12,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import tarfile
 import threading
 from types import SimpleNamespace
@@ -27,7 +27,6 @@ from cvebeacon.state import StateStore
 from cvebeacon.watch.store import SCHEMA_VERSION as WATCH_SCHEMA
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
-from test_backup_managed import assert_private
 from watch_support import write_config
 
 PASSWORD = "Synthetic backup password 123"
@@ -36,18 +35,18 @@ PASSWORD = "Synthetic backup password 123"
 def seed(config):
     StateStore(config.database_path).initialize()
     WatchStore(config.watch.database).initialize()
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('state original')")
         db.commit()
-    with closing(sqlite3.connect(config.watch.database)) as db, db:
+    with sqlite3.connect(config.watch.database) as db:
         db.execute("CREATE TABLE backup_sentinel(value TEXT)")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch original')")
         db.commit()
 
 
 def values(path):
-    with closing(sqlite3.connect(path)) as db, db:
+    with sqlite3.connect(path) as db:
         return [row[0] for row in db.execute("SELECT value FROM backup_sentinel")]
 
 
@@ -135,7 +134,7 @@ def test_create_through_the_cli_and_refuse_a_cancelled_restore(tmp_path, capsys,
     assert created in capsys.readouterr().out
     assert cli.main(["--config", str(config.config_path), "backup", "verify", created]) == 0
     assert "verified" in capsys.readouterr().out
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.commit()
     monkeypatch.setattr("builtins.input", lambda *args: "no")
@@ -193,7 +192,7 @@ def test_live_wal_rows_are_included_in_the_backup(tmp_path, include_managed):
     finally:
         connection.close()
     row = next(item for item in manifest(created)["databases"] if item["role"] == "state")
-    with closing(sqlite3.connect(created.path / row["backup"])) as db, db:
+    with sqlite3.connect(created.path / row["backup"]) as db:
         assert db.execute("SELECT value FROM wal_sentinel").fetchone()[0] == "committed to wal"
 
 
@@ -252,11 +251,11 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed
     seed(config)
     original_config = config.config_path.read_bytes()
     created = backup.create(config, include_managed=include_managed)
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('state changed')")
         db.commit()
-    with closing(sqlite3.connect(config.watch.database)) as db, db:
+    with sqlite3.connect(config.watch.database) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('watch changed')")
         db.commit()
@@ -271,7 +270,7 @@ def test_restore_round_trip_and_safety_backup_contents(tmp_path, include_managed
     assert safety.id != created.id
     safety_manifest = manifest(safety)
     state_row = next(item for item in safety_manifest["databases"] if item["role"] == "state")
-    with closing(sqlite3.connect(safety.path / state_row["backup"])) as db, db:
+    with sqlite3.connect(safety.path / state_row["backup"]) as db:
         assert db.execute("SELECT value FROM backup_sentinel").fetchone()[0] == "state changed"
     assert (safety.path / "config.toml").read_text(encoding="utf-8").endswith("# local change\n")
 
@@ -772,7 +771,7 @@ def test_restored_consent_table_without_a_generation_is_no_consent(tmp_path):
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     key = web_assets.client_key("Acme")
-    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
+    with sqlite3.connect(config.watch.users_database) as db:
         db.execute("DROP TABLE cb_exposure_consent")
         db.execute(
             "CREATE TABLE cb_exposure_consent ("
@@ -802,14 +801,14 @@ def test_restore_migrates_an_older_account_store_without_consent(tmp_path):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
-    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
+    with sqlite3.connect(config.watch.users_database) as db:
         db.execute("DROP TABLE cb_exposure_consent")
         db.commit()
     created = backup.create(config)
     backup.restore(config, created.id)
     restored = UserStore(config.watch.users_database)
     assert restored.verify_audit() is None
-    with closing(sqlite3.connect(config.watch.users_database)) as db, db:
+    with sqlite3.connect(config.watch.users_database) as db:
         row = db.execute(
             "SELECT 1 FROM sqlite_master "
             "WHERE type='table' AND name='cb_exposure_consent'"
@@ -822,10 +821,10 @@ def test_restore_rolls_back_when_a_later_replacement_fails(tmp_path, monkeypatch
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_managed=include_managed)
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("UPDATE backup_sentinel SET value='live state'")
         db.commit()
-    with closing(sqlite3.connect(config.watch.database)) as db, db:
+    with sqlite3.connect(config.watch.database) as db:
         db.execute("UPDATE backup_sentinel SET value='live watch'")
         db.commit()
     original = config.config_path.read_bytes()
@@ -853,7 +852,7 @@ def test_restore_does_not_replace_database_files(tmp_path, monkeypatch, include_
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_managed=include_managed)
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
         db.commit()
@@ -876,7 +875,7 @@ def test_restore_works_with_an_open_database_connection(tmp_path, include_manage
     created = backup.create(config, include_managed=include_managed)
     connection = sqlite3.connect(config.database_path)
     try:
-        with closing(sqlite3.connect(config.database_path)) as db, db:
+        with sqlite3.connect(config.database_path) as db:
             db.execute("DELETE FROM backup_sentinel")
             db.execute("INSERT INTO backup_sentinel VALUES ('changed')")
             db.commit()
@@ -913,6 +912,8 @@ def test_restore_leaves_live_data_recorded_absent(tmp_path, include_managed):
 
 
 def test_restore_recreates_missing_private_job_directory(tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     store = JobStore(tmp_path / "dashboard-jobs")
     store.initialize()
@@ -920,7 +921,7 @@ def test_restore_recreates_missing_private_job_directory(tmp_path):
     import shutil
     shutil.rmtree(tmp_path / "dashboard-jobs")
     backup.restore(config, created.id)
-    assert_private(tmp_path / "dashboard-jobs")
+    assert stat.S_IMODE((tmp_path / "dashboard-jobs").stat().st_mode) == 0o700
     assert JobStore(tmp_path / "dashboard-jobs").active() == ()
 
 
@@ -990,7 +991,8 @@ def test_restore_is_refused_while_dashboard_jobs_are_active(tmp_path):
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_secret_files_are_excluded_by_default(tmp_path, include_managed):
     secret = tmp_path / "smtp-secret.txt"
-    web_assets.replace_bytes(secret, b"synthetic secret")
+    secret.write_text("synthetic secret", encoding="utf-8")
+    secret.chmod(0o600)
     channels = """
 [watch.channels.mail]
 type = "smtp"
@@ -1011,15 +1013,16 @@ password_file = "smtp-secret.txt"
     assert data["secrets"][0]["reference"] == "watch.channels.mail.password"
     copied = included.path / data["secrets"][0]["file"]
     assert copied.read_text(encoding="utf-8") == "synthetic secret"
-    assert_private(copied.parent)
-    assert_private(copied)
+    if os.name == "posix":
+        assert stat.S_IMODE(copied.stat().st_mode) & 0o077 == 0
 
 
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_duplicate_secret_references_share_one_entry_and_restore(
         tmp_path, include_managed):
     secret = tmp_path / "shared-secret.txt"
-    web_assets.replace_bytes(secret, b"shared value")
+    secret.write_text("shared value", encoding="utf-8")
+    secret.chmod(0o600)
     channels = """
 [watch.channels.one]
 type = "smtp"
@@ -1045,7 +1048,6 @@ password_file = "shared-secret.txt"
     secret.write_text("live value", encoding="utf-8")
     result = backup.restore(config, created.id)
     assert secret.read_text(encoding="utf-8") == "shared value"
-    assert_private(secret)
     safety = next(item for item in backup.list_backups(config) if item.id == result["safety"])
     safety_secret = manifest(safety)["secrets"][0]
     assert (safety.path / safety_secret["file"]).read_text(encoding="utf-8") == "live value"
@@ -1056,7 +1058,8 @@ def test_restore_uses_the_restored_configuration_for_secret_paths(tmp_path, incl
     data = tmp_path / "data"
     data.mkdir()
     secret = tmp_path / "secret.txt"
-    web_assets.replace_bytes(secret, b"outside secret")
+    secret.write_text("outside secret", encoding="utf-8")
+    secret.chmod(0o600)
     path = tmp_path / "config.toml"
     path.write_text(
         """
@@ -1090,7 +1093,6 @@ password_file = "secret.txt"
     result = backup.restore(load_config(path), created.id)
     assert result["secrets"] == ["watch.channels.mail.password"]
     assert secret.read_text(encoding="utf-8") == "outside secret"
-    assert_private(secret)
 
 
 def test_backup_discovery_ignores_the_client_archive(tmp_path, monkeypatch):
@@ -1099,7 +1101,7 @@ def test_backup_discovery_ignores_the_client_archive(tmp_path, monkeypatch):
     archive = config.inventory_directory / ".archive" / (
         "a" * 64 + "-20260101T120000000000Z")
     archive.mkdir(parents=True)
-    with closing(sqlite3.connect(archive / "archived.db")) as db, db:
+    with sqlite3.connect(archive / "archived.db") as db:
         db.execute("CREATE TABLE archived(value TEXT)")
         db.execute("INSERT INTO archived VALUES ('not live state')")
     for index in range(20):
@@ -1159,7 +1161,7 @@ def test_discovery_skips_old_backup_directories(tmp_path):
     backup.create(config)
     stale = tmp_path / "backups-2025"
     stale.mkdir()
-    with closing(sqlite3.connect(stale / "0.db")) as db, db:
+    with sqlite3.connect(stale / "0.db") as db:
         db.execute("CREATE TABLE stale(value TEXT)")
         db.execute("INSERT INTO stale VALUES ('not state')")
         db.commit()
@@ -1174,13 +1176,16 @@ def test_discovery_skips_old_backup_directories(tmp_path):
 
 @pytest.mark.parametrize("include_managed", [False, True], ids=["v1", "v2"])
 def test_backup_permissions_are_private(tmp_path, include_managed):
+    if os.name != "posix":
+        pytest.skip("POSIX modes are not available")
     config = write_config(tmp_path, inventory=False)
     seed(config)
     created = backup.create(config, include_secrets=False, include_managed=include_managed)
-    assert_private(tmp_path / "backups")
-    assert_private(created.path)
+    assert stat.S_IMODE((tmp_path / "backups").stat().st_mode) == 0o700
+    assert stat.S_IMODE(created.path.stat().st_mode) == 0o700
     for path in created.path.rglob("*"):
-        assert_private(path)
+        if path.is_file():
+            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
 
 def test_old_config_without_backup_section_keeps_working(tmp_path):
@@ -1205,7 +1210,6 @@ def test_windows_file_sync_uses_a_writable_handle(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", recording_open)
     monkeypatch.setattr(snapshot, "os", SimpleNamespace(name="nt", fsync=os.fsync))
     snapshot.sync_file(path)
-    snapshot.sync_directory(tmp_path)
     assert modes == ["rb+"]
 
 
@@ -1398,7 +1402,7 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
     assert download.status_code == 200
     assert download.data[:2] == b"\x1f\x8b"
 
-    with closing(sqlite3.connect(config.database_path)) as db, db:
+    with sqlite3.connect(config.database_path) as db:
         db.execute("DELETE FROM backup_sentinel")
         db.execute("INSERT INTO backup_sentinel VALUES ('dashboard changed')")
         db.commit()

@@ -66,7 +66,8 @@
 {% if nav_visible and nav_can['view'] %}<form class="global-search" role="search" method="get" action="{% if has_endpoint('watch.explorer') %}{{ url_for('watch.explorer') }}{% else %}{{ url_for('watch.events') }}{% endif %}"><label class="visually-hidden" for="global-search-input">Search for a CVE</label><svg class="icon search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg><input id="global-search-input" type="search" name="{% if has_endpoint('watch.explorer') %}q{% else %}cve{% endif %}" placeholder="Search CVE…" maxlength="200" autocomplete="off"><button type="submit" class="visually-hidden">Search</button></form>{% endif %}
 <div class="topbar-actions">
 <button type="button" class="theme-toggle" data-mode="light" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon i-moon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon i-sun" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sun"/></svg></button>
-{% if authenticated %}<details class="account-menu"><summary><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-user"/></svg><span class="account-name">{% if accounts %}{{ current_user.identity }}{% else %}Account{% endif %}</span><svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+{% if authenticated %}{% set account_name = current_user.identity if accounts else 'Account' %}
+<details class="account-menu"><summary aria-label="{{ account_name }}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-user"/></svg><span class="account-name">{{ account_name }}</span><svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
 <div class="account-panel">{% if accounts %}<a href="{{ url_for('account') }}">My account</a>{% endif %}<form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Log out</button></form></div></details>{% endif %}
 </div>
 </header>
@@ -76,11 +77,13 @@
 {% if nav_shown %}<div class="nav-group">{% if group %}<p class="nav-heading">{{ group }}</p>{% endif %}<ul>{% for endpoint, label, icon in nav_shown %}<li><a href="{{ url_for(endpoint) }}"{% if nav_current == endpoint %} aria-current="page"{% endif %}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-{{ icon }}"/></svg><span>{{ label }}</span></a></li>{% endfor %}</ul></div>{% endif %}{% endfor %}
 </nav>{% endif %}
 <div class="main-col">
-<main id="content" tabindex="-1">
+<main id="content" tabindex="-1"{% if g.restore_warning and request.endpoint != 'login' %} class="restore-pending"{% endif %}>
 {% if g.restore_warning %}<p role="alert" class="warning break">
 {% if not nav_can.admin %}An administrator has to finish a restore
 {% elif g.restore_record.unreadable and request.blueprint != 'backups' %}The restore marker is unreadable. <a href="{{ url_for('backups.index') }}">See recovery instructions</a>
-{% else %}{{ g.restore_warning }}{% endif %}
+{% else %}{{ g.restore_warning }}
+{% if g.restore_record.backup %}<a href="{{ url_for('backups.index', restore=g.restore_record.backup) }}">Finish restore</a>{% endif %}
+{% endif %}
 </p>{% endif %}
 {% block content %}{% endblock %}</main>
 <footer>Data shows when it was last checked, not now. Scheduled and manual tasks run separately from this page.</footer>

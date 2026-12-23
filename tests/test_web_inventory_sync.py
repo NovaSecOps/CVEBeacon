@@ -1701,9 +1701,12 @@ def test_restore_preserves_rejected_sync_state(blank, damage):
         sync._read_state(path, "Acme")
 
 
-@pytest.mark.parametrize("interrupt", [None, "write", "sync"])
+@pytest.mark.parametrize("interrupt", [None, "write", "sync", "read-cli", "read-dashboard"])
 def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, interrupt):
-    config, users, _ = setup(blank, "auto", auto_remove="on")
+    from cvebeacon import cli
+    from test_client_archive import RESTORE, restore_form
+
+    config, users, browser = setup(blank, "auto", auto_remove="on")
     now = NOW
     monkeypatch.setattr(sync, "_now", lambda: now)
     old = row("missing", "1")
@@ -1716,6 +1719,7 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
     other = sync.state_path(config, "Ａcme")
     web_assets.replace_bytes(other, sync._encoded({**saved, "client": web_assets.client_key("Ａcme")}))
     archive = client_archive.delete_client(config, client_key("Acme"), "Acme", users=users, actor="admin")
+    command = ["--config", str(config.config_path), "inventory", "restore-client", archive]
     now += timedelta(days=31)
     if interrupt:
         replace_bytes = web_assets.replace_bytes
@@ -1733,12 +1737,27 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
             sync_directory(directory)
 
         with monkeypatch.context() as patch:
-            if interrupt == "write":
+            if interrupt.startswith("read"):
+                def fail_once(target):
+                    if target == path:
+                        patch.setattr(sync, "read_bytes", read_bytes)
+                        raise OSError("state read interrupted")
+                    return read_bytes(target)
+
+                patch.setattr(sync, "read_bytes", fail_once)
+                if interrupt == "read-dashboard":
+                    assert browser.post(RESTORE, data=restore_form(browser, archive, "Acme")).status_code == 503
+                else:
+                    assert cli.main(command) == 2
+                assert json.loads(read_bytes(path))["binding"]
+                assert not any(a.action.startswith("client_restored:") for a in users.audit_entries())
+            elif interrupt == "write":
                 patch.setattr(web_assets, "replace_bytes", fail_clear)
             else:
                 patch.setattr(web_assets, "sync_directory", fail_sync)
-            with pytest.raises(OSError):
-                client_archive.restore_client(config, archive, users=users, actor="admin")
+            if not interrupt.startswith("read"):
+                with pytest.raises(OSError):
+                    client_archive.restore_client(config, archive, users=users, actor="admin")
         assert client_archive.unfinished_archives(config.inventory_directory) == (archive,)
         with pytest.raises(ConfigurationError, match="unfinished"):
             reconcile(config)
@@ -1749,7 +1768,7 @@ def test_restore_revokes_due_removals_before_finishing(blank, monkeypatch, inter
                 with pytest.raises(OSError, match="state sync interrupted"):
                     client_archive.restore_client(config, archive, users=users, actor="admin")
             assert client_archive.unfinished_archives(config.inventory_directory) == (archive,)
-    client_archive.restore_client(config, archive, users=users, actor="admin")
+    assert cli.main(command) == 0
     reconcile(config)
     assert managed_rows(config) == [old] and not auto_events(users)
     assert json.loads(read_bytes(path)) == {**saved, "binding": ""}

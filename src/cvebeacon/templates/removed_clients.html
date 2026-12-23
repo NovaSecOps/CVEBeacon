@@ -1,0 +1,67 @@
+{% extends 'base.html' %}
+{% set nav_active = 'watch.clients' %}
+{% from 'ui.html' import badge, button, callout, card, empty_state, field, link_button, page_header, pagination %}
+{% block title %}Removed clients · CVEBeacon{% endblock %}
+{% macro archive_info(item, listing=false) %}
+{% if item.created_at %}<span>{{ inventory_timestamp(item.created_at) }} · {{ item.files }} file{{ '' if item.files == 1 else 's' }}</span>{% endif %}
+<span>{{ badge(item.state|capitalize, 'success' if item.state == 'complete' else 'warning') }}</span>
+{% if listing and item.state == 'complete' %}<a href="{{ url_for('client_inventory.removed_detail', archive=item.name) }}">Preview<span class="visually-hidden"> {{ item.client }} from {{ item.name.split('-')[1] }}</span></a>{% endif %}
+<p class="muted"><code>{{ item.name }}</code></p>
+{% if item.state == 'unfinished' %}
+<p>Finish the interrupted move on the command line. Run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
+{% elif item.state == 'invalid' %}
+<p>Ask an administrator to inspect this archive and its manifest.</p>
+{% endif %}
+{% endmacro %}
+{% block content %}
+<div class="client-detail removed-clients">
+{% if entry %}
+<p><a href="{{ url_for('client_inventory.removed') }}">Removed clients</a></p>
+{{ page_header('Restore client' if token else 'Client archive') }}
+{% call card(entry.client or 'Invalid archive') %}
+{{ archive_info(entry) }}
+{% if token %}
+<h3>What comes back</h3>
+<ul>
+  {% if entry.profile %}<li>Client profile</li>{% endif %}
+  {% if entry.current %}<li>Current inventory</li>{% endif %}
+  <li>{{ entry.versions }} saved version{{ '' if entry.versions == 1 else 's' }}</li>
+  {% if entry.sync %}<li>Web sync flags and saved decisions</li>{% endif %}
+</ul>
+<p>Restoring uses up this archive. It cannot replace an existing client or merge inventories.</p>
+<p>The acknowledgement for host exposure lookups does not come back. Web settings and earlier findings may still exist.</p>
+<p>Run a scan for current results. Complete and confirm a new detection before using Auto.</p>
+<form class="stack" method="post" action="{{ url_for('client_inventory.restore_removed') }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="token" value="{{ token }}">
+  {{ field('Type ' ~ entry.client ~ ' to confirm', 'confirm_name', required=true, autocomplete='off', error=name_error) }}
+  <div class="form-actions">{{ button('Restore client') }}{{ link_button('Cancel', url_for('client_inventory.removed'), 'secondary') }}</div>
+</form>
+{% endif %}
+{% endcall %}
+{% else %}
+<p><a href="{{ url_for('watch.clients') }}">Clients</a></p>
+{{ page_header('Removed clients', 'Choose a complete archive to see what you can restore.') }}
+{% if error %}
+{% call callout('warning', 'Check the archive') %}<p>{{ error }}</p><a href="{{ url_for('client_inventory.removed') }}">Back to removed clients</a>{% endcall %}
+{% else %}
+{% if skipped %}{% call callout('warning') %}Some entries were not recognized. Ask an administrator to inspect archive storage.{% endcall %}{% endif %}
+{% if entries %}
+{% call card('Client archives', 'Newest first') %}
+{% for item in entries %}
+<article class="client-row">
+  <h3>{{ item.client or 'Invalid archive' }}</h3>
+  {{ archive_info(item, listing=true) }}
+</article>
+{% endfor %}
+{% endcall %}
+{% elif page > 1 %}<p>No archives on this page.</p>
+{% elif not skipped %}{{ empty_state('No removed clients', 'When you delete a client, its archive appears here.') }}{% endif %}
+{% if page > 1 or has_next %}
+{{ pagination(page, url_for('client_inventory.removed', page=page - 1) if page > 1 else none,
+              url_for('client_inventory.removed', page=page + 1) if has_next else none, 'archives') }}
+{% endif %}
+{% endif %}
+{% endif %}
+</div>
+{% endblock %}

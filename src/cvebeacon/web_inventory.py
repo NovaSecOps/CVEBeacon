@@ -268,19 +268,25 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
-def append_snapshots(assets, directory: Path):
+def append_snapshots(assets, directory: Path, *, require_all=False):
     from .errors import StateError
-    if not directory.exists() and not directory.is_symlink():
+    try:
+        directory.lstat()
+    except FileNotFoundError:
         return assets
-    private_directory(directory, owner_only=True)
+    private_directory(directory, owner_only=True, create=False)
     seen = {asset.asset_id.casefold() for asset in assets}
     merged = list(assets)
-    for path in sorted(directory.glob("*.json")):
+    # glob may silently skip a folder it cannot enumerate.
+    paths = (p for p in directory.iterdir() if p.match("*.json")) if require_all else directory.glob("*.json")
+    for path in sorted(paths):
         if path.name.endswith((".manifest.json", ".review.json", ".reported.json")):
             continue
         try:
             rows, manifest = read_web_snapshot(path)
         except (OSError, ValueError, InventoryValidationError, StateError):
+            if require_all:
+                raise
             LOG.warning("Skipping invalid web snapshot %s; check its snapshot and manifest", path.name)
             continue
         for asset in rows:
