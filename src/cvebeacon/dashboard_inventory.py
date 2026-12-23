@@ -9,16 +9,18 @@ from datetime import datetime, timezone
 import hashlib
 from io import BytesIO, StringIO
 from pathlib import Path
+import re
 import secrets
 from threading import BoundedSemaphore, Lock
 from time import monotonic
 import unicodedata
 
-from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, session, url_for
 
 from . import shodan_internetdb, web_assets
 from .client_archive import (
-    ARCHIVE_NAME, ArchiveConflict, client_file_names, delete_client,
+    ARCHIVES_PER_PAGE, ArchiveConflict, ArchiveEntry, ArchiveLimit, RestoreWarning,
+    archive_detail, archive_page, client_file_names, delete_client, restore_client,
 )
 from .clients import client_name, client_page
 from .dashboard import _old, _report_inventory_stamp, _text, requires
@@ -61,8 +63,16 @@ class PendingUpload:
     new_client: str = ""
 
 
-class PendingUploads:
-    """Keep unfinished uploads in bounded memory with no durable draft files."""
+@dataclass(frozen=True, slots=True)
+class PendingRestore:
+    session: str
+    archive: ArchiveEntry
+    expires: float
+    data: bytes = b""
+
+
+class PendingPreviews:
+    """Keep unfinished previews in bounded memory with no durable draft files."""
 
     def __init__(self):
         self.lock = Lock()
@@ -163,7 +173,7 @@ def _commit_change(config, event, key, detail, changes, *, system=False, sync_cl
     if key != UNASSIGNED_KEY:
         from .client_archive import require_no_unfinished_archive
 
-        require_no_unfinished_archive(config.inventory_directory, key)
+        require_no_unfinished_archive(config, key)
     users = UserStore(config.watch.users_database) if system else _users()
     if system and not users.path.is_file():
         raise StateError("The account database is required to audit inventory sync.")
@@ -247,7 +257,8 @@ def client_results(config, **selection):
 def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
 
-    pending_uploads = PendingUploads()
+    pending_uploads = PendingPreviews()
+    pending_restores = PendingPreviews()
     directory = config.inventory_directory
 
     def active_path(key):
@@ -725,7 +736,78 @@ def create_blueprint(config):
                 error="The client could not be deleted. Check storage and retry.",
                 status=503,
             )
-        return redirect(url_for("watch.clients", deleted=archived), code=303)
+        session["client_notice"] = {"deleted": archived}
+        return redirect(url_for("watch.clients"), code=303)
+
+    def archive_error(message, status):
+        return render_template("removed_clients.html", error=message), status
+
+    @bp.get("/watch/clients/removed")
+    @requires(MANAGE)
+    def removed():
+        from .dashboard_watch import _page_number
+
+        _changes_allowed(config)
+        page = _page_number()
+        try:
+            entries, total, skipped = archive_page(config, page)
+        except ArchiveLimit:
+            return archive_error("The archive listing exceeds the dashboard limit. Check archives on the command line.", 503)
+        except (CVEBeaconError, OSError):
+            return archive_error("Archive storage is unavailable. Check storage and try again.", 503)
+        return render_template("removed_clients.html", entries=entries, page=page, skipped=skipped,
+                               has_next=page * ARCHIVES_PER_PAGE < total)
+
+    @bp.get("/watch/clients/removed/<archive>")
+    @requires(MANAGE)
+    def removed_detail(archive):
+        _changes_allowed(config)
+        try:
+            entry = archive_detail(config, archive)
+        except (ArchiveConflict, FileNotFoundError):
+            return archive_error("This archive is no longer available. Check the list again.", 409)
+        except ConfigurationError:
+            abort(400)
+        except (CVEBeaconError, OSError):
+            return archive_error("Archive storage is unavailable. Check storage and try again.", 503)
+        token = None
+        if entry.state == "complete" and not g.restore_warning:
+            token = pending_restores.add(PendingRestore(g.sid, entry, monotonic() + PREVIEW_TTL))
+        return render_template("removed_clients.html", entry=entry, token=token)
+
+    @bp.post("/watch/clients/removed/restore")
+    @requires(MANAGE)
+    def restore_removed():
+        _changes_allowed(config)
+        if request.args or request.files or set(request.form) != {"token", "csrf", "confirm_name"}:
+            abort(400)
+        token = _text(request.form, "token", required=True)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32}", token):
+            abort(400)
+        pending = pending_restores.get(token)
+        if pending is None:
+            return archive_error("This preview expired. Open the archive again.", 409)
+        try:
+            typed = normalized_client(_text(request.form, "confirm_name", required=True, limit=120))
+        except ConfigurationError:
+            typed = None
+        if typed != pending.archive.client:
+            return render_template("removed_clients.html", entry=pending.archive, token=token,
+                                   name_error="Type the client name exactly as shown."), 400
+        try:
+            restore_client(config, pending.archive.name, users=_users(), preview=pending.archive,
+                           authorize=_require_writer)
+        except ArchiveLimit:
+            return archive_error("The archive check exceeds the dashboard limit. Check archives on the command line.", 409)
+        except RestoreWarning as exc:
+            return archive_error(str(exc), 409)
+        except ArchiveConflict:
+            return archive_error("The archive or inventory changed. Check for a client with the same name.", 409)
+        except (CVEBeaconError, OSError, ValueError):
+            return archive_error("Restore may be incomplete. Check the client and archive.", 503)
+        pending_restores.remove(token)
+        session["client_notice"] = {"restored": pending.archive.client}
+        return redirect(url_for("watch.clients"), code=303)
 
     @bp.get("/watch/clients/inventory-template")
     @requires("view")

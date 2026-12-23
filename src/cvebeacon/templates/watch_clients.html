@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from 'watch_macros.html' import stamp %}
 {% from 'macros.html' import client_warning, current_assets %}
-{% from 'ui.html' import page_header, card, callout, empty_state, pagination %}
+{% from 'ui.html' import page_header, card, callout, empty_state, link_button, pagination %}
 {% block title %}Clients · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_add = managed_enabled and accounts and 'manage_inventory' in permissions %}
@@ -27,13 +27,22 @@
 {% set add_label = none %}
 {% endif %}
 {% set scanned_text = 'Client labels are optional. None was found in the latest successful scan.' %}
-{{ page_header('Clients', 'Manage client inventories and see what the latest successful scan found.',
-               url_for('client_inventory.add') if can_add else none, 'Add client' if can_add else none) }}
+{% call page_header('Clients', 'Manage client inventories and see what the latest successful scan found.') %}
+{% if can_add %}
+{{ link_button('Removed clients', url_for('client_inventory.removed'), 'secondary') }}
+{{ link_button('Add client', url_for('client_inventory.add')) }}
+{% endif %}
+{% endcall %}
 
 {{ client_warning(scan_status) }}
-{% if deleted_archive %}
+{% if can_add and notice.deleted %}
 {% call callout('success', 'Client deleted') %}
-<p>The client's inventory files moved to archive <code>{{ deleted_archive }}</code>. Web assets data and scan history were kept. An administrator can restore the client with <code>cvebeacon inventory restore-client {{ deleted_archive }}</code>.</p>
+<p>Web assets and scan history were kept. Open <a href="{{ url_for('client_inventory.removed') }}">Removed clients</a> to restore this archive.</p>
+<code>{{ notice.deleted }}</code>
+{% endcall %}
+{% elif can_add and notice.restored %}
+{% call callout('success', 'Client restored') %}
+<p class="break">{{ notice.restored }} is back. {% if can('run') %}<a href="{{ url_for('operations.index') }}">Run a scan</a>{% else %}Ask someone with scan access to run a scan{% endif %} for current results. Confirm a new detection before using Auto.</p>
 {% endcall %}
 {% endif %}
 

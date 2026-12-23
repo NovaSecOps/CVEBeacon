@@ -1,20 +1,24 @@
 """Read-only release status and administrator-only update requests."""
 from importlib.metadata import version
+import os
 
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 
+from . import update_transaction
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
 from .updater import (
-    EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
-    read_status, request_update, status_time, unsupported_reason,
+    ADVICE, DISK_HINT, EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
+    read_status, request_update, space_message, status_time, unsupported_reason,
 )
 
 
 UPDATE_REASON_TEXT = {
+    **ADVICE,
     "preflight-crontab-unreadable": "The crontab could not be read inside the update service.",
     "preflight-managed-crontab": "A managed schedule must be removed before the updater can continue.",
     "preflight-unfinished-client-archive": "An unfinished client delete or restore must be finished with cvebeacon inventory restore-client before updating.",
+    "preflight-invalid-client-archive": "Ask an administrator to inspect client archive storage before updating.",
     "preflight-failed": "The updater could not complete its access checks.",
     "check-network": "The updater could not reach the release service.",
     "check-failed": "The release check could not be completed.",
@@ -77,6 +81,11 @@ def _reason_text(code):
     return UPDATE_REASON_TEXT.get(code) if isinstance(code, str) else None
 
 
+def _journal_present():
+    prefix = update_transaction.installation_prefix()
+    return prefix is not None and os.path.lexists(prefix / update_transaction.JOURNAL)
+
+
 def _display_status(config):
     persisted = read_status(config)
     status = {key: persisted[key] for key in ("notes", "available", "last_check",
@@ -94,6 +103,8 @@ def _display_status(config):
             continue
         entry = dict(value)
         entry["reason_text"] = _reason_text(entry.get("reason"))
+        if entry.get("reason") == "space-low":
+            entry["reason_text"] = space_message(entry)
         when = status_time(entry)
         entry["time_display"] = when.strftime("%Y-%m-%d %H:%M UTC") if when is not None else ""
         status[key] = entry
@@ -126,11 +137,22 @@ def _display_status(config):
         elif warning == "update committed; temporary-file cleanup needs administrator review":
             status["finalization_text"] = UPDATE_REASON_TEXT["finalize-cleanup-failed"]
 
+    status["pending"] = _journal_present()
+    if status["pending"] and not (status.get("recovery_text") or status.get("finalization_recover")):
+        status["recovery_text"] = "An update is not finished. If the updater is running, wait. If it is not, recovery is needed."
+    followup = status.get("recovery_text") or status.get("finalization_text")
     if latest.get("reason_text") and not (
         status.get("recovery_text") and (latest is update or latest.get("reason") == "recovery-incomplete")
     ):
         status["failure"] = latest["reason_text"]
-        status["failure_action"] = "recover" if latest.get("reason") == "recovery-incomplete" else "apply"
+        if latest.get("reason") not in ADVICE and not followup:
+            status["failure_action"] = "recover" if latest.get("reason") == "recovery-incomplete" else "apply"
+    if latest.get("disk_full") or (followup and update.get("disk_full")):
+        status["disk_hint"] = DISK_HINT
+    failures = ("refused", "refused; administrator review required", "busy", "rolled-back", "rollback-failed", "recovery-refused")
+    if not followup and (update.get("unknown_failure") or
+                         (latest.get("result") in failures and not latest.get("reason_text"))):
+        status["generic"] = UPDATE_REASON_TEXT["update-failed"]
     return status
 
 
@@ -183,17 +205,34 @@ def create_blueprint(config):
         target = _text(request.form, "version", required=True, limit=96)
         if unsupported_reason() or not config.update.enabled or not diagnostic_version(target):
             abort(400)
-        if _text(request.form, "confirm") != target:
+        confirming = _text(request.form, "confirm") == target
+        # A fast updater can consume the file between two clicks on the same form.
+        with current_app.extensions["account_sessions"].lock:
+            pending = g.entry.pending_update == target
+            if not confirming:
+                g.entry.pending_update = target
+            elif pending:
+                g.entry.pending_update = None
+        if not confirming:
             return render_template(
                 "confirm_action.html", title="Confirm update request", target=target,
                 question=f"Request an update to version {target}?",
                 explanation="The updater checks the release signature and makes a backup before installation.",
                 fields={"version": target}, cancel=url_for("updates.index"),
             )
+        if read_status(config).get("available") != target:
+            flash("The available version changed. Review Updates and confirm the current version.", "update_check_failed")
+            return redirect(url_for("updates.index"), code=303)
+        if not pending or _journal_present():
+            return redirect(url_for("updates.index"), code=303)
         try:
             request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"])
-        except (CVEBeaconError, OSError):
-            return render_template("error.html", code=400, service_error=True, message="Update request refused."), 400
+        except (CVEBeaconError, OSError) as exc:
+            if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":
+                return render_template("error.html", code=400, queue_uncertain=True,
+                                       message="We could not confirm the update was queued. Wait for a result on Updates "
+                                               "or check the updater log before retrying."), 400
+            return render_template("error.html", code=400, queue_refused=True), 400
         return redirect(url_for("updates.index"), code=303)
 
     return bp

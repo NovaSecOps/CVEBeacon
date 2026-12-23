@@ -262,6 +262,12 @@ class AppConfig:
             self.managed_inventory_explicit or has_managed_storage(self.inventory_directory)
         )
 
+    @property
+    def can_serve(self) -> bool:
+        from .client_archive import has_archived_client
+        return (self.effective_inventory is not None or self.watch.enabled or self.has_managed_dashboard
+                or (self.managed_inventory and has_archived_client(self.inventory_directory)))
+
     def inventory_for_management(self) -> InventoryConfig:
         return replace(
             self.inventory or InventoryConfig(path=None), managed_directory=self.inventory_directory,

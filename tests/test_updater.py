@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 import zipfile
 
 import httpx
@@ -489,15 +490,22 @@ def test_invalid_request_is_consumed_once(transaction):
 def test_update_waits_for_run_lock_without_killing_the_holder(transaction, monkeypatch):
     updater, native, config = transaction
     lock = RunLock(config.watch.database.parent / u.LOCK_NAME)
-    assert lock.acquire()
+    stop = native.stop
+
+    def hold_after_check(units):
+        stop(units)
+        assert lock.acquire()
+
+    monkeypatch.setattr(native, "stop", hold_after_check)
     slept = []
+
     def release(seconds):
         slept.append(seconds)
-        assert "backup" not in native.calls
+        assert native.calls[-1] == "stop" and "backup" not in native.calls
         lock.release()
-    monkeypatch.setattr(u.time, "sleep", release)
+    monkeypatch.setattr(u, "time", SimpleNamespace(monotonic=time.monotonic, sleep=release))
     updater.apply("0.1.1")
-    assert slept
+    assert slept == [0.1]
 
 
 def test_concurrent_update_is_refused_without_replacing_the_journal(transaction):
@@ -507,7 +515,7 @@ def test_concurrent_update_is_refused_without_replacing_the_journal(transaction)
             updater.apply("0.1.1")
     assert not (updater.policy.prefix / "update-journal.json").exists()
     status = u.read_status(config)
-    assert status["last_attempt"]["reason"] == "lock-failed"
+    assert status["last_attempt"]["reason"] == "update-busy"
     assert "last_update" not in status
 
 
@@ -670,7 +678,7 @@ def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snaps
     updater, native, config = transaction
     key = client_key("Example client")
     name = f"{key}-20260101T120000000000Z"
-    message = (f"A delete or restore of this client is unfinished: {name}. Run "
+    message = (f"A delete or restore of a client is unfinished: {name}. Run "
                f"`cvebeacon inventory restore-client {name}` first.")
     checks = []
 
@@ -842,7 +850,7 @@ def test_native_install_is_offline_binary_only_and_preserves_optional_packages(t
     calls = []
     native.run = lambda args, **kwargs: calls.append([str(a) for a in args])
     native.install(tmp_path / ".venv", tmp_path / "verified", list(u.PACKAGES), "0.1.1")
-    pip = calls[1]
+    pip = calls[2]
     assert "--no-index" in pip and "--only-binary=:all:" in pip and "--isolated" in pip
     assert pip[-3:] == [name + "==0.1.1" for name in u.PACKAGES]
     assert all("https://" not in a for row in calls for a in row)
@@ -955,15 +963,24 @@ def test_retention_refuses_a_redirected_backup_root(transaction, tmp_path, monke
 def test_dashboard_children_are_not_stopped_before_run_locks(transaction, monkeypatch):
     updater, native, config = transaction
     held = RunLock(config.watch.database.parent / u.LOCK_NAME)
-    assert held.acquire()
+    stop = native.stop
+
+    def hold_after_check(units):
+        stop(units)
+        assert held.acquire()
+
+    monkeypatch.setattr(native, "stop", hold_after_check)
+    waits = []
+
     def finish_sync(seconds):
-        assert "freeze" not in native.calls
+        waits.append(seconds)
+        assert native.calls[-1] == "stop" and "freeze" not in native.calls
         held.release()
-    monkeypatch.setattr(u.time, "sleep", finish_sync)
+    monkeypatch.setattr(u, "time", SimpleNamespace(monotonic=time.monotonic, sleep=finish_sync))
     def freeze(units):
         probe = RunLock(config.watch.database.parent / u.LOCK_NAME)
         assert not probe.acquire()
         native.calls.append("freeze")
     native.freeze = freeze
     updater.apply("0.1.1")
-    assert "freeze" in native.calls
+    assert waits == [0.1] and "freeze" in native.calls

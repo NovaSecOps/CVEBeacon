@@ -1488,7 +1488,7 @@ def run(args: argparse.Namespace) -> int:
             if args.command == "doctor":
                 print(json.dumps({"configuration": "ok", "state": "not checked during restore"}))
                 return 0
-        elif not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+        elif args.command == "doctor" and not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
@@ -1592,7 +1592,7 @@ def run(args: argparse.Namespace) -> int:
                 if name != "live_sources"
             )
             return 2 if failed_local or failed_live else 0
-        if args.command == "serve" and not warning and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+        if args.command == "serve" and not warning and not config.can_serve:
             raise CVEBeaconError(
                 "serve requires an inventory or watch mode; add [inventory] path "
                 "or set [watch] enabled = true"
@@ -1607,6 +1607,12 @@ def run(args: argparse.Namespace) -> int:
             return _run_scan(config, report=args.report)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
+    except (CVEBeaconError, OSError, sqlite3.Error) as exc:
+        if args.command in ("migrate", "doctor") and os.environ.get("CVEBEACON_UPDATE_CHILD") == "1":
+            from .updater import disk_full
+            if disk_full(exc):
+                return 74
+        raise
     finally:
         if lock is not None:
             lock.release()

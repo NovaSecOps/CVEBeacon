@@ -610,6 +610,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inventory-summary dd + dt { margin-top: var(--space-2); }
 .inventory-preview-title { overflow-wrap: anywhere; }
 .client-detail { overflow-wrap: anywhere; }
+.removed-clients :is(.card-title, .client-row h3, label[for="f-confirm_name"]) { white-space: pre-wrap; }
 .client-detail .page-actions form { margin: 0; }
 .client-links summary, #upload-inventory summary, #saved-inventory summary {
   font-weight: 600; padding-block: var(--space-2);

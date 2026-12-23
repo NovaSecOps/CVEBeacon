@@ -2208,11 +2208,10 @@ def test_head_on_exposure_page_is_read_only_for_viewer(on_app, monkeypatch):
     assert response.status_code == page.status_code
 
 
-def test_deleting_a_client_turns_off_host_lookups(on_app, monkeypatch):
-    from urllib.parse import parse_qs, urlsplit
-
+@pytest.mark.parametrize("dashboard", [False, True])
+def test_deleting_a_client_turns_off_host_lookups(on_app, monkeypatch, dashboard):
     from cvebeacon import cli
-    from cvebeacon.client_archive import restore_client
+    from cvebeacon.client_archive import list_archives, restore_client
 
     config, users, app, client = on_app
     key = make_client_profile(client, name="Acme")
@@ -2261,8 +2260,15 @@ def test_deleting_a_client_turns_off_host_lookups(on_app, monkeypatch):
     ]) == 2
     assert calls == [] and fake.requests == []
 
-    archive = parse_qs(urlsplit(response.headers["Location"]).query)["deleted"][0]
-    restore_client(config, archive, users=users, actor="admin")
+    archive, = list_archives(config)
+    if dashboard:
+        page = remover.get(f"/watch/clients/removed/{archive.name}")
+        assert page.status_code == 200
+        form = {field: re.search(fr'name="{field}" value="([^"]+)"', page.text)[1]
+                for field in ("token", "csrf")}
+        assert remover.post("/watch/clients/removed/restore", data={**form, "confirm_name": "Acme"}).status_code == 303
+    else:
+        restore_client(config, archive.name, users=users, actor="admin")
     assert shodan_internetdb.is_enabled(config, "Acme") is False
     assert consent(config)["enabled"] is False
     assert shodan_internetdb.scheduled_run(config, "Acme") is None
