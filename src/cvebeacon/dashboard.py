@@ -655,12 +655,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
-    def mark_findings(rows, data, now):
+    def mark_findings(rows, data, now, db):
         """Say which findings are for the current inventory and the latest scan."""
         latest = data["latest"]
         for row in rows:
             if "dismiss_findings" in g.permissions:
-                row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), starting=True)
+                row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), confirm_in=db)
             observed = (row["finding"]["asset"].get("client") or "").strip()
             if row["display_client"] != observed:
                 row["scanned_for"] = observed or "No client"
@@ -874,7 +874,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
             selected = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
             page_rows = []
-            for row, payload in zip(selected, store.finding_payloads(db, [row["key"] for row in selected])):
+            for row, payload in zip(selected, store.finding_payloads(db, selected)):
                 if payload is None:
                     data["findings_incomplete"] = True
                     continue
@@ -883,7 +883,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 page_rows.append(row)
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
-            mark_findings(page_rows, data, now)
+            mark_findings(page_rows, data, now, db)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         data["coverage"] = [row for row in data["coverage"] if row["coverage"] and
@@ -1081,7 +1081,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if prior is None:
                 data["decision_error"] = decisions.UNAVAILABLE
             decisions.assess(config, data, prior, now, data["inventory"], db)
-            rows = mark_findings(data["findings"], data, now)
+            rows = mark_findings(data["findings"], data, now, db)
         return render_template("asset.html", data=data, asset=data["inventory"][identifier],
                                rows=rows, coverage=data["coverage"][0])
 

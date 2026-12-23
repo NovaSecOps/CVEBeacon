@@ -10,8 +10,8 @@ from .models import Asset, score_or_none
 from .watch.reported import validate_note
 
 REASONS = ("Feature unused", "Wrong product match", "Risk accepted", "Vendor fix in this build")
-FLAGS = ("cisa_kev", "eu_kev", "vulncheck_kev", "vulncheck_ransomware",
-         "shodan_cvedb_kev", "shodan_cvedb_ransomware")
+KEV = ("cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
+FLAGS = KEV + ("vulncheck_ransomware", "shodan_cvedb_ransomware")
 UNAVAILABLE = "Decision history unavailable. Findings stay open."
 
 
@@ -32,7 +32,7 @@ def decision_identity(asset, vuln, mapping=None):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
-def inactive(decision, now):
+def inactive(decision, now, limit):
     try:
         start = datetime.fromisoformat(decision["at"])
         if start.utcoffset() != timedelta(0):
@@ -50,7 +50,7 @@ def inactive(decision, now):
                 or not isinstance(decision["note"], str)
                 or not decision["note"].strip() or not validate_note(decision["note"])
                 or end.isoformat() != decision["end_date"]
-                or not 1 <= (end - start.date()).days <= 90):
+                or not 1 <= (end - start.date()).days <= limit):
             return UNAVAILABLE
         return f"Dismissal expired · {end} 00:00 UTC" if now.date() >= end else ""
     except (TypeError, ValueError, AttributeError, ConfigurationError):
@@ -60,11 +60,13 @@ def inactive(decision, now):
 def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     """Only positive changes count. A missing or lower score is inconclusive."""
     vuln = finding["vulnerability"]
-    if any(vuln.get(name) and not (previous and previous.get(name)) for name in FLAGS):
+    before = previous["vulnerability"] if previous else {}
+    if any(vuln.get(name) and not before.get(name) for name in FLAGS):
         return "The advisory is listed as exploited."
-    if vuln.get("rejected"):
+    if vuln.get("rejected") and not before.get("rejected"):
         return "The advisory was rejected or withdrawn."
-    if any(not str(c).startswith("CVSS claims differ;") for c in finding["conflicts"]):
+    if any(not str(c).startswith("CVSS claims differ;") and (not previous or c not in previous["conflicts"])
+           for c in finding["conflicts"]):
         return "Sources disagree on applicability."
     if prior:
         score = score_or_none(vuln.get("cvss_score"))
@@ -85,12 +87,26 @@ def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     return ""
 
 
-def review_change(finding, asset, old, incomplete):
+def review_observation(finding, asset, old, seen, incomplete):
+    """Remember negatives only for lists that did not answer this time."""
+    fresh = finding["vulnerability"]
+    missing = dict.fromkeys(k for k in KEV if not isinstance(fresh.get(k), bool))
     if old is None:
-        return "The previous observation was unreadable."
+        return ("The previous observation was unreadable." if seen is not None else None), missing
     vuln = old["vulnerability"]
     prior = {"score": score_or_none(vuln.get("cvss_score")), "applicability": old["applicability"]}
-    if reason := end_reason(finding, prior, incomplete=incomplete, previous=vuln):
-        return reason
-    if binding(asset, finding["vulnerability"]) != binding(Asset(**old["asset"]), vuln):
-        return "Asset or CVE identity changed."
+    reason = end_reason(finding, prior, incomplete=incomplete, previous=old)
+    saved = old.pop("_negative", {})
+    if binding(asset, fresh) != binding(Asset(**old["asset"]), vuln):
+        return reason or "Asset or CVE identity changed.", missing
+    if isinstance(saved, dict):
+        for field in missing:
+            missing[field] = saved.get(field, seen if vuln.get(field) is False else None)
+    return reason, missing
+
+
+def remember_negatives(finding, missing):
+    """Save a time, or null for a false flag that no list confirmed. Any other gap is already open."""
+    vuln = finding["vulnerability"]
+    if saved := {k: v for k, v in missing.items() if v is not None or vuln.get(k) is False}:
+        finding["_negative"] = saved

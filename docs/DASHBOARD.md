@@ -162,7 +162,9 @@ or exact commit, the default and limit are seven days. The finding reopens at
 Viewers and people looking at an ineligible finding see **Decision details**.
 
 The latest scan must have confirmed the finding within eight days as affected
-or needing review. Each enabled exploitation list must have answered.
+or needing review. Each enabled exploitation list must have confirmed in
+that scan that the advisory was not listed. An advisory without a CVE stays
+open while any enabled list requires a CVE.
 Known exploitation, rejection or disagreement about applicability prevents
 dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
@@ -187,7 +189,10 @@ consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
 The finding also appears open while the asset or its product mapping differs,
-or after eight days without confirmation or an answer from an enabled list.
+or after eight days without confirmation or a negative answer from each
+enabled list for that finding. A lookup for another advisory on the same
+asset does not count. A missing result or a scan with the list switched off
+does not extend the eight days.
 A lower or missing score, an outage alone and Watch updates leave the decision intact.
 If a later scan replaces a stored Needs review result with Affected, that
 change ends the dismissal even when a disabled source has just returned.

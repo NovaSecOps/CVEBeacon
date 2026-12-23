@@ -16,7 +16,7 @@ from typing import Collection, Iterator, Sequence
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .finding_decisions import FLAGS, decision_identity, review_change
+from .finding_decisions import decision_identity, remember_negatives, review_observation
 from .identity import validate_client_name
 from .models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability, display_finding, score_or_none
 from .optional_sources import (
@@ -76,12 +76,13 @@ _LEGACY_ASSET_FIELDS = {"asset_id", "vendor", "product", "version"}
 _APPLICABILITIES = frozenset(item.value for item in Applicability)
 _CVSS_FIELDS = ("cvss_score", "cvss_vector", "cvss_version")
 # Keep only filter, count and sort fields in memory across the whole list.
-_SUMMARY_FIELDS = ("cve_id", "advisory_id", "aliases", "source_ids", "cvss_score")
+_SUMMARY_FLAGS = ("cisa_kev", "eu_kev", "vulncheck_kev")
+_SUMMARY_FIELDS = ("cve_id", "advisory_id", "aliases", "source_ids", "cvss_score") + _SUMMARY_FLAGS
 _SUMMARY_PAYLOAD = (
     "CASE WHEN json_valid(payload_json) THEN json_quote(json_extract(payload_json, '$.asset')) END AS asset, "
     "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, "
     "'$.applicability', '$.reason', '$.conflicts', {paths}) END"
-)
+).format(paths=", ".join(f"'$.vulnerability.{key}'" for key in _SUMMARY_FIELDS))
 _compact_json = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode
 _stored_json = json.JSONEncoder(sort_keys=True, ensure_ascii=False).encode
 
@@ -130,19 +131,22 @@ def _valid_details(finding):
                     for item in finding["evidence"]))
 
 
-def _stored_finding(encoded: str, *, keep_outage: bool = False) -> dict | None:
+def _stored_finding(encoded: str, *, keep_private: bool = False, review=None) -> dict | None:
     """Validate the usable structure without changing the observation or its fingerprint."""
     finding = _decode(encoded)
     if (not isinstance(finding, dict) or not _valid_asset(finding.get("asset"))
             or not _valid_summary(finding) or not _valid_details(finding)):
         return None
-    if not keep_outage:
+    if not keep_private:
         finding.pop("_outage", None)
+        saved = finding.pop("_negative", {})
+        if review is not None:
+            review["negative"] = saved
     return finding
 
 
-def _display_finding(encoded: str) -> dict | None:
-    finding = _stored_finding(encoded)
+def _display_finding(encoded: str, review=None) -> dict | None:
+    finding = _stored_finding(encoded, review=review)
     if finding is None:
         return None
     score = finding["vulnerability"].get("cvss_score")
@@ -151,10 +155,10 @@ def _display_finding(encoded: str) -> dict | None:
     return display_finding(finding)
 
 
-def _list_finding(encoded, asset, fields, flags):
+def _list_finding(encoded, asset):
     if asset is None or not (values := _decode(encoded)):
         return None
-    vuln = {k: v for k, v in zip(fields, values[3:]) if v is not None or k == "cve_id"}
+    vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values[3:]) if v is not None or k == "cve_id"}
     finding = {"applicability": values[0], "reason": values[1], "conflicts": values[2] or (),
                "asset": asset, "vulnerability": vuln}
     if not _valid_summary(finding):
@@ -163,11 +167,8 @@ def _list_finding(encoded, asset, fields, flags):
     for key in ("aliases", "source_ids"):
         if not vuln.get(key):
             vuln[key] = ()
-    score = vuln.get("cvss_score")
-    vuln["cvss_score"] = score_or_none(score)
-    if score is not None and vuln["cvss_score"] is None:
-        finding["invalid_score"] = True
-    for key in flags:
+    vuln["cvss_score"] = score_or_none(vuln.get("cvss_score"))
+    for key in _SUMMARY_FLAGS:
         if key in vuln and not isinstance(vuln[key], bool):
             vuln[key] = None
     return finding
@@ -704,10 +705,7 @@ class StateStore:
                             candidates = sorted(identifier_set.union(alias_primaries.values()))
                             marks = ",".join("?" * len(candidates))
                         previous_rows = db.execute(
-                            f"""SELECT cve_id,fingerprint,first_seen,payload_json,
-                                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,
-                                    '$.vulnerability.cve_id','$.vulnerability.aliases','$.vulnerability.source_ids')
-                                END AS identifiers
+                            f"""SELECT cve_id,fingerprint,first_seen,last_seen,payload_json
                                 FROM current_findings WHERE asset_id=? AND cve_id IN ({marks}) ORDER BY first_seen,cve_id""",
                             (finding.asset.asset_id, *candidates)).fetchall()
                         if core_incomplete and len(previous_rows) > 1:
@@ -751,22 +749,15 @@ class StateStore:
                                 finding.applicability.value,
                             ))
                         payload_dict = finding.to_dict()
-                        vuln = payload_dict["vulnerability"]
-                        vuln["advisory_id"] = primary
-                        fingerprint = None if incomplete or failed_lists else _payload_fingerprint(payload_dict)
-                        old = None
-                        # The alert fingerprint omits bindings and optional lists. Only
-                        # unpack the previous observation when a change is possible.
-                        if previous and (previous["fingerprint"] != fingerprint
-                                or any(vuln.get(k) is True for k in FLAGS)
-                                or previous["identifiers"] != _compact_json(
-                                    (vuln["cve_id"], vuln["aliases"], vuln["source_ids"]))):
-                            old = _stored_finding(previous["payload_json"], keep_outage=True)
-                            if reason := review_change(payload_dict, finding.asset, old, uncertain):
-                                db.execute("INSERT OR REPLACE INTO review_changes VALUES (?,?,?,?)",
-                                           (*identity, run_id, reason))
-                            if old is None and incomplete:
-                                continue  # Only a complete observation can replace an unreadable row.
+                        payload_dict["vulnerability"]["advisory_id"] = primary
+                        old = previous and _stored_finding(previous["payload_json"], keep_private=True)
+                        reason, missing = review_observation(payload_dict, finding.asset, old,
+                                                             previous and previous["last_seen"], uncertain)
+                        if reason:
+                            db.execute("INSERT OR REPLACE INTO review_changes VALUES (?,?,?,?)",
+                                       (*identity, run_id, reason))
+                        if previous and old is None and incomplete:
+                            continue  # Only a complete observation can replace an unreadable row.
                         retain = old is not None and (
                             (core_incomplete and not finding.vulnerability.rejected)
                             or ((core_incomplete or scores_incomplete) and old["vulnerability"]["rejected"])
@@ -774,6 +765,7 @@ class StateStore:
                         if retain:
                             if not _refresh_risk(old, payload_dict, health):
                                 old["_outage"] = True
+                                remember_negatives(old, missing)
                                 db.execute(
                                     "UPDATE current_findings SET payload_json=? WHERE asset_id=? AND cve_id=?",
                                     (_stored_json(old), finding.asset.asset_id, primary),
@@ -793,19 +785,20 @@ class StateStore:
                             payload_dict["evidence"] = [
                                 item for item in payload_dict["evidence"] if item["source"] not in failed_lists
                             ] + [item for item in old["evidence"] if item["source"] in failed_lists]
-                        fingerprint = fingerprint or _payload_fingerprint(payload_dict)
+                        fingerprint = _payload_fingerprint(payload_dict)
                         # A confirmed rise can match a previous, non-authoritative hint.
                         changed = retain
                         if previous and not retain and previous["fingerprint"] != fingerprint:
-                            old = old or _stored_finding(previous["payload_json"], keep_outage=True)
                             changed = old is None or _material_change(old, payload_dict, fingerprint)
                         event_type = "new" if previous is None else ("changed" if changed else None)
                         payload_dict.pop("_outage", None)
                         payload = _stored_json(payload_dict)
-                        # Keep the recovery marker out of event and export snapshots.
-                        stored = payload
+                        # Only the current observation carries private recovery information.
                         if core_incomplete or unavailable & _LISTS:
-                            stored = _stored_json({**payload_dict, "_outage": True})
+                            payload_dict["_outage"] = True
+                        remember_negatives(payload_dict, missing)
+                        private = "_outage" in payload_dict or "_negative" in payload_dict
+                        stored = _stored_json(payload_dict) if private else payload
                         first_seen = previous["first_seen"] if previous else completed
                         # Keep historical finding/event/delivery rows byte-for-byte.
                         # The alias index selects a single current representative.
@@ -923,10 +916,7 @@ class StateStore:
             run_id = latest["run_id"] if latest else ""
             only_asset = "" if asset_id is None else " AND asset_id=?"
             asset_values = () if asset_id is None else (asset_id,)
-            flags = FLAGS if review_keys else ("cisa_kev", "eu_kev", "vulncheck_kev")
-            fields = _SUMMARY_FIELDS + flags + (("rejected",) if review_keys else ())
-            paths = ", ".join(f"'$.vulnerability.{key}'" for key in fields)
-            payload = _SUMMARY_PAYLOAD.format(paths=paths) if summarize_findings else "payload_json"
+            payload = _SUMMARY_PAYLOAD if summarize_findings else "payload_json"
             findings_sql = (
                 f"SELECT asset_id,cve_id,first_seen,last_seen,{payload} AS payload FROM current_findings f "
                 "WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
@@ -956,19 +946,23 @@ class StateStore:
             findings = []
             incomplete = False
             for row in read("findings", findings_sql, asset_values):
-                finding = (_list_finding(row["payload"], list_asset(row["asset"]), fields, flags) if summarize_findings
-                           else _display_finding(row["payload"]))
+                key = row["asset_id"], row["cve_id"]
+                item = {"key": key, "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
+                if not summarize_findings:
+                    finding = _display_finding(row["payload"], item if "reviews" in parts else None)
+                elif key in review_keys:
+                    finding = next(self.finding_payloads(db, [item]))
+                    if finding is not None:
+                        item["stored"] = finding
+                    elif finding := _list_finding(row["payload"], list_asset(row["asset"])):
+                        finding["invalid_details"] = True
+                else:
+                    finding = _list_finding(row["payload"], list_asset(row["asset"]))
                 if finding is None:
                     incomplete = True
                     continue
-                key = row["asset_id"], row["cve_id"]
-                if summarize_findings and key in review_keys and next(self.finding_payloads(db, [key])) is None:
-                    finding["invalid_details"] = True
-                findings.append({
-                    "key": key,
-                    "finding": finding,
-                    "first_seen": row["first_seen"], "last_seen": row["last_seen"],
-                })
+                item["finding"] = finding
+                findings.append(item)
             if incomplete and not findings and asset_id is None:
                 raise StateError("No readable findings")
             reviews = ("reviews" in parts and db.execute("PRAGMA table_info(review_changes)").fetchone()
@@ -1037,11 +1031,11 @@ class StateStore:
                 ]
             return snapshot
 
-    def finding_payloads(self, db: sqlite3.Connection, keys: Sequence[tuple[str, str]]) -> Iterator[dict | None]:
-        """Return one result per key, keeping damaged details in their original position."""
+    def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:
+        """Reuse full findings already read for decisions, preserving row order."""
         query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
-        for key in keys:
-            yield _display_finding(db.execute(query, key).fetchone()[0])
+        for row in rows:
+            yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

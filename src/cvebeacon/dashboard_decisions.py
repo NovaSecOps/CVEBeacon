@@ -2,7 +2,6 @@
 
 from contextlib import closing, nullcontext
 from datetime import date, datetime, timedelta
-from functools import cache
 import hashlib
 import hmac
 import json
@@ -46,7 +45,14 @@ def latest(users, db=None, asset=None):
         return None
 
 
-def blocked(data, row, asset, *, starting=False):
+def _recent(stamp, now):
+    try:
+        return timedelta() <= now - datetime.fromisoformat(stamp) <= timedelta(days=8)
+    except (TypeError, ValueError):
+        return False
+
+
+def blocked(data, row, asset, *, confirm_in=None):
     """Conditions that prevent showing or starting a dismissal."""
     finding = row.get("stored", row["finding"])
     vuln = finding["vulnerability"]
@@ -60,30 +66,33 @@ def blocked(data, row, asset, *, starting=False):
         return f"Cannot read the configuration file {data['config_name']}."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
-    try:
-        if not timedelta() <= data["now"] - datetime.fromisoformat(row["last_seen"]) <= timedelta(days=8):
-            return "Finding not confirmed within eight days."
-    except (TypeError, ValueError):
-        return "Last confirmation unavailable."
+    if not _recent(row["last_seen"], data["now"]):
+        return "Finding not confirmed within eight days."
     if finding["applicability"] not in {"affected", "needs_review"}:
         return "Only affected findings and findings needing review can be dismissed."
-    if vuln.get("rejected") is None or finding.get("conflicts") is None:
-        return "Advisory or conflict information unavailable."
     if vuln.get("advisory_id") != advisory:
         return "Advisory identifiers unavailable."
     if finding.get("invalid_score"):
         return "Invalid score."
     if reason := end_reason(finding):
         return reason
-    answers = data["answers"](key)
-    if len(answers) != len(data["catalogs"]):
-        return "Unknown exploitation status. No answer from an enabled list within eight days."
-    if starting:
-        if (not data["latest"] or row["last_seen"] != data["latest"]["completed_at"]
-                or data["latest"]["run_id"] != next(reversed(data["runs"]), None)):
+    if data["catalogs"] and not vuln["cve_id"]:
+        return "Unknown exploitation status. An enabled list requires a CVE, and this advisory has none."
+    saved = row["negative"]
+    for field in data["catalogs"]:
+        if isinstance(saved, dict) and field not in saved and vuln.get(field) is False:
+            continue
+        if confirm_in is not None:
+            return "Unknown exploitation status. An enabled list did not answer in the latest scan."
+        if not isinstance(saved, dict) or not _recent(saved.get(field), data["now"]):
+            return "Unknown exploitation status. No answer from an enabled list within eight days."
+    if confirm_in is not None:
+        latest = data["latest"]
+        if (not latest or row["last_seen"] != latest["completed_at"]
+                or latest["run_id"] != next(reversed(data["runs"]), None)
+                or not confirm_in.execute("SELECT 1 FROM scan_findings WHERE run_id=? AND asset_id=? AND advisory_id=?",
+                                          (latest["run_id"], key, advisory.strip().upper())).fetchone()):
             return "Not confirmed by the latest completed scan."
-        if any(not answers[s] or vuln.get(f) is not False for s, f in data["catalogs"].items()):
-            return "Unknown exploitation status from an enabled list."
     return ""
 
 
@@ -110,35 +119,9 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
     data["ended"] = 0
     if not (decisions or detail or "dismiss_findings" in g.permissions):
         return 0
-    catalogs = data["catalogs"] = {source: field for source, field, enabled in (
-        ("cisa_kev", "cisa_kev", config.sources.cisa_kev_enabled),
-        ("eu_kev", "eu_kev", config.sources.eu_kev_enabled),
-        ("vulncheck", "vulncheck_kev", data["vulncheck_on"]),
-        ("shodan_cvedb", "shodan_cvedb_kev", data["cvedb_on"])) if enabled}
-    start, end = (now - timedelta(days=8)).isoformat(), now.isoformat()
-    latest = data["latest"] and data["latest"]["run_id"]
-    recent = [latest]
-    if catalogs and (decisions or detail):
-        older = ((stamp, order, run) for run, (order, stamp) in data["runs"].items()
-                 if run != latest and start <= stamp <= end)
-        recent.extend(run for _, _, run in sorted(older, reverse=True))
-
-    @cache
-    def answers(asset):
-        # The primary key is (run_id, asset_id, source). Stop at the first usable answer per list.
-        found = {}
-        for run in recent:
-            for source in catalogs.keys() - found.keys():
-                if db.execute("""SELECT 1 FROM source_health WHERE run_id=? AND asset_id=? AND source=?
-                        AND status='ok' AND checked_at BETWEEN ? AND ?
-                        AND (message NOT LIKE '%not requested%' OR message LIKE '%lookups completed%')""",
-                        (run, asset, source, start, end)).fetchone():
-                    found[source] = run == latest
-            if len(found) == len(catalogs):
-                break
-        return found
-
-    data["answers"] = answers
+    data["catalogs"] = [field for field, enabled in (
+        ("cisa_kev", config.sources.cisa_kev_enabled), ("eu_kev", config.sources.eu_kev_enabled),
+        ("vulncheck_kev", data["vulncheck_on"]), ("shodan_cvedb_kev", data["cvedb_on"])) if enabled]
     data["config_name"] = config.config_path.name
     data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
     for item in data["assets"]:
@@ -166,12 +149,12 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
         vuln = finding["vulnerability"]
         mapping = mappings.get((identity_text(asset.vendor), identity_text(asset.product))) if mappings else None
         row["identity"] = decision_identity(asset, vuln, mapping)
+        row["limit"] = 90 if known_version(asset.version) or asset.commit else 7
         if detail:
-            row["limit"] = 90 if known_version(asset.version) or asset.commit else 7
             row["score"] = vuln.get("cvss_score")
         row["blocked"] = blocked(data, row, asset)
         if prior:
-            reason = inactive(prior, now)
+            reason = inactive(prior, now, row["limit"])
             if not reason:
                 reason = _changed(data, row, prior)
                 row["can_reopen"] = not reason
@@ -183,7 +166,7 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
             row["dismissed"] = not row["why"]
             count += row["dismissed"]
         if detail:
-            row["blocked"] = blocked(data, row, asset, starting=True)
+            row["blocked"] = blocked(data, row, asset, confirm_in=db)
     return count
 
 
