@@ -17,11 +17,12 @@ Install matching versions of Core and any companion packages you use.
 
 **Before updating from 0.4.0**, run
 `cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as
-the service account. Repair every client list it names and run it again. If an
-update fails, the rollback uses the health check of 0.4.0. That check stops at
-a damaged client list, so the dashboard stays off and scans stay blocked until
-an administrator completes the recovery. Keep the update journal and the backup
-in that case.
+the service account. Repair everything it reports and run it again until it ends
+with code `0`. If an update fails, the rollback uses the health check of 0.4.0.
+That check stops at the same problems, so the dashboard stays off and scans stay
+blocked. Repairing a client list at that point does not help, because recovery
+restores the copy from the backup. Keep the update journal and the backup in
+that case.
 
 **Run an inventory scan after upgrading.** Only administrators can dismiss
 findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
@@ -845,6 +846,7 @@ update, the Updates page works again.
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
+| `preflight-doctor` | The installed version did not pass its health check. Nothing was stopped or changed. Run `cvebeacon doctor`. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
 | `check-failed` | The release response could not be checked. |
@@ -905,8 +907,9 @@ passed through the privileged updater. This health check sends no test alerts.
 It lists client lists and saved web detections that cannot be read, but they do not
 stop an update, or a rollback to 0.5.0 or later. Scans stay incomplete until you
 repair them. A missing configured inventory, a folder that cannot be read or
-duplicate asset IDs still stop the update. A `doctor` that you run yourself
-also lists the damaged files and ends with code `2`.
+duplicate asset IDs do stop it. From 0.5.0 on, the updater runs this check once
+before it stops anything and refuses the update with `preflight-doctor`. A
+`doctor` that you run yourself also lists the damaged files and ends with code `2`.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
 in `units`; it can have a custom name. Its ExecStart must use `current`. Health
