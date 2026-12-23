@@ -797,7 +797,7 @@ def test_detected_product_table_groups_sorts_and_uses_product_tags(web):
     assert '<span class="badge badge-conf-medium">Medium</span>' in table
     assert '<span class="badge badge-conf-low">Low</span>' in table
     assert '<span class="badge badge-info web-version-badge">4.17.21</span>' in table
-    assert '<span class="muted">Version not disclosed</span>' in table
+    assert '<span class="muted">Version unknown.</span>' in table
     assert "Ready to add" in table and "Needs review" in table
     assert '<summary>Evidence (1)</summary>' in table
     assert "No excerpt was recorded." in table

@@ -239,9 +239,11 @@ def test_commit_only_asset_keeps_applicability_without_the_no_version_warning(se
 
     assets = client.get("/assets").text
     commit_rows = rows_for(assets, "commit")
-    assert commit_rows and all("No version" not in row for row in commit_rows)
+    assert commit_rows and all("No version" not in row and "Version unknown" not in row
+                               and "Check the installed version" not in row
+                               for row in commit_rows)
     product_rows = rows_for(assets, "php")
-    assert product_rows and all("No version" in row for row in product_rows)
+    assert product_rows and all("Version unknown" in row and "Check the installed version" in row for row in product_rows)
 
     findings = client.get("/findings").text
     commit_sections = finding_sections_for(findings, "commit")

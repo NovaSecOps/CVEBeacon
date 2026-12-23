@@ -251,7 +251,7 @@ def test_removed_clients_explains_draft_without_a_move(deployment):
     draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
     for url in (REMOVED, f"{REMOVED}/{folder.name}"):
         page = browser.get(url).text
-        assert "No client files are in this folder" in page and "retry the deletion" in page
+        assert "No client files are in this folder" in page and "retry the removal" in page
         assert folder.name in page and "Invalid archive" not in page
         assert draft.read_bytes() == b'{"version":1,'
 
@@ -323,7 +323,7 @@ def test_delete_moves_only_the_clients_managed_files(deployment):
     assert CLIENT not in browser.get("/inventory").text
     notice = browser.get(location).text
     assert name in notice and "Removed clients" in notice and CLIENT not in notice
-    assert "Client deleted" not in browser.get(f"{location}?deleted={name}").text
+    assert "Client removed" not in browser.get(f"{location}?deleted={name}").text
 
     audits = [entry.action for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
     assert len(audits) == 1
@@ -385,7 +385,7 @@ def test_delete_confirmation_with_invalid_unicode_returns_400(deployment):
             "csrf": csrf(browser, detail), "confirm_name": typed,
         })
         assert response.status_code == 400
-        assert "Type the client name exactly to delete it." in response.text
+        assert "Type the client name exactly to remove it." in response.text
         assert all((config.inventory_directory / name).exists() for name in payloads)
     assert _archives(config) == ()
 
@@ -402,7 +402,7 @@ def test_delete_card_is_hidden_without_managed_client_files(deployment):
     page = browser.get(f"/watch/clients/{key}?name=History%20only")
     assert page.status_code == 200
     assert name in page.text
-    assert "Delete this client" not in page.text
+    assert "Remove client" not in page.text
     assert f"/watch/clients/{key}/delete" not in page.text
 
 
@@ -425,7 +425,7 @@ def test_delete_form_carries_the_name_for_a_history_client_with_leftover_files(
     page = browser.get(detail)
     assert page.status_code == 200
     assert name in page.text
-    assert "Delete this client" in page.text
+    assert "Remove client" in page.text
     action = f"/watch/clients/{key}/delete?{urlencode({'name': name})}"
     assert action in page.text
 
@@ -2773,4 +2773,4 @@ def test_removed_notice_is_latest_action_and_scan_link_requires_run(deployment):
     form = restore_form(admin, archive, " Ｅxample client ")
     assert admin.post(RESTORE, data=form).status_code == 303
     page = admin.get("/watch/clients").text
-    assert "Client restored" in page and "Client deleted" not in page and ">Run a scan</a>" in page
+    assert "Client restored" in page and "Client removed" not in page and ">Run a scan</a>" in page

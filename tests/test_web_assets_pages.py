@@ -812,7 +812,8 @@ def test_shared_section_components_are_styled():
     assert not re.search(r"\.filters label\s*\{", css)
     assert re.search(r"\.shell\s*\{[^}]*linear-gradient", css, re.S)
     assert re.search(r"\.shell\.no-sidebar\s*\{[^}]*background:\s*none", css, re.S)
-    assert re.search(r"\.section-tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;", css, re.S)
+    assert re.search(r"\.section-tabs\s*\{[^}]*flex-wrap:\s*wrap;", css, re.S)
+    assert not re.search(r"\.section-tabs\s*\{[^}]*flex-wrap:\s*nowrap;", css, re.S)
     assert ".section-tabs a:focus-visible" in css
     assert ".review-table td:empty" not in css
     assert re.search(r"details\.danger-zone\s*\{[^}]*border-color:\s*var\(--danger-border\)", css, re.S)
@@ -821,7 +822,7 @@ def test_shared_section_components_are_styled():
     script = (Path(dashboard_web.__file__).parent / "static" / "web-assets.js").read_text(encoding="utf-8")
     assert "data-bulk-select-all" in script and "data-bulk-clear" in script
     ui_script = (Path(dashboard_web.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
-    assert 'querySelector(\'[aria-current="page"]\')' in ui_script and "scrollLeft" in ui_script
+    assert "tabs.scrollLeft" not in ui_script and 'region.scrollIntoView({block: "start"})' in ui_script
 
 
 def test_changes_tables_use_normal_product_headers_and_a_compact_sync_form():

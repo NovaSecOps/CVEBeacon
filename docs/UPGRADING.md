@@ -264,7 +264,7 @@ regard to ASCII case, and rejected:
   `.inventory-pending-profile`, `.inventory-pending-archive` and
   `.inventory-pending-sync`
 
-The `inventories/.archive/` directory holds client deletion archives. Managed
+The `inventories/.archive/` directory holds archives of removed clients. Managed
 storage ignores it when loading inventories, and a configured `[inventory].path`
 inside it is rejected. Remove an archive folder by hand only after checking that its client
 does not need restoring.

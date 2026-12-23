@@ -1520,7 +1520,7 @@ def test_client_summary_and_actions_precede_update_and_danger_areas(deployment):
         assert section in browser.get(html.unescape(re.search(link, text).group(1))).text
     labels = ["Last inventory change", "Last successful scan", "Scan schedule", "Latest findings for",
               "CVE-2026-0001", "Version history", "Restore this version", "<summary>Update inventory",
-              "private-contact@", "private-notes-marker", "Remove this inventory", "Delete this client"]
+              "private-contact@", "private-notes-marker", "Remove this inventory", "Remove client"]
     positions = [text.index(label) for label in labels]
     assert positions == sorted(positions)
     assert opened in paste_upload(browser, detail, "bad", file=CSV).text

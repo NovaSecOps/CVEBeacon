@@ -64,7 +64,12 @@ def test_removed_client_cannot_be_chosen_from_scan_or_switched_back(deployment, 
         assert general_submit(browser, preview, review=False).status_code == 409
     assert f'value="{name}"' not in browser.get("/inventory/add").text
     fresh = general_paste(browser, rows(name))
-    assert "Clients in the file are not used" in fresh.text
+    if partial:
+        assert "Clients in the file are not used" in fresh.text
+        assert 'value="create"' not in fresh.text
+    else:
+        assert "Create client “Maple House”" in fresh.text
+    assert "Client taken from the file" not in fresh.text
     assert "Rows will be saved under No client" in text_of(fresh.text)
     assert general_submit(browser, declined, action="switch").status_code == 409
     assert not (config.inventory_directory / f"{key}.client").exists()
@@ -227,9 +232,14 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     preview = general_paste(browser, rows(*clients))
     text = text_of(preview.text)
     assert "Preview inventory for No client" in text
-    assert f"The Client column names {named}. It is not used: all rows will be saved under No client ." in text
+    if clients == ("Unknown site",):
+        assert f"The Client column names {named}." in text and f"Create client “{named}”" in text
+        assert 'href="#destination"' in preview.text and 'value="create"' in preview.text
+    else:
+        assert f"The Client column names {named}. It is not used: all rows will be saved under No client ." in text
+        assert 'href="/inventory/add"' in preview.text and 'value="create"' not in preview.text
     assert "Rows will be saved under No client ." in text
-    assert 'href="/inventory/add"' in preview.text and 'value="switch"' not in preview.text
+    assert 'value="switch"' not in preview.text
     assert general_submit(browser, preview, action="switch").status_code == 400
     assert sorted(config.inventory_directory.iterdir()) == before
     assert general_submit(browser, preview).status_code == 303

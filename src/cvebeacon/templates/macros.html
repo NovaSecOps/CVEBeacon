@@ -1,7 +1,7 @@
 {% from 'ui.html' import callout, table_wrap, applicability_badge, badge, term, explain, no_version_badge %}
 {% macro inventory_notice() %}
 {% call callout('info') %}
-<p>No inventory is set up yet. Add a list on the <a href="{{ url_for('client_inventory.index') }}">Inventory page</a>. Client is optional. Alerts about public flaws still work without an inventory.</p>
+<p>No inventory is set up yet. {% if request.endpoint == 'overview' and managed_inventory_enabled and can('manage_inventory') %}<a href="{{ url_for('client_inventory.inventory_add') }}">Add inventory</a>.{% else %}Add a list on the <a href="{{ url_for('client_inventory.index') }}">Inventory page</a>.{% endif %} Client is optional. Alerts about public flaws still work without an inventory.</p>
 {% call explain('Configuration file option') %}
 <p>An inventory can also be added to the configuration file:</p>
 <pre>[inventory]
@@ -71,7 +71,7 @@ path = "inventory.csv"</pre>
 {% for e in f.evidence %}<details class="disclosure"><summary>{{ e.source }} · {{ e.role }} · {{ e.statement }}</summary><p>Retrieved {{ watch_stamp(e.retrieved_at) if e.retrieved_at else 'unknown' }} · Source timestamp {{ watch_stamp(e.source_timestamp) if e.source_timestamp else 'unknown' }}</p><p class="break">{{ e.source_url or 'No source URL' }}</p><pre>{{ e.details | tojson(indent=2) }}</pre></details>{% else %}<p>{{ badge('No supporting evidence recorded', 'warning') }} Treat applicability with caution.</p>{% endfor %}
 {% endmacro %}
 
-{% macro asset_identity(asset) %}{% if asset.vendor %}{{ asset.vendor }}{% endif %}{% if asset.vendor and asset.product %} · {% endif %}{% if asset.product %}{{ asset.product }}{% endif %}{% if asset.version %}{% if asset.vendor or asset.product %} · {% endif %}Version {{ asset.version }}{% elif is_commit_only(asset) %}{% if asset.vendor or asset.product %} · {% endif %}Version unknown{% else %}{% if asset.vendor or asset.product %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% endmacro %}
+{% macro asset_identity(asset) %}{% if asset.vendor %}{{ asset.vendor }}{% endif %}{% if asset.vendor and asset.product %} · {% endif %}{% if asset.product %}{{ asset.product }}{% endif %}{% if asset.version %}{% if asset.vendor or asset.product %} · {% endif %}Version {{ asset.version }}{% elif is_commit_only(asset) or request.endpoint == 'asset' %}{% if asset.vendor or asset.product %} · {% endif %}Version unknown{% else %}{% if asset.vendor or asset.product %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% endmacro %}
 
 {% macro finding_table(rows, vulncheck_on=false, table_id='findings', show_row_identity=false) %}
 {% call table_wrap('Findings and their evidence') %}

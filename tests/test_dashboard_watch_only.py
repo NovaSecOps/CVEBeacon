@@ -115,7 +115,10 @@ def test_inventory_pages_explain_the_missing_configuration(watch_only_client, pa
     assert response.status_code == 200
     text = response.text
     assert "No inventory is set up yet." in text
-    assert 'href="/inventory">Inventory page</a>' in text
+    if path == "/":
+        assert 'href="/inventory/add">Add inventory</a>' in text
+    else:
+        assert 'href="/inventory">Inventory page</a>' in text
     assert "Client is optional." in text
     assert "[inventory]" in text
     assert 'path = "inventory.csv"' in text

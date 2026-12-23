@@ -1372,7 +1372,7 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
     assert page.status_code == 200
     assert "Create a backup" not in page.text
     assert "Backup (UTC)" not in page.text
-    assert "day(s), keeping at least" not in page.text
+    assert "day(s), keeping at least" not in page.text and ", minimum " not in page.text
     viewer_token = re.search(r'name="csrf" value="([^"]+)"', viewer.get("/account").text)[1]
     for path in ("/backups/create", "/backups/verify", "/backups/restore",
                  "/backups/prune", "/backups/download"):
