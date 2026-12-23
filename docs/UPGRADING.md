@@ -22,6 +22,10 @@ a version** where available. Possible matches need review. Inference alone
 cannot be added. See [Web assets](DASHBOARD.md#client-web-technology-detection)
 for the matching rules.
 
+**Affected findings** and **Needs review** on Home now also need a matching
+observation in the latest scan. The numbers can drop after the upgrade although
+the inventory is unchanged. Older results stay in **Findings**.
+
 The Technology report now counts each ID once per site in **Total current
 CVEs**, even across products. Detail exports identify the inventory versions
 behind each finding. A blank release appears as **Version not disclosed**.
