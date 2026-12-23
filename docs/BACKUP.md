@@ -119,10 +119,10 @@ snapshot files and external fingerprint or CA files still need their own
 protected copies.
 
 Restore writes to the database paths recorded in the backup and refuses
-targets outside the configured state. Restore with the configuration that
-names those same paths on the original operating system. If only the managed
-folder layout has changed, use `--no-managed` to skip those files. This option
-does not translate database paths between Windows and POSIX systems.
+targets outside the configured state. Use the original operating system and a
+configuration that names the same database paths. If only the managed folders
+have moved, `--no-managed` skips them but does not translate database paths
+between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
 configuration, included password and key files and any included managed data.
 In a dashboard restore, the live account database and job-history database

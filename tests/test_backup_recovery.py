@@ -229,15 +229,12 @@ def test_busy_copy_source(tmp_path, monkeypatch, mode):
 @pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute")
 @pytest.mark.parametrize("name", ["config.toml", "secret.txt"])
 def test_read_only_target_stops_before_swap(tmp_path, monkeypatch, name):
-    from cvebeacon import publication
-
     cfg = secret_config(tmp_path)
     seed(cfg)
     write(cfg.inventory_directory / CURRENT, b"saved")
     saved = backup.create(cfg, include_secrets=True)
     target = tmp_path / name
     target.chmod(0o400)
-    monkeypatch.setattr(publication, "time", SimpleNamespace(monotonic=iter(range(0, 100, 3)).__next__))
     monkeypatch.setattr(folders.Folders, "swap", lambda plan: pytest.fail("swap started"))
     try:
         with pytest.raises(backup.BackupError, match="read-only") as error:
@@ -1137,7 +1134,7 @@ def test_undo_rejects_unsafe_staging_record(tmp_path, monkeypatch, damage):
     assert folders.pending_restore(cfg) and path.read_bytes() == b"keep"
 
 
-def test_undo_reports_all_busy_paths_and_removes_other_copies(tmp_path, monkeypatch):
+def test_undo_reports_all_busy_paths_and_removes_other_copies(tmp_path):
     cfg, _, _, loose = stop_before_first_replacement(tmp_path)
     for path in loose[:2]:
         os.link(path, path.with_suffix(".linked"))

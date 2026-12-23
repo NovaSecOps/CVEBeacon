@@ -183,8 +183,6 @@ def _configured_databases(config: AppConfig) -> list[tuple[Path, str | None]]:
 
 
 def _remove_staging(path, protected, *, recorded=False):
-    if path in protected and not recorded:
-        return
     try:
         info = path.lstat()
         if (path not in protected and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -1243,7 +1241,7 @@ def _stage_file(source: Path, target: Path, expected: str, *, prefix: str, remem
             raise BackupError("staged restore file checksum differs")
         return temporary
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        _remove_staging(temporary, (), recorded=True)
         raise
 
 
@@ -1301,21 +1299,26 @@ def _stage_restore(source, manifest, config, record, cleanup, *, undo=False):
 
 def _remove_interrupted_staging(config, record, manifest):
     # Older markers contain no names. Never infer them from a directory listing.
+    if not record.get("staged"):
+        return
     targets = {config.config_path, *map(Path, record["absent"])}
     targets.update(Path(row["path"]) for row in manifest["databases"] + manifest["secrets"])
     protected = targets | set(_secret_files(config)) | {p for p, _ in _configured_databases(config)}
     if config.inventory and config.inventory.path:
         protected.add(config.inventory.path.resolve())
-    for destination, name in record.get("staged", {}).items():
+    leftovers = []
+    for destination, name in record["staged"].items():
         target = Path(destination)
-        if target not in targets or not STAGING_FILE.fullmatch(name):
+        if target not in targets:
             raise BackupError(f"Invalid staging record for {target}")
         path = target.with_name(name)
         try:
             if managed._directory_chain(path.parent):
                 _remove_staging(path, protected, recorded=True)
-        except (OSError, managed.ManagedSourceError) as exc:
-            raise BackupError(f"Cannot remove staged file {path} ({_detail(exc)})") from None
+        except (OSError, CVEBeaconError):
+            leftovers.append(str(path))
+    if leftovers:
+        raise BackupError("Cannot safely remove staged files: " + ", ".join(leftovers))
 
 
 def _rollback(config, record, *, core=True):

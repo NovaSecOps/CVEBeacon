@@ -10,7 +10,7 @@ class PublicationTimeout(PermissionError):
     def __init__(self):
         super().__init__(
             "Atomic publication could not complete within 2 seconds; "
-            "close open readers, check write access and the read-only attribute, and retry"
+            "close open readers and retry. Check write access and the read-only attribute"
         )
 
 

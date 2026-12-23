@@ -21,8 +21,9 @@ from .web_inventory_sync import clear_restored_binding
 from .restore_marker import KEPT, MARKER, ROOTS, pending_restore, warning
 
 PENDING = (inventory_journal.MARKER, *inventory_journal.PARTS.values())
-DETECTOR_LOCK = re.compile(r"[a-f0-9]{64}\.json\.lock")
-IMPORT_TEMP = re.compile(r"\.web-assets-[a-f0-9]{32}\.tmp")
+_NAME_FLAGS = re.ASCII | re.IGNORECASE if os.name == "nt" else 0
+DETECTOR_LOCK = re.compile(r"[a-f0-9]{64}\.json\.lock", _NAME_FLAGS)
+IMPORT_TEMP = re.compile(r"\.web-assets-[a-f0-9]{32}\.tmp", _NAME_FLAGS)
 
 
 def _identity(path):
