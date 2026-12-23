@@ -984,11 +984,11 @@ class Native:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, umask=0o022, **options, **kwargs)
         if result.returncode not in accepted:
             helper = args[1:4] == ["-I", "-m", "cvebeacon.update_state"] or "CVEBEACON_UPDATE_CHILD" in env
-            pip = args[1:6] == ["-I", "-m", "pip", "--isolated", "install"] and re.search(
-                rb"^ERROR: (?:Could not install packages due to an OSError: )?\[Errno (?:28|122)\]", result.stderr or b"", re.M)
-            venv = args[1:5] == ["-I", "-S", "-m", "venv"] and re.match(
-                rb"Error: \[Errno (?:28|122)\]", result.stderr or b"")
-            cause = OSError(errno.ENOSPC, DISK_HINT) if (helper and result.returncode == 74) or pip or venv else None
+            install = (args[1:6] == ["-I", "-m", "pip", "--isolated", "install"] or args[1:4] == ["-I", "-m", "ensurepip"]
+                       or args[1:5] == ["-I", "-S", "-m", "venv"]) and re.search(
+                rb"^(?:(?:OS)?Error: |ERROR: (?:Could not install packages due to an OSError: )?)?\[Errno (?:28|122)\]",
+                result.stderr or b"", re.M)
+            cause = OSError(errno.ENOSPC, DISK_HINT) if (helper and result.returncode == 74) or install else None
             raise UpdateError("update subprocess failed (details withheld)") from cause
         return result if completed else result.stdout
 
@@ -1121,7 +1121,9 @@ except OSError as exc:
 
     def install(self, venv, artifacts, packages, target, *, python=None):
         env = {**SAFE_ENV, "TMPDIR": str(artifacts)}
-        self.run([python or sys.executable, "-I", "-S", "-m", "venv", venv], env=env)
+        # venv hides the output of its own ensurepip call, and with it a full disk.
+        self.run([python or sys.executable, "-I", "-S", "-m", "venv", "--without-pip", venv], env=env)
+        self.run([venv / "bin/python", "-I", "-m", "ensurepip", "--upgrade", "--default-pip"], env=env)
         self.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--only-binary=:all:",
                   "--find-links", artifacts, *[name + "==" + target for name in packages]], env=env)
         self.run([venv / "bin/python", "-I", "-m", "pip", "--isolated", "check"], env=env)

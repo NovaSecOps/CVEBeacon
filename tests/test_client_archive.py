@@ -384,7 +384,7 @@ def test_delete_refuses_an_unfinished_archive_then_restore_and_delete(tmp_path, 
     with pytest.raises(ConfigurationError) as caught:
         delete_client(config, key, CLIENT, users=users, actor="admin")
     if first.state == "unfinished":
-        assert "A delete or restore of this client is unfinished" in str(caught.value)
+        assert "A delete or restore of a client is unfinished" in str(caught.value)
         assert f"restore-client {first.name}" in str(caught.value)
     else:
         assert "no managed inventory files to delete" in str(caught.value)
@@ -900,7 +900,7 @@ def test_inventory_save_refuses_while_restore_is_unfinished_and_works_after(
     path = config.inventory_directory / f"{key}.json"
     assets = [Asset("new-asset", vendor="Example", product="Widget", version="2",
                     client=CLIENT)]
-    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+    with pytest.raises(ConfigurationError, match="A delete or restore of a client is unfinished") as caught:
         publish_managed_inventory(
             config, path, assets,
             expected_revision=hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -935,7 +935,7 @@ def test_client_profile_create_refuses_while_archive_is_unfinished(deployment):
         "contact": "private-contact@example.test", "notes": "recreated",
     })
     assert response.status_code == 400
-    assert "A delete or restore of this client is unfinished" in response.text
+    assert "A delete or restore of a client is unfinished" in response.text
     assert archive in response.text
     assert not (config.inventory_directory / f"{key}.client").exists()
     assert (folder / f"{key}.client").exists()
@@ -957,7 +957,7 @@ def test_web_sync_state_save_refuses_while_archive_is_unfinished(deployment):
         state=web_inventory_sync._empty_state(CLIENT), evidence=None, proposals={},
         before=b"", now=web_inventory_sync._now(),
     )
-    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+    with pytest.raises(ConfigurationError, match="A delete or restore of a client is unfinished") as caught:
         session.save_observations()
     assert archive in str(caught.value)
     assert not session.state_file.exists()
@@ -975,7 +975,7 @@ def test_web_sync_mode_refuses_while_archive_is_unfinished(deployment):
     allowlist, _ = web_assets.paths(config, CLIENT)
     proof = users.authenticate("manager", PASSWORD)
 
-    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+    with pytest.raises(ConfigurationError, match="A delete or restore of a client is unfinished") as caught:
         web_inventory_sync.save_mode(config, allowlist, CLIENT, "auto", "off", users, proof)
     assert archive in str(caught.value)
     assert not web_inventory_sync.mode_path(allowlist).exists()
@@ -989,7 +989,7 @@ def test_web_sync_detection_start_refuses_while_archive_is_unfinished(deployment
         restore_client(config, archive, users=users, actor="admin",
                        fault=_crash_after_moves(1))
 
-    with pytest.raises(ConfigurationError, match="A delete or restore of this client is unfinished") as caught:
+    with pytest.raises(ConfigurationError, match="A delete or restore of a client is unfinished") as caught:
         web_inventory_sync.detection_started(config, CLIENT, "a" * 32)
     assert archive in str(caught.value)
     assert not web_inventory_sync.state_path(config, CLIENT).exists()
@@ -1049,7 +1049,7 @@ def test_delete_refuses_after_a_crash_between_restore_link_and_unlink(tmp_path):
     assert len(linked) == 1
     assert (config.inventory_directory / linked[0]).stat().st_nlink == 2
 
-    with pytest.raises(ConfigurationError, match="restore of this client is unfinished") as caught:
+    with pytest.raises(ConfigurationError, match="restore of a client is unfinished") as caught:
         delete_client(config, key, CLIENT, users=users, actor="admin")
     assert archive in str(caught.value)
     assert [entry.name for entry in _archives(config)] == [archive]

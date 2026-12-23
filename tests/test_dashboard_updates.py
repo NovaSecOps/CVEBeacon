@@ -519,6 +519,23 @@ def test_journal_requires_recovery_even_without_main_result(updates, monkeypatch
     assert "Request update" in client.get("/updates/").text
 
 
+@pytest.mark.parametrize("entry", [
+    dict(result="rollback-failed", reason="migrate-failed", recovery_reason="recovery-incomplete"),
+    dict(result="updated", finalization_reason="finalize-timers-failed"),
+])
+def test_saved_recovery_advice_does_not_hide_the_request(updates, monkeypatch, entry):
+    config, _, client = updates
+    prefix = config.config_path.parent
+    monkeypatch.setattr(update_transaction, "installation_prefix", lambda: prefix)
+    updater.atomic_json(prefix / updater.STATUS, {"available": "0.4.1", "last_update": entry})
+    login(client)
+    (prefix / updater.JOURNAL).write_bytes(b"{}")
+    assert "Request update" not in client.get("/updates/").text
+    # Recovery removed the journal but could not save its result.
+    (prefix / updater.JOURNAL).unlink()
+    assert "Request update" in client.get("/updates/").text
+
+
 def test_newer_busy_request_keeps_timer_disk_advice(updates):
     config, _, client = updates
     updater.atomic_json(config.config_path.parent / updater.STATUS, {

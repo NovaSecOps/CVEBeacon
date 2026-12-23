@@ -137,8 +137,9 @@ def _display_status(config):
         elif warning == "update committed; temporary-file cleanup needs administrator review":
             status["finalization_text"] = UPDATE_REASON_TEXT["finalize-cleanup-failed"]
 
-    if _journal_present() and not (status.get("recovery_text") or status.get("finalization_recover")):
-        status["recovery_text"] = "An update transaction is still pending. If the updater is running, wait for it to finish."
+    status["pending"] = _journal_present()
+    if status["pending"] and not (status.get("recovery_text") or status.get("finalization_recover")):
+        status["recovery_text"] = "An update is not finished. If the updater is running, wait. If it is not, recovery is needed."
     followup = status.get("recovery_text") or status.get("finalization_text")
     if latest.get("reason_text") and not (
         status.get("recovery_text") and (latest is update or latest.get("reason") == "recovery-incomplete")

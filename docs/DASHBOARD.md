@@ -856,9 +856,9 @@ archive. It cannot replace a client you created again. The acknowledgement for
 host exposure lookups stays off. Run a scan for current results. Complete and
 confirm a new detection before using Auto.
 
-An interrupted move blocks changes to that client. If it stopped while the
-current inventory was being moved, saves for other clients wait too, so that
-none can take one of its asset IDs. Check
+An interrupted move blocks changes to that client. If a restore stopped while
+the current inventory was being moved, saves for other clients are refused too,
+so that none can take one of its asset IDs. Check
 `cvebeacon inventory archives` and finish with
 `cvebeacon inventory restore-client ARCHIVE`. This also removes an empty archive
 folder left by an interrupted restore. Inspect invalid archives first.

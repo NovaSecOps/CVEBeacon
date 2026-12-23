@@ -881,14 +881,23 @@ def test_preflight_child_reports_only_confirmed_disk_errors(transaction, monkeyp
     assert "journal" not in str(caught.value)
 
 
-@pytest.mark.parametrize("number", [errno.ENOSPC, getattr(errno, "EDQUOT", 122)])
-def test_venv_failure_rolls_back_with_disk_hint(transaction, monkeypatch, number):
+@pytest.mark.parametrize("module,line", [
+    ("venv", "Error: [Errno 28]"),
+    ("venv", "Unable to symlink 'python'\nError: [Errno 122]"),
+    ("ensurepip", "Traceback (most recent call last):\nOSError: [Errno 28]"),
+    ("ensurepip", "[Errno 28]"),
+    ("ensurepip", "ERROR: Could not install packages due to an OSError: [Errno 122]"),
+])
+def test_venv_failure_rolls_back_with_disk_hint(transaction, monkeypatch, module, line):
     updater, native, config = transaction
     run = subprocess.run
 
     def fail_venv(args, **kwargs):
-        if args[1:5] == ["-I", "-S", "-m", "venv"]:
-            return subprocess.CompletedProcess(args, 1, b"", f"Error: [Errno {number}] {PRIVATE}".encode())
+        if module in args:
+            return subprocess.CompletedProcess(args, 1, b"", f"{line} {PRIVATE}".encode())
+        if "venv" in args:
+            assert "--without-pip" in args
+            return subprocess.CompletedProcess(args, 0, b"", b"")
         return run(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", fail_venv)
@@ -1202,7 +1211,7 @@ def test_installer_and_sqlite_scratch_use_budgeted_locations(tmp_path):
     environments = []
     native.run = lambda args, **kwargs: environments.append(kwargs.get("env", {}))
     native.install(tmp_path / "new", staging, ["cvebeacon"], "0.1.1")
-    assert len(environments) == 3 and all(env.get("TMPDIR") == str(staging) for env in environments)
+    assert len(environments) == 4 and all(env.get("TMPDIR") == str(staging) for env in environments)
     native.command(tmp_path, "migrate")
     assert environments[-1]["SQLITE_TMPDIR"] == str(native.policy.data)
     assert environments[-1]["CVEBEACON_UPDATE_CHILD"] == "1"
@@ -1247,6 +1256,7 @@ def test_oversized_manifest_metadata_omits_download_estimate(signed, name, limit
     (["cvebeacon", "migrate"], b"database or disk is full", 2),
     (["python", "-I", "-c", "pass"], b"Error: [Errno 28]", 74),
     (["python", "-I", "-S", "-m", "venv", "dest"], b"warning: Error: [Errno 28]", 1),
+    (["python", "-I", "-m", "ensurepip", "--upgrade"], b"PermissionError: [Errno 28]", 1),
     (["python", "-I", "-S", "-m", "venv", "dest"], b"Error: [Errno 280]", 1),
     (["python", "-I", "-S", "-m", "venv", "dest"], b"Error: [Errno 13]", 74),
 ])

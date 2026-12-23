@@ -437,7 +437,7 @@ def blocking_archive(config, key=None):
 def archive_warning(entry):
     if entry.state == "invalid":
         return f"Inspect the invalid client archive {entry.name} and its manifest before continuing."
-    return (f"A delete or restore of this client is unfinished: {entry.name}. Run "
+    return (f"A delete or restore of a client is unfinished: {entry.name}. Run "
             f"`cvebeacon inventory restore-client {entry.name}` first.")
 
 

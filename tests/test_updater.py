@@ -678,7 +678,7 @@ def test_archive_that_becomes_unfinished_after_preflight_aborts_before_the_snaps
     updater, native, config = transaction
     key = client_key("Example client")
     name = f"{key}-20260101T120000000000Z"
-    message = (f"A delete or restore of this client is unfinished: {name}. Run "
+    message = (f"A delete or restore of a client is unfinished: {name}. Run "
                f"`cvebeacon inventory restore-client {name}` first.")
     checks = []
 
@@ -850,7 +850,7 @@ def test_native_install_is_offline_binary_only_and_preserves_optional_packages(t
     calls = []
     native.run = lambda args, **kwargs: calls.append([str(a) for a in args])
     native.install(tmp_path / ".venv", tmp_path / "verified", list(u.PACKAGES), "0.1.1")
-    pip = calls[1]
+    pip = calls[2]
     assert "--no-index" in pip and "--only-binary=:all:" in pip and "--isolated" in pip
     assert pip[-3:] == [name + "==0.1.1" for name in u.PACKAGES]
     assert all("https://" not in a for row in calls for a in row)

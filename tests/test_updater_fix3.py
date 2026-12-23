@@ -238,7 +238,7 @@ def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(
         native.preflight(tmp_path / ".venv")
     assert folder.name in str(caught.value)
     if damage == "interrupted":
-        assert "A delete or restore of this client is unfinished" in str(caught.value)
+        assert "A delete or restore of a client is unfinished" in str(caught.value)
         assert f"cvebeacon inventory restore-client {folder.name}" in str(caught.value)
         assert caught.value.reason_code == "preflight-unfinished-client-archive"
         assert restore_client(config, folder.name) == folder.name
