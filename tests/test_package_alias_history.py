@@ -1,6 +1,7 @@
 """Package advisories may stop naming each other between scans."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 
 import pytest
@@ -8,9 +9,9 @@ import pytest
 from cvebeacon import cli
 from cvebeacon.clients import affected_clients
 from cvebeacon.errors import StateError
-from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, QueryResult, Vulnerability
+from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.sources.osv import OSVResult
-from cvebeacon.state import StateStore
+from cvebeacon.state import StateStore, _payload_fingerprint
 from test_osv import record
 from test_package_engine import engine, package
 
@@ -285,6 +286,79 @@ def test_second_cve_of_a_former_package_is_found_later(tmp_path, name):
         assert len(scan(query, store, [product], {})[1]) == 1
         assert scan(query, store, [product], {})[1] == []
         assert saved(X, Y) == [(X, X), (Y, Y)]
+
+
+def save(store, asset, *items, health=()):
+    findings = tuple(Finding(asset, item, A.AFFECTED, "high", "test") for item in items)
+    return len(store.record_scan([QueryResult(asset, findings, health)], channels=("email",))[1])
+
+
+def test_incomplete_product_scan_keeps_every_cve_of_a_former_package(tmp_path):
+    # The advisory was saved before it named the CVEs, so only the links join them.
+    store = StateStore(tmp_path / "state.db")
+    commit = Asset(OLD.asset_id, "", "example", "", commit="a" * 40)
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    alone = Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc")
+    save(store, OLD, alone)
+    save(store, OLD, replace(alone, aliases=(X, Y)))
+    save(store, commit, alone)
+    partial = (SourceHealth("euvd", HealthStatus.DEGRADED, datetime.now(timezone.utc), "partial"),)
+    items = [Vulnerability(cve) for cve in (X, Y, "CVE-2026-1003")]
+    assert save(store, product, *items, health=partial) == 3
+    assert save(store, product, *items, health=partial) == 0
+
+
+@pytest.mark.parametrize("name", ["GHSA-aaaa-bbbb-cccc", X])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_product_finding_saved_under_another_name_keeps_its_history(tmp_path, name, reverse):
+    # Earlier versions saved the second CVE under the first name of the package advisory.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, product, Vulnerability(Y, cvss_score=9.8))
+    with store.transaction() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM current_findings").fetchone()[0])
+        payload["vulnerability"]["advisory_id"] = name
+        db.execute("UPDATE current_findings SET cve_id=?,payload_json=?,fingerprint=?",
+                   (name, json.dumps(payload), _payload_fingerprint(payload)))
+        db.execute("DELETE FROM advisory_aliases")
+        db.executemany("INSERT INTO advisory_aliases VALUES (?,?,?)",
+                       [(product.asset_id, alias, name) for alias in {name, X, Y}])
+        db.execute("UPDATE current_findings SET first_seen='2026-01-01T00:00:00+00:00'")
+    assert save(store, product, Vulnerability(Y, cvss_score=9.8)) == 0
+    items = [Vulnerability(X), Vulnerability(Y, cvss_score=9.8)]
+    assert save(store, product, *(reversed(items) if reverse else items)) == 1
+    assert {row["vulnerability"]["cve_id"] for row in store.latest_findings()} == {X, Y}
+    with store.reading() as db:
+        seen = dict(db.execute("SELECT json_extract(payload_json,'$.vulnerability.cve_id'),first_seen FROM current_findings"))
+    assert len(seen) == 2 and seen[Y].startswith("2026-01-01")
+
+
+def test_product_finding_replaces_its_hidden_older_row(tmp_path):
+    # Product, package and product again: an earlier version updated the first name only.
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, product, Vulnerability(X), Vulnerability(Y, cvss_score=3.1))
+    with store.transaction() as db:
+        payload = json.loads(db.execute("SELECT payload_json FROM current_findings WHERE cve_id=?", (Y,)).fetchone()[0])
+        payload["vulnerability"].update(advisory_id=X, cvss_score=9.8)
+        db.execute("UPDATE current_findings SET payload_json=?,fingerprint=?,first_seen='2026-02-01T00:00:00+00:00' WHERE cve_id=?",
+                   (json.dumps(payload), _payload_fingerprint(payload), X))
+        db.execute("UPDATE current_findings SET first_seen='2026-01-01T00:00:00+00:00' WHERE cve_id=?", (Y,))
+        db.execute("UPDATE advisory_aliases SET primary_id=? WHERE alias=?", (X, Y))
+    assert save(store, product, Vulnerability(Y, cvss_score=9.8)) == 0
+    with store.reading() as db:
+        rows = db.execute("SELECT cve_id,first_seen,json_extract(payload_json,'$.vulnerability.cvss_score') FROM current_findings").fetchall()
+    assert [tuple(row) for row in rows] == [(Y, "2026-01-01T00:00:00+00:00", 9.8)]
+    assert save(store, product, Vulnerability(Y, cvss_score=3.1)) == 1
+
+
+def test_history_finds_a_cve_by_the_names_saved_with_the_scan(tmp_path):
+    store = StateStore(tmp_path / "state.db")
+    product = Asset(OLD.asset_id, "Example", "Suite", "1")
+    save(store, OLD, Vulnerability(advisory_id="GHSA-aaaa-bbbb-cccc", aliases=(X, Y)))
+    save(store, product, Vulnerability(X), Vulnerability(Y))
+    assert [row["cve_id"] for row in store.history(cve_id=Y)] == [Y, "GHSA-aaaa-bbbb-cccc"]
+    assert [row["cve_id"] for row in store.history(cve_id=X)] == [X, "GHSA-aaaa-bbbb-cccc"]
 
 
 def test_product_keeps_its_finding_when_a_source_adds_and_drops_the_cve(tmp_path):
