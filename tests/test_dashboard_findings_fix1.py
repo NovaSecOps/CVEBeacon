@@ -263,10 +263,12 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
     assert "Findings matching all active filters" in text
     assert 'href="/findings?applicability=needs_review&amp;cisa=no"><span class="stat-value">' not in text
     assert 'href="/findings?applicability=affected&amp;cisa=yes"><span class="stat-value">' not in text
-    assert "Switch to Findings needing review" in text and "Switch to CISA KEV" in text
+    assert 'aria-label="Show these · Findings needing review">Show these</a>' in text
+    assert 'aria-label="Show these · CISA KEV findings">Show these</a>' in text
     filtered = client.get("/findings?applicability=affected").text
     assert stat_value(client, filtered, "Affected findings") == "1"
-    switched = client.get(link_for(filtered, "Switch to Findings needing review"))
+    switch = re.search(r'href="([^"]+)" aria-label="Show these · Findings needing review"', filtered)
+    switched = client.get(html.unescape(switch[1]))
     assert "of 2 matching findings" in switched.text and "CVE-2026-0002" in switched.text
     assert "CVE-2026-0001" not in switched.text
 
@@ -274,11 +276,11 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
 def test_zero_count_switches_omit_already_selected_filters(setup):
     _, _, client = setup
     page = client.get("/findings?q=absent&applicability=affected&cisa=yes").text
-    for label, help_text in (("Affected findings", "Recorded as affected"), ("CISA KEV findings", "CISA known exploited")):
+    for label in ("Affected findings", "CISA KEV findings"):
         assert stat_value(client, page, label) == "0"
-        assert help_text in page
-    assert "Switch to Affected" not in page and "Switch to CISA KEV" not in page
-    assert "Switch to Findings needing review" in page
+        assert f'aria-label="Show these · {label}"' not in page
+    assert "Recorded as affected" not in page and "CISA known exploited" in page
+    assert 'aria-label="Show these · Findings needing review"' in page
 
 
 def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setup):

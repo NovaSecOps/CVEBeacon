@@ -23,13 +23,13 @@ _INVENTORY_CARDS = (
     (
         "Affected findings",
         "Affected findings",
-        "One finding per asset and advisory, including retained findings.",
+        "",
         "findings",
     ),
     (
         "Findings needing review",
         "Needs review",
-        "Includes retained findings for the current inventory.",
+        "",
         "review",
     ),
     (
@@ -277,7 +277,7 @@ def _severity_chart(data: dict, inventory_state: str) -> dict:
     if inventory_state not in ("available", "uncertain"):
         return chart
     chart["state"] = "available"
-    chart["note"] = ("This shows current findings, not history." if inventory_state == "available"
+    chart["note"] = ("For assets in the current inventory." if inventory_state == "available"
                      else "From the last stored result. It may be incomplete.")
     for key, label, css_class in _SEVERITY_BANDS:
         value = counts.get(key, 0)
@@ -565,7 +565,7 @@ def build_home_context(
                 if value:
                     tone = "critical"
                 else:
-                    description += " No affected findings recorded for this inventory."
+                    description = "No affected findings recorded for this inventory."
             cards.append({
                 "title": title, "value": value, "help": description, "tone": tone,
                 "href": links["inventory"] if inventory_source_incomplete else links[link_key],

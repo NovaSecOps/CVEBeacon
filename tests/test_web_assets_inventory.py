@@ -406,6 +406,7 @@ def test_inventory_status_filter_values(blank):
     assert len(names(page(client, inv="bogus"))) == 4
     tech = page(client, view="tech", inv="ready")
     assert "Lodash" in tech and "Ready to add" in tech and "nginx<" not in tech
+    assert '<span class="stat-value">2</span><span class="stat-label">Products needing review</span>' in tech
 
 
 # Add flow --------------------------------------------------------------------
@@ -483,7 +484,7 @@ def test_all_sites_contribute_to_counts_actions_and_findings(blank):
     assert post(client, "mode", mode="off").status_code == 303
     for path in ("", "/sites", "/products", "/detection", "/report"):
         text = client.get(f"/web-assets{path}?client=Acme").text
-        assert 'Products <span class="badge badge-info">1500</span>' in text
+        assert 'Products <span class="badge badge-info">1500 ready to add</span>' in text
         if not path:
             assert "Add 1500 products to inventory" in text
         if path == "/detection":

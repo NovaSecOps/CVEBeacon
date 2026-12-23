@@ -460,8 +460,8 @@ def client_page(
             # Read the attempt and successful snapshot in the same transaction.
             row = db.execute(
                 "SELECT s.run_id, s.completed_at, "
-                "(SELECT status FROM runs ORDER BY completed_at DESC LIMIT 1) AS latest, "
-                "(SELECT status FROM scan_attempts ORDER BY started_at DESC LIMIT 1) AS attempt "
+                "(SELECT status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) AS latest, "
+                "(SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1) AS attempt "
                 "FROM (SELECT 1) LEFT JOIN (SELECT run_id, completed_at FROM runs "
                 "WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1) s ON 1"
             ).fetchone()
@@ -488,7 +488,15 @@ def client_page(
         findings: dict[str, list[sqlite3.Row]] = defaultdict(list)
         totals: dict[str, int] = {}
         if keys:
-            for row in _client_page_rows(db, scan.run_id, keys, include_cvedb_only=include_cvedb_only):
+            try:
+                details = _client_page_rows(db, scan.run_id, keys, include_cvedb_only=include_cvedb_only)
+            except sqlite3.Error:
+                # Unreadable details cannot establish which findings are visible.
+                if scan_status is None:
+                    raise
+                scan_status["incomplete"] = True
+                return scan, (), total
+            for row in details:
                 findings[str(row["client_key"])].append(row)
                 totals[str(row["client_key"])] = int(row["total"])
         clients = []
@@ -566,22 +574,22 @@ def client_names(path: str | Path) -> tuple[str, ...]:
     return client_options(path)[0]
 
 
+def scan_client_name(db: sqlite3.Connection, run_id: str, name: str) -> str | None:
+    """Use the same spelling as the Clients list, even for an empty selection."""
+    return db.execute(
+        "SELECT MIN(client) FROM scan_asset_clients WHERE run_id=? AND client_key=?",
+        (run_id, name.strip().casefold()),
+    ).fetchone()[0]
+
+
 def client_name(path: str | Path, name: str) -> str | None:
     """Resolve a selected client by exact indexed membership, beyond the choices."""
-    wanted = name.strip().casefold()
-    if not wanted:
+    if not name.strip():
         return None
 
     def read(db: sqlite3.Connection):
         scan = _latest_successful_scan(db)
-        if scan is None:
-            return None
-        row = db.execute(
-            "SELECT MIN(client) FROM scan_asset_clients "
-            "WHERE run_id=? AND client_key=?",
-            (scan.run_id, wanted),
-        ).fetchone()
-        return str(row[0]) if row[0] is not None else None
+        return scan_client_name(db, scan.run_id, name) if scan else None
 
     return _read(path, read, None)
 

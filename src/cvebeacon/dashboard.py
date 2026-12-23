@@ -267,12 +267,18 @@ def _mark_observations(rows, data, db):
     latest = data["latest"]
     run = latest and latest["run_id"]
     attempt = data["attempt"]
-    # A failed attempt that stored no result leaves every asset uncertain. Otherwise each asset has its own check.
-    lost = attempt and attempt["status"] == "failed" and attempt["run_id"] != run
+    # Starting a retry does not restore coverage lost in a failed attempt.
+    if attempt and attempt["status"] == "running" and not attempt["run_id"]:
+        attempt = db.execute("SELECT * FROM scan_attempts WHERE status<>'running' OR run_id IS NOT NULL "
+                             "ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
+    lost = (attempt and attempt["status"] == "failed" and not attempt["run_id"]
+            and latest and attempt["completed_at"] >= latest["completed_at"])
     checks = {item["asset"]["asset_id"]: item for item in data["assets"]}
     keys = None
     if len(rows) > _FINDINGS_PAGE_SIZE:
-        keys = set(map(tuple, db.execute("SELECT asset_id, advisory_id FROM scan_findings WHERE run_id=?", (run,))))
+        cursor = db.execute("SELECT asset_id, advisory_id FROM scan_findings WHERE run_id=?", (run,))
+        cursor.row_factory = None
+        keys = set(cursor)
     for row in rows:
         key = row["key"][0], row["key"][1].strip().upper()
         check = checks.get(key[0])
@@ -288,7 +294,8 @@ def _mark_observations(rows, data, db):
                 "No matching scan for this inventory entry." if not row["current_inventory"] else
                 "The latest check was incomplete. Current status is unknown." if coverage or lost else
                 "The latest scan did not confirm this finding.")
-        elif not check or coverage or lost or row["finding"]["applicability"] == "coverage_unknown":
+        elif (not check or coverage or lost or row["finding"]["applicability"] == "coverage_unknown"
+              or check["asset"] != row["finding"]["asset"]):
             row["observation"] = "incomplete"
             row["observation_reason"] = ("Coverage needs review." if coverage == "needs_review" and not lost else
                                          "Current coverage is unknown.")
@@ -310,8 +317,8 @@ def _finding_sort_key(row: dict) -> tuple:
 def _finding_badges(counts: Counter, limit: int | None = None) -> list[dict[str, str]]:
     """Applicability counts as text badges, in the page's reading order."""
     badges = [
-        {"label": f"{counts[key]} finding{'s' if counts[key] != 1 else ''} · {label.lower()}",
-         "tone": tone}
+        {"label": f"{counts[key]} " + ("need review" if key == "needs_review" and counts[key] > 1
+                                      else label.lower()), "tone": tone}
         for key, label, tone in _FINDING_BADGES
         if counts[key]
     ]
@@ -749,17 +756,27 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         vulncheck_kev = set()
         unknown_cisa, unknown_eu, unknown_vulncheck = set(), set(), set()
         findings = []
+        previous_asset = previous_id = None
         for row in data["findings"]:
             finding = row["finding"]
             if not cvedb_on and is_cvedb_only(finding):
                 continue
             asset = finding["asset"]
+            # Adjacent summaries share the decoded asset, even across many advisories.
             identifier = row["key"][0]
-            observed = observed_assets.get(identifier)
-            live = assets.get(identifier)
-            current = observed is not None and (
-                asset == observed["asset"] or matches_target(live, asset))
-            if current and finding["applicability"] == "affected" and unknown_release(live):
+            if asset is not previous_asset or identifier != previous_id:
+                previous_asset, previous_id = asset, identifier
+                observed = observed_assets.get(identifier)
+                live = assets.get(identifier)
+                current = observed is not None and (
+                    asset == observed["asset"] or matches_target(live, asset))
+                version_missing = current and unknown_release(live)
+                if not home:
+                    # Group reassigned history with the same product, retaining the scanned owner.
+                    owner = (asset.get("client") or "").strip()
+                    if current or (live and live.client != owner and matches_target(live, asset, check_owner=False)):
+                        owner = live.client
+            if version_missing and finding["applicability"] == "affected":
                 finding["applicability"] = "needs_review"
                 finding["reason"] = VERSION_UNKNOWN_REASON
             if not home or (prior and row["key"] in prior):
@@ -769,10 +786,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if not summarize_findings:
                     row["stored"] = finding
                     row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
-                # Group reassigned history with the same product, retaining the scanned owner.
-                owner = (asset.get("client") or "").strip()
-                if current or (live and live.client != owner and matches_target(live, asset, check_owner=False)):
-                    owner = live.client
                 row["display_client"] = owner
             elif current:
                 if finding["applicability"] == "affected":
@@ -1060,8 +1073,14 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not g.accounts or prior is None:
                 filters["work"] = ""
             dismissed = decisions.assess(config, data, prior, now, data["inventory"], db)
-            source = (store.client_scan_findings(db, data, filters["scan_client"])
-                      if filters["scan_client"] else data["findings"])
+            source = data["findings"]
+            if filters["scan_client"]:
+                from .clients import scan_client_name
+
+                if data["successful"]:
+                    name = scan_client_name(db, data["successful"]["run_id"], filters["scan_client"])
+                    filters["scan_client"] = name or filters["scan_client"]
+                source = store.client_scan_findings(db, data, filters["scan_client"])
             exposure = list(filter(matches, source))
             if filters["observation"]:
                 _mark_observations(exposure, data, db)
@@ -1115,7 +1134,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             row["back"] = back
         summary = [
             {"label": "Affected findings", "value": summary_counts["affected"],
-             "help": "Recorded as affected", "tone": "critical",
+             "help": "", "tone": "critical",
              "url": findings_url(work="", applicability="affected")},
             {"label": "Findings needing review", "value": summary_counts["needs_review"],
              "help": "A person must decide", "tone": "warning",

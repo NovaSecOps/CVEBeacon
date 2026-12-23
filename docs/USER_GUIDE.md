@@ -158,11 +158,11 @@ VulnCheck if enabled now. A list checked in just one scan can leave the
 other scan's answer **not recorded**. A dash replaces the count if no
 lists apply.
 
-**New** and **Still open** include findings awaiting review. A finding
-that returns is new again with its original first seen date. **No longer
-found** can mean a version changed, an asset was removed or moved, or
-the scan stopped reporting the finding. It does not confirm a repair.
-Check **Unchecked assets** and **Not compared** before interpreting a
+**New** and **Still found** include advisories awaiting review. A returning
+advisory is new again with its original first seen date. **No longer found**
+means the later scan stopped reporting it as affected or needing review.
+An asset may have moved or been removed. This does not confirm a repair.
+Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. Expand **How to read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
@@ -500,13 +500,14 @@ including in the severity breakdown.
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,
 including retained results. In **Findings**, totals cover every page matching
-your filters. Use **Switch to** to change a filter. Coverage links count assets
+your filters. Use **Show these** to change the selection. Coverage links count assets
 with unresolved coverage separately.
 
 Check **Last observed** for the date and any reason the result was retained.
 Use **Filters → Observation** to choose **Latest scan**, **Retained**
-or **Incomplete**. A missing or failed check
-leaves the current status uncertain. See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed).
+or **Incomplete**. Check each asset separately. A failed attempt without
+saved results leaves all current checks uncertain until a result is saved.
+See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed).
 
 **Notification delivery** separates scan alerts from CVE watch alerts by
 channel. Scan totals count findings, including those grouped into one row.

@@ -68,7 +68,7 @@
 
 {% if not is_unassigned and count is not none and current_count %}<p>{{ current_assets(profile.name, current_count) }}</p>{% endif %}
 {% if summary %}
-{% call card('Latest findings for ' ~ profile.name, 'Each advisory counts once. If any asset is affected, the advisory counts as affected. Counts include dismissed findings.', id='client-findings') %}
+{% call card('Latest findings for ' ~ profile.name, id='client-findings') %}
 {% for status, label, anchor, count_for_status in [('affected', 'Affected advisories', 'affected', summary.affected), ('needs_review', 'Advisories needing review', 'needs-review', summary.needs_review)] %}
   <h3 id="{{ anchor }}">{{ label }}</h3>
   {% set items = summary.findings|selectattr('status', 'equalto', status)|list %}
@@ -81,11 +81,11 @@
 {% if current_count %}{{ link_button('View findings for this client', url_for('findings', client=profile.name), kind='secondary') }}{% endif %}
 {{ link_button('View alerts for this client', url_for('watch.events', client=summary.name), kind='secondary') }}
 {% endcall %}
-{% elif not is_unassigned %}
+{% elif not is_unassigned and not scan_status.incomplete %}
 {{ empty_state('No scan results for ' ~ profile.name, 'Run a successful inventory scan to see findings for this client.') }}
 {% endif %}
 
-{% if count is none and not warning and not summary and not scan_status.inventory_error %}
+{% if count is none and not warning and not summary and not scan_status.inventory_error and not scan_status.incomplete %}
 {% if is_unassigned %}{{ empty_state('No inventory yet', 'No inventory has been saved without a client. Add a list of the assets you want CVEBeacon to check.' if can_manage else 'No inventory has been saved without a client.') }}{% else %}{{ empty_state('No inventory yet', 'No inventory has been uploaded for this client. Upload a list of their software to get started.' if can_manage else 'No inventory has been uploaded for this client.') }}{% endif %}
 {% endif %}
 

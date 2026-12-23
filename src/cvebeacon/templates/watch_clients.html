@@ -95,9 +95,9 @@
 </article>
 {% endfor %}
 {% endcall %}
-{% elif total %}
+{% elif total and not scan_status.incomplete %}
 {{ empty_state('No clients on this page', 'Go to the previous page to see more clients.') }}
-{% else %}
+{% elif not total %}
 {{ empty_state('No clients in the latest successful scan', scanned_text, add_url, add_label) }}
 {% endif %}
 {% if has_previous or has_next %}

@@ -580,7 +580,7 @@ def clients():
         }
         if scan and managed:
             scanned = {item.name.casefold() for item in summaries}
-            if total > limit:
+            if total > limit or status.get("incomplete"):
                 scanned.update(scanned_client_keys(
                     config.database_path, scan.run_id, [item["name"] for item in managed.values()],
                 ))

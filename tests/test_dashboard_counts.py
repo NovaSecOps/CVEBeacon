@@ -9,8 +9,9 @@ import pytest
 
 from cvebeacon import dashboard, dashboard_inventory, dashboard_setup
 from cvebeacon.managed_inventory import client_key
-from cvebeacon.models import Applicability as A, Asset, Finding, HealthStatus, QueryResult, Vulnerability
+from cvebeacon.models import Applicability as A, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
+from cvebeacon.private_storage import private_directory
 from test_dashboard import setup  # noqa: F401
 from test_dashboard_accounts import accounts, login  # noqa: F401
 from test_dashboard_decisions import dismiss, ready, scan_clock  # noqa: F401
@@ -265,3 +266,202 @@ def test_missing_saved_details_are_announced(setup, scan_clock):
         db.execute("DELETE FROM scan_finding_details")
     page = client.get(review_link(client.get(DETAIL).text, 1)).text
     assert not _finding_cves(page) and "Totals are incomplete" in page
+
+
+@pytest.mark.parametrize("next_step", ["same time", "running", "new result", "tied result"])
+def test_no_result_failure_lasts_until_another_result_is_saved(setup, scan_clock, next_step):
+    config, store, client = setup
+    inventory(config, "a")
+    row = scan_row("a", (1, A.NOT_AFFECTED))
+    first = store.start_scan()
+    store.record_scan([row], attempt_id=first)
+    store.finish_scan(first, successful=True)
+    if next_step != "same time":
+        scan_clock.instant += timedelta(minutes=5)
+    store.finish_scan(store.start_scan(), successful=False)
+    if next_step != "tied result":
+        scan_clock.instant += timedelta(minutes=5)
+    if next_step == "running":
+        store.start_scan()
+    confirmed = next_step in {"new result", "tied result"}
+    if confirmed:
+        store.record_scan([row])
+        assert "latest scan or delivery failed" not in client.get("/watch/clients").text
+        assert "latest attempt failed" not in client.get("/watch/clients/progress").text
+    if next_step == "same time":
+        assert "latest scan or delivery failed" in client.get("/watch/clients").text
+        assert "latest attempt failed" in client.get("/watch/clients/progress").text
+    for path in ("/findings", "/asset?asset_id=a", "/findings?scan_client=Example"):
+        page = client.get(path).text
+        assert ("Confirmed in latest scan</span>" in page) == confirmed
+        assert ("Check incomplete</span>" in page) != confirmed
+        assert ("check again" in page) != confirmed
+
+
+@pytest.mark.parametrize("damage", ["json_remove(payload_json, '$.coverage')", "'{'"])
+def test_unreadable_or_missing_coverage_is_not_a_complete_check(setup, damage):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.NOT_AFFECTED)), scan_row("b", (2, A.AFFECTED))])
+    with store.transaction() as db:
+        db.execute(f"UPDATE scan_assets SET payload_json={damage} WHERE asset_id='a'")
+    assert _finding_cves(client.get("/findings?observation=latest").text) == ["CVE-2026-0002"]
+    page = client.get("/findings?observation=incomplete").text
+    assert _finding_cves(page) == ["CVE-2026-0001"] and "check again" in page
+    assert "1 asset has unresolved coverage" in page
+
+
+def test_unreadable_client_inventory_is_not_a_removal_or_another_clients_failure(setup, scan_clock):
+    config, store, _ = setup
+    config = replace(config, managed_inventory=True)
+    inventory(config, "a")
+    private_directory(config.inventory_directory, owner_only=True)
+    path = config.inventory_directory / f"{client_key('Birch')}.json"
+    path.write_text("{", encoding="utf-8", newline="\n")
+    first, second = scan_row("a", (1, A.AFFECTED)), scan_row("b", (2, A.NOT_AFFECTED), client="Birch")
+    store.record_scan([first, second])
+    scan_clock.instant += timedelta(hours=1)
+    store.record_scan([first], inventory_incomplete=True)
+    app = dashboard.create_app(config)
+    try:
+        client = app.test_client()
+        assert _finding_cves(client.get("/findings?observation=latest").text) == ["CVE-2026-0001"]
+        page = client.get("/findings?observation=retained").text
+        assert "Skipping invalid client inventory" in page
+        assert _finding_cves(page) == ["CVE-2026-0002"] and "check again" in page
+        assert "Inventory changed or asset removed" not in page
+        assert "Could not verify the current inventory" in page
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
+@pytest.mark.parametrize("path", ["/watch/clients", DETAIL])
+def test_damaged_saved_detail_warns_instead_of_claiming_no_scan(setup, path):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.AFFECTED)), scan_row("b", (9, A.NEEDS_REVIEW))])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_finding_details SET payload_json='{' WHERE asset_id='b'")
+    page = client.get(path).text
+    assert "Totals are incomplete" in page and "No scan results" not in page
+    assert "CVE-2026-0009" not in page and "No inventory yet" not in page
+
+
+@pytest.mark.parametrize("status", [A.AFFECTED, A.NEEDS_REVIEW])
+def test_scan_client_uses_the_directory_spelling_even_when_filtered_out(setup, status):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, status), client="example"), scan_row("b")])
+    page = client.get("/findings?scan_client=eXAMPLE&applicability=needs_review").text
+    assert 'name="scan_client" value="Example"' in page and "eXAMPLE" not in page
+    assert "Last successful scan: Example" in page
+    if status == A.NEEDS_REVIEW:
+        assert '<span class="group-title">Example</span>' in page
+
+
+def test_home_and_client_detail_explain_counts_once(setup):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row("a", (1, A.AFFECTED)), scan_row("b", (1, A.NEEDS_REVIEW))])
+    home = client.get("/").text
+    assert home.count("Includes findings from earlier scans") == 1
+    assert "retained findings" not in home.lower()
+    detail = client.get(DETAIL).text
+    assert "Each advisory counts once" not in detail and "Counts include dismissed findings" not in detail
+    assert "still needs review on another asset" in detail
+
+
+def test_counts_name_inventory_assets_and_use_plural_review_badges(setup):
+    config, store, client = setup
+    inventory(config, "ab")
+    store.record_scan([scan_row(name, (1, A.NEEDS_REVIEW)) for name in "ab"])
+    home = client.get("/").text
+    assert "Uncategorized: 2 assets" in home
+    assert "For assets in the current inventory." in home
+    assert "2 need review</span>" in client.get("/findings").text
+
+
+def test_stale_warning_appears_once_and_negative_still_needs_checking(setup, scan_clock):
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.NOT_AFFECTED))])
+    scan_clock.instant += timedelta(days=2)
+    for url in ("/findings", "/asset?asset_id=a"):
+        page = client.get(url).text
+        assert page.lower().count("over 24 hours old") == 1
+        assert "Stale scan data" in page and "check again" in page
+
+
+def test_client_number_links_have_room_to_tap(setup, tmp_path):
+    from test_web_assets_browser import dump_dom, finish_script, render_page, report
+
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.AFFECTED))])
+    harness = finish_script("""
+        const links = document.querySelectorAll('.client-row strong a');
+        finish(Array.from(links, link => {
+            const box = link.getBoundingClientRect();
+            return [box.width, box.height];
+        }));
+    """)
+    url = render_page(tmp_path, client, {}, harness, path="/watch/clients")
+    sizes = report(dump_dom(url, width=1400, height=900))
+    assert len(sizes) == 3 and all(min(size) >= 24 for size in sizes)
+
+
+@pytest.mark.parametrize("health", [HealthStatus.FAILED, HealthStatus.DEGRADED, HealthStatus.DISABLED])
+def test_missing_required_source_cannot_confirm_a_result_with_no_coverage_warning(setup, scan_clock, health):
+    config, store, client = setup
+    inventory(config, "ab")
+    core = SourceHealth("nvd", health, scan_clock.instant, "Unavailable")
+    optional = replace(core, source="shodan_cvedb")
+    store.record_scan([
+        replace(scan_row("a", (1, A.NOT_AFFECTED)), source_health=(core,)),
+        replace(scan_row("b", (2, A.AFFECTED)), source_health=(optional,)),
+    ])
+    with store.reading() as db:
+        coverage = dict(db.execute("SELECT asset_id, json_extract(payload_json, '$.coverage') FROM scan_assets"))
+    assert coverage == {"a": "coverage_unknown", "b": None}
+    assert _finding_cves(client.get("/findings?observation=latest").text) == ["CVE-2026-0002"]
+    assert _finding_cves(client.get("/findings?observation=incomplete").text) == ["CVE-2026-0001"]
+    assert "check again" in client.get("/asset?asset_id=a").text
+
+
+def test_asset_check_must_belong_to_the_observed_client(setup):
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.NOT_AFFECTED))])
+    with store.transaction() as db:
+        db.execute("UPDATE scan_assets SET payload_json=json_set(payload_json, '$.asset.client', 'Birch')")
+    assert not _finding_cves(client.get("/findings?observation=latest").text)
+    assert _finding_cves(client.get("/findings?observation=incomplete").text) == ["CVE-2026-0001"]
+
+
+def test_package_checks_require_osv_instead_of_product_lookups(setup, scan_clock):
+    _, store, client = setup
+    results = []
+    for name in "ab":
+        row = scan_row(name, (1 if name == "a" else 2, A.AFFECTED))
+        package = replace(row.asset, ecosystem="PyPI")
+        health = (SourceHealth("nvd", HealthStatus.DISABLED, scan_clock.instant, "Off"),
+                  SourceHealth("osv", HealthStatus.OK if name == "a" else HealthStatus.FAILED,
+                               scan_clock.instant, "Package lookup"))
+        results.append(QueryResult(package, (replace(row.findings[0], asset=package),), health))
+    store.record_scan(results)
+    assert _finding_cves(client.get("/findings?observation=latest").text) == ["CVE-2026-0001"]
+
+
+def test_client_progress_counts_advisories_even_when_dismissed(ready, scan_clock):
+    config, store, _, client = ready
+    inventory(config, "ab")
+    row = scan_row("a", (1234, A.NEEDS_REVIEW))
+    for _ in range(2):
+        scan_clock.instant += timedelta(minutes=5)
+        store.record_scan([row, scan_row("b", (1234, A.AFFECTED))])
+    dismiss(client)
+    page = client.get("/watch/clients/progress?oldest=yes").text
+    assert "Affected advisories</dt><dd>1 → 1" in page
+    assert "Advisories needing review</dt><dd>0 → 0" in page
+    assert "Assets with incomplete checks" in page and "Still found · 1" in page
+    assert "open findings" not in page and "Still open" not in page

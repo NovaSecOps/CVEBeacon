@@ -136,7 +136,7 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     store.record_scan([result()])
     store.record_scan([result(status=A.NOT_AFFECTED, health=H.DEGRADED)])
     text = client.get("/findings").text
-    assert "One finding per asset and advisory. Use the Observation filter to separate the latest scan from retained findings and incomplete checks." in text
+    assert "One finding per asset and advisory." in text and "Use the Observation filter" not in text
     assert "Every known vulnerability" not in text
     assert "Stored observations, grouped by client and asset." in text
     assert "newest evidence first" not in text
@@ -328,8 +328,8 @@ def test_findings_group_by_client_and_asset_with_row_details(setup):
     assert text.count('<section class="finding-asset"') == 2
     assert text.count('<details class="row-details">') == 2
     assert "first reason" in text and "second reason" in text
-    assert '<span class="badge badge-danger">1 finding · affected</span>' in text
-    assert '<span class="badge badge-warning">1 finding · needs review</span>' in text
+    assert '<span class="badge badge-danger">1 affected</span>' in text
+    assert '<span class="badge badge-warning">1 needs review</span>' in text
 
 
 def test_findings_coverage_callout_links_to_filtered_views(setup):

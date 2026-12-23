@@ -781,7 +781,7 @@ def test_inventory_categories_hides_partial_counts_for_unreadable_managed_file(t
         [asdict(Asset("web", "Acme", "Widget", "1", category="Web"))]
     ).encode("utf-8"))
     page = client.get("/")
-    assert "Web: 1 component(s)" in inventory_categories(page.text)
+    assert "Web: 1 asset</li>" in inventory_categories(page.text)
 
     path.chmod(0)
     try:
@@ -792,7 +792,7 @@ def test_inventory_categories_hides_partial_counts_for_unreadable_managed_file(t
     assert home_kpis(page.text).count(_COULD_NOT_CHECK) == 3
     categories = inventory_categories(page.text)
     assert "Could not check." in categories
-    assert "component(s)" not in categories
+    assert "Web: 1" not in categories and "Uncategorized:" not in categories
 
 
 @_POSIX_PERMISSIONS

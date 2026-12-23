@@ -653,6 +653,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
   grid-template-columns: .75fr 1fr 1.3fr 1.1fr auto; align-items: start; overflow-wrap: anywhere;
 }
 .client-row strong { display: block; text-wrap: balance; }
+.client-row strong a, .client-summary dl:first-child dd a {
+  display: inline-block; min-width: 24px; min-height: 24px;
+  padding-inline: 8px; margin-inline: -8px;
+}
 .client-row h3, .client-row p { margin: 0; }
 .client-row p { grid-column: 1 / -1; }
 .inventory-sources th[scope="row"], #saved-inventory th[scope="row"] { white-space: normal; text-transform: none; }

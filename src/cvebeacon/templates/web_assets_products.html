@@ -80,7 +80,7 @@
 {{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version') }}
 {{ stat(chips['monitored'], 'Monitored', chips['monitored'] ~ ' of ' ~ total_products ~ ' products', href=url_for('web.products', client=client, view=flt['view'], inv='monitored')) }}
 {{ stat(chips['ready'], 'Ready to add', 'Can be added to the inventory', href=url_for('web.products', client=client, view=flt['view'], inv='ready')) }}
-{{ stat(chips['review'], 'Needs review', 'A person must check these', href=url_for('web.products', client=client, view=flt['view'], inv='review')) }}
+{{ stat(chips['review'], 'Products needing review', 'Check the detected product or version', href=url_for('web.products', client=client, view=flt['view'], inv='review')) }}
 {{ stat(chips['service'], 'Third-party services', 'Not added to the inventory', href=url_for('web.products', client=client, view=flt['view'], inv='service')) }}
 {% endcall %}
 

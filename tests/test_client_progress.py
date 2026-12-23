@@ -145,7 +145,7 @@ def test_reasons_mixed_status_and_private_print(page):
     one = body(browser, client="ALDER", print="yes")
     assert "Birch" not in one and "PRIVATE" not in one and "<form" not in one
     for words in ("Version changed", "1 → 2", "Asset removed", "Moved to another client",
-                  "Scan no longer reports it", "No longer found", "Still open", "New", "not recorded"):
+                  "Scan no longer reports it", "No longer found", "Still found", "New", "not recorded"):
         assert words in plain(one)
     for name in ("Alder", "Birch"):
         assert name in body(browser, print="yes")
@@ -211,7 +211,9 @@ def test_partial_checks_and_absent_clients(page):
                    "WHERE asset_id='c' AND run_id=?", (now,))
     text = body(browser)
     assert overview(text)[0][-3:] == ("0", "0", "3")
+    assert "Select a client to see which checks were incomplete." in text
     text = body(browser, print="yes")
+    assert "Select a client" not in text
     assert "PRIVATE" not in text and "nvd" in text
     assert "Earlier scan" in text and "Latest scan" in text
     assert "Not compared" in text and "No longer found · 3" not in text
@@ -241,9 +243,9 @@ def test_ambiguous_aliases_and_changed_status(page):
         for run, asset, advisory in [(old, "a", "PRIOR"), (now, "a", "NEXT"), (now, "b", "OTHER")]:
             db.execute("INSERT INTO scan_findings VALUES (?,?,'SHARED',?,'affected')", (run, asset, advisory))
     text = body(browser)
-    assert "Not compared · 3" in text and "Still open · 1" in text
+    assert "Not compared · 3" in text and "Still found · 1" in text
     assert "Affected → Needs review" in plain(text)
-    assert "New 0 No longer found 0 Unchecked assets 0" in plain(text)
+    assert "New 0 No longer found 0 Assets with incomplete checks 0" in plain(text)
 
 
 def test_shared_non_cve_alias_does_not_override_conflicting_cves(page):
@@ -279,7 +281,7 @@ def test_mixed_and_missing_metadata_and_unknown_applicability(page):
         db.execute("UPDATE scan_findings SET applicability='coverage_unknown' WHERE run_id=? AND asset_id='b'", (now,))
     text = body(browser)
     assert "not recorded" in text and "Coverage unknown" in text
-    assert "Still open · 1" in text and "Not compared · 1" in text
+    assert "Still found · 1" in text and "Not compared · 1" in text
     with store.transaction() as db:
         db.execute("DELETE FROM scan_asset_clients WHERE run_id=? AND asset_id='a'", (now,))
     assert "Scan history unavailable" in body(browser)
@@ -367,7 +369,7 @@ def test_disabling_shodan_hides_earlier_event_too(page):
     scan(store, THEN, health(shodan(), shodan_cvedb="ok"))
     scan(store, NOW, result("one"))
     text = plain(body(browser))
-    assert "Needs review 0 → 0" in text and "CVE-2026-1200" not in text
+    assert "Advisories needing review 0 → 0" in text and "CVE-2026-1200" not in text
     assert "No longer found 0" in text
 
 
@@ -382,7 +384,7 @@ def test_overlap_with_an_exact_match_is_not_a_change(page, split):
     scan(store, THEN, merged if split else separate)
     scan(store, NOW, separate if split else merged)
     text = plain(body(browser))
-    assert "New 0 No longer found 0" in text and "Still open · 1" in text
+    assert "New 0 No longer found 0" in text and "Still found · 1" in text
     assert "Not compared · 1" in text and "Advisory identifiers overlap" in text
 
 
@@ -393,7 +395,7 @@ def test_disabled_enrichment_only_blocks_product_comparison(page):
     scan(store, THEN, package(risk(), **off), health(result("product", "OTHER"), **off))
     scan(store, NOW, package(result("one"), **off), health(result("product"), **off))
     text = plain(body(browser))
-    assert "No longer found 1 Unchecked assets 1" in text and "CVSS 3.1" in text
+    assert "No longer found 1 Assets with incomplete checks 1" in text and "CVSS 3.1" in text
     assert "Not compared · 1" in text and "product · Earlier scan" in text
 
 
@@ -485,7 +487,7 @@ def test_dismissal_note_and_reading_guide_appear_once(page):
         help_text = text.split("How to read this page")[1].split("</ul>")[0]
         assert 1 <= help_text.count("<li>") <= 8
         for phrase in ("An advisory", "without a client", "repair", "removed", "moved",
-                       "not recorded", "returns", "first seen", "unchecked"):
+                       "not recorded", "returns", "first seen", "incomplete checks"):
             assert phrase.lower() in plain(help_text).lower()
         assert ('<details class="progress-terms" open>' if "print" in query
                 else '<details class="progress-terms">') in text
@@ -703,13 +705,13 @@ def expected(client, old, new, past, latest):
     before, prior, confirmed = counts(old)
     after, current, affected = counts(new)
     partial = {a for a in before | after if any(a in scan and scan[a][2] == "epss" for scan in (old, new))}
-    groups = {"New": set(), "Still open": set(), "No longer found": set(), "Not compared": set()}
+    groups = {"New": set(), "Still found": set(), "No longer found": set(), "Not compared": set()}
     for n in prior | current:
         uncertain = any(n in scan[a][3] for scan, owned in [(old, before), (new, after)] for a in owned & partial)
         if not before or not after or uncertain:
             label = "Not compared"
         elif n in prior & current:
-            label = "Still open"
+            label = "Still found"
         else:
             label = "New" if n in current else "No longer found"
         groups[label].add(f"CVE-2026-{1000 + n}")
