@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import atexit
 import queue
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,11 +26,13 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from . import restore_marker
 from .config import AppConfig
 from .errors import CVEBeaconError, ConfigurationError, StateError
-from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT
+from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .private_storage import private_directory, private_file, validate_file
 from .launching import command_prefix, child_environment
+from .state import STORED_FINDING_ERROR
 from .watch.users import _pin_database
 
 LOG = logging.getLogger(__name__)
@@ -114,11 +116,13 @@ def normalize_exit_code(code: int | None) -> tuple[int | None, bool]:
     return code, False
 
 
-def exit_meaning(code: int | None) -> str:
+def exit_meaning(code: int | None, operation: str | None = None) -> str:
     if code is None:
         return "Not finished"
     if code < 0:
         return f"Terminated by signal {-code}"
+    if code == 1 and operation == "backup-create":
+        return "Saved without managed data"
     return EXIT_MEANINGS.get(code, "Unrecognised exit code")
 
 
@@ -153,7 +157,7 @@ class Job:
 
     @property
     def exit_meaning(self) -> str:
-        return exit_meaning(self.exit_code)
+        return exit_meaning(self.exit_code, self.operation)
 
 
 class JobHistoryUnavailable(StateError):
@@ -263,6 +267,13 @@ class JobStore:
     def create(self, operation: str, started_by: str, argv: list[str]) -> Job:
         private_directory(self.log_directory, owner_only=True)
         with closing(self._connect()) as db, db:
+            # History can be older than log files still on disk after a restore.
+            highest = max((int(p.stem[4:]) for p in self.log_directory.glob("job-*.log")
+                           if p.stem[4:].isascii() and p.stem[4:].isdecimal()), default=0)
+            if highest:
+                db.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='dashboard_job'", (highest,))
+                if not db.execute("SELECT 1 FROM sqlite_sequence WHERE name='dashboard_job'").fetchone():
+                    db.execute("INSERT INTO sqlite_sequence VALUES ('dashboard_job', ?)", (highest,))
             cursor = db.execute(
                 "INSERT INTO dashboard_job("
                 "operation,status,started_by,created_at,started_at,"
@@ -350,15 +361,11 @@ class JobStore:
     def fail_interrupted(self) -> int:
         """Mark jobs abandoned by a previous dashboard process as failed."""
         with closing(self._connect()) as db, db:
-            cursor = db.execute(
-                "UPDATE dashboard_job SET status='failed',ended_at=?,"
-                "message=?,audit_pending='job_failed' WHERE status IN ('queued','running')",
-                (
-                    _utc_now(),
-                    "The dashboard stopped before this job finished.",
-                ),
-            )
-            return cursor.rowcount
+            return interrupt_jobs(db)
+
+    def discard_queued(self, job_id: int) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM dashboard_job WHERE id=? AND status='queued'", (job_id,))
 
     def mark_running(self, job_id: int) -> bool:
         with closing(self._connect()) as db, db:
@@ -463,6 +470,34 @@ class JobStore:
             db.execute("DELETE FROM dashboard_action WHERE id=?", (action_id,))
 
 
+def restore_history(staged, live, *, undo):
+    """Preserve only the running recovery job when undoing a CLI restore from the dashboard."""
+    with closing(sqlite3.connect(staged)) as db, db:
+        if not undo:
+            interrupt_jobs(db)
+        elif job_id := dashboard_job_id():
+            with closing(sqlite3.connect(live.as_uri() + "?mode=ro", uri=True)) as source:
+                row = source.execute(
+                    "SELECT * FROM dashboard_job WHERE id=? AND operation='backup-restore' AND status='running'",
+                    (job_id,),
+                ).fetchone()
+            if row:
+                db.execute("INSERT INTO dashboard_job VALUES (" + ",".join("?" for _ in row) + ")", row)
+
+
+def interrupt_jobs(db: sqlite3.Connection) -> int:
+    """Apply the same interrupted-job status at startup and to restored history."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(dashboard_job)")}
+    if not columns:
+        return 0
+    audit = ",audit_pending='job_failed'" if "audit_pending" in columns else ""
+    return db.execute(
+        "UPDATE dashboard_job SET status='failed',ended_at=?,message=?"
+        + audit + " WHERE status IN ('queued','running')",
+        (_utc_now(), "The dashboard stopped before this job finished."),
+    ).rowcount
+
+
 class _JobLog:
     """Capture through one checked descriptor, with bounded tail rotation.
 
@@ -536,6 +571,7 @@ def build_command(
     client: str | None = None,
     backup_id: str | None = None,
     include_secrets: bool = False,
+    include_managed: bool = True,
     created_by: str | None = None,
     cve_id: str | None = None,
     actor: str | None = None,
@@ -564,13 +600,18 @@ def build_command(
             args = [*base, "backup", "create"]
             if include_secrets:
                 args.append("--include-secrets")
+            if not include_managed:
+                args.append("--no-managed")
             if created_by:
                 args.extend([f"--created-by={created_by}"])
             return args
         if not isinstance(backup_id, str) or not backup_id:
             raise ConfigurationError("choose a retained backup")
         action = "restore" if operation == "backup-restore" else "verify"
-        return [*base, "backup", action, backup_id, *(["--yes"] if operation == "backup-restore" else [])]
+        flags = ["--yes"] if operation == "backup-restore" else []
+        if flags and not include_managed:
+            flags.append("--no-managed")
+        return [*base, "backup", action, backup_id, *flags]
     if operation in {"web-detect", "web-plan"}:
         from .web_assets import client_label, require_companion
         require_companion()
@@ -675,8 +716,10 @@ class JobManager(_JobLane):
             Path(config.database_path).parent / "dashboard-jobs"
         )
         self.command_builder = command_builder
+        self._defer_interrupted = restore_marker.present(config.database_path.parent)
         try:
-            self.store.fail_interrupted()
+            if not self._defer_interrupted:
+                self.store.fail_interrupted()
         except CVEBeaconError:
             # A missing or read-only state directory is reported when an
             # operations page or job is requested.
@@ -814,12 +857,20 @@ class JobManager(_JobLane):
     ) -> Job:
         if operation not in OPERATION_LABELS:
             raise ConfigurationError("unknown operation")
-        with self._condition:
+        with self._condition, ExitStack() as locks:
             if self._stopping:
                 raise ConfigurationError("the dashboard is stopping")
             if self._reserved:
                 raise ConfigurationError(
                     "a configuration change is in progress; try again")
+            if operation == "backup-restore":
+                from .backup import _locked
+                locks.enter_context(_locked(self.config, operation))
+            elif message := restore_marker.warning(self.config):
+                raise ConfigurationError(message)
+            if self._defer_interrupted:
+                self.store.fail_interrupted()
+                self._defer_interrupted = False
             self.store.initialize()
             active = self.store.active()
             if len(active) >= MAX_PENDING_JOBS:
@@ -829,6 +880,9 @@ class JobManager(_JobLane):
                 if message:
                     raise JobConflict(message)
             job = self.store.create(operation, started_by, argv)
+            if operation != "backup-restore" and (message := restore_marker.warning(self.config)):
+                self.store.discard_queued(job.id)
+                raise ConfigurationError(message)
             try:
                 if audit:
                     self.users.record_action(
@@ -1155,7 +1209,14 @@ class JobManager(_JobLane):
             message = None
         else:
             status = "failed"
-            message = exit_meaning(code)
+            message = exit_meaning(code, job.operation)
+            if (code == 2 and job.operation in {"scan", "run"}
+                    and f"error: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
+                message = STORED_FINDING_ERROR
+        if job.operation == "backup-restore":
+            details = [line for line in self.store.log_tail(job).splitlines()
+                       if line.startswith(("restored ", "Managed files ", "warning:", "error:", "restore failed"))]
+            message = " ".join(filter(None, [message, *details])) or None
         self.store.finish(
             job.id, status, exit_code=code, message=message, audit_action=audit_action
         )
@@ -1275,6 +1336,8 @@ class JobManager(_JobLane):
             self.start_thread()
 
     def retry_audits(self) -> bool:
+        if restore_marker.present(self.config.database_path.parent):
+            return False
         complete = True
         with self._audit_lock:
             try:

@@ -19,7 +19,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.writer.excel import ExcelWriter
 from openpyxl.xml.constants import MAX_ROW
 
-from .models import Applicability, QueryResult
+from .models import Applicability, QueryResult, text_or_none
 from .errors import ReportingError
 from .optional_sources import filter_result_payload, source_visible
 from .xlsx_safety import neutralize_formula
@@ -93,6 +93,9 @@ class _ReportSheet:
         sheet.sheet_view.showGridLines = False
         sheet.row_dimensions[1].height = 30
         self.headers = headers
+        # Reserve a fixed-width dimension in the XML header before streaming rows.
+        self.max_ref = f"A1:{get_column_letter(len(headers))}{MAX_ROW}"
+        sheet.calculate_dimension = lambda: self.max_ref
         self.sample = []
         self.row_count = 1
         # append serializes synchronously. Reuse a styled cell per column,
@@ -146,6 +149,14 @@ class _ReportSheet:
             self._start()
         self.sheet.auto_filter.ref = f"A1:{get_column_letter(len(self.headers))}{self.row_count}"
         self.sheet.close()
+        # Read-only readers need the final range before sheetData. Patch just
+        # the reserved attribute in openpyxl's closed file, before compression.
+        reserved = f'ref="{self.max_ref}"'.encode("ascii")
+        actual = f'ref="{self.sheet.auto_filter.ref}"'.encode("ascii")
+        with open(self.sheet._writer.out, "r+b") as stream:
+            offset = stream.read(4096).index(reserved)
+            stream.seek(offset)
+            stream.write(actual.ljust(len(reserved)))
 
 
 def _discard_worksheets(workbook) -> None:
@@ -251,12 +262,12 @@ def _report_rows(workbook, results, *, vulncheck, cvedb):
         for item in result.findings:
             affected += item.applicability == Applicability.AFFECTED
             needs_review += item.applicability == Applicability.NEEDS_REVIEW
-            vuln = item.vulnerability
+            vuln = item.vulnerability.for_display()
             row = [
                 item.asset.asset_id, item.asset.vendor, item.asset.product, item.asset.version,
                 vuln.primary_id, item.applicability.value, item.confidence, item.reason,
                 vuln.cvss_score, vuln.cvss_vector, vuln.epss_score, vuln.epss_percentile,
-                vuln.epss_date.isoformat() if vuln.epss_date else None,
+                str(vuln.epss_date) if vuln.epss_date else None,
                 vuln.cisa_kev, vuln.eu_kev,
             ]
             if vulncheck:
@@ -280,8 +291,8 @@ def _report_rows(workbook, results, *, vulncheck, cvedb):
                 sources.add(evidence.source)
                 evidence_sheet.append([_safe(_one_line(value)) for value in [
                     item.asset.asset_id, vuln.primary_id, evidence.source, evidence.role,
-                    evidence.statement, evidence.source_timestamp, _excel_datetime(evidence.retrieved_at),
-                    evidence.source_url, _detail_text(evidence.details),
+                    evidence.statement, text_or_none(evidence.source_timestamp), _excel_datetime(evidence.retrieved_at),
+                    text_or_none(evidence.source_url), _detail_text(evidence.details),
                 ]])
             for reference in vuln.references:
                 evidence_sheet.append([_safe(_one_line(value)) for value in [

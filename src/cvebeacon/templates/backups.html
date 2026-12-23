@@ -10,62 +10,78 @@
 {% if not can_admin %}<p class="muted">Backups are managed by an administrator. This page shows when the last backup was taken and how many are retained.</p>{% endif %}
 {% endcall %}
 {% if can_admin %}
+{% if not pending %}
 {% call card('Create a backup', 'Take a fresh copy now.') %}
 <p>A backup contains:</p>
 <ul>
 <li>the configured state databases, including monitoring and inventory state, watch history, account records and dashboard job history;</li>
 <li>other SQLite databases CVEBeacon owns in its data directory;</li>
-<li>the configuration file; and</li>
+<li>the configuration file;</li>
+<li>managed inventories, Web assets data and archived clients. These are included by default. Backups now hold client data and are larger;</li>
 <li>password and key files the configuration refers to, only when you choose to include them. Missing files and symbolic links are skipped, and the backup stops if a chosen file cannot be copied.</li>
 </ul>
-<p>Dashboard-managed inventory files are not included. Copy the private inventory directory separately, including hidden archived clients inside it. Web assets also need separate copies.</p>
-<p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks only the files in the manifest, not separate copies.</p>
+<p>If managed data cannot be captured, the backup still saves the databases and configuration. It records that managed data is missing and reports a failure. Entries with unknown names are skipped; copy the configured inventory file, CA files, <code>web-fingerprints/</code> and custom snapshot files separately, wherever they are stored.</p>
+<p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks every file in the manifest, including managed data, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="f-omit-managed"><input id="f-omit-managed" type="checkbox" name="omit_managed" value="yes" aria-describedby="f-omit-managed-help"> Leave out managed inventories, Web assets data and archived clients</label>
+<p class="help" id="f-omit-managed-help">Leave this unticked to include managed data. It is included by default. A backup without managed data also counts for retention.</p></div>
 <div class="field"><label for="f-include-secrets"><input id="f-include-secrets" type="checkbox" name="include_secrets" value="yes" aria-describedby="f-include-secrets-help"> Include referenced password and key files</label>
 <p class="help" id="f-include-secrets-help">These files are left out by default. Include them only when the backup will be stored with the same access controls as the originals.</p></div>
 <div class="form-actions">{{ button('Create backup') }}</div>
 </form>
 {% endcall %}
 {% call card('How long backups are kept', 'Old backups are deleted after the retention period.') %}
-<p>Backups older than {{ retention_days }} day(s) are deleted, but the newest {{ keep_min }} readable backups are always kept.</p>
+{% set retention_rule %}{% if keep_min %}CVEBeacon keeps the newest {{ keep_min }} usable backups, the latest usable copy of each database and the latest complete set of managed files. If fewer than {{ keep_min }} backups can be verified, nothing is deleted.{% else %}With a minimum of zero, expired backups can be deleted even if they are the last verified copy.{% endif %}{% endset %}
+<p>Backups expire after {{ retention_days }} day(s). {{ retention_rule }}</p>
 <form method="post" action="{{ url_for('backups.prune_backups') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="form-actions">{{ button('Delete expired backups', kind='secondary', confirm='Delete backups older than ' ~ retention_days ~ ' day(s)? The newest ' ~ keep_min ~ ' readable backups are always kept.') }}</div>
+<div class="form-actions">{{ button('Delete expired backups', kind='secondary', confirm='Delete backups older than ' ~ retention_days ~ ' day(s)? ' ~ retention_rule) }}</div>
 </form>
 {% endcall %}
+{% endif %}
 {% if active %}{% call callout('warning', 'A backup job is running') %}<p>A job is queued or running; wait for it to finish before restoring.</p>{% endcall %}{% endif %}
+{% if preview %}
+{% call card('Restore a backup', 'Check the files and confirm the backup ID.') %}
+<form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ preview.id }}"><p class="break">{{ preview.restore_preview }}</p>
+{% if preview.managed == 'included' %}<label><input type="checkbox" name="omit_managed" value="yes"{% if pending and pending.backup == preview.id and not pending.managed %} checked{% endif %}> Skip managed files and keep current clients active</label>{% endif %}
+<label>Type {{ preview.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="22"></label>{{ button('Restore', kind='danger') }}</form>
+<p class="muted">Restore checks the selected files and saves a safety backup first. If only managed data is damaged, select Skip managed files to restore the rest.</p>
+{% endcall %}
+{% endif %}
 <h2>Retained backups</h2>
 {% if backups %}
-<p class="muted">Restore does not include managed inventory files, archived clients or Web assets. Keep separate copies matched to the account database in use. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host-exposure consent stays inactive after any restore, including a failed restore after the restore generation is written. Review the disclosure and enable a client again only if you choose.</p>
+<p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Choose Restore to review the scope or skip managed files. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
 {% call table_wrap('Retained backups') %}
-<table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Files</th><th>Passwords and keys</th><th>Format version</th><th>State</th><th>Actions</th></tr></thead><tbody>
+<table><thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>Database versions</th><th>State</th><th>Actions</th></tr></thead><tbody>
 {% for backup in backups %}
 <tr>
 <td><code>{{ backup.id }}</code></td>
 <td>{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
 <td>{{ backup.size_label }}</td>
+<td>{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
 <td class="num">{{ backup.databases }}</td>
 <td>{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
 <td>{% for name, value in backup.schema_versions.items()|sort %}{{ {'state': 'Monitoring data', 'watch': 'Watch data'}.get(name, 'Other data') }} version {{ value }}{% if not loop.last %}, {% endif %}{% else %}{{ 'unknown' if backup.databases else 'no files' }}{% endfor %}</td>
 <td>{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
 <td>
 {% if backup.valid %}
+{% if not pending %}
 <form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary') }}</form>
 <form method="post" action="{{ url_for('backups.download_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Download', kind='secondary') }}</form>
-<form method="post" action="{{ url_for('backups.restore_backup') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}"><label>Type {{ backup.id }} to restore <input type="text" name="confirm" required autocomplete="off" size="24"></label>{{ button('Restore', kind='danger') }}</form>
-<p class="muted">Restore checks every recorded checksum, keeps a safety backup first, and is refused while another task is running.</p>
+{% endif %}
+<a href="{{ url_for('backups.index', restore=backup.id) }}">Restore</a>
 {% endif %}
 </td>
 </tr>
 {% endfor %}
 </tbody></table>
 {% endcall %}
-<p class="muted">Readable is not proof it can be restored. Use Verify.</p>
+{% if not pending %}<p class="muted">Readable is not proof it can be restored. Use Verify.</p>{% endif %}
 {% else %}
 {{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
 {% endif %}
-<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive. Deleting expired backups never removes the newest readable backups.</p>
+<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive.</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}

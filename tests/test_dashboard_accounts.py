@@ -671,3 +671,44 @@ def test_existing_account_store_is_migrated_without_creating_a_missing_one(accou
     app = dashboard.create_app(config)
     login(app.test_client())
     assert app.extensions["dashboard_users"].roles()["viewer"] == {"view"}
+
+
+@pytest.mark.parametrize("name", ["Bad Role", ""])
+def test_role_validation_preserves_new_role(accounts, name):
+    client = accounts[-1]
+    login(client, "admin")
+    chosen = ["view", "report", "statement", "retry"]
+    result = submit(client, "/roles", action="save", name=name, permission=chosen)
+    assert result.status_code == 400
+    form = result.text.split('id="f-new-name"')[1]
+    assert f'value="{name}"' in form and r'[a-z0-9_\-]' in form
+    for value in chosen:
+        assert f'value="{value}" checked' in form
+
+
+def test_account_menu_keeps_name(accounts):
+    client = accounts[-1]
+    login(client, "admin")
+    assert 'class="account-menu"><summary aria-label="admin"' in client.get("/account").text
+
+
+def test_configuration_links_match_permissions(accounts):
+    client = accounts[-1]
+    login(client)
+    assert "Open backups and rollback" not in client.get("/config/").text
+    admin = accounts[2].test_client()
+    login(admin, "admin")
+    page = admin.get("/config/").text
+    assert "Open backups and rollback" in page and "mark a CVE as reported" in page
+
+
+@pytest.mark.parametrize(("values", "message"), [
+    ({"mode": "purl", "purl": "pkg:invalid"}, "Enter a valid package URL"),
+    ({"mode": "product", "vendor": "Acme", "product": "Example", "version": ""}, "Enter a version"),
+])
+def test_query_errors_keep_values(accounts, values, message):
+    client = accounts[-1]
+    login(client, "admin")
+    page = submit(client, "/query", **values)
+    assert page.status_code == 400 and message in page.text
+    assert all(f'value="{value}"' in page.text for value in values.values() if value)
