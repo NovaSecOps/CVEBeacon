@@ -145,7 +145,9 @@ def test_product_pages_keep_groups_and_filters(web):
         back = html.unescape(re.search(r'href="([^"]+)">Previous</a>', last)[1])
         assert names(client.get(back).text) == names(text)
         if view == "category":
-            assert all("700 products</span>" in t and "700 ready" in t for t in (text, last))
+            for result in (text, last):
+                summary = result.split('class="group-title">framework</span>', 1)[1].split("</summary>", 1)[0]
+                assert "700 products</span>" in summary and ">700 ready</span>" in summary
             assert "500 on this page" in text and "200 on this page" in last
     assert "Page 1 of 2" not in client.get(
         "/web-assets/products", query_string={"client": "Acme", "tech": "Tech69"}).text

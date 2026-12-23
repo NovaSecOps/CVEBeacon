@@ -84,7 +84,7 @@
 {% endcall %}
 {% endif %}
 {% if handover_token %}
-{% call card('Rows outside Auto', 'Select only products confirmed at the same site by the latest complete detection.') %}
+{% call card('Manually managed rows', 'Select only products confirmed at the same site by the latest complete detection.') %}
 <form method="post" action="{{ url_for('web.inventory_sync') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
 <input type="hidden" name="manual_page" value="{{ manual_page }}"><input type="hidden" name="handover_token" value="{{ handover_token }}">
@@ -101,7 +101,7 @@
 </tbody></table></div>
 {% if eligible %}<button type="submit" class="btn" name="action" value="handover">Let Auto manage the selected rows</button>{% endif %}
 </form>
-<nav class="pagination" aria-label="Rows outside Auto">
+<nav class="pagination" aria-label="Manually managed rows">
 {% if manual_page > 1 %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page-1) }}">Previous</a>{% endif %}
 <span>Page {{ manual_page }} of {{ (manual|length + 99) // 100 }}</span>
 {% if manual_page * 100 < manual|length %}<a href="{{ url_for('web.changes', client=client, manual_page=manual_page+1) }}">Next</a>{% endif %}

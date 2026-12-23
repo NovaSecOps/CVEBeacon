@@ -326,6 +326,50 @@ def handover_form(text):
                 manual=re.findall(r'name="manual" value="([^"]+)"', text))
 
 
+def test_back_cannot_replay_handover_after_a_second_keep(site):
+    from test_dashboard_accounts import login
+    from test_web_inventory_sync import selection
+
+    (config, browser), detect = site
+    other = browser.application.test_client()
+    login(other, "admin")
+    assert post(browser, "mode", mode="auto").status_code == 303
+    detect({"/": ("nginx/1.0", "")}, run=1)
+    assert post(browser, "mode", mode="review").status_code == 303
+    item, = detect({"/": ("nginx/2.0", "")}, run=2)
+    assert post(other, "keep-version", **selection(changes(other), item)).status_code == 303
+    path = sync.state_path(config, "Acme")
+    kept = path.read_bytes()
+    form = handover_form(changes(browser))
+    selected = handover_form(post(browser, "handover", **form).text)
+    assert post(browser, "confirm-handover", **selected).status_code == 303
+    assert post(browser, "confirm-handover", **selected).status_code == 409
+    assert post(other, "keep-version", **selection(changes(other), item)).status_code == 303
+    assert path.read_bytes() == kept
+    replay = (post(browser, "handover", **form).status_code,
+              post(browser, "confirm-handover", **selected).status_code)
+    users = browser.application.extensions["dashboard_users"]
+    grants = sum(e.action.startswith("web_inventory_sync_handover:") for e in users.audit_entries())
+    assert post(browser, "mode", mode="auto").status_code == 303
+    detect({"/": ("nginx/3.0", "")}, run=3)
+    assert (replay, grants, [a.version for a in managed_rows(config)]) == ((409, 409), 1, ["1.0"])
+
+
+def test_review_shows_the_removal_policy_before_handover(site):
+    (_, browser), detect = site
+    assert post(browser, "mode", mode="review", auto_remove="on").status_code == 303
+    pages = {"/": ("nginx/1.0", "")}
+    detect(pages)
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    detect(pages, run=1)
+    text = changes(browser)
+    assert "Off in Review, on in Auto" in text and "Automatic removal is off." not in text
+    assert 'aria-label="Manually managed rows"' in text and "Rows outside Auto" not in text
+    confirm = post(browser, "handover", **handover_form(text))
+    assert "mode stays Review" in confirm.text and "Automatic removal is on in Auto mode" in confirm.text
+    assert "next complete detection" in confirm.text and "since the second miss" in confirm.text
+
+
 def test_handover_is_explicit_and_scoped_to_the_site_and_client(site, monkeypatch):
     (config, browser), detect = site
     assert post(browser, "mode", mode="auto", auto_remove="on").status_code == 303
@@ -438,13 +482,14 @@ def test_handover_paging_authority_and_atomic_publication(site, monkeypatch):
     assert json.loads(audit[0].action.split(":", 1)[1])["asset_ids"] == selected["manual"]
 
 
-@pytest.mark.parametrize("change", ["session", "detection", "mode", "removal", "grace", "restored", "replace"])
+@pytest.mark.parametrize("change", ["session", "detection", "mode", "removal", "global", "grace", "restored", "replace"])
 def test_both_handover_steps_require_the_original_publication_and_settings(site, change):
     from test_dashboard_accounts import login
 
     (config, browser), detect = site
     mode = "auto" if change == "removal" else "review"
-    assert post(browser, "mode", mode=mode, auto_remove="off").status_code == 303
+    removal = "default" if change == "global" else "off"
+    assert post(browser, "mode", mode=mode, auto_remove=removal).status_code == 303
     pages = {"/": ("nginx/1.0", "")}
     detect(pages)
     assert save_inventory(browser, preview(browser, action="all")).status_code == 303
@@ -462,9 +507,10 @@ def test_both_handover_steps_require_the_original_publication_and_settings(site,
         detect({"/": ("nginx/1.1", "")})
     elif change in {"mode", "removal"}:
         assert post(other, "mode", mode="auto", auto_remove="on" if change == "removal" else "off").status_code == 303
-    elif change == "grace":
+    elif change in {"grace", "global"}:
         text = config.config_path.read_text(encoding="utf-8")
-        config.config_path.write_text(text + "\n[web]\nremoval_grace_days = 7\n", encoding="utf-8", newline="\n")
+        setting = "removal_grace_days = 7" if change == "grace" else "inventory_auto_remove = true"
+        config.config_path.write_text(text + f"\n[web]\n{setting}\n", encoding="utf-8", newline="\n")
     elif change == "restored":
         path.write_bytes(original.replace(b"1.0", b"2.0"))
         path.write_bytes(original)
@@ -481,7 +527,7 @@ def test_both_handover_steps_require_the_original_publication_and_settings(site,
     assert post(browser, "handover", **form).status_code == 409
     assert post(browser, "confirm-handover", **selected).status_code == 409
     assert len(sync.inspect(config, "Acme").manual_rows) == 1
-    if change == "grace":
+    if change in {"grace", "global"}:
         from cvebeacon import dashboard
         from cvebeacon.config import load_config
 
@@ -490,8 +536,14 @@ def test_both_handover_steps_require_the_original_publication_and_settings(site,
             browser.application = app
             assert post(browser, "handover", **form).status_code == 409
             assert post(browser, "confirm-handover", **selected).status_code == 409
-            fresh = post(browser, "handover", **handover_form(changes(browser)))
-            assert "7 days" in fresh.text
+            text = changes(browser)
+            fresh = post(browser, "handover", **handover_form(text))
+            assert fresh.status_code == 200
+            if change == "grace":
+                assert "7 days" in fresh.text
+            else:
+                assert "Off in Review, on in Auto" in text
+                assert "Automatic removal is on in Auto mode" in fresh.text
         finally:
             app.extensions["dashboard_jobs"].shutdown()
 
@@ -505,7 +557,7 @@ def test_handover_describes_only_eligible_versions(site):
     pages["/old"] = ("", "")
     detect(pages, run=1)
     text = changes(browser)
-    table = text.split("Rows outside Auto", 1)[1].split("</table>", 1)[0]
+    table = text.split("Manually managed rows", 1)[1].split("</table>", 1)[0]
     assert "web-sync-table" in table and 'data-label="Version"' in table
     for version in ("1.0", "2.0"):
         assert f'aria-label="Select nginx {version} on {HOST}' in text
@@ -800,6 +852,30 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(site, monke
     inventory(browser, f"new,sample,sample,1.25.5,{HOST},\n")
     new = endpoint(["1.25.5"])
     assert "Awaiting scan" in new and "Critical" not in new
+
+
+def test_technology_distinguishes_unmonitored_sites_from_uncovered_releases(site):
+    env, detect = site
+    config, browser = env
+    other = "other.example.com"
+    pages = {"/": ("nginx/1.2.3", ""), (other, "/"): ("nginx", ""), (other, "/login"): ("nginx", "")}
+    detect(pages)
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    asset, = managed_rows(config)
+    StateStore(config.database_path).record_scan([scan_result(asset)])
+    group = products_page(env, "Acme", "tech")
+    assert "Coverage unknown · Not monitored on 1 of 2 sites" in group and "No CVEs found yet" not in group
+    assert group.count(">Partially monitored</span>") == 2 and ">Monitored</span>" not in group
+    results = export(env, client="Acme").json["technologies"]
+    assert {r["site"]: r["current_count"] for r in results} == {HOST: 0, other: None}
+
+    pages.update({(other, "/"): ("", ""), (other, "/login"): ("", ""), "/login": ("nginx/2.0", "")})
+    detect(pages)
+    group = products_page(env, "Acme", "tech")
+    assert "Partially monitored" in group and "Coverage unknown" in group and "Not monitored on" not in group
+    detect({**pages, "/login": ("nginx", "")})
+    group = products_page(env, "Acme", "tech")
+    assert ">Monitored</span>" in group and "No CVEs found yet" in group and "Partially monitored" not in group
 
 
 def test_two_releases_on_one_site_count_and_add_separately(site):

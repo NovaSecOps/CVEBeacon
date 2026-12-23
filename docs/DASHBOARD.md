@@ -216,8 +216,8 @@ old product, view or filter query redirects to Products with the same values.
 Old `sync_page` and `sync_result` queries redirect to Changes while the client's
 sync mode is **Review** or **Auto**. The Changes tab appears only while
 inventory sync is enabled for the client; otherwise Overview offers a small
-**Turn on inventory sync** link, and Changes shows only its settings card. The
-old `#inventory-sync` bookmark on Overview opens Changes.
+**Turn on inventory sync** link to the settings on Changes. The old
+`#inventory-sync` bookmark on Overview opens Changes.
 Products opens **By site** with every site group collapsed by default; each
 summary shows the product count and the ready and needs-review badges. **By
 technology** aggregates one row per technology, and **By category** groups by
@@ -339,14 +339,18 @@ ready products shown** includes matches across all pages. The server checks
 the filters against the latest saved detection results and rebuilds the list.
 Two quick actions select ready products with High confidence (**Add all High
 confidence ready products**) or with High or Medium confidence (**Add all
-except Low confidence**). Each shows
-its count and is hidden when there is nothing to add. All of them open the same
+except Low confidence**). Each shows its count and is hidden when there is
+nothing to add. All of them open the same
 confirmation page, which names the filter that produced the list, for example
 "Ready products with High or Medium confidence". **Add all N ready products**
 still ignores the filters.
+
 For more than 2,000 ready products, check and save one batch at a time.
-The preview and the confirmation after saving show the batch size and the
-remaining count. Repeat the same action to add the next batch.
+The preview and the confirmation after saving show how many rows the batch
+adds and how many products will still be ready. A single row can cover
+several detections. Filtered additions count only the remaining matches.
+**Add selected** counts all products still ready for that client. Repeat
+the bulk action to add the next batch.
 
 ### Reported marks
 
@@ -369,9 +373,11 @@ other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
 The **Known CVEs** column also counts package advisories that have only an
-advisory ID. **By technology** counts each ID once across sites. When only
-some sites have matching rows, it says how many sites lack monitoring. Expand a count
-with several contributing assets to open the findings for each asset.
+advisory ID. **By technology** counts each ID once across sites.
+**Partially monitored** means only some of the detections have matching
+inventory entries. The count of sites without monitoring includes only
+sites with no matching entry at all. Expand a count with several contributing
+assets to open the findings for each asset.
 
 **Scanned** names the release that supplied the findings when it differs
 from the detection. Both the latest scan observation and the finding must
@@ -431,12 +437,14 @@ On **Changes**, choose the client's mode under **Inventory sync**. **Default**
 uses **Configuration → Inventory**. The global default is **Off**. The
 **Changes** tab appears only while the client's mode is **Review** or **Auto**.
 The settings card shows whether the mode is a client override or the global
-default and whether automatic removal is on. Proposals are grouped into **New
-products** (Add or Ignore), **Version changes** (Update or Keep) and **Not
+default and whether automatic removal is on. In Review, **Off in Review,
+on in Auto** means removal would apply if you switched to Auto.
+Proposals are grouped into **New products** (Add or Ignore),
+**Version changes** (Update or Keep) and **Not
 detected** (Remove, Keep or Undo keep), with the counts and up to 500 proposals
 per page. Each group opens when it has proposals on the page. **Add** opens the
 normal inventory preview and returns to Changes after the product is saved, on
-the same proposal page.
+the same proposal page if it still exists.
 With **Off**, the Changes tab is hidden. Missing products keep their
 flags and **Remove**, **Keep** and **Undo keep** actions on Overview, where they
 remain reachable without the Changes tab. The rest of the sync setting still
@@ -452,22 +460,23 @@ Auto can update or remove an unchanged row that it wrote or that you
 explicitly handed over. Replacing or restoring an inventory puts all its
 rows under manual control, even if the contents are identical. Appending
 rows preserves the existing decisions for older rows. Choosing **Update**
-for a manual row leaves future changes under your control. Choosing **Keep**
+puts future changes under your control. Choosing **Keep**
 for a version or a missing product puts that row under manual control until
 you hand it over again.
 
 To give Auto permission, run a complete detection. Open **Changes** in Review
-or Auto mode. Users with `manage_inventory` can see **Rows outside Auto**,
+or Auto mode. Users with `manage_inventory` can see **Manually managed rows**,
 including older rows whose last writer is unknown. Check the client, site,
 product and version. Select individual rows or **Select all on this page**
 (up to 100 eligible rows), choose **Let Auto manage the selected rows**, check the count
 and confirm. Repeat for the remaining rows you want to hand over.
 
 The latest complete detection must still show each selected product at its
-original site. The version can differ. If the inventory is saved again, even
-with identical contents, or the detection, mode, removal setting or grace
-period changes, reload the list and select again. A rejected selection
-leaves the entire batch unchanged. Confirmation records permission in the
+original site. The version can differ. If anyone saves the inventory or a
+sync decision again, even with identical contents, reload the list and
+select again. Do the same if the detection, mode, removal setting or grace
+period changes. A rejected selection leaves the entire batch unchanged.
+Confirmation records permission in the
 audit log. It leaves the inventory and sync mode unchanged. On the next
 complete detection in Auto mode, Auto can update versions and, if automatic
 removal is enabled, remove missing rows after the grace period.

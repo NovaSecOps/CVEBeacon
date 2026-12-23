@@ -293,6 +293,17 @@ def test_web_coverage_cpe_version_and_contradictions(blank):
     assert "/web-assets/inventory/save" not in preview(client, ["w-lodash"], {"w-lodash": "4.17.21"}).text
 
 
+def test_saved_inference_without_evidence_types_cannot_be_added(saved_web):
+    config, client = saved_web
+    item = dict(asset_id="inferred", hostname="a.example", vendor="php", product="php",
+                name="PHP", implied_by=["WordPress"], versions=[])
+    save_products(config, [item])
+    entry = row(products_card(page(client)), "PHP")
+    assert "Inferred from WordPress" in entry and 'name="v-inferred"' not in entry
+    assert "/inventory/save" not in preview(client, ["inferred"], {"inferred": "8.2"}).text
+    assert "/inventory/save" not in preview(client, without_version=["inferred"]).text
+
+
 def test_blank_install_shows_ready_to_add_never_monitored(blank):
     config = blank[0]
     client = seed(blank)
@@ -505,6 +516,40 @@ def test_all_sites_contribute_to_counts_actions_and_findings(blank):
     assert sum(r["current_count"] or 0 for r in report["technologies"]) == 1
 
 
+def test_skipped_selection_is_not_a_remaining_ready_product(blank):
+    client = seed(blank, [PRODUCTS[0], PRODUCTS[2]])
+    batch = preview(client, ["w-nginx", "w-wp"])
+    assert "Not added (1)" in batch.text and "1 in this batch · 0 remaining" in batch.text
+    saved = save_inventory(client, batch)
+    assert saved.status_code == 303 and "1 in this batch · 0 remaining" in client.get(saved.location).text
+
+
+@pytest.mark.parametrize("action,expected", [
+    ("all", [(2000, 2999), (2000, 999), (999, 0)]),
+    ("filtered", [(2000, 1499)]),
+    ("selected", [(1, 4999)]),
+])
+def test_preview_counts_ready_products_after_overlapping_releases(blank, action, expected):
+    from test_web_inventory_sync import product
+
+    items = [dict(product(f"tech{i % 100}", "1.2.3", site=("https", f"h{i // 100}.example", 443, "/")),
+                  confidence="high" if i < 3500 else "low") for i in range(5000)]
+    # One row in the first batch also covers the first detection of the next batch.
+    items[2000] = dict(product("tech99", "1.2", site=("https", "h19.example", 443, "/login")), confidence="high")
+    client = seed(blank, items)
+    assert "Add all 5000 ready products" in page(client)
+    picks = [items[0]["asset_id"]] if action == "selected" else []
+    for size, remaining in expected:
+        batch = preview(client, picks, action=action, conf="high", inv="ready")
+        notice = f"{size} in this batch · {remaining} remaining"
+        assert notice in batch.text and len(confirmation(batch)["pick"]) == size
+        saved = save_inventory(client, batch)
+        assert saved.status_code == 303 and notice in client.get(saved.location).text
+    rows = managed_rows(blank[0])
+    assert len(rows) == len({a.asset_id for a in rows}) == sum(size for size, _ in expected)
+    assert all(a.version == "1.2.3" for a in rows)
+
+
 @pytest.mark.parametrize("action", ["all", "filtered"])
 def test_add_batches_distinct_ready_rows_across_pages(blank, action):
     from test_web_assets_filters import product
@@ -576,9 +621,12 @@ def test_review_rows_need_a_typed_version_and_use_it(blank):
     assert "Enter a version for this product." in missing.text
     assert confirmation(missing)["pick"] == ["w-nginx"]
     typed = preview(client, ["w-wp", "w-multi"], {"w-wp": "  6.4.2 ", "w-multi": "2.0"})
+    assert "2 in this batch · 2 remaining ready to add" in typed.text
+    assert "repeat the same Add action" not in typed.text
     fields = confirmation(typed)
     assert fields["v-w-wp"] == ["6.4.2"] and fields["v-w-multi"] == ["2.0"]
-    assert save_inventory(client, typed).status_code == 303
+    saved = save_inventory(client, typed)
+    assert saved.status_code == 303 and "2 in this batch · 2 remaining ready to add" in client.get(saved.location).text
     rows = {asset.asset_id: asset for asset in managed_rows(config)}
     assert rows["w-wp-m"].version == "6.4.2" and rows["w-multi-m"].version == "2.0"
     for bad in ("x" * 101, "1.0\x07"):

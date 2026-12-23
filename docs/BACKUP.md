@@ -152,7 +152,7 @@ longer active. Review the count and names before confirming. Restored web
 inventory rows need manual decisions even after a new complete detection.
 Auto can still add new products. To let Auto manage restored web rows, run a
 complete detection, open **Changes** and confirm the matching rows under
-**Rows outside Auto**. Each confirmation covers up to 100 rows.
+**Manually managed rows**. Each confirmation covers up to 100 rows.
 
 Use `cvebeacon backup restore ID --no-managed` or **Skip managed files** to
 keep the current managed folders active. This also lets you restore the rest

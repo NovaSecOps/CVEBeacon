@@ -8,7 +8,7 @@
 {% if new_inventory %}{% call callout('info') %}<p>{{ label }} has no inventory yet. Saving creates it, and the next scan will check these products for CVEs.</p>{% endcall %}{% endif %}
 {% if unknown %}{% call callout('warning') %}<p>{{ unknown }} selected product{{ ' was' if unknown == 1 else 's were' }} not found in the saved results and {{ 'was' if unknown == 1 else 'were' }} ignored.</p>{% endcall %}{% endif %}
 {% call card('To add (' ~ rows | length ~ ')') %}
-{% if not sync_token %}<p>{{ rows|length }} in this batch · {{ remaining }} remaining{% if remaining %}. After saving, repeat the same Add action for the next batch{% endif %}.</p>{% endif %}
+{% if not sync_token %}<p>{{ rows|length }} in this batch · {{ remaining }} remaining ready to add{% if filters %} with these filters{% endif %}.{% if remaining and rows and request.form.get('action') != 'selected' %} After saving, repeat the same Add action for the next batch.{% endif %}</p>{% endif %}
 {% if rows %}
 {% call table_wrap('Products to add') %}
 <table><thead><tr><th scope="col">Product</th><th scope="col">Version</th><th scope="col">Category</th><th scope="col">Site</th><th scope="col">Identifier</th></tr></thead><tbody>

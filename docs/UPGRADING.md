@@ -31,7 +31,7 @@ start under manual control, including rows added by Auto. Accepting a
 version update leaves a manual row under your control.
 
 To let Auto handle future changes, run a complete detection for the client.
-In Review or Auto mode, open **Changes** and review **Rows outside Auto**.
+In Review or Auto mode, open **Changes** and check **Manually managed rows**.
 Select up to 100 rows per page, choose **Let Auto manage the selected rows**
 and confirm the count. The product and site must still match. The detected
 version can differ. Repeat for the remaining rows you want to hand over.

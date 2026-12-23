@@ -10,6 +10,7 @@
 {% macro conf_badge(klass, label) %}<span class="badge badge-{{ 'conf-' ~ klass if klass in ['high', 'medium', 'low'] else 'neutral' }}">{{ label }}</span>{% endmacro %}
 {% macro inventory_badge(row) %}
 {% if row.cve.state == 'version_change_pending' %}<span class="badge badge-warning">Version change pending</span>
+{% elif row.cve.partial %}<span class="badge badge-warning">Partially monitored</span>
 {% else %}<span class="badge badge-{{ status_badges[row.status] }}">{{ row.get("status_label", status_labels[row.status]) }}</span>{% endif %}
 {% endmacro %}
 {% macro cve_cell(cve) %}

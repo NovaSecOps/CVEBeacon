@@ -3553,7 +3553,7 @@ def test_fresh_handover_supersedes_a_keep(blank, decision):
     assert post(client, decision, **selection(page(client), original)).status_code == 303
     complete(config, 4, [changed if decision == "keep-version" else original])
     text = page(client)
-    assert "web-sync-table" in text.split("Rows outside Auto", 1)[1] and 'data-label="Version"' in text
+    assert "web-sync-table" in text.split("Manually managed rows", 1)[1] and 'data-label="Version"' in text
     check = post(client, "handover", **handover_form(text))
     assert post(client, "confirm-handover", **handover_form(check.text)).status_code == 303
     assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303

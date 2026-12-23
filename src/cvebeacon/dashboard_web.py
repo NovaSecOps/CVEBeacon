@@ -99,7 +99,8 @@ def _file_revision(path):
 
 def _handover_token(current, page, selection=None):
     data = [g.sid, current.client, page, _revision(current.previous), _revision(current.before),
-            _file_revision(current.path), current.evidence and current.evidence.revision,
+            _file_revision(current.path), _file_revision(current.state_file),
+            current.evidence and current.evidence.revision,
             current.settings.mode, current.settings.removal_override, current.config.web.inventory_auto_remove,
             current.config.web.removal_grace_days, selection]
     return hmac.digest(current_app.secret_key, json.dumps(data).encode(), "sha256").hex()
@@ -517,11 +518,12 @@ def _cve_cell(items, findings):
         if not label and not any(item.get("asset_id") for item in items):
             label = "The saved detection has no asset ID."
         return {"state": item["coverage"], "label": label}
-    states = {item["coverage"] for item in items if item["covered_ids"] or item["has_version"]}
+    partial = any(not item["covered_ids"] for item in items)
+    states = {item["coverage"] for item in items if item["covered_ids"] or item["releases"]}
     sites = {_site_label(item) for item in items}
     missing = len(sites - {_site_label(item) for item in items if item["covered_ids"]})
     state = states.pop() if len(states) == 1 else "coverage_unknown"
-    if missing and state == "monitored":
+    if partial and state == "monitored":
         state = "coverage_unknown"
     assets = sorted(key for key in ids if findings and findings.get(key))
     label = coverage_label({"coverage": state, "possible": any(item["possible"] for item in items)})
@@ -532,7 +534,7 @@ def _cve_cell(items, findings):
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))
     results = [findings[key] for key in assets]
     top = max((result.top for result in results if result.top is not None), default=None)
-    return {"state": state, "label": label, "assets": assets,
+    return {"state": state, "label": label, "assets": assets, "partial": partial,
             "count": len({identifier for result in results for identifier in result}), "level": _severity_level(top),
             "review": any(result.review for result in results)}
 
@@ -1642,7 +1644,7 @@ def create_web_blueprint(config):
         flt = _filter_args(request.form, categories, sites)
         return actions.ready_picks(item for item in products if _matches(item, flt)), flt
 
-    def plan(client):
+    def plan(client, *, preview=False):
         """Rebuild everything to add from saved data plus the asset IDs and versions typed."""
         from .tech_report import match_products
 
@@ -1673,7 +1675,14 @@ def create_web_blueprint(config):
         rows, skipped, unknown = actions.plan_rows(
             products, batch, versions, profile["name"], coverage=WebCoverage(client, assets),
             without_version=set(blank_picks))
-        return profile, data, assets, rows, skipped, unknown, flt, len(picks) - len(batch)
+        remaining = 0
+        if preview:
+            # One saved row can cover other releases. Preserve the original status
+            # so the confirmation form still submits versions entered by hand.
+            projected = [item.copy() for item in products]
+            match_products(client, projected, snapshots, assets + [asset for _, asset in rows])
+            remaining = actions.ready_count(item for item in projected if not flt or _matches(item, flt))
+        return profile, data, assets, rows, skipped, unknown, flt, remaining
 
     def form_client():
         _changes_allowed(config)
@@ -1770,7 +1779,7 @@ def create_web_blueprint(config):
                 rows = [(current.evidence.products[identity], proposal.new)]
                 skipped, unknown, flt, remaining = [], 0, None, 0
             else:
-                profile, data, _, rows, skipped, unknown, flt, remaining = plan(client)
+                profile, data, _, rows, skipped, unknown, flt, remaining = plan(client, preview=True)
         except (ConfigurationError, ValueError, OSError, StateError, InventoryValidationError) as exc:
             return render(client, error=str(exc) if isinstance(exc, ConfigurationError)
                           else "The products could not be checked. Check storage and retry.", status=400)

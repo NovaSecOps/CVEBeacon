@@ -66,7 +66,11 @@ class Settings:
     mode_override: str
     removal_override: str
     mode: str
-    auto_remove: bool
+    remove_in_auto: bool
+
+    @property
+    def auto_remove(self):
+        return self.mode == "auto" and self.remove_in_auto
 
 
 def mode(config, allowlist):
@@ -84,7 +88,7 @@ def mode(config, allowlist):
     remove = saved.get("auto_remove", config.web.inventory_auto_remove)
     return Settings(saved.get("mode", "default"),
                     ("on" if remove else "off") if "auto_remove" in saved else "default",
-                    active, active == "auto" and remove)
+                    active, remove)
 
 
 def _require_writable(config, client):
