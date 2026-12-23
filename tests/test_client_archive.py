@@ -1896,7 +1896,7 @@ def test_dashboard_checks_archived_and_other_inputs(deployment, source):
         if source == "destination":
             external = directory / f"{key}.client"
         elif source == "configured":
-            external = _write(directory.parent, "shared.json", _inventory(OTHER, duplicate, OTHER))
+            external = _write(directory.parent / "configured", "shared.json", _inventory(OTHER, duplicate, OTHER))
         else:
             data = _inventory(OTHER, duplicate, OTHER)
             snapshots = directory.parent / "web-inventory"

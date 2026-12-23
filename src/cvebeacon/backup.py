@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -39,7 +40,7 @@ from .locking import (
     dashboard_job_id,
 )
 from .private_storage import private_directory, private_file
-from .publication import replace_file
+from .publication import PublicationTimeout, replace_file
 from .snapshot import (
     SnapshotError,
     copy_sqlite,
@@ -198,13 +199,13 @@ def _sqlite_files(root: Path, excluded, protected) -> set[Path]:
         root = root.resolve(strict=True)
     except OSError:
         return result
-    managed_folders = {*folders.ROOTS, folders.KEPT}
+    managed_folders = {root / name for name in (*folders.ROOTS, folders.KEPT)}
     count = 0
     for parent, directories, files in os.walk(root, followlinks=False):
         here = Path(parent)
         directories[:] = [
             name for name in directories
-            if not (here == root and name in managed_folders)
+            if here / name not in managed_folders
             and not (here / name).is_symlink()
             and not _inside((here / name).resolve(), excluded)
             and not _backup_store(here / name)
@@ -497,7 +498,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                     continue
                 name = f"secrets/{index}"
                 target = destination / name
-                target.parent.mkdir(mode=0o700, exist_ok=True)
+                private_directory(target.parent, owner_only=True)
                 secrets_directory = True
                 os.close(private_file(target, create=True, exclusive=True))
                 shutil.copyfile(path, target)
@@ -611,7 +612,7 @@ def _write_manifest(destination: Path, manifest: dict) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, destination / BACKUP_MANIFEST)
+        replace_file(temporary, destination / BACKUP_MANIFEST)
     finally:
         try:
             temporary.unlink()
@@ -949,8 +950,15 @@ def _at(path, operation, *args, **kwargs):
 def _detail(exc):
     if isinstance(exc, (BackupError, managed.ManagedSourceError)):
         return str(exc)
+    if isinstance(exc, PublicationTimeout):
+        return f"{exc.args[0]} ({exc.filename})" if exc.filename else str(exc)
     if isinstance(exc, OSError) and exc.strerror:
-        return str(exc)
+        # OSError quotes filenames with repr(), doubling Windows separators.
+        text = str(exc)
+        for path in (exc.filename, exc.filename2):
+            if isinstance(path, str) and path.isprintable():
+                text = text.replace(repr(path), path)
+        return text
     return type(exc).__name__
 
 
@@ -1035,6 +1043,12 @@ def _rewrite_secret_paths(node, base: Path, copies: dict[Path, Path]) -> None:
             _rewrite_secret_paths(item, base, copies)
 
 
+def _staging_file(directory, prefix):
+    # Match STAGING_FILE so an interrupted restore can be cleaned up.
+    path = directory / (prefix + secrets.token_hex(4))
+    return private_file(path, create=True, exclusive=True), path
+
+
 def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
     """Load the backed-up configuration with the running loader.
 
@@ -1048,10 +1062,12 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
     validation = None
     try:
         if manifest["secrets"]:
-            directory = tempfile.TemporaryDirectory(prefix=".backup-validate-", dir=base)
+            candidate = base / (".backup-validate-" + secrets.token_hex(4))
+            _exclusive_directory(candidate)
+            directory = candidate
             for index, row in enumerate(manifest["secrets"]):
                 target = Path(row["path"]).expanduser().resolve()
-                staged = Path(directory.name) / str(index)
+                staged = directory / str(index)
                 os.close(private_file(staged, create=True, exclusive=True))
                 shutil.copyfile(source / row["file"], staged)
                 staged.chmod(0o600)
@@ -1062,8 +1078,7 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
         from .dashboard_config import dumps
 
         content = dumps(document).encode("utf-8")
-        descriptor, name = tempfile.mkstemp(prefix=".backup-config-", dir=base)
-        validation = Path(name)
+        descriptor, validation = _staging_file(base, ".backup-config-")
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(content)
             stream.flush()
@@ -1073,7 +1088,7 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict):
         return restored, directory, copies
     except BaseException as exc:
         if directory is not None:
-            directory.cleanup()
+            shutil.rmtree(directory)
         if not isinstance(exc, (CVEBeaconError, ValueError, UnicodeError)):
             raise
         raise BackupError("backup configuration is not compatible with this version") from None
@@ -1173,8 +1188,7 @@ def _stage_file(source: Path, target: Path, expected: str, *, prefix: str) -> Pa
         private_directory(target.parent)
     except (CVEBeaconError, OSError) as exc:
         raise BackupError(f"cannot create restore directory {target.parent} ({_detail(exc)})") from None
-    descriptor, name = tempfile.mkstemp(prefix=prefix, dir=target.parent)
-    temporary = Path(name)
+    descriptor, temporary = _staging_file(target.parent, prefix)
     try:
         with os.fdopen(descriptor, "wb") as output, source.open("rb") as stream:
             shutil.copyfileobj(stream, output, length=1024 * 1024)
@@ -1211,7 +1225,7 @@ def _replace_staged(item: _StagedFile) -> None:
     if item.kind == "database":
         _restore_database_content(item.temporary, item.target)
         return
-    replace_file(item.temporary, item.target)
+    _at(item.target, replace_file, item.temporary, item.target)
     _sync_directory(item.target.parent)
 
 
@@ -1367,7 +1381,7 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
             _check_layout(config, restored, manifest)
     finally:
         if directory is not None:
-            directory.cleanup()
+            shutil.rmtree(directory)
     own_job = dashboard_job_id()
     _require_idle(config, own_job)
     skip = ["jobs", "users"] if own_job is not None else []
