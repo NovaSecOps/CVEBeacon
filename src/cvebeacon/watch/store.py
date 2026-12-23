@@ -2193,16 +2193,12 @@ class WatchStore:
             match, values = self._delivery_filter(state, channel)
             clauses.append("EXISTS (SELECT 1 FROM watch_delivery d WHERE d.event_id=e.id" + match + ")")
             parameters.extend(values)
-        if pending is True:
-            clauses.append(
-                "EXISTS (SELECT 1 FROM watch_delivery d "
-                "WHERE d.event_id=e.id AND d.status='pending')"
-            )
-        elif pending is None:
-            clauses.append(
-                "NOT EXISTS (SELECT 1 FROM watch_delivery d "
-                "WHERE d.event_id=e.id AND d.status='pending')"
-            )
+        if pending is True or pending is None:
+            match, values = self._delivery_filter(None, channel)
+            predicate = "EXISTS" if pending else "NOT EXISTS"
+            clauses.append(f"{predicate} (SELECT 1 FROM watch_delivery d "
+                           "WHERE d.event_id=e.id AND d.status='pending'" + match + ")")
+            parameters.extend(values)
         if kind is not None:
             clauses.append("e.kind = ?")
             parameters.append(kind)

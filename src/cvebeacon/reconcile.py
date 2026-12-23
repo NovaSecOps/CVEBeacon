@@ -6,14 +6,23 @@ from dataclasses import replace
 from typing import Iterable
 
 from .applicability import Decision
-from .models import Applicability, Asset, Evidence, Finding, Vulnerability
+from .models import Applicability, Asset, Evidence, Finding, Vulnerability, score_or_none, text_or_none
+
+
+def _claim_order(item: Vulnerability):
+    # Keep a source's raw claim ahead of an empty placeholder for a known CVE.
+    score = score_or_none(item.cvss_score)
+    empty = item.cvss_score is None and item.cvss_version is None and item.cvss_vector is None
+    return (1 if score is None else -score, item.cvss_score is None, empty,
+            text_or_none(item.cvss_version) or "", text_or_none(item.cvss_vector) or "",
+            text_or_none(item.summary) or "", text_or_none(item.modified) or "")
 
 
 def merge_vulnerabilities(values: Iterable[Vulnerability]) -> Vulnerability:
     items = list(values)
     if not items:
         raise ValueError("at least one vulnerability is required")
-    items.sort(key=lambda item: (-(item.cvss_score if item.cvss_score is not None else -1), item.cvss_version or "", item.cvss_vector or "", item.summary or "", item.modified or ""))
+    items.sort(key=_claim_order)
     first = items[0]
     def preferred(field: str):
         return next((getattr(item, field) for item in items if getattr(item, field) is not None), None)

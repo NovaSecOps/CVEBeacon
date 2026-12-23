@@ -554,8 +554,11 @@ def test_home_does_not_repeat_an_attempt_that_matches_the_latest_scan(tmp_path):
     assert page.count("Latest attempt") == 1
 
 
-def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, monkeypatch):
-    _, _, client = make_home(tmp_path)
+@pytest.mark.parametrize("initialized", [True, False])
+def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, monkeypatch, initialized):
+    config, _, client = make_home(tmp_path)
+    if initialized:
+        StateStore(config.database_path).initialize()
     original = StateStore.dashboard_snapshot
     calls = 0
 
@@ -566,8 +569,12 @@ def test_home_context_cache_reuses_one_snapshot_for_thirty_seconds(tmp_path, mon
 
     monkeypatch.setattr(StateStore, "dashboard_snapshot", counted)
     assert client.get("/").status_code == 200
-    assert client.get("/").status_code == 200
     assert calls == 1
+    # Creating the database during the first read changes the cache key.
+    assert client.get("/").status_code == 200
+    assert calls == (1 if initialized else 2)
+    assert client.get("/").status_code == 200
+    assert calls == (1 if initialized else 2)
 
 
 @pytest.mark.parametrize("source", ["managed", "web"])
@@ -665,6 +672,21 @@ def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
     assert "VulnCheck KEV CVEs" in secondary
     assert ('<strong class="home-secondary-value">1</strong>'
             '<span class="home-secondary-label">VulnCheck KEV CVEs</span>') in secondary
+
+
+@pytest.mark.parametrize("next_key", ["before", "after"])
+def test_home_cache_discards_a_mixed_read_under_both_keys(next_key):
+    cache = HomeContextCache()
+    revision = "before"
+
+    def build():
+        nonlocal revision
+        revision = "after"
+        return "mixed"
+
+    assert cache.get(lambda: revision, build) == "mixed"
+    revision = next_key
+    assert cache.get(lambda: revision, lambda: "fresh") == "fresh"
 
 
 def test_home_cache_expires_and_failed_refresh_does_not_reuse_old_value():
