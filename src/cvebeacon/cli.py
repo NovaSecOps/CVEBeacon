@@ -41,7 +41,7 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -60,7 +60,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--verbose", "--v", "--ve", "--ver", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
-    scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
+    scan.add_argument("--report", choices=("xlsx", "json"), help="write an on-demand report")
     run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
@@ -85,8 +85,7 @@ def _parser() -> argparse.ArgumentParser:
     history = commands.add_parser("history", help="show material finding history")
     history.add_argument("--asset-id"); history.add_argument("--cve-id", "--advisory-id", dest="cve_id"); history.add_argument("--limit", type=int, default=100)
     export = commands.add_parser("export", help="run a current query and write a report without committing state")
-    export.add_argument("--format", choices=("xlsx", "json"), default="xlsx",
-                        help="report format for a fresh query, including dismissed findings")
+    export.add_argument("--format", choices=("xlsx", "json"), default="xlsx")
     export.add_argument("--output")
     export_sub = export.add_subparsers(dest="export_command")
     stix = export_sub.add_parser("stix", help="export the latest successful scan as a STIX 2.1 bundle")
@@ -1751,22 +1750,15 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 file=sys.stderr,
             )
             return 4
+        results = _run_query(config, assets, known_findings=store.latest_findings()) if args.command == "scan" else _run_query(config, assets)
         if args.command == "scan":
-            unreadable: dict[str, set[str]] = {}
-            results = _run_query(config, assets, known_findings=store.latest_findings(unreadable=unreadable))
-            # A complete search can leave an unreadable observation purely historical.
-            stored_warning = bool(unreadable) and any(
-                result.coverage is not None or any(
-                    damaged_ids.intersection(f.vulnerability.identifiers) for f in result.findings)
-                for result in results if (damaged_ids := unreadable.get(result.asset.asset_id))
-            )
             channels = configured_channels(config)
             observations = list(results)
             while True:
                 try:
                     run_id, events = store.record_scan(
                         observations, channels=channels, attempt_id=attempt_id,
-                        inventory_incomplete=bool(managed_warnings or stored_warning),
+                        inventory_incomplete=bool(managed_warnings),
                     )
                     break
                 except AliasCollision as exc:
@@ -1798,13 +1790,10 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             warnings = sum(result.coverage is not None for result in results)
             degraded = any(health.status in {HealthStatus.DEGRADED, HealthStatus.FAILED} for result in results for health in result.source_health)
             print(f"run {run_id}: {len(assets)} assets, {sum(len(x.findings) for x in results)} findings, {len(events)} material changes, {warnings} coverage warnings")
-            if stored_warning:
-                print(f"warning: {STORED_FINDING_ERROR}", file=sys.stderr)
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            return 4 if warnings or degraded or managed_warnings or stored_warning else 0
-        results = _run_query(config, assets)
+            return 4 if warnings or degraded or managed_warnings else 0
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
             raise CVEBeaconError("report output cannot overwrite inventory, configuration or state")

@@ -814,7 +814,6 @@ def _check_current(config, manifest, name, *, linked=False):
         rows = read_inventory(data, client=manifest.client)
         load_inventory(config.inventory_for_management(), managed_candidate=(target, rows),
                        snapshot_directory=config.database_path.parent / "web-inventory", require_all=True)
-        return rows
     except ManagedInventoryCollision as exc:
         raise RestoreWarning("A duplicate asset ID prevents restore. Give each asset a unique ID.") from exc
     except (CVEBeaconError, OSError, ValueError) as exc:
@@ -984,9 +983,8 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
     plan = _restore_plan(config, manifest)
     current = f"{manifest.key}.json"
     linked = ("unlink", current) in plan
-    rows = ()
     if linked or ("move", current) in plan:
-        rows = _check_current(config, manifest, current, linked=linked)
+        _check_current(config, manifest, current, linked=linked)
     if preview is not None:
         with users.transaction() as db:
             actor = authorize(db).username
@@ -1001,13 +999,6 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
     with users.transaction() if preview is not None else nullcontext() as db:
         if preview is not None:
             actor = authorize(db).username
-        if rows and config.database_path.exists():
-            # Break continuity before any restored row becomes visible, even on an interrupted move.
-            from .state import StateStore
-            with StateStore(config.database_path).transaction() as state:
-                if state.execute("PRAGMA table_info(review_changes)").fetchone():
-                    state.executemany("DELETE FROM review_changes WHERE asset_id=?",
-                                      ((asset.asset_id,) for asset in rows))
         _move_files(directory, manifest, plan, fault)
     if not _audit_exists(users, "client_deleted", folder.name):
         _audit(

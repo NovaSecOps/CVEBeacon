@@ -7,7 +7,6 @@
 <p>Generating a report runs a fresh query for the current inventory. This may take several minutes and needs access to enabled sources. Keep this page open until the download starts.</p>
 <p>Review coverage and source health in the report. Missing results do not establish a clean inventory.</p>
 <p>Exports do not change scheduled monitoring or notification state.</p>
-<p>Reports include dismissed findings. Decision history and notes stay private.</p>
 {% endcall %}
 {% if inventory_warnings %}
 {% call callout('warning', 'The report is unavailable until all client inventories can be read.') %}

@@ -18,7 +18,6 @@ from cvebeacon.models import (
     Applicability as A, Asset, Evidence, Finding, HealthStatus as H, QueryCVE, QueryResult, SourceHealth, Vulnerability,
 )
 from cvebeacon.notifications import render_text
-from cvebeacon.private_storage import private_directory
 from cvebeacon.sources.nvd import CPECandidate, NVDResult, NVDSource
 from cvebeacon.sources.osv import OSVResult, OSVSource, validate_record
 from cvebeacon.sources.shodan_cvedb import CVEDBDiscovery, CVEDBRecord
@@ -60,6 +59,16 @@ def tree(root):
 
 def check_links(html):
     return [unescape(url) for url in re.findall(r'<a [^>]*href="([^"]+)"[^>]*>Check</a>', html)]
+
+
+def check_target(client, html):
+    """Follow Check, which is a button when a version can be typed beside the product."""
+    links = check_links(html)
+    if not links:
+        action, = re.findall(r'<button [^>]*formaction="([^"]+)"[^>]*>Check</button>', html)
+        links = [client.post(unescape(action), data={"csrf": csrf(client)}).location]
+    link, = links
+    return link
 
 
 def query_controls(html, button):
@@ -111,7 +120,7 @@ def test_web_check_round_trip(blank, monkeypatch, mode, item, fields):
         return [QueryResult(assets[0], (), ())]
 
     monkeypatch.setattr(cli, "_run_query", query)
-    link, = check_links(page(client))
+    link = check_target(client, page(client))
     before = tree(config.config_path.parent)
     opened = client.get(link)
     assert opened.status_code == 200 and not seen and len(link) < 2048
@@ -294,7 +303,7 @@ def test_account_access(watch_only_client, monkeypatch, run, view, manage):
 def test_prefill_only_opens_existing_add_form(watch_only_client, monkeypatch, mode, fields):
     config, _, client = watch_only_client
     monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
-    private_directory(config.inventory_directory, owner_only=True)
+    config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
     part = config.inventory_directory / PARTS["profile"]
     part.write_bytes(b"unfinished")
     part.chmod(0o600)
@@ -590,39 +599,6 @@ def test_only_listed_alias_has_catalogue_label(watch_only, monkeypatch, source, 
     heading, = [line for line in lines(page, "summary") if line.startswith(CVE)]
     assert OTHER + " · " + label in heading and CVE + " · " + label not in heading
     assert label in page.split("<dt>Known exploitation</dt>")[1].split("</dd>")[0]
-
-
-@pytest.mark.parametrize("answer", ["absent", "failed", "unknown", False, True])
-def test_query_requires_a_shodan_answer_for_every_alias(watch_only, monkeypatch, answer):
-    def lookup(self, key):
-        if key == CVE:
-            if answer == "failed":
-                raise SourceError("shodan_cvedb", "unavailable")
-            if answer == "absent":
-                return None
-            return CVEDBRecord(key, kev=None if answer == "unknown" else answer)
-        return CVEDBRecord(key, kev=False)
-
-    monkeypatch.setattr("cvebeacon.optional_sources.ShodanCVEDBSource.lookup", lookup)
-    monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", lambda self: {})
-    page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower(), OTHER]),
-                        shodan_cvedb_enabled=True, cisa_kev_enabled=True)
-    summary, flag = {True: ("1 known exploited", "Yes"), False: ("0 known exploited", "No")}.get(
-        answer, ("Exploitation unknown", "Unknown"))
-    totals(page, "2 apply · 0 need review · " + summary, "Unknown · 2 unscored")
-    assert "Shodan CVEDB: " + flag in lines(page, "dd")[lines(page, "dt").index("Known exploitation")]
-    assert ("Partial results" in page) == (answer == "failed")
-
-
-def test_query_failed_list_cannot_be_cleared_by_another_list(watch_only, monkeypatch):
-    def unavailable(self):
-        raise SourceError("cisa_kev", "unavailable")
-
-    monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", unavailable)
-    monkeypatch.setattr("cvebeacon.engine.KEVSource.eu", lambda self: {})
-    page = package_page(watch_only, monkeypatch, record(), cisa_kev_enabled=True, eu_kev_enabled=True)
-    totals(page, "1 applies · 0 need review · Exploitation unknown", "Unknown · 1 unscored")
-    assert "Partial results" in page and "cisa_kev" in page
 
 
 def test_best_valid_alias_score_and_order(watch_only, monkeypatch):

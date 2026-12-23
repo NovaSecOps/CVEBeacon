@@ -82,7 +82,7 @@
 <details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
 {% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
 {% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
-{{ finding_detail(f, vulncheck_on, result.cvedb_on) }}
+{{ finding_detail(f, vulncheck_on) }}
 </details>
 {% endfor %}
 </details>

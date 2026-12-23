@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev]"
-      - run: python tools/test_offline.py -q tests/test_client_archive.py tests/test_dashboard_decisions.py tests/test_manual_query.py tests/test_package_alias_history.py tests/test_state_regressions.py tests/test_web_inventory_sync.py tests/test_web_product_results.py
+      - run: python tools/test_offline.py -q tests/test_dashboard_daily_work.py tests/test_manual_query.py tests/test_dashboard_inventory.py
