@@ -12,6 +12,7 @@ import sqlite3
 import pytest
 
 from cvebeacon import dashboard
+from cvebeacon.client_progress import client_progress
 from cvebeacon.clients import client_page
 from cvebeacon.models import Applicability, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
@@ -246,8 +247,6 @@ def test_ambiguous_aliases_and_changed_status(page):
 
 
 def test_shared_non_cve_alias_does_not_override_conflicting_cves(page):
-    from cvebeacon.client_progress import client_progress
-
     path, _ = page
     store = StateStore(path)
     old = scan(store, THEN, result("a", "CVE-2026-9201"))
@@ -292,6 +291,215 @@ def risk(asset="one", name="CVE-2026-1200", score=3.1, cisa=False, eu=False, vc=
     return replace(row, findings=(replace(row.findings[0], vulnerability=vuln),))
 
 
+def health(row, **statuses):
+    return replace(row, source_health=tuple(
+        SourceHealth(source, HealthStatus(status), datetime.fromisoformat(THEN), "")
+        for source, status in statuses.items()))
+
+
+def package(row, **statuses):
+    asset = replace(row.asset, purl="pkg:pypi/example@1")
+    items = tuple(replace(f, asset=asset) for f in row.findings)
+    return health(QueryResult(asset, items, ()), osv="ok", **statuses)
+
+
+@pytest.mark.parametrize("old,new,expected", [
+    (True, False, "Yes → not recorded"), (False, True, "not recorded → No"),
+])
+def test_unchecked_list_cannot_prove_no(page, old, new, expected):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, health(risk(cisa=old, eu=False if old else None),
+                             cisa_kev="ok", eu_kev="ok" if old else "disabled"))
+    scan(store, NOW, health(risk(eu=False if new else None),
+                            cisa_kev="ok", eu_kev="ok" if new else "disabled"))
+    text = plain(body(browser))
+    assert f"Known exploited {expected}" in text
+    assert "CISA and EU" in text
+
+
+def test_list_switched_off_retains_only_positive_detail(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, *(health(risk(asset, name, eu=listed), cisa_kev="ok", eu_kev="ok")
+                        for asset, name, listed in [("a", "POSITIVE", True), ("b", "NEGATIVE", False)]))
+    scan(store, NOW, *(health(risk(asset, name, eu=None), cisa_kev="ok", eu_kev="disabled")
+                       for asset, name in [("a", "POSITIVE"), ("b", "NEGATIVE")]))
+    text = plain(body(browser))
+    assert "Known exploited 1 → 1 (1 not recorded)" in text
+    assert "POSITIVE Known exploited Yes → Yes" in text
+    assert "NEGATIVE Known exploited No → not recorded" in text
+
+
+@pytest.mark.parametrize("cisa,eu,vc,lists,answer", [
+    (False, None, False, "CISA", "No → No"),
+    (None, False, False, "EU", "No → No"),
+    (None, None, True, "VulnCheck", "not recorded → Yes"),
+    (None, None, False, "", None),
+])
+def test_only_enabled_lists_count(page, monkeypatch, cisa, eu, vc, lists, answer):
+    path, browser = page
+    monkeypatch.setattr("cvebeacon.config.AppConfig.vulncheck_active", lambda self: vc)
+    store = StateStore(path)
+    # Even retained positives from before the comparison must not count.
+    scan(store, "2026-09-01", risk(cisa=True, eu=True))
+    for stamp in (THEN, NOW):
+        scan(store, stamp, health(risk(cisa=cisa, eu=eu, vc=vc),
+                                  cisa_kev="disabled" if cisa is None else "ok",
+                                  eu_kev="disabled" if eu is None else "ok"))
+    text = plain(body(browser))
+    if answer:
+        assert f"Known exploited {answer}" in text
+        assert f"Known exploited uses {lists}." in text
+    else:
+        assert "No exploitation lists enabled" in text and "Known exploited 0" not in text
+        assert "Known exploited Yes" not in text
+
+
+def shodan(asset="one"):
+    row = result(asset, "?CVE-2026-1200")
+    return replace(row, findings=(replace(row.findings[0], reason=CVEDB_ONLY_REASON),))
+
+
+def test_disabling_shodan_hides_earlier_event_too(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, health(shodan(), shodan_cvedb="ok"))
+    scan(store, NOW, result("one"))
+    text = plain(body(browser))
+    assert "Needs review 0 → 0" in text and "CVE-2026-1200" not in text
+    assert "No longer found 0" in text
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_overlap_with_an_exact_match_is_not_a_change(page, split):
+    path, browser = page
+    store = StateStore(path)
+    first, second = "CVE-2026-1301", "CVE-2026-1302"
+    separate = result("one", first, second)
+    combined = replace(separate.findings[0], vulnerability=Vulnerability(first, aliases=(second,)))
+    merged = package(replace(separate, findings=(combined,)))
+    scan(store, THEN, merged if split else separate)
+    scan(store, NOW, separate if split else merged)
+    text = plain(body(browser))
+    assert "New 0 No longer found 0" in text and "Still open · 1" in text
+    assert "Not compared · 1" in text and "Advisory identifiers overlap" in text
+
+
+def test_disabled_enrichment_only_blocks_product_comparison(page):
+    path, browser = page
+    store = StateStore(path)
+    off = dict(nvd="disabled", euvd="disabled", cve_list="disabled")
+    scan(store, THEN, package(risk(), **off), health(result("product", "OTHER"), **off))
+    scan(store, NOW, package(result("one"), **off), health(result("product"), **off))
+    text = plain(body(browser))
+    assert "No longer found 1 Unchecked assets 1" in text and "CVSS 3.1" in text
+    assert "Not compared · 1" in text and "product · Earlier scan" in text
+
+
+def test_optional_outage_only_blocks_uncorroborated_shodan_finding(page, monkeypatch):
+    path, browser = page
+    monkeypatch.setattr("cvebeacon.config.AppConfig.cvedb_active", lambda self: True)
+    store = StateStore(path)
+    both = shodan()
+    scan(store, THEN, health(replace(both, findings=both.findings + result("one", "?OTHER").findings),
+                             shodan_cvedb="ok"))
+    scan(store, NOW, health(result("one", "NEW"), shodan_cvedb="degraded", vulncheck="failed"))
+    row = client_progress(path, cvedb=True)["clients"][0]
+    assert (row["added"], row["gone"], row["gaps"]) == (1, 1, 0)
+    assert {s["title"]: [r["finding"].advisory for r in s["rows"]] for s in row["sections"]} == {
+        "New": ["NEW"], "No longer found": ["OTHER"], "Not compared": ["CVE-2026-1200"]}
+    assert "Shodan check incomplete" in body(browser)
+
+
+def test_past_product_findings_are_not_scanned_for_package_links(page):
+    from cvebeacon.client_progress import _reassigned
+    from cvebeacon.clients import ScanInfo
+
+    path, _ = page
+    store = StateStore(path)
+    past = scan(store, "2026-09-01", result("one"))
+    earlier = ScanInfo(scan(store, THEN, risk()), THEN)
+    with store.transaction() as db:
+        # Count SQLite work, independent of machine or disk speed.
+        steps = []
+        db.set_progress_handler(lambda: steps.append(1), 100)
+        assert _reassigned(db, earlier) == {}
+        baseline = len(steps)
+        db.set_progress_handler(None, 0)
+        db.executemany("INSERT INTO scan_findings VALUES (?,'one',?,?,'affected')",
+                       ((past, str(n), str(n)) for n in range(2000)))
+        steps.clear()
+        db.set_progress_handler(lambda: steps.append(1), 100)
+        assert _reassigned(db, earlier) == {}
+        assert len(steps) <= baseline + 1
+
+
+def test_cohort_warning_counts_clients_outside_visible_page(page):
+    path, browser = page
+    store = StateStore(path)
+    common = [result(f"asset-{i}", client=f"Name-{i:02}") for i in range(50)]
+    scan(store, THEN, *common, result("prior", "OLD", client="Zed"))
+    scan(store, NOW, *common)
+    for query in ({}, {"page": 2}, {"print": "yes"}):
+        text = body(browser, **query)
+        assert "1 client in only one scan" in text and "does not compare the same clients" in text
+        assert text.index("1 client in only one scan") < text.index("<table")
+
+
+@pytest.mark.parametrize("source,status", [("nvd", "failed"), ("eu_kev", "disabled")])
+def test_event_from_incomplete_scan_cannot_prove_no_after_recovery(page, source, status):
+    path, _ = page
+    store = StateStore(path)
+    row = shodan()
+    item = replace(row.findings[0], vulnerability=Vulnerability("CVE-2026-1200", cisa_kev=False, eu_kev=False))
+    scan(store, "2026-09-01", health(replace(row, findings=(item,)), **{source: status}))
+    recovered = row if status == "failed" else replace(row, findings=(item,))
+    prior = scan(store, THEN, health(recovered, cisa_kev="ok", eu_kev="ok", shodan_cvedb="ok"))
+    scan(store, NOW, health(row, cisa_kev="ok", eu_kev="ok", shodan_cvedb="ok"))
+    with store.transaction() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE run_id=?", (prior,)).fetchone()
+    entry = client_progress(path, cvedb=True)["clients"][0]["sections"][0]["rows"][0]
+    assert entry["previous"].exploited is None
+
+
+def test_printed_overview_precedes_client_pages(page):
+    path, browser = page
+    store = StateStore(path)
+    for stamp in (THEN, NOW):
+        scan(store, stamp, result("one", "OPEN"), result("two", client="Birch"))
+    screen = body(browser)
+    printed = body(browser, print="yes")
+    assert overview(printed) == overview(screen) and printed.index("</table>") < printed.index("<article")
+    assert printed.count("<article") == 2 and "client=Alder" not in printed
+
+
+def test_dismissal_note_and_reading_guide_appear_once(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, NOW, result("one", "OPEN"), result("two", client="Birch"))
+    for query in ({}, {"client": "Alder"}, {"print": "yes"}, {"client": "Alder", "print": "yes"}):
+        text = body(browser, **query)
+        assert text.count("Dismissed findings are included.") == 1
+        assert text.count("How to read this page") == 1
+        help_text = text.split("How to read this page")[1].split("</ul>")[0]
+        assert 1 <= help_text.count("<li>") <= 8
+        for phrase in ("An advisory", "without a client", "repair", "removed", "moved",
+                       "not recorded", "returns", "first seen", "unchecked"):
+            assert phrase.lower() in plain(help_text).lower()
+        assert ('<details class="progress-terms" open>' if "print" in query
+                else '<details class="progress-terms">') in text
+
+
+def test_print_and_mobile_keep_labels_whole(page):
+    _, browser = page
+    css = browser.get("/static/client_progress.css").text
+    screen, paper = css.split("@media print {", 1)
+    assert re.search(r"td::before\s*\{[^}]*overflow-wrap: normal", screen)
+    assert re.search(r"\.progress-table th\s*\{[^}]*overflow-wrap: normal", css)
+    assert ".progress-overview + .progress-client" in paper
+
+
 def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):
     path, browser = page
     store = StateStore(path)
@@ -322,8 +530,6 @@ def test_event_order_first_seen_later_changes_and_exact_detail_precedence(page):
 
 
 def test_event_cautions_and_missing_history(page):
-    from cvebeacon.client_progress import client_progress
-
     path, browser = page
     store = StateStore(path)
     first = scan(store, "2026-09-29", risk(vc=True, cisa=True))
@@ -386,7 +592,7 @@ def test_prior_primary_reassignment_breaks_event_continuity(page):
     path, browser = page
     store = StateStore(path)
     scan(store, "2026-09-01", risk(score=3.1, cisa=True))
-    merged = scan(store, "2026-09-20", risk(score=3.1, cisa=True))
+    merged = scan(store, "2026-09-20", package(risk(score=3.1, cisa=True)))
     scan(store, THEN, risk(score=3.1, cisa=True))
     scan(store, NOW, result("one"))
     # Older stores could record this CVE under a package's other primary.
@@ -466,7 +672,7 @@ def save_snapshot(db, run, stamp, assets, risks, previous=None):
             {"asset": {"version": version}, "coverage": None})))
         db.execute("INSERT INTO scan_asset_clients VALUES (?,?,?,?)", (run, key, client, client.casefold()))
         if failed:
-            db.execute("INSERT INTO source_health VALUES (?,?,?,'failed',?,'',NULL)", (run, key, "vulncheck", stamp))
+            db.execute("INSERT INTO source_health VALUES (?,?,?,'failed',?,'',NULL)", (run, key, failed, stamp))
         for number, affected in findings.items():
             cve = f"CVE-2026-{1000 + number}"
             advisory = f"ADV-{number}" if run != "new" or number % 2 else cve
@@ -496,7 +702,7 @@ def expected(client, old, new, past, latest):
 
     before, prior, confirmed = counts(old)
     after, current, affected = counts(new)
-    partial = {a for a in before | after if any(a in scan and scan[a][2] for scan in (old, new))}
+    partial = {a for a in before | after if any(a in scan and scan[a][2] == "epss" for scan in (old, new))}
     groups = {"New": set(), "Still open": set(), "No longer found": set(), "Not compared": set()}
     for n in prior | current:
         uncertain = any(n in scan[a][3] for scan, owned in [(old, before), (new, after)] for a in owned & partial)
@@ -525,7 +731,8 @@ def test_random_histories_against_rendered_page(page):
     rng = random.Random(14237)
 
     def snapshot(names):
-        return {f"asset-{i}": (rng.choice(names), str(rng.randint(1, 3)), rng.random() < .15,
+        return {f"asset-{i}": (rng.choice(names), str(rng.randint(1, 3)),
+                               rng.choices(["epss", "vulncheck", None], weights=[15, 15, 70])[0],
                                {n: rng.choice([True, False]) for n in rng.sample(range(10), rng.randrange(5))})
                 for i in range(15) if rng.random() < .85}
 

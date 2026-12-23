@@ -147,17 +147,27 @@ before that day in UTC. Select a client name to open its lists. A single
 client opens directly. Select a current identifier to see its findings
 for that client.
 
-One advisory counts once per client, so **All clients** can count the
-same advisory several times. Read paired values from earlier to latest,
-including severity scores and known exploitation. **New** and **Still open** include
-findings that need review. **No longer found** can mean a version changed,
-an asset left the client or the scan stopped reporting the finding. It
-does not confirm a repair. Check **Unchecked assets** and **Not compared**
-before interpreting a lower count. A missing client or an incomplete check
-can hide open work. **Not recorded** means the scan lacks that detail.
+Read paired values from earlier to latest. Each advisory counts once per
+client, including dismissed findings. Assets without a client are excluded.
+**All clients** can count the same advisory for several clients. Check the
+warning above the table before comparing totals if clients joined or left.
 
-Choose **Print this client** or **Printable view · all clients**. Use the
-browser's Print command to print or save as PDF.
+**Known exploited** counts affected advisories on the lists named below
+the numbers. These include CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. A list checked in just one scan can leave the
+other scan's answer **not recorded**. A dash replaces the count if no
+lists apply.
+
+**New** and **Still open** include findings awaiting review. A finding
+that returns is new again with its original first seen date. **No longer
+found** can mean a version changed, an asset was removed or moved, or
+the scan stopped reporting the finding. It does not confirm a repair.
+Check **Unchecked assets** and **Not compared** before interpreting a
+lower count. Expand **How to read this page** for the column definitions.
+
+Choose **Print this client** or **Printable view · all clients**. The latter
+starts with the full table and totals, then gives each client a fresh page.
+Use the browser's Print command to print or save as PDF.
 
 ### Inventory and clients
 

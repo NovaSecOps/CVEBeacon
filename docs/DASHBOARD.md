@@ -942,25 +942,38 @@ or before the selected UTC day, excluding the latest successful scan itself.
 The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
 If the date is too early, choose the oldest available scan.
 
-As on Clients, each primary advisory counts once per client. An affected
-asset takes priority over assets needing review. The lists match advisories
-by their saved identifiers, including unambiguous aliases. **All clients**
-sums every page, so one advisory can count for several clients. New and no
-longer found count only comparisons with evidence from both scans.
+Each advisory counts once per client. **Affected** takes priority over
+**Needs review**. Dismissed findings count, but assets without a client do
+not. **All clients** sums every page, so the same advisory can count for
+several clients. A warning above the table tells you how many clients were
+in only one scan. Their counts contribute to that scan's totals, but not
+to **New** or **No longer found**.
 
 Select a client name for details. A single client opens directly. Follow
 an identifier seen in the latest scan to open Findings for that client.
-Known exploited counts affected advisories on the CISA, EU or enabled
-VulnCheck lists. Saved scan details take priority. Where earlier details
-are absent, the report uses the last matching event through that run for
-CVSS and CISA or EU membership. It cannot infer VulnCheck from events.
-**Not recorded** marks unavailable or uncertain values. First seen can
-predate a client move.
+An advisory that returns counts as new again and keeps its first seen
+date. **No longer found** does not prove a repair. An asset may have left
+the inventory or changed clients. **Not compared** covers incomplete
+checks and ambiguous matches, including overlapping identifiers after a
+merge or split. Disabled product lookups do not prevent comparison of
+packages checked by OSV. An optional source outage only holds back findings
+that depend on that source. With Shodan CVEDB off, findings reported
+only by Shodan are hidden on both sides.
+
+**Known exploited** counts affected advisories on any list named below
+the numbers. CISA and EU each count if enabled in either scan. VulnCheck
+counts when currently enabled. With no lists, a dash replaces the count.
+Saved scan details take priority. For missing earlier details, the last
+matching event up to that scan can supply CVSS and CISA or EU status,
+but cannot establish VulnCheck status. A saved positive can still count
+when a list was unavailable. A **No** requires evidence for every included
+list on every asset. Uncertain values appear as **not recorded**.
 
 The overview shows 50 clients per page. **Printable view · all clients**
-includes each client's lists on a separate page, with up to 20 entries per
-section. Opening or printing one client shows up to 100. Each finding shows
-up to three assets. Counts include entries beyond these limits.
+starts with the full table and totals, then starts each client on a new
+page with up to 20 entries per section. Opening or printing one client
+shows up to 100. Each finding shows up to three assets. Counts include
+entries beyond these limits. **How to read this page** expands in print.
 
 ### Inventory and clients
 

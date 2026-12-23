@@ -16,9 +16,11 @@ import sqlite3
 from .applicability import known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .models import score_or_none
-from .optional_sources import CVEDB_ONLY_REASON
+from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
 
 PAGE_SIZE = 50
+LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
+CORE = {"nvd", "euvd", "cve_list", "osv"}
 
 
 @dataclass(slots=True)
@@ -41,15 +43,16 @@ class Finding:
     score: float | None = None
     exploited: bool | None = None
     negatives: int = 0
+    corroborated: bool = False
 
-    def observe(self, first, score, flags):
+    def observe(self, first, score, exploited):
         if first and (not self.first_seen or first < self.first_seen):
             self.first_seen = first
         if score_or_none(score) is not None and (self.score is None or score > self.score):
             self.score = score
-        if any(value is True for value in flags):
+        if exploited is True:
             self.exploited = True
-        elif all(value is False for value in flags):
+        elif exploited is False:
             self.negatives += 1
 
     @property
@@ -68,6 +71,8 @@ class Snapshot:
     assets: dict[str, Asset] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
     unavailable: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    lists: dict[str, bool] = field(default_factory=dict)
+    shodan: set[str] = field(default_factory=set)
     reassigned: dict[tuple[str, str], int] = field(default_factory=dict)
 
 
@@ -112,14 +117,23 @@ def _inventory(db, run):
     ):
         snapshot.assets[asset].gap = "Coverage unknown"
     for asset, source, status in db.execute(
-        "SELECT asset_id,source,status FROM source_health WHERE run_id=? AND "
-        "(status IN ('failed','degraded') OR (status='disabled' AND source IN "
-        "('osv','nvd','euvd','cve_list','cisa_kev','eu_kev')))",
+        """SELECT asset_id,source,status FROM source_health h WHERE run_id=?
+           AND (source IN ('cisa_kev','eu_kev','shodan_cvedb') OR status IN ('failed','degraded')
+                OR (status='disabled' AND source IN ('osv','nvd','euvd','cve_list')))
+           AND NOT (status='disabled' AND source IN ('nvd','euvd','cve_list')
+                    AND EXISTS (SELECT 1 FROM source_health o WHERE o.run_id=h.run_id
+                                AND o.asset_id=h.asset_id AND o.source='osv'))""",
         (run.run_id,),
     ):
         item = snapshot.assets[asset]
+        if source in ("cisa_kev", "eu_kev"):
+            snapshot.lists[source] = status != "disabled" or snapshot.lists.get(source, False)
+        if status == "ok":
+            if source == "shodan_cvedb":
+                snapshot.shodan.add(asset)
+            continue
         snapshot.unavailable[asset].add(source)
-        if status == "disabled" and source in ("cisa_kev", "eu_kev"):
+        if source in OPTIONAL_SOURCES or (status == "disabled" and source in LISTS):
             continue
         item.gap = (item.gap + ", " if item.gap else "") + f"{source} {status}"
     return snapshot
@@ -130,20 +144,27 @@ def _reassigned(db, run):
 
     StateStore can move a product back to its own CVE without an event,
     replacing a hidden row whose last event then describes the wrong risk.
+    Only products previously checked as packages can have such a link.
     """
     rows = db.execute(
         """SELECT f.asset_id,f.identifier,max(r.rowid)
-           FROM runs r CROSS JOIN scan_findings f ON f.run_id=r.run_id
-           WHERE r.rowid < (SELECT rowid FROM runs WHERE run_id=?)
+           FROM runs r CROSS JOIN scan_findings f ON f.run_id=r.run_id AND f.asset_id IN (
+             SELECT c.asset_id FROM scan_asset_clients c WHERE c.run_id=?1
+               AND NOT EXISTS (SELECT 1 FROM source_health h WHERE h.run_id=?1
+                               AND h.asset_id=c.asset_id AND h.source='osv')
+               AND EXISTS (SELECT 1 FROM runs p CROSS JOIN source_health h ON h.run_id=p.run_id
+                           WHERE p.rowid < (SELECT rowid FROM runs WHERE run_id=?1)
+                             AND h.asset_id=c.asset_id AND h.source='osv'))
+           WHERE r.rowid < (SELECT rowid FROM runs WHERE run_id=?1)
              AND f.identifier<>f.advisory_id
-             AND EXISTS (SELECT 1 FROM scan_findings s WHERE s.run_id=? AND s.asset_id=f.asset_id
+             AND EXISTS (SELECT 1 FROM scan_findings s WHERE s.run_id=?1 AND s.asset_id=f.asset_id
                          AND s.identifier=f.identifier AND s.advisory_id=f.identifier)
-           GROUP BY f.asset_id,f.identifier""", (run.run_id, run.run_id),
+           GROUP BY f.asset_id,f.identifier""", (run.run_id,),
     )
     return {(asset, primary): sequence for asset, primary, sequence in rows}
 
 
-def _past_events(db, snapshot, key, group, recorded, vulncheck):
+def _past_events(db, snapshot, key, group, recorded):
     """Recover only fingerprinted fields for the exact saved asset and primary.
 
     Run insertion order is independent of both clocks. Include the last event
@@ -151,10 +172,10 @@ def _past_events(db, snapshot, key, group, recorded, vulncheck):
     """
     run = snapshot.run.run_id
     events = db.execute(
-        """SELECT e.asset_id,upper(trim(e.cve_id)),r.rowid,e.event_type,e.occurred_at,
+        """SELECT e.asset_id,upper(trim(e.cve_id)),r.rowid,e.run_id,e.event_type,e.occurred_at,
                   CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,
                     '$.vulnerability.cvss_score','$.vulnerability.cisa_kev','$.vulnerability.eu_kev',
-                    '$.vulnerability.advisory_id','$.vulnerability.cve_id','$.applicability','$.asset.asset_id')
+                    '$.vulnerability.advisory_id','$.vulnerability.cve_id','$.applicability','$.asset.asset_id','$.reason')
                   END
            FROM scan_asset_clients c CROSS JOIN events e ON e.asset_id=c.asset_id
            CROSS JOIN runs r ON r.run_id=e.run_id
@@ -166,28 +187,23 @@ def _past_events(db, snapshot, key, group, recorded, vulncheck):
         if not finding or asset not in finding.assets or (asset, primary) in recorded:
             continue
         first = None
-        for _, _, sequence, kind, stamp, fields in history:
+        for _, _, sequence, origin, kind, stamp, fields in history:
             if first is None:
                 first = stamp if kind == "new" else ""
         if not fields or snapshot.reassigned.get((asset, primary), 0) >= sequence:
             continue
-        score, cisa, eu, advisory, cve, status, owner = json.loads(fields)
+        score, cisa, eu, advisory, cve, status, owner, reason = json.loads(fields)
         # A primary can move during alias repair without an event. Never use
         # an alias ledger, another primary's event or a contradictory payload.
         if (owner not in (None, asset) or status not in (None, finding.assets[asset])
                 or (advisory and str(advisory).strip().upper() != primary)
                 or (cve and str(cve).upper() != primary and str(cve).upper() not in (finding.aliases or ()))):
             continue
-        unavailable = snapshot.unavailable.get(asset, ())
-        if unavailable and any(source in unavailable for source in ("nvd", "euvd", "cve_list", "osv")):
-            continue
-        # Catalog failures can carry forward an older flag. VulnCheck can
-        # refresh without a change event, even when the score stays the same.
-        flags = (None if "cisa_kev" in unavailable else cisa, None if "eu_kev" in unavailable else eu)
-        finding.observe(first, score, (*flags, None) if vulncheck else flags)
+        # VulnCheck can refresh without a change event.
+        yield finding, asset, first, score, cisa, eu, None, reason, origin
 
 
-def _observations(db, snapshot, key, cvedb, vulncheck, *, earlier=False):
+def _observations(db, snapshot, key, cvedb, lists, *, earlier=False):
     """Use the client and asset indexes to process just one client at a time."""
     group = {}
     excluded = set()
@@ -212,6 +228,38 @@ def _observations(db, snapshot, key, cvedb, vulncheck, *, earlier=False):
                 finding.aliases = set()
             finding.aliases.add(identifier)
 
+    @lru_cache(maxsize=128)
+    def incomplete(origin, asset):
+        # After an outage, No can become unknown without a change event.
+        return any(source in lists or (source in CORE and status != "disabled")
+                   for source, status in db.execute(
+                       "SELECT source,status FROM source_health WHERE run_id=? AND asset_id=? AND status<>'ok'",
+                       (origin, asset)))
+
+    def observe(finding, asset, first, score, cisa, eu, vc, reason, origin=None):
+        only_shodan = reason == CVEDB_ONLY_REASON and finding.assets[asset] == "needs_review"
+        if not cvedb and only_shodan:
+            del finding.assets[asset]
+            if not finding.assets:
+                excluded.add(finding.advisory)
+                excluded.update(finding.aliases or ())
+                del group[finding.advisory]
+            return
+        finding.corroborated |= not only_shodan and bool(reason)
+        unavailable = snapshot.unavailable.get(asset, ())
+        if origin and not CORE.isdisjoint(unavailable):
+            return
+        # A saved positive survives a disabled catalog. Its old negative
+        # proves nothing, and events alone cannot confirm a carried value.
+        values = {"cisa_kev": cisa, "eu_kev": eu, "vulncheck": vc}
+        exploited = None
+        if any(values[source] is True and (not origin or source not in unavailable) for source in lists):
+            exploited = True
+        elif (lists and lists.isdisjoint(unavailable) and all(values[source] is False for source in lists)
+              and (not origin or origin == run_id or not incomplete(origin, asset))):
+            exploited = False
+        finding.observe(first, score, exploited)
+
     # Older snapshots usually have no detail rows. Project only the display
     # fields, never fetch the evidence documents or consult current_findings.
     recorded = set()
@@ -232,18 +280,11 @@ def _observations(db, snapshot, key, cvedb, vulncheck, *, earlier=False):
             recorded.add((asset, primary))
         if not fields:
             continue
-        score, cisa, eu, vc, reason = json.loads(fields)
-        if not cvedb and reason == CVEDB_ONLY_REASON and finding.assets[asset] == "needs_review":
-            del finding.assets[asset]
-            if not finding.assets:
-                excluded.add(primary)
-                excluded.update(finding.aliases or ())
-                del group[primary]
-            continue
         finding.original_id = original
-        finding.observe(first, score, (cisa, eu, vc) if vulncheck else (cisa, eu))
+        observe(finding, asset, first, *json.loads(fields))
     if earlier and any((asset, f.advisory) not in recorded for f in group.values() for asset in f.assets):
-        _past_events(db, snapshot, key, group, recorded, vulncheck)
+        for event in _past_events(db, snapshot, key, group, recorded):
+            observe(*event)
     for finding in group.values():
         if finding.negatives == len(finding.assets):
             finding.exploited = False
@@ -274,6 +315,13 @@ def _matches(before, after):
     # Unmatched primary keys are disjoint, so one map works in both directions.
     links = defaultdict(set)
     uncertain = set()
+    # A merge or split can leave one exact partner and a second advisory
+    # that still appears among that partner's identifiers.
+    if earlier or latest:
+        for key in before.keys() & after.keys():
+            for matched, unmatched in ((before[key], latest), (after[key], earlier)):
+                for name in (key, *(matched.aliases or ())):
+                    uncertain.update(unmatched.get(name, ()))
     for name in earlier.keys() & latest.keys():
         left, right = earlier[name], latest[name]
         if len(left) != 1 or len(right) != 1:
@@ -312,15 +360,19 @@ def _reason(asset, old, new):
     return "Scan no longer reports it as open"
 
 
-def _compare(db, key, old, new, gaps, limit, cvedb, vulncheck):
-    before, hidden_then = _observations(db, old, key, cvedb, vulncheck, earlier=True)
-    after, hidden_now = _observations(db, new, key, cvedb, vulncheck)
+def _compare(db, key, old, new, gaps, limit, cvedb, lists):
+    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True)
+    after, hidden_now = _observations(db, new, key, cvedb, lists)
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still open": [], "No longer found": [], "Not compared": []}
     added = gone = 0
     for prior, current, ambiguous in _matches(before, after):
-        missing = any(asset in gaps for f in (prior, current) if f for asset in f.assets)
+        missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
         finding = current or prior
+        if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
+                and any(asset in side.assets and asset not in side.shodan
+                        for side in (old, new) for asset in finding.assets)):
+            missing = "Shodan check incomplete"
         hidden = hidden_then if current else hidden_now
         excluded = (not prior or not current) and (
             finding.advisory in hidden or not hidden.isdisjoint(finding.aliases or ()))
@@ -362,7 +414,8 @@ def _totals(rows):
     return dict(name="All clients", then=side("then"), now=side("now"),
                 comparable=any(row["comparable"] for row in rows),
                 added=sum(row["added"] for row in rows), gone=sum(row["gone"] for row in rows),
-                gaps=sum(row["gaps"] for row in rows))
+                gaps=sum(row["gaps"] for row in rows),
+                one_scan=sum(not row["comparable"] for row in rows))
 
 
 def client_progress(path: Path, *, day: date | None = None, days: int = 30,
@@ -391,6 +444,12 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
         ).fetchone()[0] == "failed"
         attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC LIMIT 1").fetchone()
         old, new = _inventory(db, earlier), _inventory(db, latest)
+        lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
+        if not old.lists and not new.lists:
+            # Histories without catalog health only have the two original flags.
+            lists = {"cisa_kev", "eu_kev"}
+        if vulncheck:
+            lists.add("vulncheck")
         if earlier:
             old.reassigned = _reassigned(db, earlier)
         names = sorted(old.names.keys() | new.names.keys())
@@ -410,12 +469,12 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
                         gaps[item.client][asset] = message
         single = bool(client) or len(names) == 1
         limit = MAX_CLIENT_FINDINGS if single else 20 if printable else 0
-        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, vulncheck) for key in selected]
-        totals = None
-        if not limit:
-            totals = _totals(rows)
+        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists) for key in selected]
+        totals = None if single else _totals(rows)
+        if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]
         return dict(latest=latest, earlier=earlier, target=target.isoformat(),
+                    lists=[name for source, name in LISTS.items() if source in lists],
                     oldest=first[1] if first else None, total=len(names),
                     failed=failed or (attempt and attempt[0] == "failed"),
                     running=attempt and attempt[0] == "running",
