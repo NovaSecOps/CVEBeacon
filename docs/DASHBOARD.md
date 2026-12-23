@@ -939,6 +939,47 @@ still runs through `cvebeacon watch notify` or `watch run`. The shared-password
 compatibility mode can browse watch pages and generate statements, but cannot
 record a client report because there is no CVEBeacon account identity.
 
+### Client progress
+
+Open **Client progress** from Home or Clients with the `view` permission.
+The page reads saved scans only. **Earlier** is the last successful scan on
+or before the selected UTC day, excluding the latest successful scan itself.
+The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
+If the date is too early, choose the oldest available scan.
+
+Each advisory counts once per client. **Affected** takes priority over
+**Needs review**. Dismissed findings count, but assets without a client do
+not. **All clients** sums every page, so the same advisory can count for
+several clients. A warning above the table tells you how many clients were
+in only one scan. Their counts contribute to that scan's totals, but not
+to **New** or **No longer found**.
+
+Select a client name for details. A single client opens directly. Follow
+an identifier seen in the latest scan to open Findings for that client.
+An advisory that returns counts as new again and keeps its first seen
+date. **No longer found** does not prove a repair. An asset may have left
+the inventory or changed clients. **Not compared** covers incomplete
+checks and ambiguous matches, including overlapping identifiers after a
+merge or split. Disabled product lookups do not prevent comparison of
+packages checked by OSV. An optional source outage only holds back findings
+that depend on that source. With Shodan CVEDB off, findings reported
+only by Shodan are hidden on both sides.
+
+**Known exploited** counts affected advisories on any list named below
+the numbers. CISA and EU each count if enabled in either scan. VulnCheck
+counts when currently enabled. With no lists, a dash replaces the count.
+Saved scan details take priority. For missing earlier details, the last
+matching event up to that scan can supply CVSS and CISA or EU status,
+but cannot establish VulnCheck status. A saved positive can still count
+when a list was unavailable. A **No** requires evidence for every included
+list on every asset. Uncertain values appear as **not recorded**.
+
+The overview shows 50 clients per page. **Printable view · all clients**
+starts with the full table and totals, then starts each client on a new
+page with up to 20 entries per section. Opening or printing one client
+shows up to 100. Each finding shows up to three assets. Counts include
+entries beyond these limits. **How to read this page** expands in print.
+
 ### Inventory and clients
 
 Open **Clients → Inventory** to see dashboard-managed inventories, the

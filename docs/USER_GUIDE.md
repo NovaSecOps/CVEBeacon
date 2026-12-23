@@ -138,6 +138,37 @@ have a 1,000,000-cell limit on the declared range of each sheet. Use a smaller
 used range or split larger inventories. For YAML inventories, write each
 value directly. Aliases and merge keys are refused.
 
+### Compare client scans
+
+From **Home** or **Clients**, open **Client progress**. Check both scan times.
+The default looks back 30 days from the latest successful scan. Choose **7
+days**, **90 days** or a date to use the last earlier successful scan on or
+before that day in UTC. Select a client name to open its lists. A single
+client opens directly. Select a current identifier to see its findings
+for that client.
+
+Read paired values from earlier to latest. Each advisory counts once per
+client, including dismissed findings. Assets without a client are excluded.
+**All clients** can count the same advisory for several clients. Check the
+warning above the table before comparing totals if clients joined or left.
+
+**Known exploited** counts affected advisories on the lists named below
+the numbers. These include CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. A list checked in just one scan can leave the
+other scan's answer **not recorded**. A dash replaces the count if no
+lists apply.
+
+**New** and **Still open** include findings awaiting review. A finding
+that returns is new again with its original first seen date. **No longer
+found** can mean a version changed, an asset was removed or moved, or
+the scan stopped reporting the finding. It does not confirm a repair.
+Check **Unchecked assets** and **Not compared** before interpreting a
+lower count. Expand **How to read this page** for the column definitions.
+
+Choose **Print this client** or **Printable view · all clients**. The latter
+starts with the full table and totals, then gives each client a fresh page.
+Use the browser's Print command to print or save as PDF.
+
 ### Inventory and clients
 
 Open **Clients** to see each client once. **Currently affected** counts

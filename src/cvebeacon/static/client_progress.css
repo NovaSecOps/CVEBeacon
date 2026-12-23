@@ -1,0 +1,81 @@
+.progress-paper { display: none; }
+.progress-filter .form-actions { margin-inline-start: auto; }
+.progress-times, .progress-heading {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5);
+}
+.progress-times { margin-block: var(--space-4); color: var(--text-muted); }
+.progress-times strong { display: inline-block; margin-inline-start: var(--space-1); color: var(--text); }
+.progress-heading { justify-content: space-between; margin-bottom: var(--space-3); }
+.progress-heading h2 { margin: 0; }
+.progress-table .muted { font-size: .85rem; font-weight: 400; }
+.progress-total { background: var(--surface-2); font-weight: 700; border-top: 2px solid var(--border-strong); }
+.progress-table td:first-child { font-weight: 600; }
+#content .progress-table th { overflow-wrap: normal; }
+.progress-table thead th:first-child { width: 18%; }
+.progress-table thead th:nth-child(3) { width: 20%; }
+.progress-table thead th:nth-child(5) { width: 8%; }
+.progress-terms { color: var(--text-muted); font-size: .9rem; }
+.progress-numbers {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: var(--space-3); padding-block: var(--space-3); border-block: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.progress-numbers dt { color: var(--text-muted); font-size: .83rem; font-weight: 500; }
+.progress-numbers dd { margin: var(--space-1) 0 0; font-weight: 650; }
+.progress-list { list-style: none; padding: 0; margin: 0; }
+.progress-list li {
+  display: grid; grid-template-columns: 1fr 1.4fr 1.2fr; gap: var(--space-3);
+  padding-block: var(--space-2); border-top: 1px solid var(--border); font-size: .92rem;
+}
+.progress-list .badge { white-space: normal; }
+@media screen and (max-width: 760px) {
+  .progress-filter .form-actions { margin-inline-start: 0; }
+  .progress-filter .btn { padding-inline: var(--space-3); }
+  .progress-list li { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+}
+@media screen and (max-width: 640px) {
+  .progress-table.review-table tbody td { display: flex; justify-content: space-between; gap: var(--space-2); text-align: right; }
+  .progress-table.review-table tbody td:first-child { display: block; text-align: left; }
+  .progress-table.review-table tbody td:first-child::before { display: none; }
+  .progress-table.review-table tbody td::before { align-self: center; overflow-wrap: normal; }
+  .progress-filter .field { flex: 1 1 10rem; min-width: 0; }
+  .progress-filter .form-actions { width: 100%; }
+  .progress-numbers dd { font-size: .9rem; }
+}
+@media print {
+  /* The root scheme also controls the colour of the paper margins. */
+  html:root, html:root[data-theme] { color-scheme: light; }
+  #content {
+    --surface: #ffffff; --surface-2: #eef1f5; --text: #1a2230; --text-muted: #566274;
+    --border: #d9dee6; --border-strong: #b8c0cc;
+    --kev-bg: #f1e6fb; --kev-text: #6a2399; --kev-border: #d9bff1;
+    --warning-bg: #fff3d6; --warning-text: #724700; --warning-border: #ecd08a;
+    --info-bg: #e6eefb; --info-text: #174a96; --info-border: #b7cdf1;
+    color: var(--text); background: var(--surface);
+  }
+  #content a { color: inherit; text-decoration: none; }
+  #content .table-wrap { box-shadow: none; overflow: visible; }
+  #content .progress-table :is(th, td) { padding: 5pt 3pt; }
+  .progress-table tbody td { font-size: 9pt; }
+  .progress-table thead th { font-size: 8pt; }
+  .progress-table tr { break-inside: avoid; }
+  #content .progress-screen { display: none; }
+  #content :is(.badge, .callout) { print-color-adjust: exact; }
+  span.progress-paper { display: inline; }
+  div.progress-paper, h2.progress-paper { display: block; }
+  .main-col { display: block; min-height: 0; }
+  main#content { padding: 0; }
+  article.progress-client {
+    background: none; border: 0; box-shadow: none; padding: 0; margin: 0; font-size: 10pt;
+  }
+  .progress-overview + .progress-client, .progress-client + .progress-client { break-before: page; }
+  .progress-client h2, .progress-client h3 { break-after: avoid; }
+  .progress-client h3 { margin: 12pt 0 4pt; }
+  .progress-numbers { grid-template-columns: repeat(3, 1fr); gap: 5pt; margin-block: 8pt; }
+  .progress-list li, .progress-numbers, .progress-terms { break-inside: avoid; }
+  .progress-list li { font-size: 9pt; padding-block: 4pt; }
+  .progress-terms, .progress-numbers dt { font-size: 9pt; }
+  .progress-terms::details-content { content-visibility: visible; }
+  .progress-terms summary { color: inherit; font-weight: 600; list-style: none; }
+  .progress-client :is(h2, h3, .muted, .progress-times, .progress-times strong, dt, .progress-terms) { color: inherit; }
+}
