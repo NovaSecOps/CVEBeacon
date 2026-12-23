@@ -105,13 +105,15 @@ def _row_keys(asset):
 class ManagedIndex:
     """Find which rows of a client's managed inventory already cover a detected product."""
 
-    def __init__(self, assets=()):
+    def __init__(self, assets=(), *, require_same_site=False):
         self.ids = {}
         self.keys = {}
+        self.require_same_site = require_same_site
         for asset in assets:
             self.ids.setdefault(asset.asset_id.casefold(), asset.asset_id)
+            site = asset.system_id.casefold() if require_same_site else ""
             for key in _row_keys(asset):
-                self.keys.setdefault(key, []).append(asset.asset_id)
+                self.keys.setdefault((site, key), []).append(asset.asset_id)
 
     def covering(self, item):
         found = []
@@ -119,8 +121,11 @@ class ManagedIndex:
             manual = self.ids.get((asset_id + MANUAL_SUFFIX).casefold())
             if manual:
                 found.append(manual)
+        site = (item.get("hostname") or "").casefold() if self.require_same_site else ""
+        if self.require_same_site and not site:
+            return found
         for key in _identity_keys(item):
-            found.extend(self.keys.get(key, ()))
+            found.extend(self.keys.get((site, key), ()))
         return found
 
 
@@ -131,13 +136,13 @@ def classify(item, *, snapshots_on, snapshot_ids, managed):
         covered.append(item["asset_id"])
     covered.extend(managed.covering(item))
     covered = list(dict.fromkeys(covered))
-    return ("monitored" if covered else unmonitored_status(item)), covered
-
-
-def unmonitored_status(item):
+    if covered:
+        return "monitored", covered
     if ready_version(item) is not None:
-        return "ready"
-    return "service" if is_service(item) else "review"
+        return "ready", []
+    if is_service(item):
+        return "service", []
+    return "review", []
 
 
 def is_service(item):
@@ -188,8 +193,8 @@ def build_row(item, client, version):
     return asset
 
 
-def plan_rows(products, picks, versions, client, *, everything=False):
-    """Return (rows, skipped, unknown) from the freshly matched saved products.
+def plan_rows(products, picks, versions, client, *, snapshots_on, snapshot_ids, managed, everything=False):
+    """Decide what to add. Returns (rows, skipped, unknown) from the saved products only.
 
     ``picks`` are asset IDs and ``versions`` maps an asset ID to the text typed for it.
     Each row is a (product, asset) pair; each skipped entry is (label, reason).
@@ -198,7 +203,8 @@ def plan_rows(products, picks, versions, client, *, everything=False):
     for item in products:
         if item.get("asset_id"):
             by_id.setdefault(item["asset_id"], item)
-    wanted = ([asset_id for asset_id, item in by_id.items() if item["status"] == "ready"]
+    wanted = ([asset_id for asset_id, item in by_id.items()
+               if classify(item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids, managed=managed)[0] == "ready"]
               if everything else list(dict.fromkeys(picks)))
     rows, skipped, unknown = [], [], 0
     for asset_id in wanted:
@@ -208,12 +214,10 @@ def plan_rows(products, picks, versions, client, *, everything=False):
             continue
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         label = f"{name} on {item.get('hostname') or 'a site not recorded'}"
-        status = item["status"]
+        status = "ready" if everything else classify(
+            item, snapshots_on=snapshots_on, snapshot_ids=snapshot_ids, managed=managed)[0]
         if status == "monitored":
             skipped.append((label, "Already monitored."))
-            continue
-        if item["inventory_versions"] or item["id_in_use"]:
-            skipped.append((label, "Check the existing inventory entry before adding this product."))
             continue
         if status == "service":
             skipped.append((label, "A third-party service has no installed version to scan."))

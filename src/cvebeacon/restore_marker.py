@@ -32,18 +32,23 @@ def pending_restore(config):
         with os.fdopen(private_file(path, readonly=True, share_delete=True), "rb") as stream:
             record = json.loads(stream.read(backup.MAX_MANIFEST + 1), object_pairs_hook=backup._unique_pairs)
         roots = record["roots"]
+        staged = record.get("staged", {})
         if (all(backup.BACKUP_ID.fullmatch(record[key]) for key in ("backup", "safety"))
                 and type(record["managed"]) is bool and isinstance(roots, dict)
                 and set(roots) == (set(ROOTS) if record["managed"] else set())
                 and all(v is None or isinstance(v, list) and len(v) == 2 and v[1]
                         and all(type(n) is int for n in v) for v in roots.values())
                 and record["skip"] in ([], ["jobs", "users"])
+                and isinstance(staged, dict)
+                and all(Path(p).is_absolute() and "\0" not in p and backup.STAGING_FILE.fullmatch(name)
+                        for p, name in staged.items())
                 and isinstance(record["absent"], list)
                 and all(Path(p).is_absolute() and "\0" not in p for p in [record["store"], *record["absent"]])
                 and backup._valid_hash(record["manifest"])):
             return record
     except FileNotFoundError:
-        return None
+        if not present(path.parent):
+            return None
     except (OSError, ValueError, TypeError, KeyError, RecursionError, CVEBeaconError):
         pass
     return {"unreadable": True}

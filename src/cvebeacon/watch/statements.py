@@ -34,7 +34,6 @@ from ..clients import (
     markdown_escape_client,
 )
 from ..errors import CVEBeaconError
-from .explorer import checked_catalogs
 from .messages import CVE_URL, EUVD_URL, NVD_URL
 from .records import CVSSEntry, ReportedMark, WatchView
 from .store import WatchStore
@@ -190,7 +189,6 @@ def _unassigned_asset_summary(impacts: UnassignedAssetImpacts) -> str:
 
 def build_fields(
     view: WatchView, *, first_seen: str | None, generated_at: datetime,
-    checked: frozenset[str] = frozenset(),
     reported_mark: ReportedMark | None = None,
     client_impacts: ClientImpacts | Sequence[ClientImpact] = (),
     unassigned_impacts: UnassignedAssetImpacts = UnassignedAssetImpacts(),
@@ -235,11 +233,11 @@ def build_fields(
             else MISSING
         ),
         "epss_date": _text(view.epss_date),
-        "kev": "yes" if kev_added is not None else "no" if {"cisa_kev", "eu_kev"} <= checked else "Unknown",
+        "kev": "yes" if kev_added is not None else "no",
         "kev_date_added": _text(kev_added),
         "kev_due_date": _text(view.cisa_kev_due),
         "kev_required_action": _text(view.cisa_required_action),
-        "eu_kev": "yes" if view.eu_kev_added is not None else "no" if "eu_kev" in checked else "Unknown",
+        "eu_kev": "yes" if view.eu_kev_added is not None else "no",
         "ssvc_exploitation": _text(view.ssvc_exploitation),
         "cwes": ", ".join(view.cwes) or MISSING,
         "affected_products": _products(view) or MISSING,
@@ -1029,19 +1027,15 @@ def write_statement(
         if kind == "text" and output.suffix.casefold() == ".md"
         else None
     )
-    with store.read() as db:
-        view = store.view(cve_id, catalogs=catalogs, db=db)
-        if view is None:
-            raise CVEBeaconError(
-                f"{cve_id} is not in the watch database; run 'cvebeacon watch sync' first"
-            )
-        checked = checked_catalogs(db, view.cve_id, catalogs)
-        mark = store.reported_marks((view.cve_id,), db=db).get(view.cve_id)
+    view = store.view(cve_id, catalogs=catalogs)
+    if view is None:
+        raise CVEBeaconError(
+            f"{cve_id} is not in the watch database; run 'cvebeacon watch sync' first"
+        )
     fields = build_fields(
         view,
-        checked=checked,
         first_seen=view.first_seen,
-        reported_mark=mark,
+        reported_mark=store.reported_marks((view.cve_id,)).get(view.cve_id),
         generated_at=now or datetime.now(timezone.utc),
         client_impacts=client_impacts,
         unassigned_impacts=unassigned_impacts,

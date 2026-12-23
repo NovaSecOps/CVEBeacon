@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev]"
-      - run: python tools/test_offline.py -q tests/test_client_archive.py
+      - run: python tools/test_offline.py -q -o pythonpath=extensions/src tests/test_backup_steps.py tests/test_backup_edges.py tests/test_backup_restore_managed.py::test_killed_between_renames_then_retry tests/test_backup.py::test_restore_rotates_the_generation_of_another_data_folder tests/test_backup.py::test_restore_is_refused_while_the_run_lock_is_held

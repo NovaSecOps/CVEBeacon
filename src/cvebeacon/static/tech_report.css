@@ -101,7 +101,7 @@ form.tech-report-filters {
 /* At narrow widths each technology becomes a compact card, so the grouped
    view never needs horizontal scrolling. The flat comparison table stays
    available under By technology. */
-@media print, (max-width: 640px) {
+@media (max-width: 640px) {
   .tech-report-site-table-wrap { display: none; }
   .report-tech-cards {
     display: grid; gap: var(--space-3);
@@ -121,20 +121,14 @@ form.tech-report-filters {
   .report-site-group > summary .group-title { min-width: 0; overflow-wrap: anywhere; }
 }
 
-/* Keep each CVE together while letting long sites span pages. */
+/* Printing: drop controls and let the grouped tables use the page width. */
 @media print {
   .report-actions, .report-back, .tech-report-print-hint,
   .filter-panel, .filter-bar, .filter-chips, .web-view-switch { display: none; }
   .table-wrap { overflow: visible; box-shadow: none; }
-  .report-site-group, .report-tech-card { break-inside: auto; }
-  .report-tech-cards { display: block; padding: 0; }
-  .report-tech-card { margin-block: 8pt; overflow-wrap: anywhere; font-size: 10pt; line-height: 1.35; }
-  .report-tech-card-head, .report-site-group > summary { break-inside: avoid; }
-  .report-tech-card-head, .report-tech-meta, .report-tech-badges,
-  .report-site-group > summary, .tech-report-cves > summary { break-after: avoid; }
-  .tech-report-row-facts, .tech-report-cves li { break-inside: avoid; }
-  .tech-report-cves li { padding-block: 3pt; }
-  .tech-report-cves dl { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); margin: 4pt 0; }
-  .tech-report-cves ul { margin: 0; }
+  .tech-report-site-table, .tech-report-flat-table { min-width: 0; }
+  .report-site-group { break-inside: avoid; }
   .tech-report-cves > summary { list-style: none; }
+  .tech-report-site-table-wrap { display: block; }
+  .report-tech-cards { display: none; }
 }

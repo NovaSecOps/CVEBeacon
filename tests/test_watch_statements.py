@@ -433,8 +433,8 @@ def test_missing_values_use_the_defined_text(tmp_path):
         "euvd_url",
     ):
         assert fields[name] == MISSING, name
-    assert fields["kev"] == "Unknown"
-    assert fields["eu_kev"] == "Unknown"
+    assert fields["kev"] == "no"
+    assert fields["eu_kev"] == "no"
     assert fields["status"] == "published"
     assert fields["nvd_url"].endswith("CVE-2026-0002")
     assert fields["cve_org_url"].endswith("CVE-2026-0002")

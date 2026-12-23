@@ -19,7 +19,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.writer.excel import ExcelWriter
 from openpyxl.xml.constants import MAX_ROW
 
-from .models import Applicability, QueryResult, text_or_none
+from .models import Applicability, QueryResult
 from .errors import ReportingError
 from .optional_sources import filter_result_payload, source_visible
 from .xlsx_safety import neutralize_formula
@@ -262,12 +262,12 @@ def _report_rows(workbook, results, *, vulncheck, cvedb):
         for item in result.findings:
             affected += item.applicability == Applicability.AFFECTED
             needs_review += item.applicability == Applicability.NEEDS_REVIEW
-            vuln = item.vulnerability.for_display()
+            vuln = item.vulnerability
             row = [
                 item.asset.asset_id, item.asset.vendor, item.asset.product, item.asset.version,
                 vuln.primary_id, item.applicability.value, item.confidence, item.reason,
                 vuln.cvss_score, vuln.cvss_vector, vuln.epss_score, vuln.epss_percentile,
-                str(vuln.epss_date) if vuln.epss_date else None,
+                vuln.epss_date.isoformat() if vuln.epss_date else None,
                 vuln.cisa_kev, vuln.eu_kev,
             ]
             if vulncheck:
@@ -291,8 +291,8 @@ def _report_rows(workbook, results, *, vulncheck, cvedb):
                 sources.add(evidence.source)
                 evidence_sheet.append([_safe(_one_line(value)) for value in [
                     item.asset.asset_id, vuln.primary_id, evidence.source, evidence.role,
-                    evidence.statement, text_or_none(evidence.source_timestamp), _excel_datetime(evidence.retrieved_at),
-                    text_or_none(evidence.source_url), _detail_text(evidence.details),
+                    evidence.statement, evidence.source_timestamp, _excel_datetime(evidence.retrieved_at),
+                    evidence.source_url, _detail_text(evidence.details),
                 ]])
             for reference in vuln.references:
                 evidence_sheet.append([_safe(_one_line(value)) for value in [

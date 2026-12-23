@@ -204,11 +204,7 @@ def test_credential_acceptance_installs_the_generated_directory_version():
     assert target == generated.name
 
 
-@pytest.mark.parametrize("damage", ["missing", "extra", "public-manifest", "interrupted"])
-def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(tmp_path, damage):
-    from cvebeacon.client_archive import restore_client
-    from cvebeacon.watch.users import UserStore
-
+def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(tmp_path):
     config = write_config(tmp_path, inventory=False)
     key = client_key("Example client")
     folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
@@ -218,14 +214,7 @@ def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(
         "created_at": "2026-01-01T12:00:00+00:00", "created_by": "admin",
         "files": [f"{key}.json"],
     }
-    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8", newline="\n")
-    (folder / "manifest.json").chmod(0o644 if damage == "public-manifest" else 0o600)
-    if damage == "extra":
-        (folder / f"{key}.json").write_bytes(b"archived")
-        (folder / "extra").write_bytes(b"unexpected")
-    if damage in {"interrupted", "public-manifest"}:
-        UserStore(config.watch.users_database).initialize()
-        (config.inventory_directory / f"{key}.json").write_bytes(b"live")
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
@@ -234,17 +223,10 @@ def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(
     native.managed_cron = lambda: None
     native.lock_paths = lambda *args: ()
 
-    with pytest.raises(u.UpdateError) as caught:
+    with pytest.raises(u.UpdateError, match="A delete or restore of this client is unfinished") as caught:
         native.preflight(tmp_path / ".venv")
     assert folder.name in str(caught.value)
-    if damage == "interrupted":
-        assert "A delete or restore of this client is unfinished" in str(caught.value)
-        assert f"cvebeacon inventory restore-client {folder.name}" in str(caught.value)
-        assert caught.value.reason_code == "preflight-unfinished-client-archive"
-        assert restore_client(config, folder.name) == folder.name
-    else:
-        assert "inspect" in str(caught.value).lower() and "restore-client" not in str(caught.value)
-        assert caught.value.reason_code == "preflight-invalid-client-archive"
+    assert "cvebeacon inventory restore-client" in str(caught.value)
 
 
 def _unfinished_archive(folder, key, client):
@@ -271,7 +253,7 @@ def test_unfinished_client_archive_refuses_a_symlinked_inventory_directory(tmp_p
 
     with pytest.raises(u.UpdateError, match="client archive storage could not be checked") as caught:
         native.unfinished_client_archive()
-    assert caught.value.reason_code == "preflight-invalid-client-archive"
+    assert caught.value.reason_code == "preflight-unfinished-client-archive"
 
 
 def test_unfinished_client_archive_loads_a_watch_off_config_with_only_web_sync(tmp_path):
@@ -291,11 +273,10 @@ def test_unfinished_client_archive_loads_a_watch_off_config_with_only_web_sync(t
 
     native = object.__new__(u.Native)
     native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
-    with pytest.raises(u.UpdateError, match="[Ii]nspect") as caught:
+    with pytest.raises(u.UpdateError, match="A delete or restore of this client is unfinished") as caught:
         native.unfinished_client_archive()
-    assert "restore-client" not in str(caught.value)
     assert folder.name in str(caught.value)
-    assert caught.value.reason_code == "preflight-invalid-client-archive"
+    assert caught.value.reason_code == "preflight-unfinished-client-archive"
 
 
 def test_archive_warning_describes_finalization_without_claiming_timer_failure(transaction, monkeypatch):

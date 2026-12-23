@@ -1,5 +1,6 @@
 """Restore publication, concurrent dashboard reads and interrupted folder swaps."""
 
+from contextlib import closing
 import errno
 import json
 import os
@@ -29,7 +30,7 @@ def example(tmp_path):
     saved = backup.create(cfg)
     for role in ROOTS:
         (tmp_path / role / CURRENT).write_bytes(b"live")
-    with sqlite3.connect(cfg.database_path) as db:
+    with closing(sqlite3.connect(cfg.database_path)) as db, db:
         db.execute("DELETE FROM backup_sentinel")
     return cfg, saved
 
@@ -106,11 +107,19 @@ def test_pending_is_preserved(tmp_path, mode):
     assert not current.exists()
 
 
-def test_detector_contention_and_damage(tmp_path, capsys):
+@pytest.mark.parametrize("uppercase", [False, True] if os.name == "nt" else [False])
+def test_detector_contention_and_damage(tmp_path, capsys, uppercase):
     contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
-        with pytest.raises(backup.BackupError, match="detector"):
+    output = tmp_path / "web-inventory" / CURRENT
+    if uppercase:
+        with contract.output_lock(output):
+            pass
+        lock = output.with_name(CURRENT + ".lock")
+        lock.rename(lock.with_name(lock.name.upper()))
+        assert lock.name.upper() in os.listdir(output.parent)
+    with contract.output_lock(output):
+        with pytest.raises(backup.BackupError, match="Web detector holds an output lock"):
             backup.restore(cfg, saved.id)
         check(cfg, False)
     (saved.path / "m000001.bin").unlink()
@@ -172,7 +181,7 @@ def test_absent_and_discovery(tmp_path):
     result = backup.restore(cfg, saved.id)
     assert not live.parent.exists()
     kept = tmp_path / "restore-kept" / result["safety"]
-    with sqlite3.connect(kept / "private.db") as db:
+    with closing(sqlite3.connect(kept / "private.db")) as db, db:
         db.execute("CREATE TABLE t(x)")
     assert kept / "private.db" not in update_state.databases(cfg, tmp_path)
     assert backup.create(cfg).databases == 2
@@ -325,7 +334,7 @@ def test_pending_on_updater_restore(tmp_path, capsys):
 def test_detector_cannot_publish_across_marker(tmp_path):
     contract = pytest.importorskip("cvebeacon_extensions.contract")
     cfg, saved = example(tmp_path)
-    write(tmp_path / ".restore-pending", b"{}")
+    web_assets.replace_bytes(tmp_path / ".restore-pending", b"{}")
     with pytest.raises(contract.ExtensionError, match="restore"):
         with contract.output_lock(tmp_path / "web-inventory" / CURRENT):
             pytest.fail("extension admitted a publisher")
@@ -446,8 +455,6 @@ def test_refuse_failed_core_safety(tmp_path, monkeypatch):
 
 
 def test_failed_kept_parent_cannot_clean_unrelated_tree(tmp_path, monkeypatch):
-    if os.name == "nt":
-        pytest.skip("POSIX symlink")
     cfg, saved = example(tmp_path)
     unrelated = tmp_path / "elsewhere"
     unrelated.mkdir()
@@ -509,7 +516,7 @@ def test_pending_recovery_cannot_straddle_inventory_rename(tmp_path, monkeypatch
 
     def rename(source, target):
         if source == cfg.inventory_directory:
-            with sqlite3.connect(cfg.watch.users_database, timeout=0) as db:
+            with closing(sqlite3.connect(cfg.watch.users_database, timeout=0)) as db, db:
                 try:
                     db.execute("BEGIN IMMEDIATE")
                 except sqlite3.OperationalError as exc:

@@ -122,7 +122,6 @@ REASON_CODES = frozenset(REASON_STEPS.values()) | frozenset({
     "preflight-crontab-unreadable",
     "preflight-managed-crontab",
     "preflight-unfinished-client-archive",
-    "preflight-invalid-client-archive",
     "check-network",
     "verify-signature",
     "backup-database-busy",
@@ -1005,19 +1004,24 @@ class Native:
                               reason_code="preflight-managed-crontab")
 
     def unfinished_client_archive(self):
-        from .client_archive import archive_warning, blocking_archive
+        from .client_archive import unfinished_archives
 
         try:
             with _service_credentials(self.policy):
                 config = load_config(self.policy.config, allow_state_only=True)
-                entry = blocking_archive(config)
+                found = unfinished_archives(config.inventory_directory)
         except OPERATION_ERRORS:
             raise UpdateError(
                 "the client archive storage could not be checked",
-                reason_code="preflight-invalid-client-archive",
+                reason_code="preflight-unfinished-client-archive",
             ) from None
-        if entry:
-            raise UpdateError(archive_warning(entry), reason_code=f"preflight-{entry.state}-client-archive")
+        if found:
+            name = found[0]
+            raise UpdateError(
+                f"A delete or restore of this client is unfinished: {name}. Run "
+                f"`cvebeacon inventory restore-client {name}` first.",
+                reason_code="preflight-unfinished-client-archive",
+            )
 
     def preflight(self, venv):
         self.unfinished_client_archive()
