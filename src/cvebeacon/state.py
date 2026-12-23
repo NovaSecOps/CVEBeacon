@@ -73,6 +73,7 @@ def material_fingerprint(finding: Finding) -> str:
 SNAPSHOT_PARTS = frozenset({"findings", "assets", "health", "events", "deliveries"})
 STORED_FINDING_ERROR = "Could not read a stored finding. Other findings were scanned. Check the monitoring database."
 ASSET_WARNINGS = "Scan completed with asset coverage warnings."
+OPTIONAL_WARNINGS = "Scan completed with optional source warnings."
 # When extending Asset, accept the preceding field set here as well as the new one.
 _ASSET_FIELDS = frozenset(Asset.__dataclass_fields__)
 _LEGACY_ASSET_FIELDS = {"asset_id", "vendor", "product", "version"}
@@ -435,7 +436,12 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
         if len(result) == 20:
             break
-        item["summary"] = summary.text(at_least=truncated)
+        lists = ["CISA", "EU"]
+        if vulncheck:
+            lists.append("VulnCheck")
+        if cvedb:
+            lists.append("Shodan CVEDB")
+        item["summary"] = summary.text(at_least=truncated, kev_label="on " + " / ".join(lists) + " KEV")
         result.append(item)
     return (result + other)[:20]
 

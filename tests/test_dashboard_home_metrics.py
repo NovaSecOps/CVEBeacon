@@ -152,6 +152,7 @@ def test_kev_counts_ignore_missing_cve_ids_and_deduplicate_matching_ids(tmp_path
         assert (f'<strong class="home-secondary-value">2</strong>'
                 f'<span class="home-secondary-label">{title}</span>') in secondary
     assert secondary.count("2 affected assets") == 3
+    assert "Affected findings" not in secondary and "retained" not in secondary
     assert ('<span class="stat-value">6</span>'
             '<span class="stat-label">Affected findings</span>') in home_kpis(page)
 
@@ -293,12 +294,12 @@ def test_home_shows_four_linked_kpis_and_four_secondary_numbers(tmp_path):
     assert 'href="/watch/events?state=attention"' in kpis
     assert "Latest scan" not in kpis
     secondary = home_secondary(page.text)
-    for restored in ("Assets", "Assets to check", "CISA KEV CVEs", "EU KEV CVEs"):
+    for restored in ("Assets", "Assets needing coverage review", "CISA KEV CVEs", "EU KEV CVEs"):
         assert restored in secondary
         assert "home-secondary-help" in secondary
     assert "CISA KEV CVEs" not in kpis
     assert "EU KEV CVEs" not in kpis
-    assert "Assets to check" not in kpis
+    assert "Assets needing coverage review" not in kpis
     assert '<strong class="home-secondary-value">1</strong><span class="home-secondary-label">Assets</span>' in secondary
     assert secondary.count('class="home-secondary-value">Not known') == 3
 
@@ -931,5 +932,5 @@ def test_unknown_catalog_totals(tmp_path):
     StateStore(config.database_path).record_scan([
         QueryResult(asset, (finding(asset, "CVE-2026-0001", A.AFFECTED),), ()),
     ])
-    assert client.get("/").text.count("confirmed · 1 unknown") >= 2
-    assert "confirmed · 1 unknown" in client.get("/findings").text
+    assert client.get("/").text.count("listed · 1 unknown") >= 2
+    assert "listed · 1 unknown" in client.get("/findings").text

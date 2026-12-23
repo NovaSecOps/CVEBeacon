@@ -283,6 +283,8 @@ def test_reported_filter_values_and_chips(web):
     assert re.search(r'<option value="changed" selected>', page(client, rep="changed"))
     assert 'rep=reported' in page(client, rep="reported") and 'rep=not' in page(client)
     switch = page(client, rep="not", conf="high")
+    assert "Reported: 0" in switch and "Not reported: 2" in switch and "Changed since reported: 1" in switch
+    assert names(rep="not", conf="high") == ["Delta", "Epsilon"]
     assert re.search(r'view=tech[^"]*rep=not', html.unescape(switch))
     clear = re.search(r'<a href="([^"]+)">Clear filters</a>', page(client, rep="not"))[1]
     assert "rep=" not in clear

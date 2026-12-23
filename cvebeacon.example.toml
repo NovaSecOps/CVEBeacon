@@ -13,8 +13,7 @@ asset_id = "asset_id"
 vendor = "vendor"
 product = "product"
 version = "version"
-# Optional: map the client label when the source has one.
-# client = "client"
+client = "client"
 
 [web]
 inventory_sync = "off"
@@ -32,7 +31,7 @@ connect_timeout = 10
 read_timeout = 30
 retries = 3
 backoff_seconds = 1
-user_agent = "CVEBeacon/0.1"
+# The default User-Agent includes the installed CVEBeacon version.
 
 [sources]
 osv_enabled = true

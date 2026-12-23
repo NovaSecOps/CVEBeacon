@@ -595,6 +595,10 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
+class UnreadableSnapshot(CVEBeaconError):
+    """A required detection failed validation before a restore."""
+
+
 def _unreadable_snapshot(path):
     """Name the client where possible, because the file name is only a hash."""
     from .web_assets import client_key, client_label
@@ -633,9 +637,9 @@ def append_snapshots(assets, directory: Path, *, require_all=False, warnings=Non
         try:
             rows, manifest = read_web_snapshot(path)
         except (OSError, ValueError, InventoryValidationError, StateError):
-            if require_all:
-                raise
             message = _unreadable_snapshot(path)
+            if require_all:
+                raise UnreadableSnapshot(message) from None
             LOG.warning("Skipping invalid web snapshot %s. %s", path.name, message)
             if warnings is not None:
                 warnings.append(message)

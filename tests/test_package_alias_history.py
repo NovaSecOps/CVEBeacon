@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+import random
 
 import pytest
 
@@ -537,3 +538,37 @@ def test_scan_isolates_an_unexpected_collision_and_reports_incomplete_coverage(t
     with store.reading() as db:
         run = db.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
         assert (run["status"], run["asset_count"], run["coverage_unknown_count"]) == ("failed", 2, 1)
+
+
+def test_random_damaged_links_keep_independent_findings_and_new_records(tmp_path):
+    randomizer = random.Random(731)
+    with engine(tmp_path) as query:
+        for index in range(12):
+            store = StateStore(tmp_path / f"state-{index}.db")
+            # Establish disjoint alias sets, then remove all links from fresh records.
+            groups = [tuple(f"OSV-{i}-{j}" for j in range(randomizer.randint(2, 4)))
+                      for i in range(randomizer.randint(2, 5))]
+            initial = [advisory(*names) for names in groups]
+            scan(query, store, [OLD], {"example": initial})
+            for step in range(5):
+                damaged = randomizer.choice([names for names in groups if len(names) > 1])
+                with store.transaction() as db:
+                    db.execute("UPDATE current_findings SET payload_json='{' WHERE cve_id=?", (damaged[0],))
+                unreadable = {}
+                store.latest_findings(unreadable=unreadable)
+                assert unreadable == {OLD.asset_id: set(damaged)}
+                groups.append((f"NEW-{step}",))
+                records = [advisory(name) for names in groups for name in names]
+                randomizer.shuffle(records)
+                asset = randomizer.choice([OLD, NEW])
+                results, events = scan(query, store, [asset], {"example": records})
+                expected = {frozenset(names) for names in groups}
+                assert {frozenset(f.vulnerability.source_ids) for f in results[0].findings} == expected
+                saved = store.latest_findings()
+                assert len(saved) == len(groups)
+                assert {frozenset(f["vulnerability"]["source_ids"]) for f in saved} == expected
+                assert all(f["applicability"] == A.AFFECTED and f["asset"]["version"] == asset.version
+                           for f in saved)
+                assert any(e["event_id"] in events and e["event_type"] == "new"
+                           for e in store.history(cve_id=f"NEW-{step}"))
+                assert not scan(query, store, [asset], {"example": records})[1]

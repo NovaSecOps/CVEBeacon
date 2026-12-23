@@ -21,6 +21,10 @@ from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
 from .sources.osv import ADVISORY_GONE_ERROR, OSVSource, OSVResult, UNSUPPORTED_IDENTITY, query_identity
 
+NO_CPE_MATCH = "no unambiguous exact CPE identity"
+AMBIGUOUS_CPE = "multiple exact CPE identities require an explicit product mapping"
+QUALIFIED_CPE = "CPE edition or platform requires an explicit product mapping"
+
 
 class QueryEngine:
     def __init__(self, config: AppConfig, http: HttpClient | None = None) -> None:
@@ -72,14 +76,14 @@ class QueryEngine:
         ]
         identities = {(item.part, item.vendor.casefold(), item.product.casefold()) for item in exact}
         if len(identities) != 1:
-            return None, "no unambiguous exact CPE identity" if not identities else "multiple exact CPE identities require an explicit product mapping"
+            return None, NO_CPE_MATCH if not identities else AMBIGUOUS_CPE
         try:
             # Automatic resolution establishes product identity only. Qualifiers
             # remain unknown and must be checked against each configuration.
             from .sources.nvd import split_cpe23
             fields = split_cpe23(exact[0].name)
             if any(field != "*" for field in fields[4:]):
-                return None, "CPE edition or platform requires an explicit product mapping"
+                return None, QUALIFIED_CPE
             if known_version(asset.version):
                 return exact_cpe_version(exact[0].name, asset.version), "unique exact NVD CPE identity"
             return wildcard_cpe_version(exact[0].name), "unique NVD product identity; version unknown"

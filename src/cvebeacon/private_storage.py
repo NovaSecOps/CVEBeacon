@@ -58,7 +58,7 @@ def validate_file(descriptor: int, path: Path,
             or not stat.S_ISREG(current.st_mode)
             or getattr(current, "st_file_attributes", 0) & 0x400
             or (current.st_dev, current.st_ino) != (details.st_dev, details.st_ino)):
-        raise StateError("operation storage must be a regular file without links")
+        raise StateError(f"operation storage must be a regular file without links: {path}")
     if not owner_only:
         return details
     if os.name == "posix":
@@ -86,7 +86,7 @@ def private_file(path: Path, *, create: bool = False, exclusive: bool = False,
         # Reject links before opening too: closing any descriptor of a live
         # SQLite inode would release this process's POSIX record locks.
         if not stat.S_ISREG(current.st_mode) or not _expected_links(current, linked_to):
-            raise StateError("operation storage must be a regular file without links")
+            raise StateError(f"operation storage must be a regular file without links: {path}")
     if os.name == "nt":
         from .windows_private import open_file
         descriptor = open_file(

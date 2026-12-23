@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .errors import ConfigurationError
 from .release_repository import valid_repository
 from .watch.catalog import DEFAULT_LANGUAGE, canonical_language
@@ -134,7 +135,7 @@ class HttpConfig:
     read_timeout: float = 30.0
     retries: int = 3
     backoff_seconds: float = 1.0
-    user_agent: str = "CVEBeacon/0.1"
+    user_agent: str = f"CVEBeacon/{__version__}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +523,7 @@ def load_config(
     retries = http_data.get("retries", 3)
     if not isinstance(retries, int) or isinstance(retries, bool) or not 0 <= retries <= 10:
         raise ConfigurationError("http.retries must be an integer from 0 to 10")
-    user_agent = str(http_data.get("user_agent", "CVEBeacon/0.1")).strip()
+    user_agent = str(http_data.get("user_agent", HttpConfig().user_agent)).strip()
     if not user_agent:
         raise ConfigurationError("http.user_agent cannot be blank")
     nvd_api_key_env = source_data.get("nvd_api_key_env", "NVD_API_KEY")

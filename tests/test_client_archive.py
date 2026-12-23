@@ -2774,3 +2774,32 @@ def test_removed_notice_is_latest_action_and_scan_link_requires_run(deployment):
     assert admin.post(RESTORE, data=form).status_code == 303
     page = admin.get("/watch/clients").text
     assert "Client restored" in page and "Client removed" not in page and ">Run a scan</a>" in page
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_restore_names_damaged_detection_before_moving_files(deployment, known):
+    from html import unescape
+    from test_scan_refresh_gaps import damaged_detection
+    from cvebeacon.web_assets import paths
+
+    config, users, _, _ = deployment
+    archive = removed(config, users)
+    path = config.config_path
+    path.write_text(path.read_text(encoding="utf-8") + "\n[inventory]\nweb_snapshots = true\n",
+                    encoding="utf-8", newline="\n")
+    app = create_app(load_config(path))
+    try:
+        browser = app.test_client()
+        login(browser, "manager")
+        form = restore_form(browser, archive)
+        damaged_detection(config)
+        allowlist, output = paths(config, "Example")
+        if not known:
+            allowlist.unlink()
+        response = browser.post(RESTORE, data=form)
+        assert response.status_code == 409 and _only_archive(config).state == "complete"
+        warning = unescape(response.text)
+        assert ("for 'Example'" if known else output.name) in warning
+        assert "detection again" in warning
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
