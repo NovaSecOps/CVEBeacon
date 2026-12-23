@@ -152,13 +152,14 @@ def test_clients_empty_state_gives_viewers_a_settings_hint_when_managed_inventor
     assert 'href="/config/inventory"' not in response.text
 
 
-def test_cve_detail_shows_affected_clients(tmp_path):
+def test_cve_detail_shows_clients_with_matching_assets(tmp_path):
     _, _, _, _, client = with_scan(tmp_path)
     login(client, "reader")
     response = client.get("/watch/cve/CVE-2026-0001")
     assert response.status_code == 200
     text = response.text
-    assert "Affected clients" in text
+    assert "Clients with matching assets" in text
+    assert "Includes affected assets and assets needing review" in text
     assert "Acme" in text and "Globex" in text
     assert "review" in text
 

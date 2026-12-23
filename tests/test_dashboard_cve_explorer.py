@@ -33,6 +33,7 @@ def test_source_presence_and_escaped_dashboard(tmp_path):
     login(client, 'reader')
     page = client.get('/watch/cves?q=cve-2026-0001')
     assert page.status_code == 200
+    assert "“Not listed”" in page.text
     assert 'CVE-2026-0001' in page.text and '<script>bad()' not in page.text
     page = client.get('/watch/cve/CVE-2026-0001')
     assert 'Source presence' in page.text and 'Scan findings' in page.text
@@ -256,4 +257,19 @@ def test_cve_detail_keeps_uncertainty_next_to_scores(tmp_path):
     assert "Neither proves the flaw is not exploited" in page.text
     assert "not proof that the flaw is not exploited" in page.text
     assert "are not the same as “not affected”" in page.text
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_mixed_matches_do_not_count_every_asset_as_affected(tmp_path):
+    from cvebeacon.state import StateStore
+    from test_dashboard_counts import A, scan_row
+    from test_dashboard_watch import seeded, login
+
+    config, _, _, app, client = seeded(tmp_path)
+    StateStore(config.database_path).record_scan([
+        scan_row("a", (1, A.AFFECTED)), scan_row("b", (1, A.NEEDS_REVIEW)),
+    ])
+    login(client, "reader")
+    text = client.get("/watch/cve/CVE-2026-0001").text
+    assert "Clients with matching assets" in text and "Example · 2 matching assets" in text
     app.extensions["dashboard_jobs"].shutdown()

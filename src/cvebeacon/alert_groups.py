@@ -111,7 +111,7 @@ class VersionSummary:
     def exploited(self) -> int:
         return sum(kev for kev, _ in self.priorities.values())
 
-    def text(self, *, at_least: bool = False, label_limit: int | None = None) -> str:
+    def text(self, *, at_least: bool = False, label_limit: int | None = None, kev_label: str = "known exploited") -> str:
         count = len(self.priorities)
         prefix = "at least " if at_least else ""
         top = sorted(self.priorities, key=lambda key: (
@@ -124,5 +124,5 @@ class VersionSummary:
         product = display_label(self.product, label_limit) if label_limit else self.product
         client = f"Client {name}" if name else "No client"
         return (f"{client} · {product}, no version: {prefix}{count:,} possible {kind}, "
-                f"{prefix}{self.exploited:,} known exploited · "
+                f"{prefix}{self.exploited:,} {kev_label} · "
                 + ", ".join(display_label(key, min(32, label_limit or 32)) for key in top))

@@ -401,7 +401,8 @@ def _counts(group, snapshot, key):
     affected = sum(f.affected for f in group.values())
     known = sum(f.exploited is True and f.affected for f in group.values())
     unknown = sum(f.exploited is None and f.affected for f in group.values())
-    return affected, known, len(group) - affected, unknown, snapshot.inconclusive[key], snapshot.empty[key]
+    review = {asset for f in group.values() for asset, status in f.assets.items() if status == "needs_review"}
+    return affected, known, len(group) - affected, unknown, snapshot.inconclusive[key], snapshot.empty[key], len(review)
 
 
 def _unmatched_names(group, other):
@@ -508,11 +509,15 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions):
         rows = []
         top = nsmallest(limit, items, key=lambda row: row[0].priority)
         for finding, prior, current, ambiguous, missing, excluded in top:
-            assets = nsmallest(3, finding.assets)
-            reasons = []
-            if title == "No longer found":
-                reasons = [f"{asset} · {_reason(asset, old, new)}" for asset in assets]
-            rows.append(dict(finding=finding, earlier=not current, assets=assets, reasons=reasons,
+            groups_by_status = []
+            for status, label in (("affected", "Affected"), ("needs_review", "Needs review")):
+                assets = [asset for asset, value in finding.assets.items() if value == status]
+                if assets:
+                    shown = nsmallest(3, assets)
+                    if title == "No longer found":
+                        shown = [f"{asset} · {_reason(asset, old, new)}" for asset in shown]
+                    groups_by_status.append((label, len(assets), shown))
+            rows.append(dict(finding=finding, earlier=not current, groups=groups_by_status,
                              previous=prior if current else None,
                              ambiguous=ambiguous, missing=missing, excluded=excluded))
         if items:

@@ -144,7 +144,7 @@ value directly. Aliases and merge keys are refused.
 ### Compare client scans
 
 From **Home** or **Clients**, open **Client progress**. Check both scan times.
-Scans in the same minute show seconds.
+The comparison always ends at the latest successful scan. Scans in the same minute show seconds.
 The default looks back 30 days from the latest successful scan. Choose **7
 days**, **90 days** or a date to use the last earlier successful scan on or
 before that day in UTC. Select a client name to open its lists. A single
@@ -156,9 +156,19 @@ client, including dismissed findings. Assets without a client are excluded.
 **All clients** can count the same advisory for several clients. Check the
 warning above the table before comparing totals if clients joined or left.
 
-**Known exploited** counts affected advisories on the lists named below
-the numbers. These include CISA and EU if enabled in either scan, and
-VulnCheck if enabled now. A list checked in just one scan can leave the
+**No longer in the inventory** marks a client with no current assets.
+Its historical counts stay in the report. An advisory with both **Affected**
+and **Needs review** assets counts once as affected. Check the asset IDs
+under each status. **Assets needing review** counts distinct assets with a
+finding needing review. **Inconclusive assets** counts assets whose scan
+coverage is missing, unknown or marked Needs review. **Assets with incomplete checks** counts distinct
+assets with gaps in either scan.
+
+**CISA or EU KEV** counts affected advisories on either list. The label
+names the lists used, including CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. **Not listed** means all those lists answered
+negatively. Other sources can still report active exploitation. A list
+checked in just one scan can leave the
 other scan's answer **not recorded**. A dash replaces the count if no
 lists apply.
 
@@ -230,9 +240,9 @@ contact is for reference and receives no automatic notifications.
    If you selected none, the preview checks the **Client** column. It selects
    a client from the list if every row names that client. Check **Rows will be
    saved under** beside **Save inventory**. If every row names one new client,
-   choose **Create client** to review that destination before saving, or keep
-   **No client**. You can switch without uploading again. Other names are not
-   used, and the preview says so. Upload one file per client to keep several
+   choose **Create client** or **Use No client** before you can save.
+   Both return to the save options. You can switch without uploading again.
+   Other names are ignored, and the preview says so. Upload one file per client to keep several
    clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
@@ -446,8 +456,12 @@ and choose a date. Confirm, then use **Open work** to hide dismissed findings.
 Without a known version or exact commit, you can dismiss a finding for up to
 seven days. This also applies to products detected on websites.
 
+A listing on CISA, EU, VulnCheck or Shodan CVEDB KEV prevents dismissal,
+as does ransomware use reported by VulnCheck or Shodan CVEDB. Every enabled
+list must have answered **Not listed**. SSVC alone does not block dismissal.
+
 The finding returns at midnight UTC on the chosen date. A scan ends the
-dismissal sooner for exploitation, ransomware evidence, a first or higher
+dismissal sooner for a new KEV listing, ransomware evidence, a first or higher
 CVSS score, rejection or a changed or disputed assessment. A conclusive
 **Not affected** result also ends it. The comparison uses the previous
 stored observation. Open the decision details to see why and when it ended.
@@ -459,7 +473,7 @@ findings. Restoring a removed client reopens findings for the assets in its
 restored inventory. Scan again before making a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
-eight days without confirmation. If an enabled exploitation list had no answer
+eight days without confirmation. If an enabled KEV list had no answer
 for the finding when it was last confirmed, it returns to Open work at once.
 If EUVD has no record of a product, its findings can reopen after eight days.
 Package advisories without a CVE cannot be dismissed while an enabled list

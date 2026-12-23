@@ -200,6 +200,8 @@ def _query_result(scan: QueryResult) -> dict:
     highest = max((e.best.cvss_score for e in active if e.best), default=None)
     enabled = {h.source for h in scan.source_health if h.status != "disabled"}
     required = {field for field in catalogs if field.removesuffix("_kev") in enabled or field in enabled}
+    result["kev_lists"] = [label for field, label in catalogs.items()
+                           if field in required or any(field in e.catalogs for e in active)]
     exploited = sum(any(e.catalogs.values()) for e in active)
     if not exploited and (not active or any(not e.catalogs or not required.issubset(e.catalogs) for e in active)):
         exploited = None
@@ -777,6 +779,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["observations"] = {"affected": Counter(), "needs_review": Counter()}
         affected_severity = Counter()
         kev_assets = {"cisa": set(), "eu": set(), "vulncheck": set()}
+        kev_observations = {name: Counter() for name in kev_assets}
         cisa_kev = set()
         eu_kev = set()
         vulncheck_kev = set()
@@ -816,7 +819,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             elif current:
                 status = finding["applicability"]
                 if status in data["observations"]:
-                    data["observations"][status][classify(row, observed)] += 1
+                    observation = classify(row, observed)
+                    data["observations"][status][observation] += 1
                 if finding["applicability"] == "affected":
                     affected += 1
                     affected_severity[_cvss_severity(finding["vulnerability"].get("cvss_score"))] += 1
@@ -830,18 +834,21 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                         cisa_kev.add(cve_id)
                         if status == "affected":
                             kev_assets["cisa"].add(identifier)
+                            kev_observations["cisa"][observation] += 1
                     elif vulnerability.get("cisa_kev") is None:
                         unknown_cisa.add(cve_id)
                     if vulnerability.get("eu_kev") is True:
                         eu_kev.add(cve_id)
                         if status == "affected":
                             kev_assets["eu"].add(identifier)
+                            kev_observations["eu"][observation] += 1
                     elif vulnerability.get("eu_kev") is None:
                         unknown_eu.add(cve_id)
                     if vulncheck_on and vulnerability.get("vulncheck_kev") is True:
                         vulncheck_kev.add(cve_id)
                         if status == "affected":
                             kev_assets["vulncheck"].add(identifier)
+                            kev_observations["vulncheck"][observation] += 1
                     elif vulncheck_on and vulnerability.get("vulncheck_kev") is None:
                         unknown_vulncheck.add(cve_id)
         for row in data["health"] if not home else ():
@@ -854,6 +861,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "CISA KEV CVEs": len(cisa_kev),
             "EU KEV CVEs": len(eu_kev)}
         data["affected_severity"] = dict(affected_severity)
+        data["kev_observations"] = kev_observations
         data["kev_assets"] = {name: len(ids) for name, ids in kev_assets.items()}
         data["kev_unknown"] = {
             "CISA KEV CVEs": len(unknown_cisa - cisa_kev),
@@ -1191,7 +1199,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
              "help": "The scan could not check these", "tone": "warning",
              "url": findings_url(work="", applicability="coverage_unknown")},
             {"label": "CISA KEV findings", "value": cisa[True],
-             "help": f"CISA known exploited · confirmed · {cisa[None]} unknown", "tone": None,
+             "help": f"CISA KEV · listed · {cisa[None]} unknown", "tone": None,
              "url": findings_url(work="", cisa="yes")},
             {"label": "Findings marked not affected", "value": summary_counts["not_affected"],
              "help": "Check the observation date", "tone": None,
@@ -1210,6 +1218,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             "vulncheck": "VulnCheck KEV",
         }
         filter_values = {
+            **{key: {"no": "Not listed"} for key, _ in kev_filters},
             "observation": _OBSERVATIONS,
             "work": {"open": "Open work", "dismissed": "Dismissed", "ended": "Ended in the last scan"},
             "applicability": {"affected": "Affected", "not_affected": "Not affected",

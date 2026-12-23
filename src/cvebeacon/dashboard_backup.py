@@ -1,5 +1,7 @@
 """Administrator backup controls and view-only backup status."""
 
+from datetime import datetime, timezone
+
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 
 from .backup import (
@@ -11,6 +13,7 @@ from .backup import (
     prune,
     summary,
 )
+from .dashboard_home import age
 from .dashboard_jobs import JobQueueFull
 from .dashboard_ops import _text, require_accounts, requires
 from .errors import ConfigurationError
@@ -52,7 +55,7 @@ def create_blueprint(config):
         return render_template(
             "backups.html",
             backups=backups, preview=preview, pending=g.restore_record if _can_admin() else None,
-            stats=stats,
+            stats=stats, last_age=age(stats["last"], datetime.now(timezone.utc)),
             error=error,
             active=active,
             can_admin=_can_admin(),

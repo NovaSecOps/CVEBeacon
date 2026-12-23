@@ -87,6 +87,7 @@ def test_unknown_and_oversized_parameters_are_ignored_and_escaped(web):
 def test_by_technology_view(web):
     client = seed(web, SAMPLE)
     table = results(client, view="tech")
+    assert "6 detections · 4 technologies · 3 sites" in client.get("/web-assets/products?client=Acme&view=tech").text
     assert names(table) == ["Alpha", "Beta", "Delta", "Gamma"]
     assert table.count("<details class=\"product-group web-tech-group\">") == 4
     assert 'class="table-wrap web-tech-table-wrap"' in table
@@ -188,6 +189,7 @@ def test_versions_of_one_technology_group_into_a_single_row(web):
         product("b.example", "Swiper", versions=["8.4.6"], confidence="low", inventory=False),
     ])
     table = results(client, view="tech")
+    assert "2 detections · 1 technology · 2 sites" in client.get("/web-assets/products?client=Acme&view=tech").text
     assert names(table) == ["Swiper"]
     assert 'web-version-badge">8.4.5</span>' in table and 'web-version-badge">8.4.6</span>' in table
     assert '<td class="num" data-label="Sites">2</td>' in table
@@ -203,7 +205,7 @@ def test_technology_pages_count_site_rows_and_keep_whole_groups(web, monkeypatch
     for number, expected in enumerate((["Alpha"], ["Beta"], ["Gamma", "Delta"]), 1):
         assert f"Page {number} of 3" in page
         assert names(page.split('id="detected-products"', 1)[1]) == expected
-        assert "Showing 11 of 11 products" in page
+        assert "11 detections · 4 technologies · 5 sites" in page
         if number < 3:
             link = html.unescape(re.search(r'href="([^"]+)">Next</a>', page)[1])
             assert "view=tech" in link and "version=with" in link

@@ -191,7 +191,7 @@ def test_a_package_that_was_never_sent_is_not_an_empty_search(mixed):
     assert cli._run_scan(config) == 4
     assert states(store) == ("completed", "completed", 1)
     row, = client_progress(config.database_path)["clients"]
-    assert row["now"][-2:] == (1, 0)
+    assert row["now"][4:] == (1, 0, 0)
     assert row["gaps"] == 1
 
 

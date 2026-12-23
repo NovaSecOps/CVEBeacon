@@ -791,6 +791,12 @@ def general_submit(browser, preview, *, action="save", mode="add", product="2", 
     )
 
 
+def unassigned_upload(browser, data=CSV):
+    preview = general_upload(browser, data)
+    assert 'value="unassigned"' in preview.text
+    return general_submit(browser, preview, action="unassigned")
+
+
 def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
     config, _, _, browser = deployment
     sidebar = browser.get("/watch").text.split('id="sidebar"', 1)[1].split("</nav>", 1)[0]
@@ -809,7 +815,7 @@ def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
     assert "Download a CSV template" in form.text
     assert "Choose a file or paste rows" in form.text
 
-    preview = general_upload(browser)
+    preview = unassigned_upload(browser)
     assert preview.status_code == 200
     assert "Preview inventory for No client" in preview.text
     assert re.search(r'name="mode" value="add" checked', preview.text)
@@ -915,7 +921,7 @@ def test_inventory_lists_client_only_and_mixed_sources(deployment):
     assert "Example client" in page and "/watch/clients/" in page
     assert "No client" not in page
 
-    assert general_submit(browser, general_upload(
+    assert general_submit(browser, unassigned_upload(
         browser, CSV.replace(b"private-asset", b"unassigned-asset"),
     )).status_code == 303
     page = browser.get("/inventory").text
@@ -1059,7 +1065,7 @@ def test_inventory_replace_confirmation_and_paste_path(deployment):
         browser, "asset_id,vendor,product,version\npasted-one,Example,Widget,1.0\n",
     )
     assert first.status_code == 200 and general_submit(browser, first).status_code == 303
-    next_preview = general_upload(browser, CSV.replace(b"private-asset", b"replacement"))
+    next_preview = unassigned_upload(browser, CSV.replace(b"private-asset", b"replacement"))
     assert next_preview.status_code == 200
     assert re.search(r'name="mode" value="add" checked', next_preview.text)
     assert "Assets not in this file are removed." in next_preview.text
@@ -1072,7 +1078,7 @@ def test_inventory_preview_errors_and_new_client_name_validation(deployment):
     invalid_name = general_upload(browser, new_client="bad\u200fname")
     assert invalid_name.status_code == 400
     assert "control or format characters" in invalid_name.text
-    preview = general_upload(browser)
+    preview = unassigned_upload(browser)
     rejected = general_submit(browser, preview, product="")
     assert rejected.status_code == 400
     assert "Fix the errors" in rejected.text and 'name="action" value="save" disabled' in rejected.text
@@ -1081,8 +1087,8 @@ def test_inventory_preview_errors_and_new_client_name_validation(deployment):
 
 def test_no_client_detail_download_restore_remove_and_stale_revision(deployment):
     _, _, _, browser = deployment
-    assert general_submit(browser, general_upload(browser)).status_code == 303
-    history = general_upload(browser, CSV.replace(b"private-asset", b"newer-asset"))
+    assert general_submit(browser, unassigned_upload(browser)).status_code == 303
+    history = unassigned_upload(browser, CSV.replace(b"private-asset", b"newer-asset"))
     assert general_submit(browser, history, mode="replace").status_code == 303
     detail = "/inventory/unassigned"
     page = browser.get(detail)
@@ -1268,7 +1274,7 @@ def test_no_client_dashboard_refuses_to_change_named_reserved_rows(deployment):
     path = config.inventory_directory / "unassigned.json"
     before = path.read_bytes()
 
-    preview = general_upload(browser)
+    preview = unassigned_upload(browser)
     assert preview.status_code == 200
     refused = general_submit(browser, preview, mode="add")
     assert refused.status_code == 400
@@ -1328,7 +1334,7 @@ def test_no_client_save_takes_the_inventory_lock_and_writes_nothing_while_busy(d
     from cvebeacon.locking import OperationLock
 
     config, _, _, browser = deployment
-    preview = general_upload(browser)
+    preview = unassigned_upload(browser)
     lock = OperationLock(config, "client-inventory")
     assert lock.acquire()
     try:
@@ -1343,7 +1349,7 @@ def test_no_client_save_takes_the_inventory_lock_and_writes_nothing_while_busy(d
 
 def test_inventory_read_only_permissions_csrf_and_upload_request_limit(deployment, monkeypatch):
     config, users, app, manager = deployment
-    assert general_submit(manager, general_upload(manager)).status_code == 303
+    assert general_submit(manager, unassigned_upload(manager)).status_code == 303
     reader = app.test_client()
     login(reader, "reader")
     list_page = reader.get("/inventory")
@@ -1366,7 +1372,7 @@ def test_inventory_read_only_permissions_csrf_and_upload_request_limit(deploymen
         "inventory": (io.BytesIO(CSV), "example.csv"), "client": "", "new_client": "",
     })
     assert no_csrf.status_code == 400
-    preview = general_upload(manager, CSV.replace(b"private-asset", b"csrf-review"))
+    preview = unassigned_upload(manager, CSV.replace(b"private-asset", b"csrf-review"))
     token = re.search(r'name="token" value="([^"]+)"', preview.text)[1]
     no_review_csrf = manager.post("/inventory/review", data={
         "token": token, "asset_id": "0", "vendor": "1", "product": "2", "version": "3",
@@ -1427,7 +1433,7 @@ def test_no_client_page_adds_through_the_inventory_page_not_a_client_route(deplo
     assert empty.status_code == 200
     assert "No inventory has been saved without a client." in empty.text
     assert "for this client" not in empty.text
-    assert general_submit(browser, general_upload(browser)).status_code == 303
+    assert general_submit(browser, unassigned_upload(browser)).status_code == 303
     page = browser.get("/inventory/unassigned")
     assert 'href="/inventory/add"' in page.text
     assert "/watch/clients/unassigned/upload" not in page.text
@@ -1596,8 +1602,8 @@ def test_client_mobile_rows_and_version_labels_fit_without_word_breaks():
 
 def test_preview_does_not_compare_against_a_different_revision(deployment):
     _, _, _, browser = deployment
-    preview = general_upload(browser)
-    assert general_submit(browser, general_upload(browser)).status_code == 303
+    preview = unassigned_upload(browser)
+    assert general_submit(browser, unassigned_upload(browser)).status_code == 303
     stale = general_submit(browser, preview, action="preview", mode="replace")
     assert "Replacement counts unavailable" in stale.text
     assert "added, " not in stale.text

@@ -549,6 +549,7 @@ def events():
 @requires("view")
 def client_progress():
     from .client_progress import client_progress as compare
+    from .dashboard_inventory import current_client_counts
 
     config, _ = _state()
     days = _text(request.args, "days") or "30"
@@ -569,6 +570,7 @@ def client_progress():
         abort(404)
     selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
     return render_template("client_progress.html", report=report, selection=selection,
+                           current_counts=current_client_counts(config) if report else None,
                            page=page, client=client, printable=bool(printing), vulncheck=vulncheck)
 
 

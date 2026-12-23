@@ -70,7 +70,10 @@ def test_removed_client_cannot_be_chosen_from_scan_or_switched_back(deployment, 
     else:
         assert "Create client “Maple House”" in fresh.text
     assert "Client taken from the file" not in fresh.text
-    assert "Rows will be saved under No client" in text_of(fresh.text)
+    if partial:
+        assert "Rows will be saved under No client" in text_of(fresh.text)
+    else:
+        assert "Choose where to save these rows" in fresh.text
     assert general_submit(browser, declined, action="switch").status_code == 409
     assert not (config.inventory_directory / f"{key}.client").exists()
 
@@ -238,7 +241,10 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     else:
         assert f"The Client column names {named}. It is not used: all rows will be saved under No client ." in text
         assert 'href="/inventory/add"' in preview.text and 'value="create"' not in preview.text
-    assert "Rows will be saved under No client ." in text
+    if clients == ("Unknown site",):
+        assert "Rows will be saved under No client" not in text
+        preview = general_submit(browser, preview, action="unassigned")
+    assert "Rows will be saved under No client ." in text_of(preview.text)
     assert 'value="switch"' not in preview.text
     assert general_submit(browser, preview, action="switch").status_code == 400
     assert sorted(config.inventory_directory.iterdir()) == before
@@ -536,7 +542,7 @@ def test_home_known_exploited_counts_link_to_the_same_findings(tmp_path):
 
 
 def test_backup_actions_follow_the_backup_id(tmp_path, monkeypatch):
-    from cvebeacon import backup, dashboard, dashboard_ops
+    from cvebeacon import backup, dashboard, dashboard_backup, dashboard_ops
     from cvebeacon.watch.store import WatchStore
     from test_dashboard_operations import make_config, new_accounts
 
@@ -548,6 +554,16 @@ def test_backup_actions_follow_the_backup_id(tmp_path, monkeypatch):
     monkeypatch.setattr(dashboard_ops.scheduling, "status", lambda **kwargs: "not installed")
     client = dashboard.create_app(config).test_client()
     ops_login(client)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 12, 7, tzinfo=tz)
+
+    with monkeypatch.context() as fixed:
+        fixed.setattr(dashboard_backup, "datetime", Clock)
+        fixed.setattr(dashboard_backup, "summary", lambda *a, **kw: {"count": 1, "last": "2026-11-01T00:00:00Z"})
+        assert "36 days ago" in client.get("/backups/").text
     table = client.get("/backups/").text.split('aria-label="Retained backups"', 1)[1].split("</table>", 1)[0]
     assert re.findall(r"<th[^>]*>([^<]+)</th>", table)[:3] == ["Backup", "Actions", "Created"]
     cells = re.findall(r"<td.*?</td>", table, re.S)
@@ -590,3 +606,18 @@ def test_single_column_cards_can_shrink_to_a_phone():
     narrow = css.split("@media (max-width: 900px)", 1)[1].split("@media", 1)[0]
     assert re.search(r"\.card-grid \{ grid-template-columns: minmax\(0, 1fr\); \}", narrow)
     assert "form.stack { flex-flow: column nowrap;" in css
+
+
+@pytest.mark.parametrize("choice", ["create", "unassigned"])
+def test_first_upload_requires_destination_before_save(deployment, choice):
+    config, _, _, browser = deployment
+    preview = general_paste(browser, rows("New client"))
+    assert 'value="unassigned"' in preview.text
+    assert 'value="save" disabled' in preview.text
+    assert preview.text.count('formaction="/inventory/review#save-options"') == 2
+    assert general_submit(browser, preview, review=False).status_code == 400
+    assert not saved(config, "")
+    chosen = general_submit(browser, preview, action=choice)
+    assert 'value="save" disabled' not in chosen.text
+    assert general_submit(browser, chosen).status_code == 303
+    assert len(saved(config, "New client" if choice == "create" else "")) == 1
