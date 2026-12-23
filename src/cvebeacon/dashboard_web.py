@@ -978,7 +978,9 @@ def create_web_blueprint(config):
                     try:
                         snapshot_rows, snapshot = read_web_snapshot(output, preserve_client=True)
                     except (CVEBeaconError, ValueError, OSError):
-                        error = error or "The saved snapshot is invalid; it will be skipped by scans"
+                        error = error or (
+                            "The saved detection could not be read. Run detection again, or remove all sites and "
+                            "results. Scans that include web snapshots stay incomplete until then.")
                 review_path = output.with_name(output.name + ".review.json")
                 if review_path.exists() or review_path.is_symlink():
                     detail = decode_json(read_bytes(review_path))

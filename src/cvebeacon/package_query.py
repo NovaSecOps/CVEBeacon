@@ -9,7 +9,7 @@ from .models import Applicability as A, Evidence, Finding, HealthStatus as H, Qu
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import best_cvss, cve_id, cve_ids, now_health
-from .sources.osv import ADVISORY_LIMIT_ERROR, BASE_URL
+from .sources.osv import ADVISORY_GONE_ERROR, ADVISORY_LIMIT_ERROR, BASE_URL
 from .identity import name_key
 
 
@@ -95,7 +95,7 @@ def alias_groups(records, known_aliases=(), *, incomplete=False):
         for group in selected:
             identifiers.update(group[0]); members.extend(group[1]); groups.remove(group)
         groups.append((identifiers, members))
-    return [group for group in groups if group[1] or (incomplete and any(map(cve_id, group[0])))]
+    return [group for group in groups if group[1] or (incomplete and group[0])]
 
 
 def _package_groups(records, history, *, incomplete):
@@ -121,16 +121,18 @@ def _package_groups(records, history, *, incomplete):
 
 
 def query_package(engine, asset, data, history=()):
-    health = [now_health("osv", H.DEGRADED if data.error and data.records else H.FAILED if data.error else H.OK,
+    lasting_gap = data.error in (ADVISORY_LIMIT_ERROR, ADVISORY_GONE_ERROR)
+    health = [now_health("osv", H.OK if not data.error else H.DEGRADED if data.records or lasting_gap else H.FAILED,
                          data.error or f"{len(data.records)} package advisory records retrieved")]
     findings = []
     for identifiers, records, parts in _package_groups(data.records, history, incomplete=bool(data.error)):
         cves = sorted(identifier for identifier in identifiers if cve_id(identifier))
-        primary = cves[0] if cves else min(record["id"] for record in records)
+        primary = cves[0] if cves else min([record["id"] for record in records] or identifiers)
         claims, evidence, decisions = [], [], []
         if not records:
             # An earlier alias can still supply risk, never package applicability.
-            claims.append(Vulnerability(primary, aliases=tuple(sorted(identifiers - {primary}))))
+            claims.append(Vulnerability(primary if cves else None, advisory_id=primary,
+                                        aliases=tuple(sorted(identifiers - {primary}))))
         for record in records:
             try:
                 decision = evaluate_osv(asset, record, commit_match=record["id"] in data.matched_ids)
@@ -178,7 +180,7 @@ def query_package(engine, asset, data, history=()):
     metadata, extra = {}, {}
     by_cve = {key: QueryCVE() for key in active_ids}
     unpublished = set()
-    missing_records = 0
+    missing_records = set()
     for source, enabled in (("nvd", engine.config.sources.nvd_enabled), ("euvd", engine.config.sources.euvd_enabled), ("cve_list", engine.config.sources.cve_enabled)):
         if not enabled:
             health.append(now_health(source, H.DISABLED, "disabled by configuration")); continue
@@ -206,12 +208,12 @@ def query_package(engine, asset, data, history=()):
                 # A reserved CVE has no official record yet. NVD must confirm that,
                 # so moved or missing files still count as a failure.
                 if source == "cve_list" and getattr(exc, "status_code", None) == 404 and identifier in unpublished:
-                    missing_records += 1
+                    missing_records.add(identifier)
                 else:
                     failures += 1
-        message = f"{len(active_ids) - failures - missing_records}/{len(active_ids)} CVE metadata lookups completed"
+        message = f"{len(active_ids) - failures - len(missing_records)}/{len(active_ids)} CVE metadata lookups completed"
         if missing_records:
-            message += f"; {missing_records} possibly unpublished CVEs without official records"
+            message += f"; {len(missing_records)} possibly unpublished CVEs without official records"
         health.append(now_health(source, H.DEGRADED if failures else H.OK,
                                  message + "; package applicability uses OSV"))
     catalogs = {}
@@ -280,4 +282,4 @@ def query_package(engine, asset, data, history=()):
         coverage, reason = A.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
     return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
                        tuple(health), coverage, reason, by_cve,
-                       capped_source="osv" if data.error == ADVISORY_LIMIT_ERROR else None)
+                       capped_source="osv" if lasting_gap else None, missing_official=frozenset(missing_records))

@@ -13,6 +13,7 @@ ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{1,199}")
 ADVISORY_LIMIT = 5000
 UNSUPPORTED_IDENTITY = "package identity qualifiers/type are not supported for exact public lookup"
 ADVISORY_LIMIT_ERROR = "OSV query reached the advisory limit; results are incomplete"
+ADVISORY_GONE_ERROR = "OSV no longer provides an advisory from an earlier scan"
 
 
 def advisory_id(value):

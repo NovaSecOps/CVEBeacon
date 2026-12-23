@@ -25,6 +25,14 @@ For a manual upgrade, install all wheels in one command in a fresh environment.
 Then run `python -m pip check` and `cvebeacon doctor` before you restart the
 jobs. `doctor` stops with code `2` if a companion package does not match.
 
+**Before updating from 0.4.0**, run
+`cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as
+the service account. Repair every client list it names and run it again. If an
+update fails, the rollback uses the health check of 0.4.0. That check stops at
+a damaged client list, so the dashboard stays off and scans stay blocked until
+an administrator completes the recovery. Keep the update journal and the backup
+in that case.
+
 **Run an inventory scan after upgrading.** Only administrators can dismiss
 findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
 roles that need it. A new scan is required before the first dismissal. See
@@ -914,6 +922,11 @@ The updater's `doctor` uses `--local-state --allow-watch-only`: it checks the
 configuration, inventory when present, and local databases. Notification
 environment variables are loaded by the restarted service units and are not
 passed through the privileged updater. This health check sends no test alerts.
+It lists client lists and saved web detections that cannot be read, but they do not
+stop an update, or a rollback to 0.5.0 or later. Scans stay incomplete until you
+repair them. A missing configured inventory, a folder that cannot be read or
+duplicate asset IDs still stop the update. A `doctor` that you run yourself
+also lists the damaged files and ends with code `2`.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
 in `units`; it can have a custom name. Its ExecStart must use `current`. Health

@@ -184,7 +184,7 @@ def test_merge_collisions_report_client_names_without_asset_ids(tmp_path):
     assert "private-id" not in str(result.value).casefold()
 
 
-def test_validation_and_doctor_report_corrupt_inventory(tmp_path, capsys, caplog):
+def test_validation_and_doctor_report_corrupt_inventory(tmp_path, capsys, caplog, monkeypatch):
     from cvebeacon.cli import main
 
     path = tmp_path / "config.toml"
@@ -201,6 +201,10 @@ def test_validation_and_doctor_report_corrupt_inventory(tmp_path, capsys, caplog
     checks = json.loads(capsys.readouterr().out)
     assert "Skipping invalid client inventory" in checks["managed_inventory"][0]
     assert "FILE-CONTENTS-MARKER" not in repr(checks) + caplog.text
+    # The updater only needs to know that the installation works. The damage is older.
+    monkeypatch.setenv("CVEBEACON_UPDATE_CHILD", "1")
+    assert main(["--config", str(path), "doctor", "--local-state"]) == 0
+    assert "managed_inventory" in json.loads(capsys.readouterr().out)
 
 
 def test_old_configs_ignore_profiles_and_history_and_can_disable_managed(tmp_path):

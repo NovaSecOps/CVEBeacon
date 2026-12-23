@@ -424,7 +424,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
         if not current and not missing:
             # A detection can miss a product or a whole site, so absence alone proves nothing.
             if any(asset not in new.assets and WEB_ASSET_ID.fullmatch(asset) for asset in prior.assets):
-                missing = "The latest web detection did not report this product. The earlier finding is unconfirmed."
+                missing = "This web product was not in the latest scan. The earlier finding is unconfirmed."
             elif any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
                 missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
         finding = current or prior

@@ -15,7 +15,7 @@ from packageurl import PackageURL
 
 from .applicability import known_version
 from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS
-from .errors import InventoryValidationError, ValidationIssue
+from .errors import CVEBeaconError, InventoryValidationError, ValidationIssue
 from .identity import identity_conflict, normalize_asset, parse_purl, purl_string, validate_client_name
 from .inventory import MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, normalize_version, validate_records
 from .models import Asset
@@ -595,6 +595,22 @@ def read_contract(data: bytes, *, preserve_client=False):
     return assets
 
 
+def _unreadable_snapshot(path):
+    """Name the client where possible, because the file name is only a hash."""
+    from .web_assets import client_key, client_label
+
+    try:
+        allowlist = decode_json(read_bytes(path.parent.parent / "web-assets" / path.name))
+        client = client_label(allowlist["client"])
+        if client_key(client) == path.stem:
+            return (f"The saved web detection for {client!r} could not be read. Open this client in Web assets "
+                    "and run detection again, or remove all its sites and results.")
+    except (CVEBeaconError, OSError, ValueError, KeyError, TypeError):
+        pass
+    return (f"The saved web detection {path.name} could not be read. Run detection again, or ask an "
+            "administrator to move this file out of web-inventory.")
+
+
 def append_snapshots(assets, directory: Path, *, require_all=False, warnings=None):
     from .errors import StateError
     try:
@@ -619,9 +635,10 @@ def append_snapshots(assets, directory: Path, *, require_all=False, warnings=Non
         except (OSError, ValueError, InventoryValidationError, StateError):
             if require_all:
                 raise
-            LOG.warning("Skipping invalid web snapshot %s; check its snapshot and manifest", path.name)
+            message = _unreadable_snapshot(path)
+            LOG.warning("Skipping invalid web snapshot %s. %s", path.name, message)
             if warnings is not None:
-                warnings.append(f"The saved web detection {path.name} could not be read. Run detection again.")
+                warnings.append(message)
             continue
         for asset in rows:
             if asset.asset_id.casefold() in seen:
