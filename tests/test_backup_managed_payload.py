@@ -316,10 +316,8 @@ def test_verify_does_not_depend_on_current_configuration(config, destination, tm
 
 def change_open_source(path, data):
     if os.name == "nt":
-        # Windows can refuse replacement until the reading handle closes.
-        path.write_bytes(data)
-    else:
-        write(path, data)
+        path.rename(path.with_name(data.decode("ascii")))
+    write(path, data)
 
 
 def test_changed_source_retries_once_then_fails_cleanly(config, destination, monkeypatch):
@@ -334,7 +332,7 @@ def test_changed_source_retries_once_then_fails_cleanly(config, destination, mon
         data = original(fd, count)
         if data and count > 1 and seen < 2:  # Exclude the one-byte EOF probe.
             seen += 1
-            change_open_source(source, b"changed" + b"x" * seen)
+            change_open_source(source, b"next1" if seen == 1 else b"next2")
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -355,14 +353,14 @@ def test_changed_source_once_succeeds_on_retry(config, destination, monkeypatch)
         data = original(fd, count)
         if data and seen == 0:
             seen += 1
-            change_open_source(source, b"changed once")
+            change_open_source(source, b"later")
         return data
 
     monkeypatch.setattr(os, "read", change)
     section = payload.stage(config, destination)
     assert seen == 1
-    assert section["files"][0]["size"] == len(b"changed once")
-    assert (destination / "m000001.bin").read_bytes() == b"changed once"
+    assert section["files"][0]["size"] == len(b"later")
+    assert (destination / "m000001.bin").read_bytes() == b"later"
     assert existing.items() <= snapshot(destination).items()
 
 

@@ -21,8 +21,9 @@ from .web_inventory_sync import clear_restored_binding
 from .restore_marker import KEPT, MARKER, ROOTS, pending_restore, warning
 
 PENDING = (inventory_journal.MARKER, *inventory_journal.PARTS.values())
-DETECTOR_LOCK = re.compile(r"[a-f0-9]{64}\.json\.lock")
-IMPORT_TEMP = re.compile(r"\.web-assets-[a-f0-9]{32}\.tmp")
+_NAME_FLAGS = re.ASCII | re.IGNORECASE if os.name == "nt" else 0
+DETECTOR_LOCK = re.compile(r"[a-f0-9]{64}\.json\.lock", _NAME_FLAGS)
+IMPORT_TEMP = re.compile(r"\.web-assets-[a-f0-9]{32}\.tmp", _NAME_FLAGS)
 
 
 def _identity(path):
@@ -42,7 +43,7 @@ def _directory(path):
 def _copy(source, target, expected=None):
     info = source.lstat()
     private = expected is not None or source.name in PENDING
-    with os.fdopen(private_file(source, readonly=True, owner_only=private, share_delete=True), "rb") as stream:
+    with os.fdopen(backup._open_copy_source(source, owner_only=private), "rb") as stream:
         if not os.path.samestat(info, os.fstat(stream.fileno())):
             raise backup.BackupError("restore source changed")
         with os.fdopen(private_file(target, create=True, exclusive=True), "wb") as output:
@@ -132,6 +133,10 @@ def _move_live(config, live, target):
     # Let any recovery already publishing under BEGIN IMMEDIATE finish first.
     with UserStore(users).transaction() if pending else nullcontext():
         backup._at(live, _move, live, target)
+
+
+def write_marker(path, record):
+    web_assets.replace_bytes(path, backup._encode_manifest(record))
 
 
 class Folders:
@@ -224,7 +229,7 @@ class Folders:
             self.record["roots"] = {role: _identity(self.data / role) for role in ROOTS}
         manifest = Path(self.record["store"]) / self.kept.name / backup.BACKUP_MANIFEST
         self.record.update(manifest=digest(manifest), time=datetime.now(timezone.utc).isoformat())
-        web_assets.replace_bytes(self.marker, backup._encode_manifest(self.record))
+        write_marker(self.marker, self.record)
 
     def swap(self):
         if not self.section:

@@ -60,7 +60,9 @@ def _destination(config, directory):
 
 def _opened_source(source):
     try:
-        return private_storage.private_file(source, readonly=True)
+        return backup._open_copy_source(source)
+    except managed.ManagedSourceError:
+        raise
     except FileNotFoundError:
         raise _Changed from None
     except OSError:
