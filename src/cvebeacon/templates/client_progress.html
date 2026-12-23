@@ -26,8 +26,8 @@ Dismissed findings are included.</p>
     <li>Known exploited counts affected advisories listed as used in attacks.</li>
     <li>New means open only now. A finding that returns is new again with its original first seen date.</li>
     <li>No longer found is not proof of a repair. An asset may have been removed or moved.</li>
-    <li>Unchecked assets had incomplete checks in either scan. A dash means no comparison.</li>
-    <li>Not recorded means the scan did not check or save that value.</li>
+    <li>Unchecked assets had incomplete required checks in either scan. A dash means no comparison.</li>
+    <li>Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.</li>
   </ul>
 </details>
 {% endmacro %}
@@ -132,6 +132,9 @@ Dismissed findings are included.</p>
 {% if report.totals.gaps %}
 {% call callout('warning') %}Unchecked assets can make a count look lower. See each client's incomplete checks.{% endcall %}
 {% endif %}
+{% if report.totals.held %}
+<p>{{ report.totals.held }} finding{{ '' if report.totals.held == 1 else 's' }} not compared. The counts can change without a new or closed finding. See each client's Not compared list.</p>
+{% endif %}
 {% if report.earlier and report.totals.one_scan %}
 <p>{{ report.totals.one_scan }} client{{ '' if report.totals.one_scan == 1 else 's' }} in only one scan. The All clients row does not compare the same clients.</p>
 {% endif %}
@@ -145,6 +148,7 @@ Dismissed findings are included.</p>
         {% if loop.last or printable %}{{ row.name }}
         {% else %}<a href="{{ url_for(endpoint, client=row.name, **selection) }}">{{ row.name }}</a>{% endif %}
         {% if row.gaps and not loop.last %}<br><span class="muted">Partial checks</span>{% endif %}
+        {% if row.held and not loop.last %}<br><span class="muted">{{ row.held }} not compared</span>{% endif %}
       </td>
       {% call(index, value) numbers(row) %}<td class="num" role="cell" data-label="{{ labels[index] }}">{{ value }}</td>{% endcall %}
     </tr>

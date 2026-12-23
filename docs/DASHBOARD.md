@@ -953,6 +953,8 @@ not. **All clients** sums every page, so the same advisory can count for
 several clients. A warning above the table tells you how many clients were
 in only one scan. Their counts contribute to that scan's totals, but not
 to **New** or **No longer found**.
+Another line and a note under each client count the findings that could
+not be compared. These can change the totals without being new or closed.
 
 Select a client name for details. A single client opens directly. Follow
 an identifier seen in the latest scan to open Findings for that client.
