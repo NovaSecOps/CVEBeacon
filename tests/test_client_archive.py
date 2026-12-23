@@ -6,7 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+import re
+from urllib.parse import urlencode
 
 import pytest
 
@@ -15,7 +16,7 @@ from cvebeacon.client_archive import (
     ARCHIVE_DIRECTORY, MAX_FILES, MAX_MANIFEST_BYTES, ArchiveConflict, client_file_names,
     delete_client, list_archives, restore_client, unfinished_archives,
 )
-from cvebeacon.config import load_config
+from cvebeacon.config import InventoryConfig, load_config
 from cvebeacon.dashboard import create_app
 from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.inventory import load_inventory
@@ -178,7 +179,8 @@ def test_delete_moves_only_the_clients_managed_files(deployment):
     })
     assert response.status_code == 303
     location = response.headers["Location"]
-    name = parse_qs(urlsplit(location).query)["deleted"][0]
+    assert location == "/watch/clients"
+    name = _only_archive(config).name
     assert name.startswith(f"{key}-")
     folder = _archive_folder(config, name)
     manifest = _manifest(config, name)
@@ -202,8 +204,9 @@ def test_delete_moves_only_the_clients_managed_files(deployment):
     assert OTHER in {asset.client for asset in loaded}
     assert CLIENT not in {profile["name"] for profile in profiles(config.inventory_directory)}
     assert CLIENT not in browser.get("/inventory").text
-    assert CLIENT not in browser.get("/watch/clients").text
-    assert name in browser.get(location).text
+    notice = browser.get(location).text
+    assert name in notice and "Removed clients" in notice and CLIENT not in notice
+    assert "Client deleted" not in browser.get(f"{location}?deleted={name}").text
 
     audits = [entry.action for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
     assert len(audits) == 1
@@ -319,7 +322,7 @@ def test_delete_form_carries_the_name_for_a_history_client_with_leftover_files(
         "csrf": csrf(browser, detail), "confirm_name": name,
     })
     assert response.status_code == 303
-    archive = parse_qs(urlsplit(response.headers["Location"]).query)["deleted"][0]
+    archive = _only_archive(config).name
     assert not (config.inventory_directory / f"{key}{suffix}").exists()
     assert _manifest(config, archive)["files"] == [f"{key}{suffix}"]
 
@@ -1639,3 +1642,396 @@ def test_cli_restore_refuses_an_existing_file(tmp_path, capsys):
     assert "already exists" in capsys.readouterr().err
     assert (config.inventory_directory / f"{key}.json").read_bytes() == b"NEW-CONTENT"
     assert _archive_folder(config, archive).exists()
+
+
+REMOVED = "/watch/clients/removed"
+RESTORE = REMOVED + "/restore"
+
+
+def removed(config, users, name=CLIENT, **options):
+    key, _ = write_client(config, name, **options)
+    return delete_client(config, key, name, users=users, actor="admin")
+
+
+def restore_form(browser, archive, name=CLIENT):
+    page = browser.get(f"{REMOVED}/{archive}")
+    assert page.status_code == 200
+    assert "private-notes-marker" not in page.text and "private-contact" not in page.text
+    return {"confirm_name": name, **{
+        field: re.search(fr'name="{field}" value="([^"]+)"', page.text)[1]
+        for field in ("token", "csrf")
+    }}
+
+
+def test_removed_pages_are_read_only_and_page_before_inspection(deployment, monkeypatch):
+    from cvebeacon import inventory_journal
+
+    config, users, app, browser = deployment
+    directory = config.inventory_directory
+    assert not directory.exists()
+    assert "No removed clients" in browser.get(REMOVED).text
+    assert not directory.exists()
+    # Reverse key order disagrees with time order. Include fractional and whole seconds.
+    root = directory / ARCHIVE_DIRECTORY
+    names = []
+    for i in range(200):
+        client = f"Customer {i}"
+        key = managed_client_key(client)
+        stamp = f"20260101T12{i // 60:02}{i % 60:02}" + ("123" if i % 2 else "") + "Z"
+        folder = root / f"{key}-{stamp}"
+        names.append(folder.name)
+        _write(folder, f"{key}.client", _profile(client))
+        client_archive._write_manifest(folder, dict(
+            version=1, client=client, client_key=key, files=[f"{key}.client"],
+            created_by="admin", created_at=f"2026-01-01T12:{i // 60:02}:{i % 60:02}+00:00",
+        ))
+    assert [a.name for a in list_archives(config)] == names[::-1]
+    pending = _write(directory, inventory_journal.MARKER, b"do not replay")
+    calls = []
+    read = client_archive._read_manifest
+
+    def counted(folder, *args, **kwargs):
+        calls.append(folder.name)
+        return read(folder, *args, **kwargs)
+
+    monkeypatch.setattr(client_archive, "_read_manifest", counted)
+    for page in range(1, 5):
+        response = browser.get(f"{REMOVED}?page={page}")
+        assert response.status_code == 200
+        assert calls == names[::-1][:50 * page]
+        assert all(name in response.text for name in calls[-50:])
+        assert ("Next</a>" in response.text) == (page < 4)
+    assert browser.get(REMOVED + "?page=0").status_code == 400
+    assert browser.get(f"{REMOVED}/{names[0]}").status_code == 200
+    assert pending.read_bytes() == b"do not replay"
+    monkeypatch.setattr(client_archive, "MAX_ARCHIVES", 199)
+    limited = browser.get(REMOVED)
+    assert "No removed clients" not in limited.text and "limit" in limited.text
+    assert len(calls) == 201
+
+
+def test_only_archives_left_after_restart(deployment, monkeypatch):
+    config, users, _, _ = deployment
+    archive = removed(config, users)
+    path = config.config_path
+    path.write_text(path.read_text(encoding="utf-8").replace("[watch]\nenabled = true", "[watch]\nenabled = false"),
+                    encoding="utf-8", newline="\n")
+    served = []
+    monkeypatch.setattr("cvebeacon.dashboard.serve", lambda cfg, **kwargs: served.append(create_app(cfg)))
+    args = ["--config", str(path)]
+    assert cli.main([*args, "serve"]) == 0
+    browser = served.pop().test_client()
+    login(browser, "manager")
+    assert archive in browser.get(REMOVED).text
+    assert load_config(path, allow_state_only=True).effective_inventory is None
+    assert cli.main([*args, "scan"]) == 2
+    path.write_text(path.read_text(encoding="utf-8") + "\n[inventory]\nmanaged = false\n",
+                    encoding="utf-8", newline="\n")
+    assert cli.main([*args, "serve"]) == 2 and not served
+
+
+def test_restore_from_backup_with_two_generations_and_no_script(deployment):
+    config, users, _, _ = deployment
+    name = "Shop & <Co>"
+    key = managed_client_key(name)
+    older = removed(config, users, name, sync=0)
+    newer = removed(config, users, name, current=False, history=0, sync=0)
+    saved = backup.create(config)
+    assert backup.verify(config, saved.id).managed == "included"
+    restore_client(config, newer)
+    assert backup.restore(config, saved.id)["managed"] == "restored"
+    browser = create_app(config).test_client()
+    login(browser, "manager")
+    assert REMOVED in browser.get("/watch/clients").text
+    page = browser.get(REMOVED).text
+    assert older in page and newer in page and "Shop &amp; &lt;Co&gt;" in page
+    assert "UTC" in page and "4 files" in page and "1 file" in page
+    preview = browser.get(f"{REMOVED}/{older}").text
+    assert "2 saved versions" in preview and "host exposure" in preview and "Auto" in preview
+    assert 'for="f-confirm_name"' in preview and f'action="{RESTORE}"' in preview
+    form = restore_form(browser, older, name)
+    response = browser.post(RESTORE, data=form)
+    assert response.status_code == 303 and response.location == "/watch/clients"
+    notice = browser.get(response.location).text
+    assert "Client restored" in notice and ">Run a scan</a>" not in notice
+    assert "Client restored" not in browser.get(response.location).text
+    assert browser.get(f"/watch/clients/{key}/download").data == _inventory(name, f"asset-{key[:12]}", name)
+    assert browser.post(RESTORE, data=form).status_code == 409
+    assert _only_archive(config).name == newer
+    audits = [a for a in users.audit_entries() if a.action.startswith("client_restored:")]
+    assert len(audits) == 1 and audits[0].actor == "manager"
+    assert json.loads(audits[0].action.split(":", 1)[1]) == dict(archive=older, client=name, key=key, files=4)
+
+
+def test_removed_access_and_confirmation(deployment, monkeypatch):
+    config, users, app, browser = deployment
+    archive = removed(config, users)
+    path = f"{REMOVED}/{archive}"
+    form = restore_form(browser, archive)
+    for other, user in ((app, "reader"), (create_app(replace(config, managed_inventory=False)), "manager")):
+        denied = other.test_client()
+        login(denied, user)
+        assert REMOVED not in denied.get("/watch/clients").text
+        assert denied.get(REMOVED).status_code == denied.get(path).status_code == 403
+        assert denied.post(RESTORE, data={**form, "csrf": csrf(denied, "/watch/clients")}).status_code == 403
+    assert browser.get(REMOVED + "/bad-name").status_code == 400
+    assert browser.get(REMOVED + "/..%2F" + archive).status_code in (400, 404)
+    for change in ({"csrf": ""}, {"confirm_name": CLIENT.upper()}, {"confirm_name": [CLIENT, CLIENT]},
+                   {"archive": str(_archive_folder(config, archive))}, {"token": [form["token"]] * 2}):
+        assert browser.post(RESTORE, data={**form, **change}).status_code == 400
+    second = app.test_client()
+    login(second, "manager")
+    assert second.post(RESTORE, data={**form, "csrf": csrf(second, REMOVED)}).status_code == 409
+    monkeypatch.setattr("cvebeacon.dashboard_inventory.monotonic", lambda: float("inf"))
+    assert browser.post(RESTORE, data=form).status_code == 409
+    assert _only_archive(config).state == "complete"
+
+
+def test_removed_requires_accounts(tmp_path, monkeypatch):
+    from cvebeacon.passwords import hash_password_value
+
+    config = write_config(tmp_path, inventory=False)
+    monkeypatch.setenv(config.dashboard.password_hash_env, hash_password_value(PASSWORD))
+    browser = create_app(config).test_client()
+    assert browser.post("/login", data={"csrf": csrf(browser, "/login"), "password": PASSWORD}).status_code == 303
+    assert REMOVED not in browser.get("/watch/clients").text
+    assert browser.get(REMOVED).status_code == 403
+    assert browser.get(REMOVED + "/invalid").status_code == 403
+    assert browser.post(RESTORE, data={"csrf": csrf(browser, "/watch/clients")}).status_code == 403
+
+
+def test_two_managers_restore_profile_only(deployment, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    config, users, app, browser = deployment
+    archive = removed(config, users, current=False, history=0, sync=0)
+    second = app.test_client()
+    login(second)
+    form = restore_form(browser, archive)
+    other = restore_form(second, archive)
+    move = client_archive._move_no_replace
+    statuses = []
+
+    def competing(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            statuses.append(pool.submit(browser.post, RESTORE, data=form).result().status_code)
+        move(*args, **kwargs)
+
+    monkeypatch.setattr(client_archive, "_move_no_replace", competing)
+    assert second.post(RESTORE, data=other).status_code == 303
+    assert statuses == [409]
+    assert browser.post(RESTORE, data=form).status_code == 409
+    assert profiles(config.inventory_directory)[0]["name"] == CLIENT
+    assert config.effective_inventory is None and not list_archives(config)
+    assert sum(a.action.startswith("client_restored:") for a in users.audit_entries()) == 1
+
+
+
+@pytest.mark.parametrize("change", ["manifest", "member", "recreated", "sibling", "marker", "update", "view", "manage_inventory"])
+def test_dashboard_restore_rechecks_under_lock(deployment, monkeypatch, change):
+    from cvebeacon import restore_marker, update_transaction
+
+    config, users, app, browser = deployment
+    archive = removed(config, users)
+    key = managed_client_key(CLIENT)
+    folder = _archive_folder(config, archive)
+    form = restore_form(browser, archive)
+    expected = 409
+    if change == "manifest":
+        # The same fields, but a different manifest digest.
+        path = folder / "manifest.json"
+        replace_bytes(path, path.read_bytes() + b" ")
+    elif change == "member":
+        replace_bytes(folder / f"{key}.client", _profile(CLIENT, notes="edited"))
+    elif change == "recreated":
+        write_client(config, CLIENT, current=False, history=0, sync=0)
+    elif change == "sibling":
+        sibling = removed(config, users)
+        (_archive_folder(config, sibling) / f"{key}.client").unlink()
+    else:
+        expected = 503 if change in {"marker", "update"} else 403
+        acquire = client_archive.OperationLock.acquire
+        admin = users.authenticate("admin", PASSWORD)
+
+        def intervening(lock):
+            assert acquire(lock)
+            if change == "marker":
+                _write(config.database_path.parent, restore_marker.MARKER, b"unfinished")
+            elif change == "update":
+                def blocked(command):
+                    raise StateError("private-error")
+                monkeypatch.setattr(update_transaction, "ensure_ready", blocked)
+            else:
+                users.save_role("inventory", {"view", "manage_inventory"} - {change}, authorization=admin)
+            return True
+
+        monkeypatch.setattr(client_archive.OperationLock, "acquire", intervening)
+    response = browser.post(RESTORE, data=form)
+    assert response.status_code == expected
+    assert "private-error" not in response.text and str(folder) not in response.text
+    assert all((folder / f).exists() for f in _manifest(config, archive)["files"])
+    assert not any(a.action.startswith("client_restored:") for a in users.audit_entries())
+
+
+@pytest.mark.parametrize("source", ["profile", "current", "managed", "unassigned", "configured", "web",
+                                    "bad-managed", "bad-web", "destination"])
+def test_dashboard_checks_archived_and_other_inputs(deployment, source):
+    config, users, app, browser = deployment
+    key = managed_client_key(CLIENT)
+    duplicate = f"ASSET-{key[:12]}"
+    archive = removed(config, users)
+    folder = _archive_folder(config, archive)
+    directory = config.inventory_directory
+    if source == "profile":
+        _write(folder, f"{key}.client", _profile(CLIENT.upper()))
+    elif source == "current":
+        _write(folder, f"{key}.json", _inventory(CLIENT, duplicate, CLIENT.upper()))
+    elif source == "unassigned":
+        _write(directory, "unassigned.json", _inventory("", duplicate, ""))
+    elif source in {"managed", "bad-managed"}:
+        data = _inventory(OTHER, duplicate, OTHER) if source == "managed" else b"broken"
+        _write(directory, f"{managed_client_key(OTHER)}.json", data)
+    else:
+        external = None
+        if source == "destination":
+            external = directory / f"{key}.client"
+        elif source == "configured":
+            external = _write(directory.parent, "shared.json", _inventory(OTHER, duplicate, OTHER))
+        else:
+            data = _inventory(OTHER, duplicate, OTHER)
+            snapshots = directory.parent / "web-inventory"
+            _write(snapshots, "example.json", data)
+            if source == "web":
+                stamp = "2026-01-01T00:00:00+00:00"
+                manifest = dict(contract="cvebeacon.inventory.v1", collector="web-detect", collector_version="1",
+                                source_id="example", generated_at=stamp, observed_at=stamp, status="success",
+                                omissions=[], record_count=1, sha256=hashlib.sha256(data).hexdigest())
+                _write(snapshots, "example.json.manifest.json", json.dumps(manifest).encode())
+        inventory = InventoryConfig(path=external, web_snapshots=external is None)
+        browser = create_app(replace(config, inventory=inventory)).test_client()
+        login(browser, "manager")
+    response = browser.post(RESTORE, data=restore_form(browser, archive))
+    assert response.status_code == 409
+    assert "private-contact" not in response.text and duplicate not in response.text
+    assert _only_archive(config).state == "complete" and not client_file_names(directory, key)
+
+
+@pytest.mark.parametrize("damage", ["unexpected", "date", "missing", "extra-link", "unfinished", "stamp", "version"])
+def test_removed_damaged_archive_never_offers_restore(deployment, damage):
+    config, users, app, browser = deployment
+    archive = removed(config, users)
+    folder = _archive_folder(config, archive)
+    profile = folder / f"{managed_client_key(CLIENT)}.client"
+    if damage == "unexpected":
+        _write(folder, "unexpected-secret", b"private")
+    elif damage == "version":
+        client_archive._write_manifest(folder, {**_manifest(config, archive), "version": True})
+    elif damage == "date":
+        client_archive._write_manifest(folder, {**_manifest(config, archive), "created_at": "bad-secret"})
+    elif damage == "missing":
+        (folder / "manifest.json").unlink()
+    elif damage == "extra-link":
+        os.link(profile, folder.parent.parent / "outside")
+    elif damage == "stamp":
+        archive = archive.split("-")[0] + "-20261901T120000Z"
+        folder.rename(folder.with_name(archive))
+    else:
+        profile.rename(config.inventory_directory / profile.name)
+    state = "unfinished" if damage == "unfinished" else "invalid"
+    assert _only_archive(config).state == state
+    for url in (REMOVED, f"{REMOVED}/{archive}"):
+        page = browser.get(url)
+        assert state in page.text.lower() and archive in page.text
+        assert 'name="token"' not in page.text and "secret" not in page.text and str(folder) not in page.text
+        assert (f"cvebeacon inventory restore-client {archive}" in page.text) == (state == "unfinished")
+
+
+@pytest.mark.parametrize("step", ["linked", "moved", "binding", "audit", "cleanup", "rmdir"])
+def test_interrupted_dashboard_restore_retries_on_cli(deployment, monkeypatch, step):
+    config, users, app, browser = deployment
+    archive = removed(config, users)
+    folder = _archive_folder(config, archive)
+    form = restore_form(browser, archive)
+    original = client_archive.restore_client
+
+    def stop(label):
+        if label.split(":")[0] == step or (step == "rmdir" and label == "after-manifest-removal"):
+            raise OSError("private-error")
+
+    def fail(*args, **kwargs):
+        raise OSError("private-error")
+
+    with monkeypatch.context() as patch:
+        if step == "binding":
+            patch.setattr(web_inventory_sync, "clear_restored_binding", fail)
+        elif step == "cleanup":
+            unlink = Path.unlink
+
+            def interrupt(path, *args, **kwargs):
+                if path == folder / "manifest.json":
+                    fail()
+                return unlink(path, *args, **kwargs)
+            patch.setattr(Path, "unlink", interrupt)
+        else:
+            patch.setattr("cvebeacon.dashboard_inventory.restore_client",
+                          lambda *a, **kw: original(*a, **kw, fault=stop))
+        result = browser.post(RESTORE, data=form)
+    assert result.status_code == 503
+    assert "Restore may be incomplete. Check the client and archive." in result.text
+    assert "private-error" not in result.text
+    assert cli.main(["--config", str(config.config_path), "inventory", "restore-client", archive]) == 0
+    assert not folder.exists() and len(client_file_names(config.inventory_directory, managed_client_key(CLIENT))) == 6
+    for event in ("client_deleted", "client_restored"):
+        assert sum(a.action.startswith(event + ":") for a in users.audit_entries()) == 1
+
+
+
+def test_removed_limits_total_manifest_reads_and_rejects_changes(deployment, monkeypatch):
+    config, users, app, browser = deployment
+    archive = removed(config, users)
+    folder = _archive_folder(config, archive)
+    removed(config, users)
+    with monkeypatch.context() as patch:
+        patch.setattr(client_archive, "MAX_LIST_BYTES", (folder / "manifest.json").stat().st_size)
+        response = browser.get(REMOVED)
+        assert response.status_code == 503 and "limit" in response.text
+        patch.setattr(client_archive, "MAX_LIST_BYTES", 1)
+        refused = browser.post(RESTORE, data=restore_form(browser, archive))
+        assert refused.status_code == 409 and "limit" in refused.text
+    read = client_archive._read_manifest
+
+    def change(*args, **kwargs):
+        manifest = read(*args, **kwargs)
+        _write(folder, "manifest.json", b"changed")
+        return manifest
+
+    monkeypatch.setattr(client_archive, "_read_manifest", change)
+    response = browser.get(f"{REMOVED}/{archive}")
+    assert "Invalid" in response.text and 'name="token"' not in response.text
+    assert "No removed clients" not in response.text
+
+
+def test_removed_storage_warning_and_unrecognized_names(deployment):
+    config, _, _, browser = deployment
+    root = _write(config.inventory_directory, ARCHIVE_DIRECTORY, b"private-error")
+    response = browser.get(REMOVED)
+    assert response.status_code == 503 and "unavailable" in response.text
+    assert str(root) not in response.text and "No removed clients" not in response.text
+    root.unlink()
+    _write(root, "bad-secret", b"")
+    page = browser.get(REMOVED).text
+    assert "not recognized" in page and "bad-secret" not in page and "No removed clients" not in page
+
+
+def test_removed_notice_is_latest_action_and_scan_link_requires_run(deployment):
+    config, users, app, _ = deployment
+    admin = app.test_client()
+    login(admin)
+    key, _ = write_client(config, CLIENT)
+    url = f"/watch/clients/{key}"
+    assert admin.post(url + "/delete", data={"csrf": csrf(admin, url), "confirm_name": CLIENT}).status_code == 303
+    archive = _only_archive(config).name
+    form = restore_form(admin, archive, " Ｅxample client ")
+    assert admin.post(RESTORE, data=form).status_code == 303
+    page = admin.get("/watch/clients").text
+    assert "Client restored" in page and "Client deleted" not in page and ">Run a scan</a>" in page

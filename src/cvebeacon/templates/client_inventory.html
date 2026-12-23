@@ -188,7 +188,7 @@
 
 {% if can_manage and can_delete %}
 {% call card('Delete client', tone='danger') %}
-<p>The client's inventory files move to an archive. Web assets data and scan history are kept. An administrator can restore the client with <code>cvebeacon inventory restore-client</code>.</p>
+<p>The client's inventory files move to an archive. Web assets data and scan history are kept. You can restore the client from <a href="{{ url_for('client_inventory.removed') }}">Removed clients</a>. For an interrupted move, use <code>cvebeacon inventory restore-client</code> with the archive ID.</p>
 <details class="disclosure">
 <summary>Delete this client</summary>
 <form method="post" class="stack" action="{{ url_for('client_inventory.delete', key=key, name=profile.name) }}">
