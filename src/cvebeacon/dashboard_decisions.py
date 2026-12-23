@@ -16,7 +16,7 @@ from .errors import ConfigurationError, StateError
 from .locking import OperationLock
 from .models import Asset
 from .finding_decisions import REASONS, UNAVAILABLE, asset_key, decision_identity, end_reason, inactive
-from .watch.reported import validate_note
+from .watch.reported import format_timestamp, validate_note
 from .watch.users import append_audit_row
 
 PERMISSIONS = {"view", "dismiss_findings"}
@@ -32,31 +32,29 @@ def newest(users):
         return None
 
 
-def latest(users, db=None, asset=None, *, detail=None):
+def latest(users, db=None, asset=None):
     if not g.accounts:
         return {}
     try:
         with closing(users._connect(create=False)) if db is None else nullcontext(db) as connection:
-            if detail is not None and detail["latest"]:
-                detail["restored"] = connection.execute(
-                    "SELECT 1 FROM cb_user_meta WHERE key='restored_run' AND value=?",
-                    (detail["latest"]["run_id"],)).fetchone() is not None
-            rows = connection.execute("""
-                SELECT d.*,e.run_id AS ended_run FROM (
-                    SELECT max(id) AS newest,max(id) FILTER (WHERE action='ended') AS ended
-                    FROM cb_finding_decision WHERE ? IS NULL OR asset_id=? GROUP BY asset_id,advisory
-                ) h JOIN cb_finding_decision d ON d.id=h.newest
-                LEFT JOIN cb_finding_decision e ON e.id=h.ended""", (asset, asset))
+            rows = connection.execute("""SELECT * FROM cb_finding_decision WHERE id IN (
+                SELECT max(id) FROM cb_finding_decision WHERE ? IS NULL OR asset_id=?
+                GROUP BY asset_id,advisory)""", (asset, asset))
             return {(r["asset_id"], r["advisory"]): r for r in rows}
     except (StateError, sqlite3.Error, OSError):
         return None
 
 
-def _blocked(data, row, asset):
+def blocked(data, row, asset, *, starting=False):
     """Conditions that prevent showing or starting a dismissal."""
     finding = row.get("stored", row["finding"])
     vuln = finding["vulnerability"]
     key, advisory = row["key"]
+    if finding.get("invalid_details"):
+        data["findings_incomplete"] = True
+        return "Evidence unavailable."
+    if (key, "") not in data["changes"]:
+        return "Run a new scan. Scan history is missing or a backup was restored."
     if data["settings"] is None:
         return "Settings unavailable."
     if data["identities"].get(key) != asset_key(asset):
@@ -78,6 +76,31 @@ def _blocked(data, row, asset):
         return reason
     if any((key, source) not in data["answers"] for source in data["catalogs"]):
         return "Unknown exploitation status. No answer from an enabled list within eight days."
+    if starting:
+        if (not data["latest"] or row["last_seen"] != data["latest"]["completed_at"]
+                or data["latest"]["run_id"] != next(reversed(data["runs"]), None)):
+            return "Not confirmed by the latest completed scan."
+        if any(not data["answers"][key, s][0] or vuln.get(f) is not False for s, f in data["catalogs"].items()):
+            return "Unknown exploitation status from an enabled list."
+    return ""
+
+
+def _changed(data, row, prior):
+    # Compare insertion order, including scans with equal or non-monotonic clocks.
+    runs, changes = data["runs"], data["changes"]
+    key = row["key"]
+    asset = changes.get((key[0], ""))
+    if not asset or prior["run_id"] not in runs:
+        return "Dismissal ended because scan history is missing or a backup was restored."
+    identity_reason = "Asset identity changed or scan history restarted."
+    run, reason = changes.get(key, (asset[0], identity_reason))
+    if run not in runs or asset[0] not in runs:
+        return UNAVAILABLE
+    if runs[asset[0]] > runs[run]:
+        run, reason = asset[0], identity_reason
+    if runs[run] > runs[prior["run_id"]]:
+        row["ended"] = run == next(reversed(runs))
+        return f"Dismissal ended · {format_timestamp(runs[run][1])} · {reason}"
     return ""
 
 
@@ -90,7 +113,7 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
         ("eu_kev", "eu_kev", config.sources.eu_kev_enabled),
         ("vulncheck", "vulncheck_kev", data["vulncheck_on"]),
         ("shodan_cvedb", "shodan_cvedb_kev", data["cvedb_on"])) if enabled}
-    if decisions or detail:
+    if g.accounts or detail:
         data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
         for item in data["assets"]:
             asset = Asset(**item["asset"])
@@ -119,11 +142,14 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
         if detail:
             row["limit"] = 90 if known_version(asset.version) or asset.commit else 7
             row["score"] = vuln.get("cvss_score")
-        row["blocked"] = _blocked(data, row, asset)
+        row["blocked"] = blocked(data, row, asset)
         if prior:
-            row["ended"] = bool(data["latest"] and prior["ended_run"] == data["latest"]["run_id"])
+            reason = inactive(prior, now)
+            if not reason:
+                reason = _changed(data, row, prior)
+                row["can_reopen"] = not reason
             data["ended"] += row["ended"]
-            row["why"] = (inactive(prior, now) or row["blocked"]
+            row["why"] = (reason or row["blocked"]
                           or ("Asset identity changed." if prior["identity"] != row["identity"] else "")
                           or end_reason(finding, prior))
             row["prior"] = {k: prior[k] for k in ("id", "action", "username", "end_date")}
@@ -133,14 +159,8 @@ def assess(config, data, decisions, now, inventory, *, detail=False):
                 confirmations = [data["answers"][asset.asset_id, s][1] for s in data["catalogs"]]
                 data["oldest_confirmation"] = min(row["last_seen"], *confirmations,
                                                    data.get("oldest_confirmation", row["last_seen"]))
-        if detail and not row["blocked"]:
-            if data.get("restored"):
-                row["blocked"] = "Run a new scan after restoring a backup."
-            elif not data["latest"] or row["last_seen"] != data["latest"]["completed_at"]:
-                row["blocked"] = "Not confirmed by the latest completed scan."
-            elif any(not data["answers"][asset.asset_id, s][0] or vuln.get(f) is not False
-                     for s, f in data["catalogs"].items()):
-                row["blocked"] = "Unknown exploitation status from an enabled list."
+        if detail:
+            row["blocked"] = blocked(data, row, asset, starting=True)
     return count
 
 
@@ -185,7 +205,7 @@ def register(app, config, users, snapshot, clock):
                 data["findings"] = [r for r in data["findings"] if r["key"] == key]
                 if not data["findings"]:
                     return render_template("decision.html", error="Finding changed or no longer available."), 409 if writing else 404
-                decisions = latest(users, db, key[0], detail=data)
+                decisions = latest(users, db, key[0])
                 if decisions is None:
                     abort(503)
                 assess(config, data, decisions, now, data["inventory"], detail=True)
@@ -221,7 +241,7 @@ def register(app, config, users, snapshot, clock):
                 if not hmac.compare_digest(_token(row, data, *fields).encode(), form.get("token", "").encode()):
                     return page("The finding, decision or form changed. Review it again.", 409)
                 if action == "reopen":
-                    if not row["prior"] or row["prior"]["action"] != "dismissed" or reason or end:
+                    if not row.get("can_reopen") or reason or end:
                         abort(400)
                 else:
                     if action not in {"preview", "confirm"} or row["blocked"] or row["dismissed"] or reason not in REASONS:
@@ -237,9 +257,9 @@ def register(app, config, users, snapshot, clock):
                 event = "reopened" if action == "reopen" else "dismissed"
                 stamp = now.isoformat()
                 cursor = db.execute("""INSERT INTO cb_finding_decision
-                    (asset_id,advisory,action,username,at,reason,note,end_date,applicability,identity,score)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (*key, event, actor.username, stamp, reason, note, end,
-                        row["finding"]["applicability"], row["identity"], row["score"]))
+                    (asset_id,advisory,action,username,at,reason,note,end_date,applicability,identity,score,run_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (*key, event, actor.username, stamp, reason, note, end,
+                        row["finding"]["applicability"], row["identity"], row["score"], data["latest"]["run_id"]))
                 label = f"finding_{event}:Asset {key[0]} · {key[1]} · #{cursor.lastrowid}"
                 append_audit_row(db, label, actor.username, stamp, actor=actor.username)
         finally:

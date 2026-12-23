@@ -3,17 +3,16 @@
 {% if row.history %}
 <h2>Decision history · {{ row.history|length }} of {{ row.history[0].total }}</h2>
 <ul>{% for item in row.history %}
-<li class="break">{% if item.action == 'ended' %}Dismissal ended · {{ watch_stamp(item.at) }} · {{ item.reason }}
-{% else %}{{ 'Dismissal recorded' if item.action == 'dismissed' else 'Reopened' }} by {{ item.username }} · {{ watch_stamp(item.at) }}
+<li class="break">{{ 'Dismissal recorded' if item.action == 'dismissed' else 'Reopened' }} by {{ item.username }} · {{ watch_stamp(item.at) }}
 {% if item.reason %} · {{ item.reason }} · End date {{ item.end_date }} UTC{% endif %}
-{% if item.note %}<br>{{ item.note }}{% endif %}{% endif %}</li>
+{% if item.note %}<br>{{ item.note }}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}
 {% if row.blocked %}<p>Cannot dismiss. {{ row.blocked }}</p>{% endif %}
 {% if not can('dismiss_findings') %}
 <p>To dismiss or reopen a finding, use a named account with View and Dismiss findings.</p>
 {% elif row.token %}
-{% if row.prior and row.prior.action == 'dismissed' %}
+{% if row.can_reopen %}
 {{ decision_form(row, 'reopen') }}
 {% endif %}
 {% if not row.blocked and not row.dismissed %}

@@ -348,10 +348,15 @@ and choose a date. Confirm, then use **Open work** to hide dismissed findings.
 **All**, exposure totals, alerts, reports and exports still include them.
 
 The finding returns at midnight UTC on the chosen date. A scan ends the
-dismissal sooner for exploitation, a first or higher CVSS score, rejection
-or a changed or disputed assessment. **Dismissal** shows why and when.
-To end it yourself, choose **Reopen finding**. Either way, dismissing it
-again requires a new decision.
+dismissal sooner for exploitation, ransomware evidence, a first or higher
+CVSS score, rejection or a changed or disputed assessment. A conclusive
+**Not affected** result also ends it. The comparison uses the previous
+stored observation. Open the decision details to see why and when it ended.
+To end it yourself, choose **Reopen finding**.
+
+If a scan sees a different version or identity, the old dismissal ends
+even if that scan found no matching advisory. Restoring a backup also
+reopens findings. Scan again before making a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
 eight days without confirmation or an answer from an enabled exploitation list.

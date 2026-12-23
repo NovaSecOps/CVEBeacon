@@ -159,24 +159,37 @@ in one line (up to 500 characters), choose a date and confirm. The default is
 30 days. Choose tomorrow through 90 days from today. Without a known version
 or exact commit, the default and limit are seven days. The finding reopens at
 00:00 UTC on that date. To reopen earlier, explain why and choose **Reopen finding**.
+Viewers and people looking at an ineligible finding see **Decision details**.
 
 The latest scan must have confirmed the finding within eight days as affected
 or needing review. Each enabled exploitation list must have answered.
 Known exploitation, rejection or disagreement about applicability prevents
 dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
-A scan ends the dismissal if it finds exploitation, a first or higher CVSS
-score, a change between affected and needs review, rejection or disagreement
-about applicability. A different client, site, software identity, version
-or CVE in the next observation also ends the dismissal, even if the original
-observation later returns. Home and Findings
-link to dismissals ended in the last scan. **Dismissal** shows why and when,
-with the latest 50 actions and the total for the matching identity. Only a new
-decision can dismiss it again.
+A scan ends a dismissal when it finds exploitation or ransomware evidence,
+a first or higher CVSS score, rejection, disagreement about applicability,
+a change between Affected and Needs review, or a conclusive Not affected result.
+Each scan compares the fresh result with the previous stored observation.
+For example, a score that falls from 7 to 5 and then rises to 6 ends the
+dismissal at 6. A positive result from an optional list counts even during
+a source outage and even if it creates no alert.
+
+Changing the observed client, site, software or version ends the dismissal
+even when that scan omits the advisory. Changing the CVE attached to an
+advisory also ends it. Returning to the original observation requires a new
+decision. A restore or missing scan history also puts findings back on
+Open work. Run a fresh scan after restoring a backup.
+
+Home and Findings link to dismissals ended in the last scan. The finding
+shows the most recent relevant change and its time. Repeated exploitation
+signals update that time. The account history shows the latest 50 decisions
+by people and the total for the matching identity.
 
 The finding also appears open while the asset or its product mapping differs,
 or after eight days without confirmation or an answer from an enabled list.
 A lower or missing score, an outage alone and Watch updates leave the decision intact.
+If a later scan replaces a stored Needs review result with Affected, that
+change ends the dismissal even when a disabled source has just returned.
 
 A named account needs `view` and `dismiss_findings`. Only administrators
 have both by default. Viewers see names, reasons and dates. Only viewers with

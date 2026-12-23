@@ -93,10 +93,10 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS cb_finding_decision (
         id INTEGER PRIMARY KEY,
         asset_id TEXT NOT NULL, advisory TEXT NOT NULL,
-        action TEXT NOT NULL CHECK(action IN ('dismissed','reopened','ended')),
+        action TEXT NOT NULL CHECK(action IN ('dismissed','reopened')),
         username TEXT NOT NULL, at TEXT NOT NULL,
         reason TEXT NOT NULL, note TEXT NOT NULL, end_date TEXT NOT NULL,
-        identity TEXT NOT NULL, score REAL, applicability TEXT, run_id TEXT
+        identity TEXT NOT NULL, score REAL, applicability TEXT, run_id TEXT NOT NULL
     )""",
     """CREATE INDEX IF NOT EXISTS cb_finding_history
        ON cb_finding_decision(asset_id, advisory, id DESC)""",
@@ -507,7 +507,6 @@ class UserStore:
         create: bool = True,
         _creation_locked: bool = False,
         _writable: bool = False,
-        timeout: float = 30,
     ) -> sqlite3.Connection:
         try:
             parent = self.path.parent
@@ -563,7 +562,7 @@ class UserStore:
                 connection = sqlite3.connect(
                     f"{path.as_uri()}?mode={mode}",
                     uri=True,
-                    timeout=timeout,
+                    timeout=30,
                 )
                 try:
                     current = os.stat(path, follow_symlinks=False)
@@ -591,7 +590,7 @@ class UserStore:
                 if not create and not path.exists():
                     raise StateError("CVEBeacon user database not found")
                 connection = sqlite3.connect(
-                    f"{path.as_uri()}?mode={mode}", uri=True, timeout=timeout
+                    f"{path.as_uri()}?mode={mode}", uri=True, timeout=30
                 )
             try:
                 self._verify_store_content(

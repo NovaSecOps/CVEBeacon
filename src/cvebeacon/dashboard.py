@@ -514,10 +514,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
-                 asset_id: str | None = None, now: datetime | None = None, db=None, home_decisions=None):
+                 asset_id: str | None = None, now: datetime | None = None, db=None, prior=None):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
+        if "findings" in parts and (prior or (not home and g.accounts)):
+            parts = parts | {"reviews"}
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
@@ -613,7 +615,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 continue
             asset = finding["asset"]
             current = matches_inventory(asset)
-            if home and home_decisions and row["key"] in home_decisions:
+            if home and prior and row["key"] in prior:
                 findings.append(row)
             if not home:
                 if not summarize_findings:
@@ -664,13 +666,15 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["counts"]["VulnCheck KEV CVEs"] = len(vulncheck_kev)
         data["findings"] = findings
         if home:
-            if home_decisions:
+            if prior:
                 # Only the totals and their freshness bound belong in the Home cache.
                 review = data.copy()
-                data["dismissed"] = decisions.assess(config, review, home_decisions, now, assets)
+                data["dismissed"] = decisions.assess(config, review, prior, now, assets)
                 data["ended"] = review["ended"]
+                data["findings_incomplete"] = review["findings_incomplete"]
                 data["oldest_confirmation"] = review.get("oldest_confirmation")
-            data.pop("answers")
+            for key in ("answers", "changes", "runs"):
+                data.pop(key)
             data["findings"] = []
             data["assets"] = []
         return data
@@ -681,6 +685,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         """Say which findings are for the current inventory and the latest scan."""
         latest = data["latest"]
         for row in rows:
+            if g.accounts:
+                row["blocked"] = decisions.blocked(data, row, Asset(**row["finding"]["asset"]), starting=True)
             observed = (row["finding"]["asset"].get("client") or "").strip()
             if row["display_client"] != observed:
                 row["scanned_for"] = observed or "No client"
@@ -714,7 +720,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         def build():
             now = datetime.now(timezone.utc)
             data = snapshot(
-                home=True, home_decisions=decisions.latest(users) if newest else None,
+                home=True, prior=decisions.latest(users) if newest else None,
                 inventory_config=inventory_config,
                 inventory_resolved=True,
                 summarize_findings=True,
@@ -876,8 +882,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         now = datetime.now(timezone.utc)
         with store.reading() as db:
-            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db)
             prior = decisions.latest(users)
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior)
             if prior is None:
                 data["decision_error"] = decisions.UNAVAILABLE
             if not g.accounts or prior is None:
@@ -901,6 +907,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if payload is None:
                     data["findings_incomplete"] = True
                     continue
+                row["stored"] = payload
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
                 page_rows.append(row)
             if len(page_rows) != len(selected):

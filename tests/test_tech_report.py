@@ -1863,6 +1863,10 @@ def test_dismissed_site_keeps_product_and_report_counts(tmp_path, printable, mon
         assert sum(id_for(50) in row for row in sheets["CVEs"]) == 2
         for output in (text, products, rows, csv_text, sheets):
             assert "Private" not in str(output) and "Dismissed by" not in str(output)
-        assert "dismissed findings" in text
+        notice = "Work lists do not change the totals of this report."
+        assert (notice in text) == (not printable)
+        assert "dismissed findings" not in text
+        for output in (rows, csv_text, sheets):
+            assert "dismissed findings" not in str(output) and notice not in str(output)
     finally:
         app.extensions["dashboard_jobs"].shutdown()
