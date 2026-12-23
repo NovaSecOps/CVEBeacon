@@ -489,6 +489,7 @@ def test_inventory_status_filter_values(blank):
     assert len(names(page(client, inv="bogus"))) == 4
     tech = page(client, view="tech", inv="ready")
     assert "Lodash" in tech and "Ready to add" in tech and "nginx<" not in tech
+    assert '<span class="stat-value">2</span><span class="stat-label">Products needing review</span>' in tech
 
 
 # Add flow --------------------------------------------------------------------
@@ -566,7 +567,7 @@ def test_all_sites_contribute_to_counts_actions_and_findings(blank):
     assert post(client, "mode", mode="off").status_code == 303
     for path in ("", "/sites", "/products", "/detection", "/report"):
         text = client.get(f"/web-assets{path}?client=Acme").text
-        assert 'Products <span class="badge badge-info">1500</span>' in text
+        assert 'Products <span class="badge badge-info">1500 ready to add</span>' in text
         if not path:
             assert "Add 1500 products to inventory" in text
         if path == "/detection":
@@ -1394,7 +1395,7 @@ def test_current_views_require_latest_and_retained_target(saved_web, case):
     if review:
         assert "CVE-2026-1202" in client.get(f"/findings?review_event={events[0]}").text
     home = client.get("/").text
-    for label, count in (("Needs review", int(review)), ("Affected findings", int(affected))):
+    for label, count in (("Findings needing review", int(review)), ("Affected findings", int(affected))):
         assert f'<span class="stat-value">{count}</span><span class="stat-label">{label}</span>' in home
     assert "CVE-2026-1202" in client.get("/findings").text
     for current in ("yes", "web"):

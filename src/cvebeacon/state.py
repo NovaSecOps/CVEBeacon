@@ -16,7 +16,7 @@ from typing import Collection, Iterator, Sequence
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .finding_decisions import KEV, decision_identity, review_observation
+from .finding_decisions import KEV, binding, decision_identity, review_observation
 from .identity import validate_client_name
 from .models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability, display_finding, score_or_none
 from .optional_sources import (
@@ -24,6 +24,7 @@ from .optional_sources import (
     CVEDB_ONLY_REASON,
     OPTIONAL_SOURCES,
     VULNCHECK_FIELDS,
+    is_cvedb_only,
 )
 from .reconcile import CVSS_CONFLICT
 from .sources.common import cve_id, cvss_metrics
@@ -733,11 +734,6 @@ class StateStore:
                         ON CONFLICT(asset_id,advisory) DO UPDATE SET run_id=excluded.run_id,detail=excluded.detail
                         WHERE detail<>excluded.detail""",
                         (result.asset.asset_id, run_id, decision_identity(result.asset, {})))
-                    scan_assets_rows.append((
-                        run_id, result.asset.asset_id, json.dumps({"asset": result.asset.to_dict(),
-                            "coverage": result.coverage.value if result.coverage else None,
-                            "coverage_reason": result.coverage_reason}, ensure_ascii=False),
-                    ))
                     scan_asset_client_rows.append((
                         run_id,
                         result.asset.asset_id,
@@ -757,6 +753,13 @@ class StateStore:
                     core_incomplete = "osv" in unavailable if package else scores_incomplete
                     core = {"osv"} if package else {"nvd", "cve_list", "euvd"}
                     uncertain = any(source in core and status != HealthStatus.OK for source, status in health.items())
+                    # Save the check with the asset so lists need no source-health lookup.
+                    coverage = result.coverage or (Applicability.COVERAGE_UNKNOWN if uncertain else None)
+                    scan_assets_rows.append((
+                        run_id, result.asset.asset_id, json.dumps({"asset": result.asset.to_dict(),
+                            "coverage": coverage.value if coverage else None,
+                            "coverage_reason": result.coverage_reason}, ensure_ascii=False),
+                    ))
                     incomplete = bool(unavailable) or result.coverage == Applicability.COVERAGE_UNKNOWN
                     owners = {}  # Decided once, before this scan changes the links.
                     for finding in result.findings:
@@ -938,6 +941,15 @@ class StateStore:
                 )
                 if attempt_id:
                     db.execute("UPDATE scan_attempts SET run_id=? WHERE attempt_id=?", (run_id, attempt_id))
+                else:
+                    # A standalone result can supersede a failure at the very same
+                    # timestamp. Keep the ordering without rewriting the failure.
+                    db.execute(
+                        "INSERT INTO scan_attempts SELECT ?, ?, ?, ?, ?, 'Scan result saved' "
+                        "WHERE (SELECT status='failed' AND run_id IS NULL FROM scan_attempts "
+                        "ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+                        (str(uuid.uuid4()), started, completed, status, run_id),
+                    )
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"scan state transaction failed: {exc}") from exc
         return run_id, event_ids
@@ -1025,13 +1037,24 @@ class StateStore:
             def read(part, sql, values=()):
                 return db.execute(sql, values) if part in parts else ()
 
+            def asset_checks():
+                for key, encoded in read("assets", "SELECT asset_id,payload_json FROM scan_assets WHERE run_id=?"
+                                         + only_asset, (run_id, *asset_values)):
+                    item = _decode(encoded)
+                    asset = item.get("asset") if isinstance(item, dict) else None
+                    if not _valid_asset(asset) or asset["asset_id"] != key:
+                        continue
+                    if item.get("coverage", "") not in (None, "needs_review", "coverage_unknown"):
+                        item["coverage"] = "coverage_unknown"
+                    yield item
+
             @lru_cache(maxsize=1)
             def list_asset(encoded):
                 asset = _decode(encoded)
                 return asset if _valid_asset(asset) else None
 
             retained = None
-            if "reviews" in parts and db.execute("PRAGMA table_info(review_changes)").fetchone():
+            if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
             findings = []
             incomplete = False
@@ -1059,18 +1082,15 @@ class StateStore:
                 raise StateError("No readable findings")
             snapshot = {
                 "latest": latest,
-                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC LIMIT 1"),
-                "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC LIMIT 1"),
+                "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC, rowid DESC LIMIT 1"),
+                "attempt": one("SELECT * FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1"),
                 "findings": findings,
                 "findings_incomplete": incomplete,
                 "runs": {r[0]: r[1:] for r in read("reviews", "SELECT run_id,rowid,completed_at FROM runs ORDER BY rowid")},
                 "changes": {(r[0], r[1]): r[2:] for r in db.execute(
                     "SELECT asset_id,advisory,run_id,detail FROM review_changes WHERE asset_id<>''" + only_asset,
-                    asset_values)} if retained is not None else {},
-                "assets": [item for row in read(
-                    "assets", f"SELECT asset_id,payload_json FROM scan_assets WHERE run_id=?{only_asset}",
-                    (run_id, *asset_values),
-                ) if (item := json.loads(row["payload_json"]))["asset"]["asset_id"] == row["asset_id"]],
+                    asset_values)} if retained is not None and "reviews" in parts else {},
+                "assets": list(asset_checks()),
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""
                     SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
@@ -1124,11 +1144,69 @@ class StateStore:
                 ]
             return snapshot
 
+    def client_scan_findings(self, db, data, client):
+        """Select the successful scan's observations, even after a later partial write."""
+        def identity(item):
+            return binding(Asset(**item["asset"]), item["vulnerability"])
+
+        scan = data["successful"]
+        if not scan:
+            return []
+        args = scan["run_id"], client.casefold()
+        keys = {(r[0], r[1]): r[2] for r in db.execute("""
+            SELECT DISTINCT asset_id, advisory_id, applicability FROM scan_asset_clients
+            JOIN scan_findings USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args)}
+        results, later = [], {}
+        for row in data["findings"]:
+            asset, advisory = row["key"]
+            key = asset, advisory.strip().upper()
+            finding = row["finding"]
+            if keys.get(key) != finding["applicability"] or finding["asset"].get("client", "").casefold() != args[1]:
+                continue
+            if data["latest"]["run_id"] == scan["run_id"] and row["last_seen"] == scan["completed_at"]:
+                row["display_client"] = client
+                results.append(row)
+                del keys[key]
+            else:
+                later[key] = row
+        if keys:
+            # A partial scan may have changed the evidence, even on a tied clock.
+            for asset, advisory, stamp, encoded, payload in db.execute(f"""
+                    SELECT asset_id, advisory_id, last_seen, {_SUMMARY_PAYLOAD} FROM scan_asset_clients
+                    JOIN scan_finding_details USING (run_id, asset_id) WHERE run_id=? AND client_key=?""", args):
+                key = asset, advisory.strip().upper()
+                if key not in keys:
+                    continue
+                saved_asset = _decode(encoded)
+                finding = _list_finding(payload, saved_asset) if _valid_asset(saved_asset) else None
+                if not finding or finding["applicability"] != keys[key]:
+                    continue
+                del keys[key]
+                if not data["cvedb_on"] and is_cvedb_only(finding):
+                    continue
+                current = later.get(key)
+                if current and identity(current["finding"]) == identity(finding):
+                    # The same assessment. Show its latest date, evidence and decision.
+                    item = current
+                else:
+                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True,
+                                last_seen=stamp, finding=finding, scan_run=scan["run_id"])
+                item["display_client"] = client
+                results.append(item)
+            if keys:
+                data["findings_incomplete"] = True
+        return results
+
     def finding_payloads(self, db: sqlite3.Connection, rows: Sequence[dict]) -> Iterator[dict | None]:
         """Reuse full findings already read for decisions, preserving row order."""
         query = "SELECT payload_json FROM current_findings WHERE asset_id=? AND cve_id=?"
         for row in rows:
-            yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
+            if "scan_run" in row:
+                saved = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=? AND asset_id=? "
+                                   "AND advisory_id=?", (row["scan_run"], *row["key"])).fetchone()
+                yield _display_finding(saved[0]) if saved else None
+            else:
+                yield row.get("stored") or _display_finding(db.execute(query, row["key"]).fetchone()[0], row)
 
     def pending_events(self, channel: str) -> list[sqlite3.Row]:
         self.initialize()

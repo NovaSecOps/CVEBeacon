@@ -201,12 +201,12 @@ def test_versionless_web_dismissal_keeps_exposure_totals(site, monkeypatch):
     assert decision_preview(browser, end=day(8)).status_code == 400
     dismiss(browser, end=day(7))
     home = browser.get("/").text
-    assert "1 dismissed finding" in home and _summary_values(home)["Needs review"] == "1"
+    assert "1 dismissed finding" in home and _summary_values(home)["Findings needing review"] == "1"
     products = products_page(env, "Acme", "tech")
     assert "1 CVE" in products and f"exact_asset={asset.asset_id}" in products
     query = {"current": "web", "exact_asset": asset.asset_id}
     page = browser.get("/findings", query_string=query).text
-    assert _summary_values(page)["Needs review"] == "1"
+    assert _summary_values(page)["Findings needing review"] == "1"
     assert id_for(50) in page and "Dismissed by admin" in page
     assert id_for(50) not in browser.get("/findings", query_string={**query, "work": "open"}).text
 
@@ -223,11 +223,11 @@ def test_auto_web_dismissal_keeps_all_exposures_and_one_open_item(site):
     dismiss(browser)
     home = browser.get("/").text
     assert "1 dismissed finding" in home and _summary_values(home)["Affected findings"] == "2"
-    assert 'aria-label="Acme · Affected · 2"' in browser.get("/watch/clients").text
+    assert 'aria-label="Acme · Affected advisories · 2"' in browser.get("/watch/clients").text
     assert products_page(env, "Acme", "tech").split("</table>")[0].count("1 CVE</a>") == 2
     for query, count in (("", "2"), ("work=open", "1"), ("work=dismissed", "1")):
         page = browser.get("/findings?" + query).text
-        assert _summary_values(page)["Affected"] == "2"
+        assert _summary_values(page)["Affected findings"] == "2"
         assert f"{count} matching finding" in page
 
 

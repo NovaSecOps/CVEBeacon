@@ -610,7 +610,7 @@ def test_exact_work_list_totals_and_coverage(ready):
     query = "work=open&current=yes&client=Example&exact_asset=a&exact_advisory=" + CVE
     page = client.get("/findings?" + query).text
     assert "1 dismissed hidden" in page and "0 matching findings" in page
-    assert _summary_values(page)["Affected"] == "1"
+    assert _summary_values(page)["Affected findings"] == "1"
     assert "Example East" not in page
     assert "Dismissed by admin" in client.get("/findings?" + query.replace("open", "dismissed")).text
     assert "1 matching finding" in client.get("/findings?work=open&exact_asset=ab").text

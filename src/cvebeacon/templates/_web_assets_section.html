@@ -50,8 +50,8 @@
 {% set tabs = [
   {'label': 'Overview', 'url': url_for('web.index', client=client), 'current': section.page == 'overview'},
   {'label': 'Sites', 'url': url_for('web.sites', client=client), 'current': section.page == 'sites', 'count': counts.get('sites', 0), 'tone': 'neutral'},
-  {'label': 'Detection', 'url': url_for('web.detection', client=client), 'current': section.page == 'detection', 'count': counts.get('detection', 0), 'tone': 'warning'},
-  {'label': 'Products', 'url': url_for('web.products', client=client), 'current': section.page == 'products', 'count': counts.get('products', 0), 'tone': 'info'}
+  {'label': 'Detection', 'url': url_for('web.detection', client=client), 'current': section.page == 'detection', 'count': counts.get('detection', 0), 'tone': 'warning', 'unit': 'to review'},
+  {'label': 'Products', 'url': url_for('web.products', client=client), 'current': section.page == 'products', 'count': counts.get('products', 0), 'tone': 'info', 'unit': 'ready to add'}
 ] %}
 {% if show_changes %}{% set tabs = tabs + [
   {'label': 'Changes', 'url': url_for('web.changes', client=client), 'current': section.page == 'changes'}
