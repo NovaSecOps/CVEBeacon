@@ -11,6 +11,7 @@ import subprocess
 import sqlite3
 from contextlib import closing
 import stat
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,11 +109,33 @@ def test_open_reader_blocks_restore_until_closed(tmp_path, monkeypatch):
     with cfg.config_path.open("rb"), monkeypatch.context() as patch:
         # Exhaust the bounded wait immediately without delaying recovery.
         times = iter(range(0, 100, 3))
-        patch.setattr(publication, "time", type("Clock", (), {"monotonic": lambda: next(times)}))
+        patch.setattr(publication, "time", SimpleNamespace(monotonic=lambda: next(times)))
         with pytest.raises(backup.BackupError, match="close open readers") as error:
             backup.restore(cfg, saved.id)
         assert str(cfg.config_path) in str(error.value)
         assert folders.pending_restore(cfg)
+    backup.restore(cfg, saved.id)
+    check(cfg, True)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory handle without delete sharing")
+def test_busy_live_folder_preserves_originals_then_restores(tmp_path, monkeypatch):
+    import ctypes
+    from cvebeacon import windows_private
+
+    cfg, saved = example(tmp_path)
+    directory = tmp_path / "web-assets"
+    handle = windows_private._create(str(directory), 0x80000000, 3, None, 3, 0x02200000, None)
+    assert handle != ctypes.c_void_p(-1).value
+    try:
+        monkeypatch.setattr(folders, "time", SimpleNamespace(sleep=lambda _: None))
+        with pytest.raises(backup.BackupError, match="previous state restored") as error:
+            backup.restore(cfg, saved.id)
+        assert str(directory) in str(error.value)
+        assert not folders.pending_restore(cfg)
+        check(cfg, False)
+    finally:
+        windows_private._close(handle)
     backup.restore(cfg, saved.id)
     check(cfg, True)
 

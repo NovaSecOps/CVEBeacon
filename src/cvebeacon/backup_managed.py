@@ -92,8 +92,11 @@ def _configured_paths(config: AppConfig) -> set[str]:
 
 
 def changed_ns(info: os.stat_result) -> int:
-    # Windows can report a different st_ctime for an open file than for its path.
-    return getattr(info, "st_birthtime_ns", info.st_ctime_ns)
+    # Windows path and handle signatures agreed with birth time and the
+    # original mtime. Keep POSIX ctime even when birth time is available.
+    if os.name == "nt" and hasattr(info, "st_birthtime_ns"):
+        return info.st_birthtime_ns
+    return info.st_ctime_ns
 
 
 def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None:
@@ -120,7 +123,13 @@ def _check_private(path: Path, info: os.stat_result, *, directory: bool) -> None
                 "(mode 600) and readable by the CVEBeacon account")
     elif os.name == "nt":
         from .windows_private import validate_readable_path
-        validate_readable_path(path)
+        try:
+            validate_readable_path(path)
+        except (CVEBeaconError, OSError):
+            kind = "folder" if directory else "file"
+            raise ManagedSourceError(
+                f"a managed {kind} is not private or cannot be read; set an owner-only "
+                "Windows ACL granting the CVEBeacon account read access") from None
 
 
 def _directory_chain(parent: Path) -> tuple[tuple[int, int], ...] | None:
@@ -174,6 +183,16 @@ def _limit(role: str, name: str) -> int | None:
             return 128 if suffix == ".sync-mode" else MAX_BYTES
         if role == WEB and suffix in WEB_SUFFIXES:
             return 65536 if suffix.endswith(MANIFEST) else MAX_BYTES
+    # A noncanonical spelling on Windows can refer to a live managed file.
+    # Neither omit it silently nor carry it into a replacement as a local file.
+    if os.name == "nt":
+        if role == INVENTORIES:
+            alias = (name.lower() == client_archive.ARCHIVE_DIRECTORY
+                     or managed_inventory.is_managed_storage_name(name, ignore_case=True))
+        else:
+            alias = name != name.lower() and _limit(role, name.lower()) is not None
+        if alias:
+            raise ManagedSourceError("a managed name has unexpected letter case; correct it before backup or restore")
     return None
 
 

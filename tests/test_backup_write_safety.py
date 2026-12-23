@@ -130,6 +130,33 @@ def _manifest_matches(path: Path, target: str | None) -> bool:
     return isinstance(section, dict) and section.get("status") == target
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete sharing")
+def test_manifest_publication_waits_for_a_brief_reader(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from cvebeacon import publication
+
+    config = write_config(tmp_path, inventory=False)
+    write(config.inventory_directory / CURRENT)
+    publish = backup._write_manifest
+    closed = []
+
+    def read_baseline(destination, value):
+        if value["managed"]["status"] != "included":
+            return publish(destination, value)
+        with (destination / "manifest.json").open("rb") as reader:
+            def release(_):
+                reader.close()
+                closed.append(True)
+            clock = SimpleNamespace(monotonic=iter([0, 1, 3]).__next__, sleep=release)
+            monkeypatch.setattr(publication, "time", clock)
+            publish(destination, value)
+
+    monkeypatch.setattr(backup, "_write_manifest", read_baseline)
+    created = backup.create(config)
+    assert closed == [True] and created.managed == "included"
+    assert backup.verify(config, created.id).managed == "included"
+
+
 @pytest.mark.parametrize("interrupt", ["replace", "cleanup"])
 @pytest.mark.parametrize(
     "include_managed,target",

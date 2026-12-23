@@ -314,6 +314,14 @@ def test_verify_does_not_depend_on_current_configuration(config, destination, tm
     assert snapshot(tmp_path) == before
 
 
+def change_open_source(path, data):
+    if os.name == "nt":
+        # Windows can refuse replacement until the reading handle closes.
+        path.write_bytes(data)
+    else:
+        write(path, data)
+
+
 def test_changed_source_retries_once_then_fails_cleanly(config, destination, monkeypatch):
     source = write(config.inventory_directory / CURRENT, b"first")
     write(config.inventory_directory / "unassigned.json", b"second")
@@ -324,9 +332,9 @@ def test_changed_source_retries_once_then_fails_cleanly(config, destination, mon
     def change(fd, count):
         nonlocal seen
         data = original(fd, count)
-        if data and seen < 2:
+        if data and count > 1 and seen < 2:  # Exclude the one-byte EOF probe.
             seen += 1
-            source.write_bytes(b"changed" + b"x" * seen)
+            change_open_source(source, b"changed" + b"x" * seen)
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -347,7 +355,7 @@ def test_changed_source_once_succeeds_on_retry(config, destination, monkeypatch)
         data = original(fd, count)
         if data and seen == 0:
             seen += 1
-            source.write_bytes(b"changed once")
+            change_open_source(source, b"changed once")
         return data
 
     monkeypatch.setattr(os, "read", change)
@@ -507,7 +515,9 @@ def test_path_and_open_file_have_the_same_signature(tmp_path, mtime):
     assert payload._signature(by_path) == payload._signature(by_file)
 
 
-def test_posix_signature_preserves_metadata_change_time():
-    if os.name == "posix":
-        from types import SimpleNamespace
-        assert managed.changed_ns(SimpleNamespace(st_birthtime_ns=1, st_ctime_ns=2)) == 2
+def test_signature_uses_creation_time_only_on_windows():
+    from types import SimpleNamespace
+
+    both = SimpleNamespace(st_birthtime_ns=1, st_ctime_ns=2)
+    assert managed.changed_ns(both) == (1 if os.name == "nt" else 2)
+    assert managed.changed_ns(SimpleNamespace(st_ctime_ns=2)) == 2
