@@ -19,7 +19,7 @@ from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import cvss_metrics, now_health
 from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
-from .sources.osv import OSVSource, OSVResult, UNSUPPORTED_IDENTITY, query_identity
+from .sources.osv import ADVISORY_GONE_ERROR, OSVSource, OSVResult, UNSUPPORTED_IDENTITY, query_identity
 
 
 class QueryEngine:
@@ -143,7 +143,12 @@ class QueryEngine:
                     try:
                         records[identifier] = self.osv.record(identifier)
                     except SourceError as exc:
-                        error = str(exc)
+                        # OSV answered the query. A deleted advisory leaves a lasting gap here,
+                        # but any other error still counts as a failed lookup.
+                        if exc.status_code != 404:
+                            error = str(exc)
+                        elif error is None:
+                            error = ADVISORY_GONE_ERROR
             return query_package(self, asset, OSVResult(tuple(records.values()), error, data.matched_ids), history)
         health: list[SourceHealth] = []
         claims: dict[str, list[Vulnerability]] = defaultdict(list)
@@ -185,12 +190,10 @@ class QueryEngine:
         else:
             health.append(now_health("nvd", HealthStatus.DISABLED, "disabled by configuration"))
 
-        euvd_ids = set()
         if self.config.sources.euvd_enabled:
             try:
                 values = self.euvd.search(asset.vendor, asset.product)
                 for vuln, item in values:
-                    euvd_ids.add(vuln.cve_id)
                     claims[vuln.cve_id].append(vuln)
                     evidence[vuln.cve_id].append(item)
                 message = f"{len(values)} product search results"
@@ -220,7 +223,8 @@ class QueryEngine:
                         if item.details.get("state") == "REJECTED":
                             claims[identifier] = [replace(vuln, rejected=True) for vuln in claims[identifier]]
                 except (SourceError, ValueError) as exc:
-                    if (getattr(exc, "status_code", None) == 404 and identifier in euvd_ids
+                    # Findings from earlier scans count too. EUVD may no longer list them.
+                    if (getattr(exc, "status_code", None) == 404
                             and identifier not in nvd_ids and self._absent_from_nvd(identifier)):
                         missing_records += 1
                     else:

@@ -9,7 +9,7 @@ from .models import Applicability as A, Evidence, Finding, HealthStatus as H, Qu
 from .osv_applicability import evaluate_osv
 from .reconcile import merge_vulnerabilities, reconcile
 from .sources.common import best_cvss, cve_id, cve_ids, now_health
-from .sources.osv import ADVISORY_LIMIT_ERROR, BASE_URL
+from .sources.osv import ADVISORY_GONE_ERROR, ADVISORY_LIMIT_ERROR, BASE_URL
 from .identity import name_key
 
 
@@ -121,7 +121,8 @@ def _package_groups(records, history, *, incomplete):
 
 
 def query_package(engine, asset, data, history=()):
-    health = [now_health("osv", H.DEGRADED if data.error and data.records else H.FAILED if data.error else H.OK,
+    lasting_gap = data.error in (ADVISORY_LIMIT_ERROR, ADVISORY_GONE_ERROR)
+    health = [now_health("osv", H.OK if not data.error else H.DEGRADED if data.records or lasting_gap else H.FAILED,
                          data.error or f"{len(data.records)} package advisory records retrieved")]
     findings = []
     for identifiers, records, parts in _package_groups(data.records, history, incomplete=bool(data.error)):
@@ -280,4 +281,4 @@ def query_package(engine, asset, data, history=()):
         coverage, reason = A.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
     return QueryResult(asset, tuple(sorted(enriched, key=lambda f: f.vulnerability.primary_id)),
                        tuple(health), coverage, reason, by_cve,
-                       capped_source="osv" if data.error == ADVISORY_LIMIT_ERROR else None)
+                       capped_source="osv" if lasting_gap else None)
