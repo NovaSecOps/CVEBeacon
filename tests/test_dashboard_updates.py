@@ -544,7 +544,7 @@ def test_confirmation_needs_review_in_this_session(updates):
     assert response.status_code == 303
     page = second.get(response.location).text
     assert "in this session" in page and "review the version" in page and "confirm again" in page
-    assert "Update request not sent" in page
+    assert "This confirmation was not used" in page
     assert not path.exists() and not any(row.action.startswith("update_request:") for row in users.audit_entries())
     assert submit(first, "/updates/request", version="0.5.0", confirm="0.5.0").status_code == 303
     assert updater.read_request(path) == "0.5.0"
@@ -603,6 +603,8 @@ def test_double_confirmation_only_queues_and_audits_once(updates, consumed):
     if consumed:
         assert updater.consume_request(config.config_path) == "0.4.1"
     assert submit(client, "/updates/request", version="0.4.1", confirm="0.4.1").status_code == 303
+    page = client.get("/updates/").text
+    assert "may have been sent" in page and "not sent" not in page
     assert sum(a.action == "update_request:0.4.1" for a in users.audit_entries()) == 1
     if consumed:
         assert not path.exists()

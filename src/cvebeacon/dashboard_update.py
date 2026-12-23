@@ -231,8 +231,9 @@ def create_blueprint(config):
                 fields={"version": target}, cancel=url_for("updates.index"),
             )
         if not pending:
-            flash("There is no matching review in this session. Check for a waiting request first. "
-                  "To try again, choose Request update, review the version and confirm again.", "update_request_failed")
+            flash("There is no matching review in this session. If you already confirmed, your request may have been "
+                  "sent. Wait for its result here. Otherwise choose Request update, review the version and confirm "
+                  "again.", "update_request_failed")
             return redirect(url_for("updates.index"), code=303)
         current = version("cvebeacon")
         if read_status(config).get("available") != target or release_version(target) <= release_version(current):

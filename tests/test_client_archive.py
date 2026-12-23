@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -178,6 +179,21 @@ def test_stopped_before_manifest_publication(tmp_path, stage, retry):
         assert not any(row.action.startswith("client_") for row in users.audit_entries())
     assert not folder.exists() and not list_archives(config)
     assert {name: (config.inventory_directory / name).read_bytes() for name in payloads} == payloads
+
+
+def test_manifest_draft_allows_different_path_and_handle_times(tmp_path, monkeypatch):
+    # Python 3.12 and later on Windows report another st_ctime for an open file.
+    folder = tmp_path / f"{managed_client_key(CLIENT)}-20260101T120000000000Z"
+    draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    fstat = os.fstat
+
+    def handle_times(descriptor):
+        info = fstat(descriptor)
+        values = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+        return SimpleNamespace(**{**values, "st_ctime_ns": info.st_ctime_ns + 1})
+
+    monkeypatch.setattr(os, "fstat", handle_times)
+    assert client_archive._manifest_draft(folder) == draft
 
 
 @pytest.mark.parametrize("damage", ["extra", "name", "linked", "directory", "oversize", "payload"])

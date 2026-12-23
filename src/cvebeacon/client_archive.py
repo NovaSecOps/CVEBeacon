@@ -299,8 +299,9 @@ def _manifest_draft(folder):
     path = folder / first.name
     # A short write may stop anywhere in the fixed header, even before byte one.
     prefix = f'{{"version":{MANIFEST_VERSION},"client_key":"{folder.name[:64]}","client":'.encode()
+    # Path and handle times can differ on Windows. Compare the path with itself.
+    before = path.lstat()
     with os.fdopen(private_file(path, readonly=True), "rb") as stream:
-        before = os.fstat(stream.fileno())
         if (before.st_size > MAX_MANIFEST_BYTES or stream.read(len(prefix)) != prefix[:before.st_size]
                 or _metadata(path.lstat()) != _metadata(before)):
             raise error
