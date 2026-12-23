@@ -45,17 +45,18 @@
 {% macro day(value) %}{% if value %}<time datetime="{{ value }}">{{ value[:10] }}</time>{% else %}—{% endif %}{% endmacro %}
 
 {% macro status_badge(row) %}
-{{ badge('Awaiting scan', 'neutral') if row.coverage == 'awaiting_scan' else badge(status_labels[row.status], status_badges[row.status]) }}
+{% set label = coverage_label(row) %}
+{% if label %}<span class="muted">{{ label }}</span>{% else %}{{ badge(status_labels[row.status], status_badges[row.status]) }}{% endif %}
 {% endmacro %}
 
 {% macro cve_details(row) %}
 {% if row['coverage'] == 'awaiting_scan' %}
 Awaiting scan
-{% elif row['coverage'] == 'unavailable' %}
+{% elif row['window_count'] is none and not row.cves %}
 Unavailable
-{% elif row['window_count'] %}
+{% elif row['window_count'] or row.cves %}
 <details class="tech-report-cves"{% if printable %} open{% endif %}>
-  <summary>CVEs ({{ row['window_count'] }})</summary>
+  <summary>{% if row.window_count is none %}Known CVEs{% else %}CVEs ({{ row['window_count'] }}){% endif %}</summary>
   <ul>
     {% for cve in row['cves'] %}
     <li>
