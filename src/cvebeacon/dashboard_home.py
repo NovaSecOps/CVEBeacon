@@ -174,6 +174,7 @@ def home_cache_key(config) -> tuple:
     return (
         str(config.database_path),
         _path_fingerprint(config.database_path),
+        _path_fingerprint(getattr(config, "config_path", None)),
         str(config.watch.database),
         _path_fingerprint(config.watch.database),
         bool(config.watch.enabled),
