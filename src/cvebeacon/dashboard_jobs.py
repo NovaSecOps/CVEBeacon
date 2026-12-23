@@ -1210,9 +1210,9 @@ class JobManager(_JobLane):
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)
-            if (code == 2 and job.operation in {"scan", "run"}
-                    and f"error: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
-                message = STORED_FINDING_ERROR
+            if (job.operation in {"scan", "run"}
+                    and f"warning: {STORED_FINDING_ERROR}" in self.store.log_tail(job).splitlines()):
+                message = f"{message}. {STORED_FINDING_ERROR}"
         if job.operation == "backup-restore":
             details = [line for line in self.store.log_tail(job).splitlines()
                        if line.startswith(("restored ", "Managed files ", "warning:", "error:", "restore failed"))]

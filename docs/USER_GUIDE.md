@@ -245,7 +245,8 @@ Deleting and restoring require an account with
 Open **Clients → Removed clients**. Choose a complete archive by date,
 check what it contains and type the name to restore it. The profile, inventory
 and saved versions in that archive come back. Restore consumes the archive
-and cannot overwrite a recreated client. Run a scan. Confirm a new detection
+and cannot overwrite a recreated client. Restoring the inventory ends the
+dismissals for its assets. Run a scan before making new decisions. Confirm a new detection
 before using Auto. To resume host exposure lookups, acknowledge them again on
 the client's exposure page.
 
@@ -344,14 +345,15 @@ Run a complete monitoring scan and create an XLSX report:
 cvebeacon --config cvebeacon.toml scan --report xlsx
 ```
 
-The run queries each identical component identity/version target once, then associates results with each asset ID. Completed findings, source health, events, and pending notification work are committed together. A run that fails before commit does not appear as successful state. Notification attempts occur after this commit so failures can retry safely.
+The run shares discovery for identical software targets. Each asset keeps its own history, so two assets with the same package and version can need different alias checks. Completed findings, source health, events, and pending notification work are committed together. A run that fails before commit does not appear as successful state. Notification attempts occur after this commit so failures can retry safely.
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
-If a stored finding cannot be read, the scan stops with exit code 2 and keeps
-the earlier findings. Check the monitoring database before scanning again.
+If a stored finding cannot be read, the scan continues with the other findings.
+It warns and reports incomplete coverage if the advisory appears again or
+coverage for that asset is uncertain. Check the monitoring database.
 
 Package/PURL identities, category and system grouping work in all four input formats; `examples/general.toml` demonstrates a mixed inventory. An optional `client` label assigns an asset to a client for alert and dashboard reporting; it never affects applicability or source queries. Assets with no client stay in scans and findings and can trigger alerts under the configured rules. No accounts or credentials are needed for core scans.
 
@@ -375,7 +377,9 @@ The version is optional. A PURL or CPE can include it. Without a version,
 enabled sources check supported identities across versions within their limits.
 Compare the installed version with each advisory.
 Exit code `0` means the query ran. Check coverage and source status even if
-the list is empty. A manual query saves no scan or history.
+the list is empty. A manual query saves no scan or history and never reads
+or changes dismissals. A missing answer from an enabled exploitation list
+leaves the status unknown unless another answer confirms a listing.
 
 Query a current inventory asset by ID:
 
@@ -384,6 +388,35 @@ cvebeacon asset asset-001
 ```
 
 These commands print JSON and do not mutate scheduled finding fingerprints or notification delivery state. Manual investigation therefore cannot suppress a later monitoring alert.
+
+### Keep a checked finding off the work list
+
+On **Findings**, select **Dismiss**. Give a reason, explain it in one line
+and choose a date. Confirm, then use **Open work** to hide dismissed findings.
+**All**, exposure totals, alerts, reports and exports still include them.
+Without a known version or exact commit, you can dismiss a finding for up to
+seven days. This also applies to products detected on websites.
+
+The finding returns at midnight UTC on the chosen date. A scan ends the
+dismissal sooner for exploitation, ransomware evidence, a first or higher
+CVSS score, rejection or a changed or disputed assessment. A conclusive
+**Not affected** result also ends it. The comparison uses the previous
+stored observation. Open the decision details to see why and when it ended.
+To end it yourself, choose **Reopen finding**.
+
+If a scan sees a different version or identity, the old dismissal ends
+even if that scan found no matching advisory. A backup restore reopens all
+findings. Restoring a removed client reopens findings for the assets in its
+restored inventory. Scan again before making a new decision.
+
+A changed asset or product mapping also puts the finding on Open work, as do
+eight days without confirmation. If an enabled exploitation list had no answer
+for the finding when it was last confirmed, it returns to Open work at once.
+If EUVD has no record of a product, its findings can reopen after eight days.
+Package advisories without a CVE cannot be dismissed while an enabled list
+requires a CVE.
+Use a named account with View and Dismiss findings. Keep explanations free
+of secrets. See [permissions and date limits](DASHBOARD.md#dismiss-or-reopen-a-finding).
 
 ## 7. History and reports
 
@@ -462,7 +495,13 @@ Source health is recorded per asset and source. Home summarises observations by 
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
-An incomplete core refresh retains prior stored findings rather than marking them resolved. Failed CISA KEV and EU KEV refreshes retain previous membership and its original evidence timestamps in monitoring state. Missing findings are never automatically resolved or deleted. Previously observed CVEs for the same product/version are refreshed even if discovery no longer returns them, allowing rejected records to produce material events. Source health must be read alongside stored findings. There is no persistent offline source cache; retained findings are historical observations, not fresh source responses.
+During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
+
+When a core source or KEV list recovers for the same target, monitoring updates the evidence silently if applicability, rejection status, score, CVSS version and positive KEV listings are unchanged. Changes to affected versions still trigger alerts during an EPSS outage or a package metadata outage when OSV is healthy.
+
+If a stored finding cannot be read, the scan continues with the other findings. It warns once and exits with incomplete coverage if the advisory appears again or coverage for that asset is uncertain. A complete observation can replace the damaged row. If the asset has left the inventory or a complete search no longer finds the advisory, the row stays in history without affecting the scan's exit code. The dashboard still flags incomplete totals.
+
+Failed CISA KEV and EU KEV refreshes retain previous membership and its original evidence timestamps in monitoring state. Missing findings are never automatically resolved or deleted. Previously observed CVEs for the same product/version are refreshed even if discovery no longer returns them, allowing rejected records to produce material events. Source health must be read alongside stored findings. There is no persistent offline source cache; retained findings are historical observations, not fresh source responses.
 
 Validate local configuration and state access:
 
