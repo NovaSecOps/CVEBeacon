@@ -3,7 +3,7 @@
 {% macro recovery_advice() %}<p>If the updater is running, wait. Run <code>cvebeacon update recover</code> only if no updater is running. You need administrator access.</p>{% endmacro %}
 {% block title %}Updates · CVEBeacon{% endblock %}
 {% block content %}
-{{ page_header('Updates', 'Check whether a newer CVEBeacon release is available and, as an administrator, request an update.') }}
+{{ page_header('Updates', 'Check whether a newer CVEBeacon release is available.') }}
 {% with feedback = get_flashed_messages(with_categories=true, category_filter=['update_check', 'update_check_failed', 'update_request_failed']) %}
 {% for category, message in feedback %}{% call callout('success' if category == 'update_check' else 'warning', 'This confirmation was not used' if category == 'update_request_failed' else 'Release check') %}<p>{{ message }}</p>{% endcall %}{% endfor %}
 {% endwith %}
@@ -22,7 +22,7 @@
 {% if status.last_update %}<p class="muted">Last update: {{ status.last_update.result }} ({{ status.last_update.version or 'unspecified version' }}){% if status.last_update.time_display %} at {{ status.last_update.time_display }}{% endif %}</p>{% endif %}
 {% if status.last_attempt %}<p class="muted">Last manual refusal: {{ status.last_attempt.result }} ({{ status.last_attempt.version or 'unspecified version' }}){% if status.last_attempt.time_display %} at {{ status.last_attempt.time_display }}{% endif %}</p>{% endif %}
 </details>{% endif %}
-{% if status.failure %}{% call callout('danger', 'The last update needs attention') %}<p>{{ status.failure }}</p>{% if status.failure_action == 'recover' %}{{ recovery_advice() }}{% elif status.failure_action %}<p>Run <code>cvebeacon update apply</code> as an administrator to see details.</p>{% endif %}{% endcall %}{% endif %}
+{% if status.failure %}{% call callout('danger', 'The last update needs attention') %}<p>{{ status.failure }}</p>{% if status.failure_action == 'recover' %}{{ recovery_advice() }}{% elif status.failure_action %}<p>Check the updater log for details. Run <code>cvebeacon update apply</code> only when ready to install as an administrator.</p>{% endif %}{% endcall %}{% endif %}
 {% if status.recovery_text %}{% call callout('info' if status.recovery_title else 'danger', status.recovery_title or 'Update recovery needs attention') %}<p>{{ status.recovery_text }}</p>{% if status.recovery_detail %}<p>{{ status.recovery_detail }}</p>{% endif %}{{ recovery_advice() }}{% endcall %}{% endif %}
 {% if status.finalization_text %}{% call callout('warning', 'Update finalization needs attention') %}<p>{{ status.finalization_text }}</p>{% if status.finalization_recover and not status.recovery_text %}{{ recovery_advice() }}{% endif %}{% endcall %}{% endif %}
 {% endcall %}
@@ -32,17 +32,17 @@
 {% endcall %}
 {% endif %}
 {% if accounts and current_user.is_admin and enabled %}
-{% call card('Administrator actions', 'Check again now, or request that the available version is installed.') %}
+{% call card('Administrator actions') %}
 <form method="post" action="{{ url_for('updates.check_now') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="form-actions">{{ button('Check for updates', kind='secondary') }}</div></form>
 {% if damaged %}
 {% call callout('warning', 'Check the update request') %}
 <p>CVEBeacon cannot read a valid request from <code>update-request.json</code> beside the configuration file. Leave it in place.</p>
-<p>Check the updater log. If no updater is running, an administrator can run <code>sudo systemctl start cvebeacon-update.service</code> to process the file. Check the result here before trying again.</p>
+<p>Check the updater log. Starting the service can install a valid pending request. If no updater is running, an administrator can run <code>sudo systemctl start cvebeacon-update.service</code> to process the file. Check the result here before trying again.</p>
 {% endcall %}
 {% elif waiting %}
 {% call callout('info', 'Update request for ' ~ waiting ~ ' is waiting') %}
 <p>The updater has not picked up this request yet. If it stays here, run <code>systemctl status cvebeacon-update.path</code> on the server and check the update service log.</p>
-<p>If the watcher is inactive, fix any reported problem and run <code>sudo systemctl start cvebeacon-update.path</code> to retry this request.</p>
+<p>Starting the watcher can install a valid pending request. If it is inactive, fix any reported problem and run <code>sudo systemctl start cvebeacon-update.path</code> to retry this request.</p>
 {% endcall %}
 {% elif status.available and not notice and not status.pending %}
 <form method="post" action="{{ url_for('updates.queue') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ status.available }}">

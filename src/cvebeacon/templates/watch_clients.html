@@ -37,7 +37,7 @@
 
 {{ client_warning(scan_status) }}
 {% if can_add and notice.deleted %}
-{% call callout('success', 'Client deleted') %}
+{% call callout('success', 'Client removed') %}
 <p>Web assets and scan history were kept. Open <a href="{{ url_for('client_inventory.removed') }}">Removed clients</a> to restore this archive.</p>
 <code>{{ notice.deleted }}</code>
 {% endcall %}

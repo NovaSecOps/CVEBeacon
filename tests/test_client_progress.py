@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from html import unescape
+from importlib.resources import files
 import json
 import random
 import re
@@ -231,6 +232,33 @@ def test_partial_checks_and_absent_clients(page):
     assert "Not compared" in text and "No longer found · 3" not in text
     assert "No earlier results for this client" in text and "No latest results for this client" in text
     assert all(name in text for name in ["BLIND", "OUTAGE", "UNCERTAIN", "GONE", "NEW"])
+    for output in (body(browser), text):
+        assert "5 advisories not compared" in output
+        assert overview(output)[-1][-3:] == ("0", "0", "3")
+        assert overview(output)[1][0] == "Earlier 1 not compared"
+        assert overview(output)[2][0] == "Later 1 not compared"
+    assert "Asset removed" not in text
+
+
+def test_progress_key_and_running_print_header(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, result("a", "ONE"), result("b", client="Birch"))
+    scan(store, NOW, result("a", version="unknown"), result("b", "?TWO", client="Birch"))
+    for selection in ({}, {"client": "Alder"}):
+        for output in ({}, {"print": "yes"}):
+            text = body(browser, **selection, **output)
+            assert "source, version or scan detail" in text and "missed a required source" not in text
+            assert "Known exploited counts affected advisories on the CISA or EU" in text
+            assert "CVSS rates severity from 0 to 10" in text and "New includes" in text
+            assert "only comparable advisories" in text
+            if output:
+                headers = re.findall(r'<header class="progress-running">(.*?)</header>', text, re.S)
+                labels = ["Alder"] if selection else ["All clients", "Alder", "Birch"]
+                for header, label in zip(headers, labels, strict=True):
+                    assert label in header and "2026-10-01" in header and "2026-10-31" in header
+    css = files("cvebeacon").joinpath("static/client_progress.css").read_text(encoding="utf-8")
+    assert "table-header-group" in css and "counter(page)" in css
 
 
 def test_missing_version_and_hidden_review_are_not_evidence_of_a_change(page):
@@ -244,6 +272,20 @@ def test_missing_version_and_hidden_review_are_not_evidence_of_a_change(page):
     assert "No longer found 0" in plain(text)
     assert "Version not recorded" in text and "Version changed" not in text
     assert "Not compared · 2" in text
+
+
+def test_uncompared_detail_keeps_both_observations_without_a_trend(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, THEN, risk(score=8.5, cisa=True))
+    latest = scan(store, NOW, risk(score=5.0))
+    with store.transaction() as db:
+        db.execute("INSERT INTO source_health VALUES (?, 'one', 'epss', 'failed', ?, '', NULL)", (latest, NOW))
+    for query in ({}, {"print": "yes"}):
+        section = plain(body(browser, **query).split("Not compared · 1")[1])
+        assert "→" not in section
+        assert "CVSS earlier 8.5 · latest 5.0" in section
+        assert "Known exploited earlier Yes · latest No" in section
 
 
 def test_ambiguous_aliases_and_changed_status(page):
@@ -329,7 +371,7 @@ def test_unchecked_list_cannot_prove_no(page, old, new, expected):
                             cisa_kev="ok", eu_kev="ok" if new else "disabled"))
     text = plain(body(browser))
     assert f"Known exploited {expected}" in text
-    assert "CISA and EU" in text
+    assert "CISA or EU" in text
 
 
 def test_list_switched_off_retains_only_positive_detail(page):
@@ -364,7 +406,7 @@ def test_only_enabled_lists_count(page, monkeypatch, cisa, eu, vc, lists, answer
     text = plain(body(browser))
     if answer:
         assert f"Known exploited {answer}" in text
-        assert f"Known exploited uses {lists}." in text
+        assert f"Known exploited counts affected advisories on the {lists} list." in text
     else:
         assert "No exploitation lists enabled" in text and "Known exploited 0" not in text
         assert "Known exploited Yes" not in text
@@ -759,7 +801,7 @@ def expected(client, old, new, past, latest):
     def pair(left, right):
         return f"{left if before else '—'} → {right if after else '—'}"
 
-    held = len(groups["Not compared"]) if before and after else 0
+    held = len(groups["Not compared"])
     row = (client + (" Partial checks" if partial else "") + (f" {held} not compared" if held else ""), pair(len(confirmed), len(affected)),
            pair(sum(any(past[n][1:]) for n in confirmed), sum(any(latest[n][1:]) for n in affected)),
            pair(len(prior - confirmed), len(current - affected)), pair(0, 0),
@@ -819,8 +861,10 @@ def test_random_histories_against_rendered_page(page):
                     for item in re.findall(r"<li>(.*?)</li>", section[2] if section else "", re.S):
                         n = int(re.search(r"CVE-2026-(\d+)", item)[1]) - 1000
                         values = [risk[n] for risk, found in [(past, prior), (latest, current)] if n in found]
-                        assert "CVSS " + " → ".join(str(v[0]) for v in values) in plain(item)
-                        assert "Known exploited " + " → ".join("Yes" if any(v[1:]) else "No" for v in values) in plain(item)
+                        held_pair = title == "Not compared" and len(values) == 2
+                        prefix, divider = ("earlier ", " · latest ") if held_pair else ("", " → ")
+                        assert "CVSS " + prefix + divider.join(str(v[0]) for v in values) in plain(item)
+                        assert "Known exploited " + prefix + divider.join("Yes" if any(v[1:]) else "No" for v in values) in plain(item)
                         if title == "No longer found":
                             assets = sorted(a for a, fields in old.items() if fields[0] == name and n in fields[3])
                             for asset in assets[:3]:

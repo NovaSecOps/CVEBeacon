@@ -151,6 +151,7 @@ def test_kev_counts_ignore_missing_cve_ids_and_deduplicate_matching_ids(tmp_path
     for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
         assert (f'<strong class="home-secondary-value">2</strong>'
                 f'<span class="home-secondary-label">{title}</span>') in secondary
+    assert secondary.count("2 affected assets") == 3
     assert ('<span class="stat-value">6</span>'
             '<span class="stat-label">Affected findings</span>') in home_kpis(page)
 
@@ -241,7 +242,7 @@ def test_kev_fix_preserves_affected_severity_and_needs_review_without_cve_ids(tm
     assert ('<span class="stat-value">1</span>'
             '<span class="stat-label">Findings needing review</span>') in kpis
     secondary = home_secondary(page)
-    for title in ("CISA KEV CVEs", "EU KEV CVEs", "VulnCheck KEV CVEs"):
+    for title in ("CISA KEV CVE", "EU KEV CVE", "VulnCheck KEV CVE"):
         assert (f'<strong class="home-secondary-value">1</strong>'
                 f'<span class="home-secondary-label">{title}</span>') in secondary
     severity = home_severity(page)
@@ -664,7 +665,7 @@ def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
         asset, (Finding(asset, vulnerability, A.AFFECTED, "high", "Synthetic evidence"),), ()
     )])
     page = client.get("/")
-    assert "VulnCheck KEV CVEs" not in home_secondary(page.text)
+    assert "VulnCheck KEV CVE" not in home_secondary(page.text)
     assert config.vulncheck_active() is False
 
     (tmp_path / "vulncheck.key").write_text(
@@ -672,9 +673,9 @@ def test_home_cache_key_includes_vulncheck_becoming_active(tmp_path):
     )
     assert config.vulncheck_active() is True
     secondary = home_secondary(client.get("/").text)
-    assert "VulnCheck KEV CVEs" in secondary
+    assert "VulnCheck KEV CVE" in secondary
     assert ('<strong class="home-secondary-value">1</strong>'
-            '<span class="home-secondary-label">VulnCheck KEV CVEs</span>') in secondary
+            '<span class="home-secondary-label">VulnCheck KEV CVE</span>') in secondary
 
 
 @pytest.mark.parametrize("next_key", ["before", "after"])

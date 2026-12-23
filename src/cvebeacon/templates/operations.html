@@ -99,7 +99,7 @@
 {% endif %}
 {% endif %}
 
-{% call card('Current and recent jobs', 'Jobs that are queued or running now, and the last run of each kind if it failed. Open the job history for earlier results.') %}
+{% call card('Current and recent jobs', 'Jobs that are queued or running now, and the last run of each kind if it failed.') %}
 {% if active is none %}
 {% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}
 {% endif %}
@@ -121,8 +121,8 @@
 </tr>{% endfor %}</tbody>
 </table>{% endcall %}
 {% elif active is not none and not external_runs %}
-{{ empty_state('No job is queued or running', 'Start one above, or open the job history to see earlier results.', url_for('operations.jobs'), 'View job history') }}
+<p>No job is queued or running.</p>
 {% endif %}
-<p class="muted"><a href="{{ url_for('operations.jobs') }}">Full job history</a>{% if accounts and 'manage_schedule' in permissions %} · <a href="{{ url_for('operations.schedule') }}">Schedule</a>{% endif %}</p>
+<p class="muted"><a href="{{ url_for('operations.jobs') }}">Job history</a>{% if accounts and 'manage_schedule' in permissions %} · <a href="{{ url_for('operations.schedule') }}">Schedule</a>{% endif %}</p>
 {% endcall %}
 {% endblock %}

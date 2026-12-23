@@ -14,7 +14,7 @@
 {% macro notes() %}
 <p class="muted">
 {% if report.lists %}
-Known exploited uses {% if report.lists|length > 1 %}{{ report.lists[:-1]|join(', ') }} and {% endif %}{{ report.lists[-1] }}.
+Known exploited counts affected advisories on the {% if report.lists|length > 1 %}{{ report.lists[:-1]|join(', ') }} or {% endif %}{{ report.lists[-1] }} list.
 {% else %}No exploitation lists enabled.{% endif %}
 Dismissed findings are included.</p>
 <details class="progress-terms"{% if printable %} open{% endif %}>
@@ -23,10 +23,10 @@ Dismissed findings are included.</p>
     <li>An advisory is a published security problem, usually a CVE. Each counts once per client.</li>
     <li>Assets without a client are excluded.{% if report.totals %} All clients can count an advisory for several clients.{% endif %}</li>
     <li>If any asset is affected, the advisory counts as affected. Other assets can still need review.</li>
-    <li>Known exploited counts affected advisories listed as used in attacks.</li>
-    <li>New advisories appear only in the latest scan. An advisory that returns keeps its first seen date.</li>
+    <li>CVSS rates severity from 0 to 10.</li>
+    <li>New includes only comparable advisories absent from the earlier scan. Those needing review count too. An advisory that returns keeps its first seen date.</li>
     <li>No longer found is not proof of a repair. An asset may have been removed or moved.</li>
-    <li>Inconclusive assets include checks needing review and searches with no results. Assets with incomplete checks missed a check in either scan. A dash means no comparison.</li>
+    <li>Inconclusive assets include checks needing review and searches with no results. Incomplete checks can mean a missing source, version or scan detail in one or both scans. A dash means no comparison.</li>
     <li>Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.</li>
   </ul>
 </details>
@@ -61,16 +61,18 @@ Dismissed findings are included.</p>
 {{ kev_badge('Yes') if value else 'No' if value is false else 'not recorded' }}
 {%- endmacro %}
 
-{% macro finding(entry, owner) %}
+{% macro finding(entry, owner, held) %}
 {% set item = entry.finding %}
 {% set previous = entry.previous %}
+{% set before = 'earlier ' if held else '' %}
+{% set separator = ' · latest ' if held else ' → ' %}
 <li>
   <div><strong>{{ identifier(item.cve or item.advisory, owner, entry) }}</strong>
     {% if item.cve and item.cve != item.advisory %}<span class="muted"> · {{ identifier(item.advisory, owner, entry) }}</span>{% endif %}
-    {% if report.lists %}<div>Known exploited {% if previous %}{{ kev(previous.exploited) }} → {% endif %}{{ kev(item.exploited) }}</div>{% endif %}
+    {% if report.lists %}<div>Known exploited {% if previous %}{{ before }}{{ kev(previous.exploited) }}{{ separator }}{% endif %}{{ kev(item.exploited) }}</div>{% endif %}
   </div>
   <div>
-    {% if entry.earlier %}Earlier only · {% elif previous and previous.affected != item.affected %}{{ 'Affected' if previous.affected else 'Needs review' }} → {% endif %}
+    {% if entry.earlier %}Earlier only · {% elif previous and previous.affected != item.affected %}{{ before|capitalize }}{{ 'Affected' if previous.affected else 'Needs review' }}{{ separator }}{% endif %}
     {{ 'Affected' if item.affected else 'Needs review' }}{% if item.affected and 'needs_review' in item.assets.values() %} · Also needs review on other assets{% endif %}
     {% if entry.reasons %}{% for line in entry.reasons %}<br>{{ line }}{% endfor %}
     {% else %} · {{ entry.assets|join(', ') }}{% endif %}
@@ -79,7 +81,7 @@ Dismissed findings are included.</p>
     {% if entry.excluded %}<br>An optional source is hidden. The two scans cannot be compared.{% endif %}
     {% if entry.ambiguous %}<br>Advisory identifiers overlap. The match is uncertain.{% endif %}
   </div>
-  <div class="muted">CVSS {% if previous %}{{ previous.score if previous.score is not none else 'not recorded' }} → {% endif %}{{ item.score if item.score is not none else 'not recorded' }}
+  <div class="muted">CVSS {% if previous %}{{ before }}{{ previous.score if previous.score is not none else 'not recorded' }}{{ separator }}{% endif %}{{ item.score if item.score is not none else 'not recorded' }}
     <br>First seen {{ watch_stamp(item.first_seen) if item.first_seen else 'not recorded' }}
   </div>
 </li>
@@ -134,7 +136,9 @@ Dismissed findings are included.</p>
 {% endif %}
 {% elif report.totals %}
 <div class="progress-overview">
-<div{% if not printable %} class="progress-paper"{% endif %}><h2 class="progress-paper">Client progress</h2>{{ times() }}</div>
+<header class="progress-running">
+<div{% if not printable %} class="progress-paper"{% endif %}><h2 class="progress-paper">Client progress · All clients</h2>{{ times() }}</div>
+</header>
 <h2>{{ report.total }} clients · Earlier → Latest</h2>
 {% if report.totals.gaps %}
 {% call callout('warning') %}Incomplete checks can lower counts.{% if not printable %} Select a client to see which checks were incomplete.{% endif %}{% endcall %}
@@ -172,11 +176,13 @@ Dismissed findings are included.</p>
 {% endif %}
 {% for row in report.clients if printable or report.single %}
 <article class="card progress-client break" id="client-{{ loop.index }}">
+  <header class="progress-running">
   <div class="progress-heading">
     <h2><span class="progress-paper">Client progress · </span>{{ row.name }}</h2>
     <span class="muted">Earlier → Latest</span>
   </div>
   <div{% if not printable %} class="progress-paper"{% endif %}>{{ times() }}</div>
+  </header>
   {% if not row.then %}<p>No earlier results for this client. Changes cannot be measured.</p>
   {% elif not row.now %}<p>No latest results for this client. Changes cannot be measured.</p>{% endif %}
   <dl class="progress-numbers">
@@ -193,7 +199,7 @@ Dismissed findings are included.</p>
   {% for section in row.sections %}
     <h3>{{ section.title }} · {{ section.total }}</h3>
     {% if section.total > section.rows|length %}<p class="muted">Showing {{ section.rows|length }} of {{ section.total }} advisories.</p>{% endif %}
-    <ul class="progress-list">{% for entry in section.rows %}{{ finding(entry, row.name) }}{% endfor %}</ul>
+    <ul class="progress-list">{% for entry in section.rows %}{{ finding(entry, row.name, section.title == 'Not compared') }}{% endfor %}</ul>
   {% else %}
     <p>No advisories recorded as affected or needing review for this client in the scans shown.</p>
   {% endfor %}

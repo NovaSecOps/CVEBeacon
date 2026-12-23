@@ -34,8 +34,8 @@ The backup contains:
   owns;
 - the configuration file;
 - managed data by default: managed inventory files (current inventories,
-  inventory history, client profiles, Web sync state and the hidden `.archive/` folders
-  of completed client deletion archives), `web-assets/` data and
+  inventory history, client profiles, Web sync state and complete archives
+  of removed clients in the hidden `.archive/` directory), `web-assets/` data and
   `web-inventory/` snapshots and their review metadata, reporting marks and
   removal markers;
 - referenced secret files only when **include secret files** is selected (or
@@ -417,7 +417,8 @@ retained count and the last backup time. Administrators can create a backup
 unticked to include managed files
 and optionally include secrets), verify one, download it, prune
 expired backups, and choose **Restore** to review one backup above the table
-before typing its identifier. The actions are next to the backup ID. The table
+before typing its identifier. The actions are next to the backup ID. Expand
+**Details** under the ID to see database versions. The table
 also shows the managed-data status of each backup. Check the date, replacement scope, included
 keys and live-only clients before confirming. Only administrators see backup
 and restore job output, including restore warnings.

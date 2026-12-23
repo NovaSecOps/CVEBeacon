@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Iterable
 
 from . import optional_sources
-from .applicability import (Decision, VERSION_UNKNOWN_REASON, evaluate_cve_evidence, evaluate_nvd_evidence,
+from .applicability import (Decision, UNIDENTIFIED_REASON, VERSION_UNKNOWN_REASON, evaluate_cve_evidence, evaluate_nvd_evidence,
                             exact_cpe_version, identity_text, known_version, wildcard_cpe_version)
 from .config import AppConfig
 from .errors import SourceError
@@ -283,7 +283,7 @@ class QueryEngine:
         findings.sort(key=priority)
         any_failed = any(item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} or (item.source in {"nvd", "cve_list", "euvd"} and item.status == HealthStatus.DISABLED) for item in health)
         if not cpe:
-            coverage, reason = Applicability.COVERAGE_UNKNOWN, "product identity could not be resolved unambiguously"
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, UNIDENTIFIED_REASON
         elif any_failed:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "one or more authoritative sources were unavailable or incomplete"
         elif not findings:

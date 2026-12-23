@@ -51,7 +51,12 @@
 </details>
 {% if filter_chips %}<ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ clear_filters_url }}">Clear all</a></li></ul>{% endif %}
 {% if total_findings or not (data.inventory_error or data.findings_incomplete) %}<p class="summary-line">{% if total_findings %}Showing {{ page_start }}–{{ page_end }} of {{ total_findings }} {% if data.findings_incomplete %}readable {% endif %}matching finding{{ '' if total_findings == 1 else 's' }} in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% else %}0 matching findings in {{ asset_count }} asset{{ '' if asset_count == 1 else 's' }}{% endif %}{% if active_filter_count %}. Filters are active; clear them to see the full list.{% endif %}</p>{% endif %}
+{% if filters.observation in ('incomplete', 'retained') %}
+<p>{% if filters.observation == 'incomplete' %}Incomplete shows{% else %}<a href="{{ findings_url(observation='incomplete') }}">Incomplete</a> shows{% endif %} findings returned by a partial check or left uncertain by a failed attempt.
+{% if filters.observation == 'retained' %}Retained{% else %}<a href="{{ findings_url(observation='retained') }}">Retained</a>{% endif %} shows earlier results the latest scan did not confirm, including those kept after a failed check.</p>
+{% endif %}
 {% call callout('warning' if coverage_total else 'info', 'Coverage warnings for current assets') %}
+{% if active_filter_count %}<p>Coverage is by asset. Only asset filters apply.</p>{% endif %}
 {% if not inventory_configured %}<p>No current inventory. Only stored observations are available.</p>
 {% elif data.inventory_error %}<p>Could not check coverage.</p>
 {% elif coverage_total %}

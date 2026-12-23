@@ -114,6 +114,40 @@ def test_ordinary_inventory_updates_clients_home_alerts_and_exports(mixed):
     assert snapshot.run_id == scan.run_id and len(snapshot.findings) == 152
 
 
+def test_an_update_that_leaves_no_findings_is_progress(mixed, monkeypatch):
+    config, _, browser = mixed
+    inventory(config, [ROWS[0], ROWS[0], ROWS[0], ROWS[4]])
+    assert cli._run_scan(config) in {0, 4}
+
+    def nothing_left(config):
+        engine = sources(config)
+        engine.nvd.vulnerabilities = lambda **kwargs: NVDResult()
+        engine.euvd.search = lambda vendor, product, **kwargs: []
+        engine.osv.query_many = lambda assets: {a.target_key: OSVResult() for a in assets}
+        return engine
+
+    monkeypatch.setattr(cli, "QueryEngine", nothing_left)
+    # A product and a package were updated. The others cannot be identified or kept their version.
+    inventory(config, ["Acme,widget,2,", "Acme,unknown,2,", "Acme,empty,1,", ",example,2,PyPI"])
+    assert cli._run_scan(config) == 4
+    rows = client_progress(config.database_path, oldest=True, printable=True)["clients"]
+    assert {row["name"]: (row["gone"], row["held"], row["gaps"]) for row in rows} == {
+        "Client-0": (1, 0, 0), "Client-1": (0, 1, 0), "Client-2": (0, 1, 0), "Client-3": (1, 0, 0)}
+    one = plain(browser.get(URL + "?oldest=yes&client=Client-3").text)
+    assert "Version changed · 1 → 2 · No results for the new version" in one
+
+
+@pytest.mark.parametrize("then,now", [(False, False), (True, False), (False, True)])
+def test_a_source_that_stays_off_does_not_stop_the_comparison(mixed, then, now):
+    config, _, _ = mixed
+    inventory(config, ["Acme,widget,1,"] * 2)
+    assert cli._run_scan(replace(config, sources=replace(config.sources, euvd_enabled=then))) in {0, 4}
+    inventory(config, ["Acme,widget,1,", "Acme,empty,2,"])
+    assert cli._run_scan(replace(config, sources=replace(config.sources, euvd_enabled=now))) in {0, 4}
+    totals = client_progress(config.database_path, oldest=True)["totals"]
+    assert (totals["gone"], totals["held"], totals["gaps"]) == ((1, 0, 0) if then == now else (0, 2, 2))
+
+
 def test_answered_empty_search_is_quiet_but_lost_results_are_held(mixed):
     config, _, browser = mixed
     inventory(config, [ROWS[0], ROWS[1], ROWS[5], ROWS[2]])

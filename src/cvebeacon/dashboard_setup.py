@@ -31,7 +31,7 @@ STALE_BACKUP_DAYS = 7
 STEP_STATES = frozenset({"done", "todo", "attention", "unknown", "na"})
 READ_FAILURES = (CVEBeaconError, OSError, sqlite3.Error)
 
-SOURCES_TITLE = "Turn on watching and get the first data"
+SOURCES_TITLE = "Watch data"
 CHANNEL_TITLE = "Set up and test a way to receive alerts"
 RULE_TITLE = "Choose what should trigger an alert"
 INVENTORY_TITLE = "Add inventory"
@@ -194,7 +194,7 @@ def _step(
 def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Step:
     if not config.watch.enabled:
         return _step(
-            "sources", SOURCES_TITLE, "todo",
+            "sources", "Turn on watching and get the first data", "todo",
             "Watch mode is off, so CVEBeacon is not collecting vulnerability data.",
             _link(viewer, "edit_watch", "config_editor.watch", "Turn on watch mode",
                   "Ask an administrator to turn on watch mode."),
@@ -207,7 +207,7 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
     initial_pending = bool(meta.get("initial_mode") and not meta.get("initial_sync_completed_at"))
     if initial_pending:
         return _step(
-            "sources", SOURCES_TITLE, "todo",
+            "sources", "Finish the first Watch download", "todo",
             "The first sync has not finished. Run it again if it stopped.",
             _link(viewer, "run", "operations.index", "Open Operations",
                   "Ask someone who may run jobs to start the first sync."),
@@ -222,7 +222,7 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
     sources = tuple(config.watch.sources or ())
     if not sources:
         return _step(
-            "sources", SOURCES_TITLE, "todo",
+            "sources", "Choose Watch sources", "todo",
             "Watch mode is on, but no data source is selected.",
             _link(viewer, "edit_watch", "config_editor.watch", "Choose sources",
                   "Ask an administrator to choose data sources."),
@@ -230,7 +230,7 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
     last_sync_at = meta.get("last_sync_at")
     if not last_sync_at:
         return _step(
-            "sources", SOURCES_TITLE, "todo",
+            "sources", "Download the first Watch data", "todo",
             "Watch mode is on, but no data has been downloaded yet.",
             _link(viewer, "run", "operations.index", "Run the first sync",
                   "Ask someone who may run jobs to start the first sync."),

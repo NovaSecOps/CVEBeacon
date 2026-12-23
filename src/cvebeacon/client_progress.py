@@ -13,7 +13,7 @@ from operator import itemgetter
 from pathlib import Path
 import sqlite3
 
-from .applicability import known_version
+from .applicability import UNIDENTIFIED_REASON, known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
@@ -30,6 +30,7 @@ class Asset:
     version: str
     gap: str = ""
     empty: bool = False
+    unidentified: bool = False
 
 
 @dataclass(slots=True)
@@ -75,6 +76,7 @@ class Snapshot:
     inconclusive: Counter = field(default_factory=Counter)
     empty: Counter = field(default_factory=Counter)
     unavailable: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    disabled: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
     lists: dict[str, bool] = field(default_factory=dict)
     shodan: set[str] = field(default_factory=set)
     reassigned: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -86,10 +88,10 @@ def _inventory(db, run):
         return snapshot
     incomplete = 0
     version_known = lru_cache(maxsize=1024)(known_version)
-    for key, name, asset, version, commit, coverage_type, coverage, answered, found in db.execute(
+    for key, name, asset, version, commit, coverage_type, coverage, reason, answered, found in db.execute(
         """SELECT c.client_key,c.client,c.asset_id,json_extract(a.payload_json,'$.asset.version'),
                   json_extract(a.payload_json,'$.asset.commit'),json_type(a.payload_json,'$.coverage'),
-                  json_extract(a.payload_json,'$.coverage'),
+                  json_extract(a.payload_json,'$.coverage'),json_extract(a.payload_json,'$.coverage_reason'),
                   EXISTS (SELECT 1 FROM source_health h WHERE h.run_id=c.run_id AND h.asset_id=c.asset_id
                           AND h.source IN ('nvd','euvd','osv') AND h.status='ok'),
                   EXISTS (SELECT 1 FROM scan_findings f WHERE f.run_id=c.run_id AND f.asset_id=c.asset_id)
@@ -111,7 +113,8 @@ def _inventory(db, run):
             gap = "Version not recorded"
         if coverage_type != "null":
             snapshot.inconclusive[key] += 1
-        snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found))
+        snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found),
+                                       reason == UNIDENTIFIED_REASON)
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -145,9 +148,29 @@ def _inventory(db, run):
         snapshot.unavailable[asset].add(source)
         if source in OPTIONAL_SOURCES or (status == "disabled" and source in LISTS):
             continue
-        item.gap = (item.gap + ", " if item.gap else "") + f"{source} {status}"
-    snapshot.empty.update(item.client for item in snapshot.assets.values() if item.empty and not item.gap)
+        if status == "disabled":
+            snapshot.disabled[source].add(asset)
+        else:
+            item.gap = (item.gap + ", " if item.gap else "") + f"{source} {status}"
     return snapshot
+
+
+def _settle_gaps(old, new):
+    """A source that is off in both scans does not stop them from being compared."""
+    for side, other in ((old, new), (new, old)):
+        for source, assets in side.disabled.items():
+            if other.run and source not in other.disabled:
+                for asset in assets:
+                    item = side.assets[asset]
+                    item.gap = (item.gap + ", " if item.gap else "") + f"{source} disabled"
+        side.empty.update(item.client for item in side.assets.values() if item.empty and not item.gap)
+
+
+def _unconfirmed(asset, key, old, new):
+    """No results at all only mean something when a known new version was checked."""
+    previous, current = old.assets[asset], new.assets.get(asset)
+    return bool(current and current.client == key and current.empty and (
+        current.unidentified or current.version == previous.version or not known_version(current.version)))
 
 
 def _reassigned(db, run):
@@ -371,7 +394,8 @@ def _reason(asset, old, new):
     if previous.client != current.client:
         return "Moved to another client" if current.client else "Client assignment removed"
     if previous.version and current.version and previous.version != current.version:
-        return f"Version changed · {previous.version} → {current.version}"
+        return (f"Version changed · {previous.version} → {current.version}"
+                + (" · No results for the new version" if current.empty else ""))
     return "Scan no longer reports it as affected or needing review"
 
 
@@ -383,8 +407,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
     added = gone = held = 0
     for prior, current, ambiguous in _matches(before, after):
         missing = "Incomplete checks" if any(asset in gaps for f in (prior, current) if f for asset in f.assets) else ""
-        if not current and not missing and any(
-                (item := new.assets.get(asset)) and item.client == key and item.empty for asset in prior.assets):
+        if not current and not missing and any(_unconfirmed(asset, key, old, new) for asset in prior.assets):
             missing = "No results for this asset in the latest scan. The earlier finding is unconfirmed."
         finding = current or prior
         if (cvedb and not (prior and current) and not finding.corroborated and not finding.affected
@@ -396,7 +419,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
             finding.advisory in hidden or not hidden.isdisjoint(finding.aliases or ()))
         if missing or ambiguous or excluded or not (then and now):
             title = "Not compared"
-            held += then and now
+            held += 1
         else:
             title = "Still found" if prior and current else "New" if current else "No longer found"
             added += not prior
@@ -411,7 +434,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists):
         for finding, prior, current, ambiguous, missing, excluded in top:
             assets = nsmallest(3, finding.assets)
             reasons = []
-            if not current and not missing and not ambiguous and not excluded:
+            if title == "No longer found":
                 reasons = [f"{asset} · {_reason(asset, old, new)}" for asset in assets]
             rows.append(dict(finding=finding, earlier=not current, assets=assets, reasons=reasons,
                              previous=prior if current else None,
@@ -464,6 +487,7 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30,
         ).fetchone()[0] == "failed"
         attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
         old, new = _inventory(db, earlier), _inventory(db, latest)
+        _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
         if not old.lists and not new.lists:
             # Histories without catalog health only have the two original flags.

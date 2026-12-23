@@ -291,7 +291,6 @@ _SYNC_MESSAGES = {
     "confirm-handover": "Auto can manage the selected rows after the next complete detection.",
     "ignore": "Product ignored until it changes.",
     "keep-version": "Kept the inventory version. Auto can no longer change this row.",
-    "update": "Updated the inventory version.",
     "remove": "Removed the product from the inventory.",
     "keep-removal": "Kept the product in the inventory. Auto can no longer change this row.",
     "reconsider": "The product is eligible for removal again after complete detection. It stays under manual control.",
@@ -563,7 +562,7 @@ def _severity_level(score):
 
 def _cve_cell(items, findings):
     """Count distinct findings and keep a link to each contributing inventory row."""
-    from .tech_report import coverage_label
+    from .tech_report import UNDISCLOSED, coverage_label
 
     ids = {key for item in items for key in item["covered_ids"]}
     if not ids:
@@ -588,7 +587,8 @@ def _cve_cell(items, findings):
     if missing:
         label = " · ".join(filter(None, (label, f"Not monitored on {missing} of {len(sites)} sites")))
     scanned = {findings[key].version for key in assets if findings[key].version}
-    if scanned and scanned != {v for item in items for v in item["shown_versions"]}:
+    shown = {v for item in items for v in item["shown_versions"]} or {UNDISCLOSED}
+    if scanned and scanned != shown:
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))
     results = [findings[key] for key in assets]
     top = max((result.top for result in results if result.top is not None), default=None)
@@ -1051,7 +1051,9 @@ def create_web_blueprint(config):
         ))
         categories = sorted({c for item in products for c in item["category_labels"]}, key=str.casefold)
         site_names = sorted({_site_label(item) for item in products}, key=str.casefold)
-        flt = _filter_args(request.args, set(categories), set(site_names))
+        retry = page == "products" and request.method == "POST"
+        filters = request.form if retry else request.args
+        flt = _filter_args(filters, set(categories), set(site_names))
         chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
         matched = []
         for item in products:
@@ -1083,7 +1085,7 @@ def create_web_blueprint(config):
             by_tech = flt["view"] == "tech"
             rows = _technology_rows(matched, products) if by_tech else matched
             product_pages = math.ceil(len(rows) / _ROW_LIMIT)
-            product_page = min(_sync_page_number(request.args, "page"), product_pages)
+            product_page = min(_sync_page_number(filters, "page"), product_pages)
             start = (product_page - 1) * _ROW_LIMIT
             if by_tech:
                 tech_rows = rows[start:start + _ROW_LIMIT]
@@ -1115,6 +1117,18 @@ def create_web_blueprint(config):
                     first["open"] = True
                 for number, item in enumerate(visible, start + 1):
                     _product_row(item, number)
+                if retry:
+                    for group in product_groups:
+                        for item in group["items"]:
+                            if not item["pickable"] or item["status"] != "review":
+                                continue
+                            typed = request.form.get("v-" + item["asset_id"])
+                            if typed is None or len(typed) > 100 or has_control_characters(typed):
+                                continue
+                            if error and typed.strip() and typed != item["prefill"]:
+                                group["open"] = True
+                                item["selection_error"], error = error, None
+                            item["prefill"] = typed
             can_check = g.accounts and {"view", "run"} <= g.permissions and not g.restore_warning
             for item in visible:
                 item["check_url"] = None
@@ -1710,6 +1724,9 @@ def create_web_blueprint(config):
         flt = _filter_args(request.form, categories, sites)
         return actions.ready_picks(item for item in products if _matches(item, flt)), flt
 
+    class NoProductSelected(ConfigurationError):
+        """Keep the selection error beside the editable version."""
+
     def plan(client, *, preview=False):
         """Rebuild everything to add from saved data plus the asset IDs and versions typed."""
         from .tech_report import match_products
@@ -1725,7 +1742,7 @@ def create_web_blueprint(config):
                 "Too many products were selected at once. Select at most 2,000, or use Add all ready products.")
         picks = selected
         if mode == "selected" and not picks:
-            raise ConfigurationError("Select at least one product to add.")
+            raise NoProductSelected("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
@@ -1859,6 +1876,8 @@ def create_web_blueprint(config):
                 skipped, unknown, flt, remaining = [], 0, None, 0
             else:
                 profile, data, _, rows, skipped, unknown, flt, remaining = plan(client, preview=True)
+        except NoProductSelected as exc:
+            return render(client, page="products", error=str(exc), status=400)
         except (ConfigurationError, ValueError, OSError, StateError, InventoryValidationError) as exc:
             return render(client, error=str(exc) if isinstance(exc, ConfigurationError)
                           else "The products could not be checked. Check storage and retry.", status=400)

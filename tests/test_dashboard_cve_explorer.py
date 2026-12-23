@@ -2,6 +2,21 @@
 from test_cve_explorer import official
 
 
+def test_no_client_match_is_scoped_to_the_scan(tmp_path):
+    from cvebeacon.models import Asset, QueryResult
+    from cvebeacon.state import StateStore
+    from test_dashboard_watch import seeded, login
+
+    config, _, _, _, client = seeded(tmp_path)
+    asset = Asset("a", "Acme", "Widget", "1", client="Example")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
+    login(client, "reader")
+    text = client.get("/watch/cve/CVE-2026-0001").text
+    assert "No client matched in the last successful scan. Exposure is still possible." in text
+    assert "No client is affected" not in text
+    assert "Clients with an asset that matched this CVE" not in text
+
+
 def test_source_presence_and_escaped_dashboard(tmp_path):
     from test_dashboard_watch import seeded, login
     from cvebeacon.watch.records import KEVFields

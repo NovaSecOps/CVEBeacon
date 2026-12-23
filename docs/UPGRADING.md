@@ -289,7 +289,7 @@ regard to ASCII case, and rejected:
   `.inventory-pending-profile`, `.inventory-pending-archive` and
   `.inventory-pending-sync`
 
-The `inventories/.archive/` directory holds client deletion archives. Managed
+The `inventories/.archive/` directory holds archives of removed clients. Managed
 storage ignores it when loading inventories, and a configured `[inventory].path`
 inside it is rejected. Remove an archive folder by hand only after checking that its client
 does not need restoring.
@@ -732,10 +732,15 @@ daily = false
 allow_prereleases = false
 ```
 
-Check manually:
+Check for releases without installing one.
 
 ```console
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml update check
+```
+
+Only when ready to install, choose one of these commands.
+
+```console
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version VERSION
 ```
@@ -802,9 +807,9 @@ including partial installations. Retention is unchanged.
 
 ### When an update is refused
 
-If a disk or quota filled, free space first. Follow the original error and
-run `cvebeacon update recover` for unfinished recovery. Unknown reasons get
-generic guidance. Check the service log if status and audit writes failed.
+Check the updater log for details. If a disk or quota filled, free space first.
+Run `cvebeacon update recover` only after the updater stops with an unfinished
+transaction. Recovery can restore state or finish a committed update.
 The updater may already have picked up an unconfirmed request. Wait for a
 result on **Updates** or check the updater log before retrying.
 
@@ -812,8 +817,7 @@ result on **Updates** or check the updater log before retrying.
 release list larger than 512 KiB. GitHub lists every artifact of each release, so
 the list outgrew that limit once 0.2.6 was published, and every check from the
 Updates page or the daily timer fails. Version 0.2.7 reads larger lists. Update
-once from the command line with an explicit version, which fetches only that
-release:
+once from the command line when ready to install version 0.2.7.
 
 ```sh
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.2.7
@@ -829,7 +833,7 @@ update, the Updates page works again.
 | `update-busy` | Another updater holds the update lock. Wait for it to finish and check its result before retrying. |
 | `config-busy` | A configuration change holds the editor lock. Let it finish and retry. |
 | `run-busy` | A scan or another writer holds a run lock. Check Operations and retry when it finishes. |
-| `release-exists` | This version’s directory exists. Run `cvebeacon update recover`, then inspect it. Remove only a confirmed failed staging directory. |
+| `release-exists` | This version’s directory exists. Finish any pending recovery before inspecting it. Remove only a confirmed failed staging directory. |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
@@ -950,7 +954,8 @@ A guard may itself complete that durability barrier before the updater's
 fsync returns; an admitted write then follows a persisted completion which
 recovery finalizes without restoring older data.
 A subsequent apply recovers the pending transaction first, without
-checking another release or replacing the record. Explicit recovery is:
+checking another release or replacing the record. Once the updater has stopped,
+use this command to recover an unfinished transaction.
 
 ```console
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update recover
@@ -989,9 +994,10 @@ compatibility.
 
 If a request stays on **Updates**, check `systemctl status cvebeacon-update.path`
 and the log for `cvebeacon-update.service`. Leave a damaged `update-request.json`
-beside the runtime config. When no updater is running, an administrator can run
-`sudo systemctl start cvebeacon-update.service` to process it. This can install a
-valid request. Check the result before requesting again. Run
+beside the runtime config. Starting the service can install a valid pending request.
+When no updater is running, an administrator can run
+`sudo systemctl start cvebeacon-update.service` to process it.
+Check the result before requesting again. Run
 `cvebeacon update recover` only when the updater has stopped and left an unfinished update.
 
 For a custom installation,
@@ -999,7 +1005,8 @@ point the path unit and the update service's absolute `--config` at the
 policy's data directory and config. If the policy is invalid or the updater
 cannot claim a request, the system journal records “waiting for administrator”
 and the updater stops `cvebeacon-update.path`. Inspect and repair the policy or
-request location, then rearm the watcher:
+request location. Starting the watcher can install a valid pending request.
+Rearm it when ready to install.
 
 ```sh
 sudo systemctl reset-failed cvebeacon-update.service cvebeacon-update.path

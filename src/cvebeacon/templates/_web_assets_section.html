@@ -16,7 +16,7 @@
 </nav>
 {% endif %}
 
-{% call page_header('Web assets', section.description, eyebrow=client or none) %}
+{% call page_header('Web assets', section.description) %}
 {% if client %}
 <details class="client-switcher">
 <summary><span>Client: <strong>{{ client }}</strong></span><svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -63,6 +63,9 @@
 {% endif %}
 
 {% if error %}{% call callout('danger', 'The change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
+{% if client and section.page in ('overview', 'changes') and request.args.get('sync_result') == 'update' %}
+{% call callout('success') %}<p>Version saved. {% if can('run') and has_client_inventory and not g.restore_warning %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>{% endcall %}
+{% endif %}
 {% if added and client %}{% call callout('success', 'Products added') %}<p>Added {{ added }} product{{ '' if added == 1 else 's' }} to {{ client }}'s inventory. The next scan checks {{ 'it' if added == 1 else 'them' }} for CVEs. <a href="{{ url_for('client_inventory.detail', key=client_key, name=client) }}">Open the client's inventory</a>.</p>
 {% if section.page == 'products' %}<p>{{ added }} in this batch · {{ ready_shown }} remaining ready to add{% if flt.active %} with these filters{% endif %}.</p>{% endif %}{% endcall %}
 {% elif marked is not none and client %}{% call callout('success', 'Report marks saved') %}<p>Marked {{ marked }} technolog{{ 'y' if marked == 1 else 'ies' }} as reported.</p>{% endcall %}

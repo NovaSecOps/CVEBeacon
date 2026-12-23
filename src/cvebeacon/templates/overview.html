@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% from 'macros.html' import health_summary_table, inventory_notice, scan_warning, inconclusive_assets %}
-{% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist %}
+{% from 'ui.html' import page_header, card, stat, stat_grid, callout, table_wrap, setup_checklist, kev_badge %}
 {% from 'home_charts.html' import horizontal_count_bars, weekly_coverage_line %}
 {% block title %}Home · CVEBeacon{% endblock %}
 {% set run_labels = {'completed':'Finished', 'running':'Running', 'failed':'Failed'} %}
@@ -44,7 +44,14 @@
 {% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 <div class="home-kpis" id="home-kpis">
 {% if inventory_configured and data.latest %}<p class="summary-line">One finding per asset and advisory. Includes findings from earlier scans.</p>{% endif %}
-{% call stat_grid() %}{% for item in home.cards %}{{ stat(item.value, item.title, item.help, item.tone, item.href) }}{% endfor %}{% endcall %}
+{% call stat_grid() %}{% for item in home.cards %}
+{% if item.observations %}
+<section class="stat stat-{{ item.tone }}">
+<a href="{{ item.href }}"><span class="stat-value">{{ item.value }}</span><span class="stat-label">{{ item.title }}</span></a>
+<span class="stat-help">{% for key in ('latest', 'retained', 'incomplete') if item.observations[key] %}{{ ' · ' if not loop.first }}<a href="{{ item.href }}&amp;observation={{ key }}">{{ item.observations[key] }} {{ key }}</a>{% endfor %}</span>
+</section>
+{% else %}{{ stat(item.value, item.title, item.help, item.tone, item.href) }}{% endif %}
+{% endfor %}{% endcall %}
 {% if home.inventory_state in ('available', 'uncertain') %}
 {% set unclear = data.counts['Coverage unknown assets'] + data.counts['Assets needing coverage review'] %}
 {% if unclear %}<p class="summary-line"><a href="{{ url_for('findings', view='coverage') }}">{{ inconclusive_assets(unclear) }}</a></p>{% endif %}
@@ -58,7 +65,7 @@
 {% endif %}
 {% if data.latest or home.scan_error or data.events %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a>{% endif %} · {{ watch_stamp(row.occurred_at) }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('Known exploited') }}{% endif %}{% endif %} · {{ watch_stamp(row.occurred_at) }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}
