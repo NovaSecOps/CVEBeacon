@@ -15,7 +15,7 @@
       <label for="inventory-client">Client (optional)</label>
       <select id="inventory-client" name="client" aria-describedby="inventory-client-help">
         <option value=""{% if not selected_client %} selected{% endif %}>No client</option>
-        {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ 'Client “No client”' if name == 'No client' else name }}</option>{% endfor %}
       </select>
       <p class="help" id="inventory-client-help">Choose a client only if you want findings grouped under that client.</p>
     </div>

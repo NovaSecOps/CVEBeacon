@@ -153,6 +153,13 @@ def latest_successful_scan(path: str | Path) -> ScanInfo | None:
     return _read(path, _latest_successful_scan, None)
 
 
+def latest_recorded_scan(path: str | Path) -> sqlite3.Row | None:
+    """Include saved observations with incomplete coverage on the job page."""
+    return _read(path, lambda db: db.execute(
+        "SELECT completed_at, status FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+    ).fetchone(), None)
+
+
 def _requested_names(cve_ids: Iterable[str]) -> dict[str, str]:
     output: dict[str, str] = {}
     for value in cve_ids:

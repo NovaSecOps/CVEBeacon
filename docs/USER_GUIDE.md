@@ -74,7 +74,7 @@ A product or package row without a version is accepted, whether it uses vendor/p
 
 An inventory is optional in watch-only mode. Set `[watch] enabled = true` and no `[inventory] path` to keep KEV, critical-severity and custom-rule alerting; those alerts work without an inventory. To enable asset applicability, findings and reports, add an inventory from **Clients → Inventory** or configure an `[inventory] path`. The Client field is optional and defaults to **No client**. See [watch mode](WATCH.md#configuration).
 
-The dashboard assigns one optional client to a whole managed inventory. Leave it at **No client** to keep the list without a client profile; those assets are still scanned, reported and eligible for alerts.
+The dashboard assigns one optional client to a whole managed inventory. Check the destination beside **Save inventory**. If the file selected a client, choose **Use No client instead** to leave the list unassigned. These assets are still scanned, reported and eligible for alerts.
 
 For products added from Web assets, `[web]` defines the inventory sync defaults.
 Each client can override the mode and automatic removal on the Web assets page.
@@ -138,6 +138,37 @@ have a 1,000,000-cell limit on the declared range of each sheet. Use a smaller
 used range or split larger inventories. For YAML inventories, write each
 value directly. Aliases and merge keys are refused.
 
+### Compare client scans
+
+From **Home** or **Clients**, open **Client progress**. Check both scan times.
+The default looks back 30 days from the latest successful scan. Choose **7
+days**, **90 days** or a date to use the last earlier successful scan on or
+before that day in UTC. Select a client name to open its lists. A single
+client opens directly. Select a current identifier to see its findings
+for that client.
+
+Read paired values from earlier to latest. Each advisory counts once per
+client, including dismissed findings. Assets without a client are excluded.
+**All clients** can count the same advisory for several clients. Check the
+warning above the table before comparing totals if clients joined or left.
+
+**Known exploited** counts affected advisories on the lists named below
+the numbers. These include CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. A list checked in just one scan can leave the
+other scan's answer **not recorded**. A dash replaces the count if no
+lists apply.
+
+**New** and **Still open** include findings awaiting review. A finding
+that returns is new again with its original first seen date. **No longer
+found** can mean a version changed, an asset was removed or moved, or
+the scan stopped reporting the finding. It does not confirm a repair.
+Check **Unchecked assets** and **Not compared** before interpreting a
+lower count. Expand **How to read this page** for the column definitions.
+
+Choose **Print this client** or **Printable view · all clients**. The latter
+starts with the full table and totals, then gives each client a fresh page.
+Use the browser's Print command to print or save as PDF.
+
 ### Inventory and clients
 
 Open **Clients** to see results from the last successful scan. Each advisory
@@ -173,6 +204,11 @@ contact is for reference and receives no automatic notifications.
    in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
+   If you selected none, the preview checks the **Client** column. It selects
+   a client from the list if every row names that client. Check **Rows will be
+   saved under** beside **Save inventory**. Other names in that column are not
+   used, and the preview says so. Upload one file per client to keep several
+   clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list

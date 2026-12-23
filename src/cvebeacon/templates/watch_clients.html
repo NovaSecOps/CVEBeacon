@@ -28,6 +28,7 @@
 {% endif %}
 {% set scanned_text = 'Client labels are optional. None was found in the latest successful scan.' %}
 {% call page_header('Clients', 'Manage client inventories and see what the latest successful scan found.') %}
+{{ link_button('Client progress', url_for('watch.client_progress'), 'secondary') }}
 {% if can_add %}
 {{ link_button('Removed clients', url_for('client_inventory.removed'), 'secondary') }}
 {{ link_button('Add client', url_for('client_inventory.add')) }}

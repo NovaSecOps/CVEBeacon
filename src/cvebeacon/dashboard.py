@@ -53,6 +53,10 @@ _QUERY_FIELDS = {
 }
 
 
+class DetectionChanged(Exception):
+    """A submitted Check form no longer matches a saved detection."""
+
+
 def requires(permission, *, post=None):
     """Declare route policy; the request guard enforces it centrally."""
     def decorate(function):
@@ -115,6 +119,8 @@ def _query_form(web=None):
         mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
     fields = _QUERY_FIELDS[mode]
     initial = web["fields"] if web else dict.fromkeys((*fields, "version"), "")
+    if web and (typed := _text(request.args, "version")):
+        initial = dict(initial, version=typed)
     values = {key: form.get(key, "") for key in initial} if posting else initial
 
     def error(key, message):
@@ -445,6 +451,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
+                request.endpoint == "watch.client_progress" or
                 request.path.startswith("/watch/clients/removed") or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
@@ -626,6 +633,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.errorhandler(InventoryUnavailable)
     def unavailable_inventory(exc):
         return render_template("error.html", code=503, message=str(exc)), 503
+
+    @app.errorhandler(DetectionChanged)
+    def changed_detection(exc):
+        # A manual retry must not inherit the obsolete site or client.
+        mode, values, _, _ = _query_form()
+        return render_template("query.html", changed_client=request.args["client"], mode=mode,
+                               values=values, errors={}), 409
 
     @app.errorhandler(Exception)
     def error(exc):
