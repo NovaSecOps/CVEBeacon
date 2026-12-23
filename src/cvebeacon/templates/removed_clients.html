@@ -7,9 +7,7 @@
 <span>{{ badge(item.state|capitalize, 'success' if item.state == 'complete' else 'warning') }}</span>
 {% if listing and item.state == 'complete' %}<a href="{{ url_for('client_inventory.removed_detail', archive=item.name) }}">Preview<span class="visually-hidden"> {{ item.client }} from {{ item.name.split('-')[1] }}</span></a>{% endif %}
 <p class="muted"><code>{{ item.name }}</code></p>
-{% if item.state == 'unfinished' and not item.files %}
-<p>No client files are in this folder. If you were removing a client, you can retry the deletion. To clear the folder, run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
-{% elif item.state == 'unfinished' %}
+{% if item.state == 'unfinished' %}
 <p>Finish the interrupted move on the command line. Run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
 {% elif item.state == 'invalid' %}
 <p>Ask an administrator to inspect this archive and its manifest.</p>

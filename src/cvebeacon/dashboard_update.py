@@ -9,7 +9,7 @@ from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
 from .updater import (
     ADVICE, DISK_HINT, EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
-    read_status, release_version, request_update, space_message, status_time, unsupported_reason,
+    read_status, request_update, space_message, status_time, unsupported_reason,
 )
 
 
@@ -139,8 +139,7 @@ def _display_status(config):
 
     status["pending"] = _journal_present()
     if status["pending"] and not (status.get("recovery_text") or status.get("finalization_recover")):
-        status["recovery_title"] = "An update is not finished"
-        status["recovery_text"] = "The updater may still be working."
+        status["recovery_text"] = "An update is not finished. If the updater is running, wait. If it is not, recovery is needed."
     followup = status.get("recovery_text") or status.get("finalization_text")
     if latest.get("reason_text") and not (
         status.get("recovery_text") and (latest is update or latest.get("reason") == "recovery-incomplete")
@@ -163,22 +162,13 @@ def create_blueprint(config):
     @bp.get("/")
     @requires("view")
     def index():
-        current = version("cvebeacon")
-        status = _display_status(config)
-        if status["available"] and release_version(status["available"]) <= release_version(current):
-            status.update(available=None, notes="")
         waiting = None
-        damaged = False
         if g.accounts and g.user.is_admin and config.update.enabled:
             try:
                 waiting = read_request(control_paths(config.config_path)[0])
-                if release_version(waiting) <= release_version(current):
-                    waiting = None
-            except FileNotFoundError:
-                pass
             except (CVEBeaconError, OSError):
-                damaged = True
-        return render_template("updates.html", status=status, current=current, damaged=damaged,
+                pass
+        return render_template("updates.html", status=_display_status(config), current=version("cvebeacon"),
                                enabled=config.update.enabled, notice=unsupported_reason(), waiting=waiting)
 
     @bp.post("/check")
@@ -230,21 +220,14 @@ def create_blueprint(config):
                 explanation="The updater checks the release signature and makes a backup before installation.",
                 fields={"version": target}, cancel=url_for("updates.index"),
             )
-        if not pending:
-            flash("There is no matching review in this session. Check for a waiting request first. "
-                  "To try again, choose Request update, review the version and confirm again.", "update_request_failed")
+        if read_status(config).get("available") != target:
+            flash("The available version changed. Review Updates and confirm the current version.", "update_check_failed")
             return redirect(url_for("updates.index"), code=303)
-        current = version("cvebeacon")
-        if read_status(config).get("available") != target or release_version(target) <= release_version(current):
-            flash("The available version changed. Review Updates and confirm the current version.", "update_request_failed")
-            return redirect(url_for("updates.index"), code=303)
-        if _journal_present():
+        if not pending or _journal_present():
             return redirect(url_for("updates.index"), code=303)
         try:
-            request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"], current=current)
+            request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"])
         except (CVEBeaconError, OSError) as exc:
-            if getattr(exc, "reason_code", None) == "request-invalid":
-                return redirect(url_for("updates.index"), code=303)
             if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":
                 return render_template("error.html", code=400, queue_uncertain=True,
                                        message="We could not confirm the update was queued. Wait for a result on Updates "

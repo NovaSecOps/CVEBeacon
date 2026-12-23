@@ -74,7 +74,7 @@ A product or package row without a version is accepted, whether it uses vendor/p
 
 An inventory is optional in watch-only mode. Set `[watch] enabled = true` and no `[inventory] path` to keep KEV, critical-severity and custom-rule alerting; those alerts work without an inventory. To enable asset applicability, findings and reports, add an inventory from **Clients → Inventory** or configure an `[inventory] path`. The Client field is optional and defaults to **No client**. See [watch mode](WATCH.md#configuration).
 
-The dashboard assigns one optional client to a whole managed inventory. Leave it at **No client** to keep the list without a client profile; those assets are still scanned, reported and eligible for alerts.
+The dashboard assigns one optional client to a whole managed inventory. Check the destination beside **Save inventory**. If the file selected a client, choose **Use No client instead** to leave the list unassigned. These assets are still scanned, reported and eligible for alerts.
 
 For products added from Web assets, `[web]` defines the inventory sync defaults.
 Each client can override the mode and automatic removal on the Web assets page.
@@ -171,8 +171,8 @@ contact is for reference and receives no automatic notifications.
    in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
-   If you selected none and every row names the same existing client in a
-   **Client** column, that client is selected for you. Check **Rows will be
+   If you selected none, the preview checks the **Client** column. It selects
+   a client from the list if every row names that client. Check **Rows will be
    saved under** beside **Save inventory**. Other names in that column are not
    used, and the preview says so. Upload one file per client to keep several
    clients apart.

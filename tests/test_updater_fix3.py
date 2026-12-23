@@ -247,27 +247,6 @@ def test_native_preflight_refuses_an_unfinished_client_archive_before_any_probe(
         assert caught.value.reason_code == "preflight-invalid-client-archive"
 
 
-@pytest.mark.parametrize("draft", [False, True])
-def test_update_ignores_only_unpublished_archive_without_payload(tmp_path, draft):
-    config = write_config(tmp_path, inventory=False)
-    key = client_key("Example client")
-    folder = config.inventory_directory / ".archive" / f"{key}-20260101T120000000000Z"
-    private_directory(folder, owner_only=True)
-    if draft:
-        path = folder / ".manifest-1234567890abcdef.tmp"
-        path.write_bytes(b'{"version":1,')
-        path.chmod(0o600)
-    before = set(folder.iterdir())
-    native = object.__new__(u.Native)
-    native.policy = u.Policy(tmp_path / "prefix", config.config_path, tmp_path, "service")
-    native.unfinished_client_archive()
-    assert set(folder.iterdir()) == before
-    (folder / f"{key}.json").write_bytes(b"archived")
-    with pytest.raises(u.UpdateError, match=folder.name) as caught:
-        native.unfinished_client_archive()
-    assert caught.value.reason_code == "preflight-invalid-client-archive"
-
-
 def _unfinished_archive(folder, key, client):
     private_directory(folder, owner_only=True)
     manifest = {

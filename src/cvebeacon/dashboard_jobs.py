@@ -127,7 +127,7 @@ def exit_meaning(code: int | None, operation: str | None = None) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,9 +363,11 @@ class JobStore:
         return tuple(
             self._job(row)
             for row in self._rows(
+                "WITH recent AS (SELECT id, operation, status FROM dashboard_job "
+                "WHERE status IN ('succeeded','failed','cancelled') ORDER BY id DESC LIMIT ?) "
                 "SELECT * FROM dashboard_job WHERE status='failed' AND id IN "
-                "(SELECT max(id) FROM dashboard_job WHERE status IN ('succeeded','failed') "
-                "GROUP BY operation) ORDER BY id DESC"
+                "(SELECT max(id) FROM recent WHERE status!='cancelled' GROUP BY operation) ORDER BY id DESC",
+                (MAX_JOBS,),
             )
         )
 
