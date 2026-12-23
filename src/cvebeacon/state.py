@@ -28,7 +28,7 @@ from .optional_sources import (
     is_cvedb_only,
 )
 from .reconcile import CVSS_CONFLICT
-from .sources.common import cve_id, cve_ids, cvss_metrics
+from .sources.common import cve_id, cvss_metrics
 from .watch.directories import ensure_private_directory
 
 SCHEMA_VERSION = 3
@@ -751,7 +751,8 @@ class StateStore:
                     unavailable = {source for source, status in health.items()
                                    if status in {HealthStatus.FAILED, HealthStatus.DEGRADED} and source not in OPTIONAL_SOURCES}
                     # Empty discovery cannot overwrite stronger evidence or trigger recovery alerts.
-                    metadata_incomplete = result.discovery_inconclusive or bool(unavailable & {"nvd", "cve_list", "euvd"})
+                    scores_incomplete = result.discovery_inconclusive or bool(unavailable & {"nvd", "cve_list", "euvd"})
+                    core_incomplete = "osv" in unavailable if package else scores_incomplete
                     core = {"osv"} if package else {"nvd", "cve_list", "euvd"}
                     uncertain = result.discovery_inconclusive or any(
                         source in core and status != HealthStatus.OK for source, status in health.items())
@@ -765,8 +766,6 @@ class StateStore:
                     incomplete = bool(unavailable) or result.coverage == Applicability.COVERAGE_UNKNOWN
                     owners = {}  # Decided once, before this scan changes the links.
                     for finding in result.findings:
-                        scores_incomplete = metadata_incomplete
-                        core_incomplete = "osv" in unavailable if package else scores_incomplete
                         identifiers = finding.vulnerability.identifiers
                         if not identifiers:
                             raise StateError("finding requires a primary advisory identifier")
@@ -845,12 +844,6 @@ class StateStore:
                                        (*identity, run_id, reason))
                         if previous and old is None and incomplete:
                             continue  # Only a complete observation can replace an unreadable row.
-                        # Losing an official record is no news. A CVE that never had one still updates.
-                        lost_record = old is not None and not result.missing_official.isdisjoint(
-                            cve_ids(finding.vulnerability)) and (
-                            package or any(item["source"] == "cve_list" for item in old["evidence"]))
-                        if lost_record:
-                            scores_incomplete, core_incomplete = True, core_incomplete or not package
                         retain = old is not None and (
                             (core_incomplete and not finding.vulnerability.rejected)
                             or ((core_incomplete or scores_incomplete) and old["vulnerability"]["rejected"])
@@ -875,7 +868,7 @@ class StateStore:
                                 continue
                             payload_dict = old
                             payload_dict.pop("_unanswered", None)
-                        elif old and (incomplete or lost_record or failed_lists):
+                        elif old and (incomplete or failed_lists):
                             if (scores_incomplete and finding.applicability != Applicability.NOT_AFFECTED
                                     and old["reason"] != CVEDB_ONLY_REASON and not _higher_score(old, payload_dict, health)):
                                 for key in _CVSS_FIELDS:
