@@ -45,7 +45,7 @@ def latest(users, db=None, asset=None):
         return None
 
 
-def _recent(stamp, now):
+def _confirmed(stamp, now):
     try:
         return timedelta() <= now - datetime.fromisoformat(stamp) <= timedelta(days=8)
     except (TypeError, ValueError):
@@ -60,13 +60,15 @@ def blocked(data, row, asset, *, confirm_in=None):
     if finding.get("invalid_details"):
         data["findings_incomplete"] = True
         return "Evidence unavailable."
+    if g.get("restore_warning"):
+        return "A restore is unfinished. Findings stay open."
     if (key, "") not in data["changes"]:
         return "Run a new scan. Scan history is missing or a backup was restored."
     if data["settings"] is None:
         return f"Cannot read the configuration file {data['config_name']}."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
-    if not _recent(row["last_seen"], data["now"]):
+    if not _confirmed(row["last_seen"], data["now"]):
         return "Finding not confirmed within eight days."
     if finding["applicability"] not in {"affected", "needs_review"}:
         return "Only affected findings and findings needing review can be dismissed."
@@ -78,17 +80,14 @@ def blocked(data, row, asset, *, confirm_in=None):
         return reason
     if data["catalogs"] and not vuln["cve_id"]:
         return "Unknown exploitation status. An enabled list requires a CVE, and this advisory has none."
-    saved = row["negative"]
-    for field in data["catalogs"]:
-        if isinstance(saved, dict) and field not in saved and vuln.get(field) is False:
-            continue
-        if confirm_in is not None:
-            return "Unknown exploitation status. An enabled list did not answer in the latest scan."
-        if not isinstance(saved, dict) or not _recent(saved.get(field), data["now"]):
-            return "Unknown exploitation status. No answer from an enabled list within eight days."
+    missing = [name for field, name in data["catalogs"]
+               if vuln.get(field) is not False or field in row["unanswered"]]
+    if missing:
+        row["missing"] = missing
+        return f"Unknown exploitation status. {', '.join(missing)} did not answer in the last scan."
     if confirm_in is not None:
         latest = data["latest"]
-        if (not latest or row["last_seen"] != latest["completed_at"]
+        if (not latest or row.get("retained") or row["last_seen"] != latest["completed_at"]
                 or latest["run_id"] != next(reversed(data["runs"]), None)
                 or not confirm_in.execute("SELECT 1 FROM scan_findings WHERE run_id=? AND asset_id=? AND advisory_id=?",
                                           (latest["run_id"], key, advisory.strip().upper())).fetchone()):
@@ -119,9 +118,11 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
     data["ended"] = 0
     if not (decisions or detail or "dismiss_findings" in g.permissions):
         return 0
-    data["catalogs"] = [field for field, enabled in (
-        ("cisa_kev", config.sources.cisa_kev_enabled), ("eu_kev", config.sources.eu_kev_enabled),
-        ("vulncheck_kev", data["vulncheck_on"]), ("shodan_cvedb_kev", data["cvedb_on"])) if enabled]
+    data["catalogs"] = [(field, name) for field, name, enabled in (
+        ("cisa_kev", "CISA KEV", config.sources.cisa_kev_enabled),
+        ("eu_kev", "EU KEV", config.sources.eu_kev_enabled),
+        ("vulncheck_kev", "VulnCheck KEV", data["vulncheck_on"]),
+        ("shodan_cvedb_kev", "Shodan CVEDB", data["cvedb_on"])) if enabled]
     data["config_name"] = config.config_path.name
     data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
     for item in data["assets"]:
@@ -159,9 +160,11 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
                 reason = _changed(data, row, prior)
                 row["can_reopen"] = not reason
             data["ended"] += row["ended"]
-            row["why"] = (reason or row["blocked"]
-                          or ("Asset identity changed." if prior["identity"] != row["identity"] else "")
-                          or end_reason(finding, prior))
+            reason = reason or ("Asset identity changed." if prior["identity"] != row["identity"] else "")
+            row["why"] = reason or row["blocked"] or end_reason(finding, prior)
+            if row.get("missing") and not reason and not end_reason(finding, prior):
+                row["waiting"] = row["missing"]
+                row["why"] += " The dismissal returns automatically if a scan confirms no listing before the end date."
             row["prior"] = {k: prior[k] for k in ("id", "action", "username", "end_date")}
             row["dismissed"] = not row["why"]
             count += row["dismissed"]

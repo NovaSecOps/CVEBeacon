@@ -1008,13 +1008,14 @@ def test_dismissal_uses_only_the_finding_even_when_health_is_missing(ready, monk
     with store.transaction() as db:
         db.execute("DELETE FROM source_health")
     queries = health_reads(monkeypatch)
-    assert active(client) and not queries
+    assert not active(client) and not queries
     store.record_scan([both])
     assert active(client) and not queries
 
 
-@pytest.mark.parametrize("source", ["cisa_kev", "eu_kev", "vulncheck"])
-def test_catalog_grace_and_recovery(ready, source, monkeypatch, scan_clock):
+@pytest.mark.parametrize("source,name", [("cisa_kev", "CISA KEV"), ("eu_kev", "EU KEV"),
+                                         ("vulncheck", "VulnCheck KEV"), ("shodan_cvedb", "Shodan CVEDB")])
+def test_missing_list_answer_and_recovery(ready, source, name, monkeypatch, scan_clock):
     config, store, _, _ = ready
     if source == "vulncheck":
         monkeypatch.setenv(config.sources.vulncheck_api_key_env, "synthetic")
@@ -1023,11 +1024,27 @@ def test_catalog_grace_and_recovery(ready, source, monkeypatch, scan_clock):
     dismiss(client)
     scan_clock.instant += timedelta(days=7)
     store.record_scan([catalog_result(source, HealthStatus.FAILED)])
-    assert active(client)
+    assert not active(client)
+    assert "1 dismissed" not in client.get("/").text
+    for text in (client.get("/findings?work=open").text, client.get(ASSET).text, detail(client).text):
+        assert text.count(name + " did not answer in the last scan") == 1
+        assert "dismissal returns automatically" in text
     scan_clock.instant += timedelta(days=1, seconds=1)
     assert not active(client)
     store.record_scan([catalog_result(source)])
     assert active(client)
+
+
+def test_missing_answer_promises_nothing_when_the_risk_rose(ready):
+    config, _, users, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    ready[1].record_scan([catalog_result("cisa_kev")])
+    dismiss(client)
+    ready[1].record_scan([catalog_result("cisa_kev", HealthStatus.FAILED)])
+    assert "dismissal returns automatically" in detail(client).text
+    with users.transaction() as db:
+        db.execute("UPDATE cb_finding_decision SET score=score-1")
+    assert "dismissal returns automatically" not in detail(client).text
 
 
 def test_undetermined_vulncheck_cannot_be_dismissed(ready, monkeypatch):
@@ -1093,17 +1110,17 @@ def test_advisory_without_cve_stays_open(accounts, source, monkeypatch):
     assert "AAA-1" in client.get("/findings?work=open").text
 
 
-def test_daily_cvedb_lookups_without_a_record_do_not_renew_a_negative(ready, scan_clock):
+def test_daily_cvedb_lookups_without_a_record_leave_work_open(ready, scan_clock):
     config, store, _, _ = ready
     client = signed_in(replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True)))
     value = catalog_result("shodan_cvedb")
     store.record_scan([value])
     dismiss(client)
-    for day_number in range(1, 10):
+    for _ in range(9):
         scan_clock.instant += timedelta(days=1)
         health = replace(value.source_health[0], checked_at=scan_clock.instant, message="1/1 CVE lookups completed")
         store.record_scan([replace(observation(), source_health=(health,))])
-        assert active(client) == (day_number <= 8)
+        assert not active(client)
     assert "1 dismissed" not in client.get("/").text
     assert 'value="preview"' not in detail(client).text
 
@@ -1116,11 +1133,145 @@ def test_disabled_list_does_not_refresh_a_carried_negative(ready, scan_clock):
     store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)])
     assert store.latest_findings()[0]["vulnerability"]["cisa_kev"] is False
     enabled = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
-    assert active(enabled)
+    assert not active(enabled) and active(client)
     scan_clock.instant += timedelta(days=2)
     assert not active(enabled) and active(client)
     store.record_scan([catalog_result("cisa_kev")])
     assert active(enabled)
+
+
+@pytest.mark.parametrize("missing", ["absent", "failed", "unknown"])
+def test_shodan_needs_a_negative_for_every_cve(accounts, tmp_path, scan_clock, monkeypatch, missing):
+    from cvebeacon.errors import SourceError
+    from cvebeacon.sources.shodan_cvedb import CVEDBRecord, ShodanCVEDBSource
+    from test_package_engine import engine, package, record
+
+    config = accounts[0]
+    config.inventory.path.write_text("asset_id,purl,system_id\na,pkg:pypi/example@1.0.0,private-system\n",
+                                     encoding="utf-8", newline="\n")
+    client = signed_in(replace(config, sources=replace(config.sources, shodan_cvedb_enabled=True)))
+    store = StateStore(config.database_path)
+    start = scan_clock.instant
+
+    def scan(day, primary, other=False):
+        def lookup(self, identifier):
+            if identifier != CVE:
+                return CVEDBRecord(identifier, kev=other)
+            if primary == "failed":
+                raise SourceError("shodan_cvedb", "unavailable")
+            if primary == "absent":
+                return None
+            return CVEDBRecord(identifier, kev=None if primary == "unknown" else primary)
+
+        scan_clock.instant = start + timedelta(days=day)
+        monkeypatch.setattr(ShodanCVEDBSource, "lookup", lookup)
+        with engine(tmp_path, [record(aliases=[CVE, "CVE-2026-5678"])]) as query:
+            query.config = replace(query.config, sources=replace(query.config.sources, shodan_cvedb_enabled=True))
+            results = query.scan([package()])
+        store.record_scan(results)
+        return results[0].findings[0].vulnerability.shodan_cvedb_kev
+
+    assert scan(0, missing) is None
+    assert 'value="preview"' not in detail(client).text
+    assert scan(0, False) is False
+    dismiss(client)
+    for day_number in (1, 7, 9, 16):
+        assert scan(day_number, missing) is None
+        assert not active(client) and "1 dismissed" not in client.get("/").text
+        assert "Shodan CVEDB did not answer" in detail(client).text
+    assert scan(16, False) is False and active(client)
+    assert scan(17, True) is True and not active(client)
+    assert scan(18, missing, True) is True
+    scan(19, False)
+    assert not active(client) and "Dismissal ended" in detail(client).text
+
+
+def test_unanswered_list_summary_counts_only_open_dismissals(ready):
+    config, store, _, _ = ready
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True, eu_kev_enabled=True)))
+    items = tuple(observation(cve_id=f"CVE-2026-{i}").findings[0] for i in range(1234, 1237))
+    store.record_scan([replace(observation(), findings=items)])
+    dismiss(client)
+    page = client.get("/findings?work=open")
+    data = form(detail(client, page))
+    data.update(reason="Feature unused", note=NOTE)
+    assert client.post(URL, data=form(client.post(URL, data=data), "confirm")).status_code == 303
+    missing = tuple(replace(f, vulnerability=replace(f.vulnerability, cisa_kev=None,
+                                                    eu_kev=False if f.vulnerability.cve_id == CVE else None))
+                    for f in items)
+    store.record_scan([replace(observation(), findings=missing)])
+    text = client.get("/findings?work=open").text
+    message = "2 dismissed findings are open"
+    assert text.count(message) == 1
+    summary = text.split(message)[1].split("</p>")[0]
+    assert "CISA KEV did not answer for 2 findings." in summary and "EU KEV did not answer for 1 finding." in summary
+    assert message not in client.get("/findings").text
+    assert message not in client.get("/findings?work=open&cve=" + CVE).text
+    store.record_scan([replace(observation(), findings=items)])
+    assert message not in client.get("/findings?work=open").text
+    assert "2 dismissed" in client.get("/").text
+
+
+@pytest.mark.parametrize("package,interval", [(True, 7), (False, 2)])
+def test_a_core_outage_does_not_supply_an_answer_for_the_next_scan(ready, scan_clock, package, interval):
+    config, store, _, _ = ready
+    asset = observation().asset
+    if package:
+        from test_package_engine import package as package_asset
+        asset = package_asset()
+        config.inventory.path.write_text("asset_id,purl,system_id\na,pkg:pypi/example@1.0.0,private-system\n",
+                                         encoding="utf-8", newline="\n")
+    client = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+
+    def scan(core, cisa):
+        value = catalog_result("cisa_kev", cisa)
+        store.record_scan([replace(value, asset=asset, findings=(replace(value.findings[0], asset=asset),),
+                                   source_health=value.source_health + catalog_result("osv" if package else "nvd", core).source_health)])
+
+    scan(HealthStatus.OK, HealthStatus.OK)
+    dismiss(client)
+    scan_clock.instant += timedelta(days=interval)
+    scan(HealthStatus.FAILED, HealthStatus.OK)
+    assert active(client)
+    scan_clock.instant += timedelta(days=interval)
+    scan(HealthStatus.OK, HealthStatus.FAILED)
+    assert not active(client) and "CISA KEV did not answer in the last scan" in detail(client).text
+    scan(HealthStatus.OK, HealthStatus.OK)
+    assert active(client)
+
+
+def test_retained_legacy_row_cannot_start_a_dismissal_at_the_same_time(ready, scan_clock):
+    _, store, _, client = ready
+    store.record_scan([observation()])
+    with store.transaction() as db:
+        db.execute("DELETE FROM review_changes")
+    store.record_scan([catalog_result("nvd", HealthStatus.FAILED)])
+    assert 'value="preview"' not in detail(client).text
+    store.record_scan([observation()])
+    dismiss(client)
+    store.record_scan([catalog_result("nvd", HealthStatus.FAILED)])
+    assert active(client)
+
+
+@pytest.mark.parametrize("marker", ["", "invalid", "[null]"])
+def test_untracked_carried_false_cannot_hide_work_after_upgrade(ready, scan_clock, marker):
+    config, store, _, client = ready
+    enabled = signed_in(replace(config, sources=replace(config.sources, cisa_kev_enabled=True)))
+    with store.transaction() as db:
+        db.execute("DELETE FROM review_changes")
+    assert 'value="preview"' not in detail(client).text
+    scan_clock.instant += timedelta(days=1)
+    store.record_scan([catalog_result("cisa_kev", HealthStatus.DISABLED)])
+    dismiss(client)
+    assert not active(enabled) and "CISA KEV did not answer" in detail(enabled).text
+    store.record_scan([catalog_result("cisa_kev")])
+    assert active(enabled)
+    with store.transaction() as db:
+        # Older or unreadable tracking cannot prove complete list answers.
+        db.execute("UPDATE review_changes SET detail=? WHERE asset_id=''", (marker,))
+    assert not active(enabled) and 'value="preview"' not in detail(enabled).text
+    store.record_scan([catalog_result("cisa_kev")])
+    assert not active(enabled)
 
 
 def test_missing_answers_are_private_and_bound_to_the_observation(ready, scan_clock):
@@ -1131,53 +1282,55 @@ def test_missing_answers_are_private_and_bound_to_the_observation(ready, scan_cl
         with store.reading() as db:
             row = db.execute("SELECT payload_json FROM current_findings").fetchone()
             for table in ("events", "scan_finding_details"):
-                assert all("_negative" not in r[0] for r in db.execute(f"SELECT payload_json FROM {table}"))
-        assert "_negative" not in str(store.dashboard_snapshot()) + str(store.latest_findings())
+                assert all("_unanswered" not in r[0] for r in db.execute(f"SELECT payload_json FROM {table}"))
+        assert "_unanswered" not in str(store.dashboard_snapshot()) + str(store.latest_findings())
+        assert "_negative" not in row[0]
         return json.loads(row[0])
 
     store.record_scan([complete])
-    assert "_negative" not in current()
-    first = scan_clock.instant.isoformat()
+    assert "_unanswered" not in current()
     for _ in range(2):
         scan_clock.instant += timedelta(days=1)
         store.record_scan([observation()])
-        assert current()["_negative"] == {"vulncheck_kev": first, "shodan_cvedb_kev": first}
+        assert "_unanswered" not in current()
     for key in ("client", "system_id", "product", "version"):
         store.record_scan([complete])
         asset = replace(complete.asset, **{key: "changed"})
         store.record_scan([replace(complete, asset=asset, findings=(replace(observation().findings[0], asset=asset),))])
-        assert "_negative" not in current()
+        assert "_unanswered" not in current()
         # A failed list keeps its old flag. Nothing confirmed it for the new observation.
         store.record_scan([complete])
         failed = catalog_result("cisa_kev", HealthStatus.FAILED)
         store.record_scan([replace(failed, asset=asset, findings=(replace(failed.findings[0], asset=asset),))])
-        assert current()["vulnerability"]["cisa_kev"] is False and current()["_negative"] == {"cisa_kev": None}
+        assert current()["vulnerability"]["cisa_kev"] is False and current()["_unanswered"] == ["cisa_kev"]
     store.record_scan([complete])
     store.record_scan([observation(aliases=("CVE-2026-5678",))])
-    assert "_negative" not in current()
+    assert "_unanswered" not in current()
     store.record_scan([complete])
-    assert "_negative" not in current()
+    assert "_unanswered" not in current()
 
 
-def test_retained_and_refreshed_risk_keep_the_original_negative(ready, scan_clock):
+def test_retention_keeps_the_note_and_risk_refresh_replaces_it(ready, scan_clock):
     from cvebeacon.models import Evidence
     _, store, _, _ = ready
-    store.record_scan([observation(shodan_cvedb_kev=False)])
+    store.record_scan([catalog_result("eu_kev", HealthStatus.FAILED)])
     first = scan_clock.instant.isoformat()
     partial = catalog_result("nvd", HealthStatus.FAILED)
     scan_clock.instant += timedelta(days=1)
     store.record_scan([partial])
     assert store.dashboard_snapshot()["findings"][0]["last_seen"] == first
+    with store.reading() as db:
+        assert json.loads(db.execute("SELECT payload_json FROM current_findings").fetchone()[0])["_unanswered"] == ["eu_kev"]
     scan_clock.instant += timedelta(days=1)
-    item = observation(eu_kev=True).findings[0]
+    item = observation(eu_kev=True, cisa_kev=None).findings[0]
     listing = Evidence("eu_kev", "known_exploitation", "listed")
     health = partial.source_health + catalog_result("eu_kev").source_health
     _, events = store.record_scan([replace(partial, findings=(replace(item, evidence=(listing,)),), source_health=health)])
-    assert events and "_negative" not in str(store.history_event(events[0]))
+    assert events and "_unanswered" not in str(store.history_event(events[0]))
     with store.reading() as db:
         seen, payload = db.execute("SELECT last_seen,payload_json FROM current_findings").fetchone()
     assert seen == scan_clock.instant.isoformat()
-    assert json.loads(payload)["_negative"]["shodan_cvedb_kev"] == first
+    assert json.loads(payload)["_unanswered"] == ["cisa_kev"]
 
 
 def test_cvss_only_disagreement(ready):
@@ -1401,8 +1554,7 @@ def test_failed_list_cannot_start_dismissal(ready):
     dismiss(client)
 
 
-def test_each_enabled_list_needs_its_own_recent_answer(ready, scan_clock):
-    from cvebeacon.dashboard_home import HOME_CACHE_EXTENSION, HomeContextCache
+def test_each_enabled_list_needs_its_own_answer(ready, scan_clock):
     config, store, _, _ = ready
     sources = replace(config.sources, cisa_kev_enabled=True, eu_kev_enabled=True)
     client = signed_in(replace(config, sources=sources))
@@ -1412,13 +1564,8 @@ def test_each_enabled_list_needs_its_own_recent_answer(ready, scan_clock):
     scan_clock.instant += timedelta(days=7)
     failed = catalog_result("cisa_kev", HealthStatus.FAILED)
     store.record_scan([replace(failed, source_health=failed.source_health + catalog_result("eu_kev").source_health)])
-    scan_clock.instant += timedelta(days=1)
-    client.application.extensions[HOME_CACHE_EXTENSION] = HomeContextCache(clock=lambda: scan_clock.instant.timestamp())
-    assert active(client) and "1 dismissed" in client.get("/").text
-    scan_clock.instant += timedelta(microseconds=1)
     assert not active(client)
     assert active(signed_in(replace(config, sources=replace(sources, cisa_kev_enabled=False))))
-    scan_clock.instant += timedelta(seconds=30)
     assert "1 dismissed" not in client.get("/").text
 
 
@@ -1690,7 +1837,7 @@ def test_cvedb_answer_and_failed_refresh(ready, monkeypatch, message, scan_clock
     dismiss(client)
     scan_clock.instant += timedelta(days=7)
     assert run_scan(config, monkeypatch, catalog_result("shodan_cvedb", HealthStatus.FAILED)) == 4
-    assert active(client)
+    assert not active(client)
     scan_clock.instant += timedelta(days=2)
     assert not active(client)
 
@@ -1781,12 +1928,16 @@ def test_same_time_scans_do_not_end_a_newer_decision(ready, monkeypatch):
     assert active(client) and "ended in the last scan" not in client.get("/").text
 
 
-def test_latest_run_must_confirm_even_at_same_time(ready, scan_clock):
+@pytest.mark.parametrize("other_asset", [False, True])
+def test_latest_run_must_confirm_even_at_same_time(ready, scan_clock, other_asset):
     _, store, _, client = ready
-    store.record_scan([observation()])
+    first = observation()
+    asset = replace(first.asset, asset_id="b")
+    other = replace(first, asset=asset, findings=(replace(first.findings[0], asset=asset),))
+    store.record_scan([first, other] if other_asset else [first])
     data = request_data(client)
-    store.record_scan([replace(observation(), findings=())])
-    assert 'value="preview"' not in detail(client).text
+    store.record_scan([other if other_asset else replace(first, findings=())])
+    assert 'value="preview"' not in detail(client, client.get(ASSET)).text
     assert ">Dismiss</a>" not in client.get(ASSET).text
     assert client.post(URL, data=data).status_code == 409
 
@@ -2063,6 +2214,21 @@ def test_scan_without_review_tracking_breaks_continuity(ready, offset):
     assert not active(client)
     dismiss(client)
     assert active(client)
+
+
+def test_unfinished_restore_suspends_decisions_even_on_cached_home(ready):
+    from cvebeacon.restore_marker import MARKER
+    config, _, _, client = ready
+    dismiss(client)
+    assert "1 dismissed" in client.get("/").text
+    marker = config.database_path.parent / MARKER
+    marker.touch()
+    assert "1 dismissed" not in client.get("/").text
+    assert not active(client) and CVE in client.get("/findings?work=open").text
+    assert "Dismissed by" not in client.get(ASSET).text
+    assert "restore" in detail(client).text and 'value="preview"' not in detail(client).text
+    marker.unlink()
+    assert active(client) and "1 dismissed" in client.get("/").text
 
 
 def test_interrupted_restore_before_review_tracking(ready):

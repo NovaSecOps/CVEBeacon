@@ -16,7 +16,7 @@ from typing import Collection, Iterator, Sequence
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .finding_decisions import decision_identity, remember_negatives, review_observation
+from .finding_decisions import KEV, decision_identity, review_observation
 from .identity import validate_client_name
 from .models import Applicability, Asset, Finding, HealthStatus, QueryResult, Vulnerability, display_finding, score_or_none
 from .optional_sources import (
@@ -137,11 +137,12 @@ def _stored_finding(encoded: str, *, keep_private: bool = False, review=None) ->
     if (not isinstance(finding, dict) or not _valid_asset(finding.get("asset"))
             or not _valid_summary(finding) or not _valid_details(finding)):
         return None
+    finding.pop("_negative", None)
     if not keep_private:
         finding.pop("_outage", None)
-        saved = finding.pop("_negative", {})
+        unanswered = finding.pop("_unanswered", [])
         if review is not None:
-            review["negative"] = saved
+            review["unanswered"] = unanswered if _strings(unanswered) else KEV
     return finding
 
 
@@ -575,10 +576,14 @@ class StateStore:
             )
 
     @staticmethod
-    def _reviews_current(db):
-        # A scan written by an older release leaves the last tracked run behind.
-        return db.execute("""SELECT 1 FROM review_changes WHERE asset_id='' AND advisory=''
+    def _tracked_run(db):
+        """Return tied, retained keys, or None if the last writer did not track answers."""
+        row = db.execute("""SELECT detail FROM review_changes WHERE asset_id='' AND advisory=''
             AND run_id=(SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1)""").fetchone()
+        keys = row and _decode(row[0])
+        if isinstance(keys, list) and all(_strings(k) and len(k) == 2 for k in keys):
+            return set(map(tuple, keys))
+        return None
 
     def record_scan(self, results: Sequence[QueryResult], *, channels: Sequence[str] = (),
                     attempt_id: str | None = None, inventory_incomplete: bool = False) -> tuple[str, list[int]]:
@@ -642,13 +647,13 @@ class StateStore:
                         )
                         scan_finding_detail_rows.clear()
 
-                if not self._reviews_current(db):
+                if self._tracked_run(db) is None:
                     db.execute("DELETE FROM review_changes")
                 db.execute(
                     "INSERT INTO runs VALUES (?,?,?,?,?,?,?)",
                     (run_id, started, completed, status, len(results), len(findings), coverage_warnings),
                 )
-                db.execute("INSERT OR REPLACE INTO review_changes VALUES ('','',?,'')", (run_id,))
+                retained_at_completion = []
                 for result in results:
                     try:
                         validate_client_name(result.asset.client)
@@ -751,9 +756,7 @@ class StateStore:
                         payload_dict = finding.to_dict()
                         payload_dict["vulnerability"]["advisory_id"] = primary
                         old = previous and _stored_finding(previous["payload_json"], keep_private=True)
-                        reason, missing = review_observation(payload_dict, finding.asset, old,
-                                                             previous and previous["last_seen"], uncertain)
-                        if reason:
+                        if previous and (reason := review_observation(payload_dict, finding.asset, old, uncertain)):
                             db.execute("INSERT OR REPLACE INTO review_changes VALUES (?,?,?,?)",
                                        (*identity, run_id, reason))
                         if previous and old is None and incomplete:
@@ -764,14 +767,17 @@ class StateStore:
                         )
                         if retain:
                             if not _refresh_risk(old, payload_dict, health):
+                                # Membership and time alone cannot distinguish a retained row on a tied clock.
+                                if previous["last_seen"] == completed:
+                                    retained_at_completion.append(identity)
                                 old["_outage"] = True
-                                remember_negatives(old, missing)
                                 db.execute(
                                     "UPDATE current_findings SET payload_json=? WHERE asset_id=? AND cve_id=?",
                                     (_stored_json(old), finding.asset.asset_id, primary),
                                 )
                                 continue
                             payload_dict = old
+                            payload_dict.pop("_unanswered", None)
                         elif old and (incomplete or failed_lists):
                             if (scores_incomplete and finding.applicability != Applicability.NOT_AFFECTED
                                     and old["reason"] != CVEDB_ONLY_REASON and not _higher_score(old, payload_dict, health)):
@@ -796,9 +802,11 @@ class StateStore:
                         # Only the current observation carries private recovery information.
                         if core_incomplete or unavailable & _LISTS:
                             payload_dict["_outage"] = True
-                        remember_negatives(payload_dict, missing)
-                        private = "_outage" in payload_dict or "_negative" in payload_dict
-                        stored = _stored_json(payload_dict) if private else payload
+                        carried = [k for k in KEV if payload_dict["vulnerability"].get(k) is False
+                                   and getattr(finding.vulnerability, k) is not False]
+                        if carried:
+                            payload_dict["_unanswered"] = carried
+                        stored = _stored_json(payload_dict) if carried or "_outage" in payload_dict else payload
                         first_seen = previous["first_seen"] if previous else completed
                         # Keep historical finding/event/delivery rows byte-for-byte.
                         # The alias index selects a single current representative.
@@ -838,6 +846,8 @@ class StateStore:
                     if len(scan_assets_rows) >= 1000:
                         flush_batches()
                 flush_batches()
+                db.execute("INSERT OR REPLACE INTO review_changes VALUES ('','',?,?)",
+                           (run_id, _compact_json(retained_at_completion)))
                 latest = db.execute(
                     "SELECT run_id FROM runs WHERE status='completed' "
                     "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
@@ -943,11 +953,16 @@ class StateStore:
                 asset = _decode(encoded)
                 return asset if _valid_asset(asset) else None
 
+            retained = None
+            if "reviews" in parts and db.execute("PRAGMA table_info(review_changes)").fetchone():
+                retained = self._tracked_run(db)
             findings = []
             incomplete = False
             for row in read("findings", findings_sql, asset_values):
                 key = row["asset_id"], row["cve_id"]
                 item = {"key": key, "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
+                if retained and key in retained:
+                    item["retained"] = True
                 if not summarize_findings:
                     finding = _display_finding(row["payload"], item if "reviews" in parts else None)
                 elif key in review_keys:
@@ -965,8 +980,6 @@ class StateStore:
                 findings.append(item)
             if incomplete and not findings and asset_id is None:
                 raise StateError("No readable findings")
-            reviews = ("reviews" in parts and db.execute("PRAGMA table_info(review_changes)").fetchone()
-                       and self._reviews_current(db))
             snapshot = {
                 "latest": latest,
                 "successful": one("SELECT * FROM runs WHERE status='completed' ORDER BY completed_at DESC LIMIT 1"),
@@ -976,7 +989,7 @@ class StateStore:
                 "runs": {r[0]: r[1:] for r in read("reviews", "SELECT run_id,rowid,completed_at FROM runs ORDER BY rowid")},
                 "changes": {(r[0], r[1]): r[2:] for r in db.execute(
                     "SELECT asset_id,advisory,run_id,detail FROM review_changes WHERE asset_id<>''" + only_asset,
-                    asset_values)} if reviews else {},
+                    asset_values)} if retained is not None else {},
                 "assets": [json.loads(row[0]) for row in read("assets", f"SELECT payload_json FROM scan_assets WHERE run_id=?{only_asset}", (run_id, *asset_values))],
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
                 "events": recent("events", f"""

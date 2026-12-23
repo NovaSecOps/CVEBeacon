@@ -716,7 +716,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             # shows Could not check instead of an error page or a cached count.
             inventory_config = config.effective_inventory
             inventory_configured = inventory_config is not None
-            newest = decisions.newest(users)
+            newest = 0 if g.restore_warning else decisions.newest(users)
             now = datetime.now(timezone.utc)
 
             data, home = cached_home_context(app, lambda: (home_cache_key(config), newest, now.date()), build)
@@ -983,6 +983,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         coverage_total = sum(coverage_counts.values())
         coverage_unknown = coverage_counts.get("coverage_unknown", 0)
         coverage_review = coverage_counts.get("needs_review", 0)
+        if work == "open" and prior:
+            waiting = [row["waiting"] for row in rows if row.get("waiting")]
+            data["waiting"] = len(waiting)
+            data["missing_lists"] = Counter(name for names in waiting for name in names)
         return render_template(
             "findings.html", data=data, rows=page_rows, total_findings=len(rows),
             filters=filters, summary=summary, hidden=hidden, findings_url=findings_url, current_url=findings_url(),

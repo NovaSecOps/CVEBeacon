@@ -87,26 +87,13 @@ def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     return ""
 
 
-def review_observation(finding, asset, old, seen, incomplete):
-    """Remember negatives only for lists that did not answer this time."""
-    fresh = finding["vulnerability"]
-    missing = dict.fromkeys(k for k in KEV if not isinstance(fresh.get(k), bool))
+def review_observation(finding, asset, old, incomplete):
+    """Compare the fresh result with the previous observation before carry-forward."""
     if old is None:
-        return ("The previous observation was unreadable." if seen is not None else None), missing
+        return "The previous observation was unreadable."
     vuln = old["vulnerability"]
     prior = {"score": score_or_none(vuln.get("cvss_score")), "applicability": old["applicability"]}
     reason = end_reason(finding, prior, incomplete=incomplete, previous=old)
-    saved = old.pop("_negative", {})
-    if binding(asset, fresh) != binding(Asset(**old["asset"]), vuln):
-        return reason or "Asset or CVE identity changed.", missing
-    if isinstance(saved, dict):
-        for field in missing:
-            missing[field] = saved.get(field, seen if vuln.get(field) is False else None)
-    return reason, missing
-
-
-def remember_negatives(finding, missing):
-    """Save a time, or null for a false flag that no list confirmed. Any other gap is already open."""
-    vuln = finding["vulnerability"]
-    if saved := {k: v for k, v in missing.items() if v is not None or vuln.get(k) is False}:
-        finding["_negative"] = saved
+    if binding(asset, finding["vulnerability"]) != binding(Asset(**old["asset"]), vuln):
+        return reason or "Asset or CVE identity changed."
+    return reason

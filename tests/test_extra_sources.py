@@ -992,6 +992,35 @@ def test_cvedb_record_parser_uses_documented_fields():
         shodan_cvedb.parse_record({"cve_id": "CVE-2026-0002"}, expected="CVE-2026-0001")
 
 
+@pytest.mark.parametrize("value", ["unknown", "", "false", "true", "yes", "no", 0, 1, None])
+def test_cvedb_accepts_only_boolean_kev(value):
+    assert shodan_cvedb.parse_record({"cve_id": "CVE-2026-1234", "kev": value}).kev is None
+
+
+def test_partial_cvedb_lookup_corrects_old_negative_without_alert(tmp_path):
+    from cvebeacon.optional_sources import apply
+
+    def handler(request):
+        if request.url.path.endswith("1234"):
+            return httpx.Response(404)
+        return httpx.Response(200, json={"cve_id": "CVE-2026-5678", "kev": False})
+
+    asset = Asset("a", "Acme", "Widget", "1")
+    vuln = Vulnerability("CVE-2026-1234", aliases=("CVE-2026-5678",))
+    finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "Exact match")
+    with make_engine(tmp_path, handler, sources=source_config(shodan_cvedb_enabled=True)) as query:
+        result = apply(query, asset, QueryResult(asset, (finding,), ()))
+    fresh, = result.findings
+    assert fresh.vulnerability.shodan_cvedb_kev is None
+    assert "2/2 CVE lookups completed" in result.source_health[0].message
+    old = replace(fresh, vulnerability=replace(vuln, shodan_cvedb_kev=False))
+    assert material_fingerprint(old) == material_fingerprint(fresh)
+    store = StateStore(tmp_path / "state.db")
+    store.record_scan([replace(result, findings=(old,))])
+    assert not store.record_scan([result], channels=("teams",))[1]
+    assert not store.pending_events("teams")
+
+
 def test_cvedb_malformed_references_are_fixed_source_errors(tmp_path):
     payload = {
         "cve_id": "CVE-2026-0001",

@@ -63,19 +63,6 @@ def _text(value: Any) -> str | None:
     return text[:4096] or None
 
 
-def _flag(value: Any) -> bool | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().casefold()
-    if text in {"true", "yes", "known", "1"}:
-        return True
-    if text in {"false", "no", "unknown", "none", "", "0"}:
-        return False
-    return None
-
-
 def _score(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -174,7 +161,7 @@ def parse_record(item: Any, *, expected: str | None = None) -> CVEDBRecord:
         score,
         None,
         _version(item.get("cvss_version")),
-        _flag(item.get("kev")),
+        item["kev"] if isinstance(item.get("kev"), bool) else None,
         _campaign(item.get("ransomware_campaign")),
         _probability(item.get("epss")),
         _percentile(item),

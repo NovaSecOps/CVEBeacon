@@ -161,10 +161,13 @@ or exact commit, the default and limit are seven days. The finding reopens at
 00:00 UTC on that date. To reopen earlier, explain why and choose **Reopen finding**.
 Viewers and people looking at an ineligible finding see **Decision details**.
 
-The latest scan must have confirmed the finding within eight days as affected
-or needing review. Each enabled exploitation list must have confirmed in
-that scan that the advisory was not listed. An advisory without a CVE stays
-open while any enabled list requires a CVE.
+To start a dismissal, the latest scan must have confirmed the finding as
+Affected or Needs review. The observation must be at most eight days old.
+Every enabled exploitation list must have answered no for that finding
+in the same observation. Shodan CVEDB must answer no for every CVE on the
+advisory. A CVE it does not know yet has no answer. One yes is enough to
+confirm exploitation. An advisory without a CVE stays open while any enabled
+list requires a CVE.
 Known exploitation, rejection or disagreement about applicability prevents
 dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
@@ -179,20 +182,27 @@ a source outage and even if it creates no alert.
 Changing the observed client, site, software or version ends the dismissal
 even when that scan omits the advisory. Changing the CVE attached to an
 advisory also ends it. Returning to the original observation requires a new
-decision. A restore or missing scan history also puts findings back on
-Open work. Run a fresh scan after restoring a backup or scanning with an
-older release that does not track dismissals.
+decision. All findings stay open during an unfinished restore. After a
+restore, a gap in scan history or a scan by an older release that cannot
+track these answers, run a new scan and make a new decision.
 
 Home and Findings link to dismissals ended in the last scan. The finding
 shows the most recent relevant change and its time. The same listing on
 consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
-The finding also appears open while the asset or its product mapping differs,
-or after eight days without confirmation or a negative answer from each
-enabled list for that finding. A lookup for another advisory on the same
-asset does not count. A missing result or a scan with the list switched off
-does not extend the eight days.
+The finding appears open while the asset or its product mapping differs.
+It also appears open once the stored observation is more than eight days
+old. If a scan keeps the previous observation during an outage, its age
+and answers stay with it.
+
+If any enabled list did not answer in the stored observation, the finding
+appears in **Open work** immediately. An earlier answer, an answer for
+another advisory or a scan with that list switched off does not count.
+The finding names the missing list. Open work also shows a count when this
+affects several dismissals. A scan that gets all the negative answers
+restores the dismissal automatically if it has not ended or expired.
+
 A lower or missing score, an outage alone and Watch updates leave the decision intact.
 If a later scan replaces a stored Needs review result with Affected, that
 change ends the dismissal even when a disabled source has just returned.
