@@ -17,7 +17,6 @@ from .web_inventory import MANUAL_SUFFIX, inventory_vendor, npm_purl, ready_vers
 
 MAX_PICKS = 2000
 MAX_VERSION = 100
-STATUS_ORDER = {"monitored": 0, "ready": 1, "review": 2, "service": 3}
 STATUS_LABELS = {"monitored": "Monitored", "ready": "Ready to add", "review": "Needs review",
                  "service": "Third-party service"}
 STATUS_BADGES = {"monitored": "success", "ready": "info", "review": "warning", "service": "neutral"}
@@ -45,10 +44,6 @@ def snapshot_index(client, rows, manifest):
     if (owner != client or source.startswith("web-")) and source != "web-" + client_key(client):
         return {}
     return {row.asset_id: row for row in rows if row.client.casefold() == owner.casefold()}
-
-
-def best_status(statuses):
-    return min(statuses, key=STATUS_ORDER.__getitem__, default="review")
 
 
 def typed_version(text):

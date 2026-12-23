@@ -11,6 +11,7 @@ from flask import Blueprint, abort, g, render_template, request, send_file, url_
 
 from . import clients, managed_inventory, web_assets
 from .dashboard import requires
+from .dashboard_web import _managed_client
 from .errors import CVEBeaconError
 from .managed_inventory import client_key as inventory_client_key
 from .reporting import write_xlsx_tables
@@ -114,17 +115,6 @@ def _saved_clients(config):
     return sorted(set(clients), key=str.casefold)
 
 
-def _managed_client(config, client):
-    """The managed-inventory key and profile presence, resolved only when enabled."""
-    if not config.managed_inventory:
-        return "", False
-    try:
-        key = inventory_client_key(client)
-        return key, (config.inventory_directory / f"{key}.client").is_file()
-    except (CVEBeaconError, OSError, ValueError):
-        return "", False
-
-
 def _matching_profile(config, key):
     """Read only the existing profile for key, without listing other clients."""
     if not config.managed_inventory:
@@ -162,9 +152,9 @@ def _site_groups(report, *, open_site="", printable=False):
     for row in report["technologies"]:
         site = row.get("site") or "Site not recorded"
         groups.setdefault(site, []).append(row)
-    for index, site in enumerate(sorted(groups, key=str.casefold)):
+    for index, site in enumerate(sorted(report["site_totals"], key=str.casefold)):
         totals = report["site_totals"][site]
-        yield {**totals, "rows": groups[site], "count": totals["technology_count"],
+        yield {**totals, "rows": groups.get(site, []), "count": totals["technology_count"],
                "open": printable or (site == open_site if open_site else index == 0)}
 
 

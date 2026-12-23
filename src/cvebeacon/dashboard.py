@@ -775,7 +775,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             summary = VersionSummary.from_asset(event["finding"]["asset"])
             review_label = f"{summary.product} · {summary.client or 'No client'}"
         view = _text(request.args, "view")
-        if view not in {"", "coverage"} or filters["current"] not in {"", "yes"}:
+        web_asset = filters["exact_asset"] if filters["current"] == "web" else ""
+        if view not in {"", "coverage"} or (filters["current"] not in {"", "yes"} and not web_asset):
             abort(400)
         page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
@@ -844,13 +845,32 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
         now = datetime.now(timezone.utc)
         with store.reading() as db:
-            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db)
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db,
+                            asset_id=web_asset or None)
+            if web_asset:
+                from .tech_report import _read_findings
+
+                # Follow the same target and source checks as the Products count,
+                # in this page's read transaction, including equivalent npm forms.
+                asset = data["inventory"].get(web_asset)
+                results, capped = _read_findings(config.database_path, {web_asset: asset} if asset else {},
+                                                 cvedb=data["cvedb_on"], db=db)
+                if capped:
+                    abort(503)
+                included = {item["advisory_id"]: item["applicability"] for item in results.get(web_asset, ())}
+                for row in data["findings"]:
+                    advisory = row["key"][1]
+                    row["current_inventory"] = advisory in included
+                    if row["current_inventory"]:
+                        row["finding"]["applicability"] = included[advisory]
             rows = sorted(filter(matches, data["findings"]), key=_finding_sort_key)
             total_pages = max(1, (len(rows) + _FINDINGS_PAGE_SIZE - 1) // _FINDINGS_PAGE_SIZE)
             start = (min(page, total_pages) - 1) * _FINDINGS_PAGE_SIZE
             page_rows = [] if view == "coverage" else rows[start:start + _FINDINGS_PAGE_SIZE]
             for row, payload in zip(page_rows, store.finding_payloads(db, [row["key"] for row in page_rows])):
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
+                if web_asset:
+                    row["finding"]["applicability"] = included[row["key"][1]]
         mark_findings(page_rows, data, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in rows)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in rows)
@@ -912,7 +932,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if key == "review_event":
                 shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
+            if web_asset and key == "exact_asset":
+                changes["current"] = ""
             label = "Current inventory only" if key == "current" else f"{filter_labels[key]}: {shown}"
+            if web_asset and key == "current":
+                label = "Current web results"
             filter_chips.append({"label": label,
                                  "url": findings_url(**changes)})
         clear_filters_url = url_for("findings")

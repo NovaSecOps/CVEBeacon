@@ -9,7 +9,6 @@ import uuid
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from itertools import groupby, islice
 from pathlib import Path
 from typing import Collection, Iterator, Sequence
@@ -17,8 +16,8 @@ from typing import Collection, Iterator, Sequence
 from . import restore_marker
 from .alert_groups import VersionSummary, risk, version_group
 from .errors import StateError
-from .identity import normalize_asset, validate_client_name
-from .models import Applicability, Asset, Finding, QueryResult, HealthStatus
+from .identity import validate_client_name
+from .models import Applicability, Finding, QueryResult, HealthStatus
 from .optional_sources import (
     CVEDB_FIELDS,
     CVEDB_ONLY_REASON,
@@ -165,64 +164,6 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
         item["summary"] = summary.text(at_least=truncated)
         result.append(item)
     return (result + other)[:20]
-
-
-class ScanRows:
-    """Match both the last scan of each asset and its retained findings to inventory."""
-
-    def __init__(self, rows, asset_ids):
-        self.rows = rows
-        self.awaiting = set(asset_ids)
-
-    def prepare(self, db):
-        from .web_inventory import row_key
-
-        # Findings for an asset usually repeat the same serialized row.
-        @lru_cache(maxsize=32)
-        def matches(asset_id, payload):
-            expected = self.rows[asset_id]
-            try:
-                asset = Asset(**json.loads(payload))
-                if asset.purl:
-                    asset = normalize_asset(asset)
-                return (asset.asset_id == asset_id and asset.system_id == expected.system_id
-                        and asset.client.strip().casefold() == expected.client.strip().casefold()
-                        and row_key(asset) == row_key(expected))
-            except (TypeError, ValueError, AttributeError):
-                return False
-
-        # A partial scan can omit assets. Stop looking for an ID at its newest
-        # appearance, even when the row there is different.
-        pending = self.awaiting.copy()
-        low, high = min(pending), max(pending)
-        for run, count in db.execute("SELECT run_id, asset_count FROM runs ORDER BY completed_at DESC, rowid DESC"):
-            if count <= len(pending):
-                ids = [key for key, in db.execute(
-                    "SELECT asset_id FROM scan_assets WHERE run_id=? AND asset_id BETWEEN ? AND ?",
-                    (run, low, high)) if key in pending]
-            else:
-                ids = list(pending)
-            for start in range(0, len(ids), 500):
-                chunk = ids[start:start + 500]
-                for asset_id, payload in db.execute(
-                    "SELECT asset_id, json_extract(payload_json,'$.asset') FROM scan_assets "
-                    f"WHERE run_id=? AND asset_id IN ({','.join('?' * len(chunk))})", (run, *chunk),
-                ):
-                    pending.remove(asset_id)
-                    if matches(asset_id, payload):
-                        self.awaiting.discard(asset_id)
-            if not pending:
-                break
-        unscanned = self.awaiting.copy()
-
-        def retained(asset_id, payload):
-            if asset_id not in unscanned and matches(asset_id, payload):
-                return True
-            self.awaiting.add(asset_id)
-            return False
-
-        db.create_function("matches_scan", 2, retained)
-        return "AND matches_scan(f.asset_id, json_extract(f.payload_json,'$.asset')) "
 
 
 class StateStore:
@@ -906,7 +847,7 @@ class StateStore:
         with closing(self._connect()) as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload_json FROM current_findings f WHERE NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY asset_id,cve_id")]
 
-    def finding_summary(self, asset_ids: Sequence[str], *, scans=None) -> dict[str, tuple[int, float | None]]:
+    def finding_summary(self, asset_ids: Sequence[str]) -> dict[str, tuple[int, float | None]]:
         """Return the count of current findings and the highest CVSS score per asset ID.
 
         Read-only. Assets without findings are absent. A finding with no score counts
@@ -919,7 +860,6 @@ class StateStore:
         try:
             with closing(sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
                 db.execute("BEGIN")
-                scan_clause = scans.prepare(db) if scans else ""
                 for start in range(0, len(unique), 500):
                     chunk = unique[start:start + 500]
                     marks = ",".join("?" for _ in chunk)
@@ -927,7 +867,6 @@ class StateStore:
                         "SELECT asset_id, COUNT(*), MAX(json_extract(payload_json,'$.vulnerability.cvss_score')) "
                         f"FROM current_findings f WHERE asset_id IN ({marks}) "
                         "AND COALESCE(json_extract(payload_json,'$.applicability'),'') != 'not_affected' "
-                        f"{scan_clause}"
                         "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                         "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) GROUP BY asset_id",
                         chunk,
@@ -935,7 +874,7 @@ class StateStore:
                         score = row[2]
                         summary[row[0]] = (int(row[1]), float(score) if isinstance(score, (int, float)) else None)
         except sqlite3.OperationalError as exc:
-            if scans is None and "no such table" in str(exc):
+            if "no such table" in str(exc):
                 return {}
             raise StateError(f"cannot read findings: {exc}") from exc
         except sqlite3.Error as exc:

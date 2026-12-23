@@ -230,16 +230,17 @@ def test_web_coverage_does_not_transfer_critical_to_exact_medium(snapshots_on, s
     assert "Medium" in text and "1 CVE" in text and "Critical" not in text
 
 
-def test_web_coverage_stale_scan_and_stale_payload_await_scan(blank):
+def test_web_coverage_requires_current_scan_and_discards_stale_payload(blank):
     config = blank[0]
     client = seed(blank, [PRODUCTS[0]])
-    write_managed(config, [Asset("id", "nginx", "nginx", "1.25.3", client="Acme")])
-    StateStore(config.database_path).record_scan([result("id", 9.8, site="")])
+    write_managed(config, [Asset("id", "nginx", "nginx", "1.25.3", client="Acme", system_id="a.example")])
+    StateStore(config.database_path).record_scan([result("id", 9.8)])
     for table in ("scan_assets", "current_findings"):
         with StateStore(config.database_path).transaction() as db:
             db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.version','')")
         text = row(page(client), "nginx")
-        assert "Awaiting scan" in text and "Critical" not in text
+        assert "Critical" not in text
+        assert ("Awaiting scan" if table == "scan_assets" else "No CVEs found yet") in text
         with StateStore(config.database_path).transaction() as db:
             db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset.version','1.25.3')")
 
@@ -768,13 +769,13 @@ def test_coverage_exclusions_and_snapshot_collision():
 def test_reused_id_requires_same_scanned_row(blank, table):
     config = blank[0]
     client = seed(blank, [PRODUCTS[1]])
-    asset = replace(actions.build_row(PRODUCTS[1], "Acme", "4.17.21"), system_id="other.example")
+    asset = actions.build_row(PRODUCTS[1], "Acme", "4.17.21")
     write_managed(config, [asset])
     state = StateStore(config.database_path)
     finding = Finding(asset, Vulnerability("CVE-2026-1234", cvss_score=9.9), A.AFFECTED, "high", "saved")
     state.record_scan([QueryResult(asset, (finding,), ())])
     assert "Critical" in row(page(client), "Lodash")
-    for different in (replace(asset, client="Other"), replace(asset, system_id="a.example"),
+    for different in (replace(asset, client="Other"), replace(asset, system_id="other.example"),
                       replace(asset, purl=asset.purl + "#lib"),
                       replace(asset, product="@scope/lodash", purl="pkg:npm/%40scope/lodash@4.17.21"),
                       replace(asset, product="other", purl="pkg:npm/other@4.17.21"),
@@ -783,7 +784,8 @@ def test_reused_id_requires_same_scanned_row(blank, table):
             db.execute(f"UPDATE {table} SET payload_json=json_set(payload_json,'$.asset',json(?))",
                        (json.dumps(different.to_dict()),))
         text = row(page(client), "Lodash")
-        assert "Awaiting scan" in text and "Critical" not in text, different
+        assert "Critical" not in text
+        assert ("Awaiting scan" if table == "scan_assets" else "No CVEs found yet") in text, different
 
 
 def test_plain_package_needs_review_before_bulk_add(blank):
@@ -832,7 +834,7 @@ def test_small_unrelated_runs_skip_payload_batches(blank, monkeypatch):
 
     config = blank[0]
     client = seed(blank, [PRODUCTS[0]])
-    targets = [Asset(str(i), "nginx", "nginx", "1.25.3", client="Acme") for i in range(501)]
+    targets = [Asset(str(i), "nginx", "nginx", "1.25.3", client="Acme", system_id="a.example") for i in range(501)]
     write_managed(config, targets)
     state = StateStore(config.database_path)
     state.record_scan([QueryResult(asset, (), ()) for asset in targets])
@@ -898,3 +900,51 @@ def test_plain_and_package_spelling_in_one_selection(reverse):
     rows, skipped, _ = actions.plan_rows(items, [], {}, "Acme", coverage=WebCoverage("Acme"), everything=True)
     assert len(rows) == len(skipped) == 1
     assert rows[0][0] == items[0]
+
+
+def test_site_results_and_group_links_count_distinct_local_cves(snapshots_on):
+    config = snapshots_on[0]
+    save_snapshot(config, "s1")
+    items = [dict(PRODUCTS[0], asset_id=name, hostname=site + ".example")
+             for name, site in (("s1", "a"), ("path", "a"), ("other", "c"), ("fallback", "z"))]
+    client = seed(snapshots_on, items)
+    first, second = result("row", 5.1), result("row-two", 9.9, site="c.example", start=1001)
+    write_managed(config, [first.asset, second.asset])
+    StateStore(config.database_path).record_scan([first, second, result("s1", 5.0)])
+    for view in ("site", "category"):
+        card = products_card(page(client, view=view))
+        local, repeated, other, fallback = [
+            card.split(f'id="product-{item["asset_id"]}"')[1].split("</tr>")[0] for item in items]
+        assert "Medium" in local and "1 CVE" in local and "Critical" not in local
+        assert "Medium" in repeated and "exact_asset=row" in repeated and "row-two" not in repeated
+        assert "Critical" in other and "exact_asset=row-two" in other and "1 CVE" in other
+        assert "Monitored" in fallback and "No results for this site" in fallback
+        assert "exact_asset" not in fallback and "Critical" not in fallback
+    tech = products_card(page(client, view="tech"))
+    assert tech.count("<strong>nginx</strong>") == 2
+    group = row(tech, "nginx").split("</tr>")[0]
+    assert "2 CVEs" in group and "Critical" in group
+    links = [html.unescape(url) for url in re.findall(r'href="([^"]*exact_asset=[^"]*)"', group)]
+    assert len(links) == 3
+    for url in links:
+        response = client.get(url)
+        assert response.status_code == 200
+        assert ("CVE-2026-1001" in response.text) == ("row-two" in url)
+        assert ("CVE-2026-1000" in response.text) == ("row-two" not in url)
+
+
+def test_product_link_keeps_equivalent_package_and_excludes_unrelated_findings(blank):
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[1]])
+    npm = actions.build_row(PRODUCTS[1], "Acme", "4.17.21")
+    write_managed(config, [npm])
+    state = StateStore(config.database_path)
+    for index, asset in enumerate((replace(npm, system_id="b.example"), replace(npm, purl="pkg:npm/lodash"))):
+        finding = Finding(asset, Vulnerability(f"CVE-2026-{1100 + index}"), A.AFFECTED, "high", "saved")
+        excluded = replace(finding, vulnerability=Vulnerability("CVE-2026-1102"), applicability=A.NOT_AFFECTED)
+        state.record_scan([QueryResult(asset, (finding, excluded), ())])
+    text = row(products_card(page(client)), "Lodash")
+    url = html.unescape(re.search(r'href="([^"]+)">1 CVE</a>', text)[1])
+    response = client.get(url)
+    assert response.status_code == 200 and "CVE-2026-1101" in response.text
+    assert "CVE-2026-1100" not in response.text and "CVE-2026-1102" not in response.text

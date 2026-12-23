@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import web_assets
+from cvebeacon import tech_report, web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.state import StateStore
@@ -782,6 +782,7 @@ def test_sites_page_does_not_read_job_history_or_findings(web, monkeypatch):
 
     monkeypatch.setattr(app.extensions["dashboard_jobs"].store, "recent", unexpected)
     monkeypatch.setattr(StateStore, "finding_summary", unexpected)
+    monkeypatch.setattr(tech_report, "_read_findings", unexpected)
     page = client.get("/web-assets/sites?client=Acme")
     assert page.status_code == 200, page.text
 

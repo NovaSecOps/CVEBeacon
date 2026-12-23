@@ -325,9 +325,12 @@ Marks are kept per client in a private file next to the saved detection results
 other Web assets writes. A file that is not valid shows a warning and no marks.
 **Remove all sites and results** deletes it.
 
-The **Known CVEs** column shows the highest severity and the number of current
-findings for monitored products after a scan has checked them, with a link to
-those findings.
+The **Known CVEs** column counts each CVE once and links to the inventory rows
+that supplied the results. A matching version elsewhere in the client can show
+**Monitored**, but each site shows only its own results. A blank version can be
+monitored. Its possible matches need review and do not count as confirmed CVEs.
+When detection supplies a version for a blank row, **Version change pending**
+appears until inventory matches the detection.
 
 The optional Extensions package must be installed in the dashboard's Python
 environment. Without it the Detection page explains the requirement and

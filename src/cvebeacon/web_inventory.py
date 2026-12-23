@@ -251,6 +251,12 @@ def technology_key(item, decision):
     return key, decision.version, decision.conflict, decision.service
 
 
+def result_key(item):
+    """Only combine detections with the same inventory and scan coverage."""
+    return (technology_key(item, item["decision"]), item["status"], item["coverage"],
+            tuple(item["inventory_versions"]))
+
+
 def row_key(asset):
     """Use the validator's effective version, including a version outside a PURL."""
     if asset.commit or identity_conflict(asset):
@@ -297,11 +303,21 @@ class WebCoverage:
                 continue
             key = row_key(asset)
             if key:
-                site = asset.system_id.casefold() if require_same_site or not key[1] else ""
-                self.keys.setdefault((site, key), []).append(asset.asset_id)
+                if asset.system_id:
+                    self.keys.setdefault((asset.system_id.casefold(), key), []).append(asset.asset_id)
+                if key[1] and not require_same_site:
+                    self.keys.setdefault(("", key), []).append(asset.asset_id)
                 self.rows[asset.asset_id] = asset
 
-    def covering(self, item, decision):
+    def snapshot_row(self, item):
+        row = self.snapshots.get(item.get("asset_id"))
+        host = item.get("hostname", "")
+        if (row and host and row.asset_id.casefold() not in self.ids
+                and row.system_id.casefold() in (host.casefold(), web_system_id(self.client, host))):
+            return row
+        return None
+
+    def covering(self, item, decision, *, local=False):
         if decision.manual_version:
             row = self.rows.get(item.get("asset_id", "") + MANUAL_SUFFIX)
             if (row and row.asset_id.casefold() in self.ids and row.system_id
@@ -312,14 +328,12 @@ class WebCoverage:
         if key is None:
             return []
         host = item.get("hostname", "")
-        local = self.require_same_site or not key[1]
+        local = local or self.require_same_site or not key[1]
         if local and not host:
             return []
         found = self.keys.get((host.casefold() if local else "", key), [])
-        row = self.snapshots.get(item.get("asset_id"))
-        if (row and host and row.asset_id.casefold() not in self.ids
-                and row.system_id.casefold() in (host.casefold(), web_system_id(self.client, host))
-                and row_key(row) == key):
+        row = self.snapshot_row(item)
+        if row and row_key(row) == key:
             self.rows[row.asset_id] = row
             return [row.asset_id, *found]
         return found
@@ -350,8 +364,8 @@ class WebCoverage:
         site, key = asset.system_id.casefold(), row_key(asset)
         if existing := self.plain_match(item, asset.version):
             return existing
-        for asset_id in self.keys.get((site if self.require_same_site else "", key), ()):
-            if asset_id not in moving and self.rows[asset_id].system_id.casefold() == site:
+        for asset_id in self.keys.get((site, key), ()):
+            if asset_id not in moving:
                 return asset_id
         if (site, key) in self.reserved:
             return self.reserved[site, key].asset_id
@@ -363,11 +377,11 @@ class WebCoverage:
             self.package_names[site, alias] = asset.asset_id
         return None
 
-    def classify(self, item, decision=None):
+    def classify(self, item, decision=None, *, local=False):
         decision = decision or web_decision(item)
         if decision.conflict:
             return "review", []
-        covered = self.covering(item, decision)
+        covered = self.covering(item, decision, local=local)
         if covered:
             return "monitored", covered
         if ready_version(item, decision) and not self.occupied(item) and not self.plain_match(item, decision.version):

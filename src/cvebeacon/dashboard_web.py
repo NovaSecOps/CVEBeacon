@@ -34,7 +34,7 @@ from . import web_reported
 from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
-from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot, technology_key,
+from .web_inventory import (WebCoverage, decode_json, read_bytes, read_web_snapshot, result_key, technology_key,
                             valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
@@ -148,7 +148,7 @@ def _ready_product_count(config, client, output, products):
     managed_assets = []
     if config.managed_inventory:
         try:
-            managed_assets = _read_managed(config, client, preserve_client=True)[1]
+            managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
             pass
     coverage = WebCoverage(client, managed_assets, snapshots)
@@ -432,11 +432,11 @@ def _report_state(item, marks):
     return "reported" if mark["version"] == web_reported.shown_version(item) else "changed"
 
 
-def _technology_rows(rows):
+def _technology_rows(rows, findings, capped):
     """One row per technology, in one pass over the already filtered product rows."""
     groups = {}
     for item in rows:
-        group = groups.setdefault(technology_key(item, item["decision"]), {
+        group = groups.setdefault(result_key(item), {
             "name": item["display_name"], "sites": {}, "versions": {}, "categories": [],
             "rank": 0, "label": "Unknown", "class": "neutral", "items": [],
         })
@@ -454,8 +454,8 @@ def _technology_rows(rows):
             group["rank"], group["label"], group["class"] = rank, item["confidence_label"], item["confidence_class"]
     result = []
     for group in groups.values():
-        group["status"] = actions.best_status(entry["status"] for entry in group["items"])
-        group["cve"] = _merge_cve(entry["cve"] for entry in group["items"])
+        group["status"] = group["items"][0]["status"]
+        group["cve"] = _cve_cell(group["items"], findings, capped)
         group["site_count"] = len(group["sites"])
         marked = [entry for entry in group["items"] if entry["mark"] is not None]
         group["reported_sites"] = len({_site_label(entry) for entry in marked})
@@ -480,56 +480,53 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(item, findings, capped):
-    """What the Known CVEs column shows for one product."""
+def _cve_cell(items, findings, capped):
+    """Count each CVE once and link every contributing inventory row."""
     from .tech_report import coverage_label
 
-    if item["coverage"] != "monitored":
-        return {"state": item["coverage"], "label": coverage_label(item, pending="Unavailable")}
+    item = items[0]
+    state = item["coverage"]
+    label = coverage_label(item, pending="Unavailable")
+    if state == "unmonitored" and item["status"] == "monitored":
+        label = "No results for this site"
+    if state != "monitored" and not (state == "coverage_unknown" and item["possible"]):
+        return {"state": state, "label": label}
     if capped:
         return {"state": "unavailable", "label": "Unavailable"}
-    found = {cve["cve_id"]: key for key in item["covered_ids"] for cve in findings[key]}
-    if not found:
-        return {"state": "clear"}
-    top = max((cve["cvss_score"] for key in item["covered_ids"] for cve in findings[key]
+    assets = sorted({key for entry in items for key in entry["covered_ids"] if findings[key]})
+    if not assets:
+        return {"state": state, "label": label} if label else {"state": "clear"}
+    identifiers = {cve["cve_id"] for key in assets for cve in findings[key]}
+    top = max((cve["cvss_score"] for key in assets for cve in findings[key]
                if cve["cvss_score"] is not None), default=None)
-    return {"state": "found", "count": len(found), "score": top,
-            "level": _severity_level(top), "asset": next(iter(found.values()))}
+    return {"state": "found", "count": len(identifiers), "label": label,
+            "level": _severity_level(top), "assets": assets}
 
 
-def _merge_cve(cells):
-    """The highest severity across the sites of one technology."""
-    cells = list(cells)
-    if all(cell["state"] == "unmonitored" for cell in cells):
-        return {"state": "unmonitored"}
-    for cell in cells:
-        if cell["state"] == "version_change_pending":
-            return cell
-    for cell in cells:
-        if cell["state"] not in {"found", "clear"}:
-            return cell if cell.get("label") else {"state": "unavailable", "label": "Unavailable"}
-    found = [cell for cell in cells if cell["state"] == "found"]
-    if not found:
-        return {"state": "awaiting" if any(cell["state"] == "awaiting" for cell in cells) else "clear"}
-    scores = [cell["score"] for cell in found if cell["score"] is not None]
-    top = max(scores) if scores else None
-    return {"state": "found", "count": sum(cell["count"] for cell in found), "score": top,
-            "level": _severity_level(top), "asset": found[0]["asset"]}
+def _managed_client(config, client):
+    """The managed-inventory key and profile presence, resolved only when enabled."""
+    if not client or not config.managed_inventory:
+        return "", False
+    try:
+        key = inventory_client_key(client)
+        return key, (config.inventory_directory / f"{key}.client").is_file()
+    except (CVEBeaconError, OSError, ValueError):
+        return "", False
 
 
-def _read_managed(config, client, *, preserve_client=False):
+def _read_managed(config, client):
     """The client's managed inventory as (raw bytes or None, rows). A missing file is empty."""
     directory = config.inventory_directory
     try:
         if directory.is_symlink():
             raise ValueError("inventory storage is a symbolic link")
         data = _current(directory / f"{inventory_client_key(client)}.json")
-        assets = [] if data is None else read_inventory(data, preserve_client=preserve_client)
-        if preserve_client and assets and web_assets.client_key(assets[0].client) != web_assets.client_key(client):
-            raise ValueError("Managed inventory owner differs from the web client.")
-        return data, assets
+        assets = [] if data is None else read_inventory(data, preserve_client=True)
     except (OSError, ValueError, CVEBeaconError):
         raise ConfigurationError(_INVENTORY_UNREADABLE) from None
+    if assets and web_assets.client_key(assets[0].client) != web_assets.client_key(client):
+        raise sync.OwnerMismatch
+    return data, assets
 
 
 def _client_profile(config, client):
@@ -553,7 +550,7 @@ def _owned_inventory(config, client):
     profile = _client_profile(config, client)
     if web_assets.client_key(profile["name"]) != web_assets.client_key(client):
         raise sync.OwnerMismatch
-    data, assets = _read_managed(config, client, preserve_client=True)
+    data, assets = _read_managed(config, client)
     # read_inventory enforces a single stored owner across all rows.
     if assets and assets[0].client != profile["name"]:
         raise sync.OwnerMismatch
@@ -802,15 +799,16 @@ def create_web_blueprint(config):
                 if g.web_client:
                     client = g.web_client
                     allowlist, output = read_paths(config, client)
-                    key = inventory_client_key(client)
+                    key, _ = _managed_client(config, client)
                     g.web_inputs.extend((
                         allowlist, sync.mode_path(allowlist), output,
                         output.with_name(output.name + ".review.json"),
                         output.with_name(output.name + ".manifest.json"),
                         web_reported.marks_path(output), output.with_name(output.name + ".removed"),
-                        directory / f"{key}.client", directory / f"{key}.json",
-                        directory / f"{key}.web-sync", sync.state_path(config, client),
                     ))
+                    if key:
+                        g.web_inputs.extend((directory / f"{key}.client", directory / f"{key}.json",
+                                             directory / f"{key}.web-sync", sync.state_path(config, client)))
             except (ConfigurationError, ValueError):
                 abort(400)
             except (CVEBeaconError, OSError):
@@ -961,24 +959,25 @@ def create_web_blueprint(config):
         managed_assets = []
         if client and products and config.managed_inventory:
             try:
-                managed_assets = _read_managed(config, client, preserve_client=True)[1]
+                managed_assets = _read_managed(config, client)[1]
             except ConfigurationError:
-                managed_warning = ("The inventory saved for this client could not be read, so none of "
-                                   "these products are shown as monitored. Check it on the client's Inventory page.")
+                managed_warning = ("The inventory saved for this client could not be read. "
+                                   "Managed inventory coverage is unavailable.")
         snapshots = actions.snapshot_index(client, snapshot_rows, snapshot) if snapshots_on and snapshot else {}
+        coverage = WebCoverage(client, managed_assets, snapshots)
+        findings, capped = {}, False
         if page == "products" and products:
             from .tech_report import match_products, read_results
 
-            local = WebCoverage(client, managed_assets, snapshots, require_same_site=True)
-            targets = match_products(products, local)
-            findings, capped = read_results(config, client, products, targets)
-            for item in products:
-                item["cve"] = _cve_cell(item, findings, capped)
-        # Keep the inventory filters and selections in step with the add action.
-        coverage = WebCoverage(client, managed_assets, snapshots)
+            targets = match_products(products, coverage)
+            findings, capped = read_results(config, products, targets)
         for item in products:
             decision = item["decision"]
-            item["status"], _ = coverage.classify(item, decision)
+            if page == "products":
+                item["status"] = item["inventory_status"]
+                item["cve"] = _cve_cell([item], findings, capped)
+            else:
+                item["status"], _ = coverage.classify(item, decision)
             item["status_label"] = actions.STATUS_LABELS[item["status"]]
             if item["status"] == "review" and (existing := coverage.plain_match(item, decision.version)):
                 item["status_label"] += f" · Existing inventory row {existing}"
@@ -1027,7 +1026,7 @@ def create_web_blueprint(config):
         group_count = 0
         groups_collapsed = False
         if page == "products" and flt["view"] == "tech":
-            tech_rows = _technology_rows(matched)
+            tech_rows = _technology_rows(matched, findings, capped)
             list_total = len(tech_rows)
             tech_rows = tech_rows[:_ROW_LIMIT]
         else:
@@ -1265,9 +1264,7 @@ def create_web_blueprint(config):
         tab_counts = section_tab_counts(
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)
-        has_client_inventory = bool(
-            client and config.managed_inventory
-            and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file())
+        key, has_client_inventory = _managed_client(config, client)
         exposure_url = ""
         if (page == "overview" and client and site_count
                 and g.accounts and "view" in g.permissions
@@ -1307,7 +1304,7 @@ def create_web_blueprint(config):
                                sync_coverage_warning=sync.COVERAGE_WARNING,
                                sync_removal_choices=sync.REMOVAL_CHOICES,
                                sync_notice=sync_notice, sync_waiting=sync.WAITING,
-                               added=added, client_key=inventory_client_key(client) if client else "",
+                               added=added, client_key=key,
                                status_labels=actions.STATUS_LABELS, status_badges=actions.STATUS_BADGES,
                                page=page, section_page=page, site_rows=site_rows, site_count=site_count,
                                site_summary=site_summary, tab_counts=tab_counts, show_changes=show_changes,
@@ -1384,6 +1381,7 @@ def create_web_blueprint(config):
         if client and can_manage:
             section_primary_url = url_for("web.sites", client=client, _anchor="add-asset")
             section_primary_label = "Add site"
+        key, has_client_inventory = _managed_client(config, client)
         return render_template(
             "web_assets_sites.html", clients=sorted(clients, key=str.casefold),
             inventory_clients=inventory_clients, client=client, document=document, version=version,
@@ -1391,10 +1389,7 @@ def create_web_blueprint(config):
             site_count=site_count, site_summary=site_summary, removed=removed,
             saved_results=saved_results, available=available, notice=COMPANION_NOTICE, error=error,
             tab_counts=section_tab_counts(config, client, output=output, document=document),
-            show_changes=show_changes, has_client_inventory=bool(
-                client and config.managed_inventory
-                and (config.inventory_directory / f"{inventory_client_key(client)}.client").is_file()),
-            client_key=inventory_client_key(client) if client else "",
+            show_changes=show_changes, has_client_inventory=has_client_inventory, client_key=key,
             section_description=section_description, section_primary_url=section_primary_url,
             section_primary_label=section_primary_label, added=0, marked=None, withdrawn=None), status
 

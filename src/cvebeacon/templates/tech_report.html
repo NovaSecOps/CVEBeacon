@@ -341,7 +341,7 @@ Unavailable
   {{ severity_badge(group['severity']) }}
   <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg>
 </summary>
-<div class="group-body">{{ site_table(group) }}{{ site_cards(group) }}</div>
+<div class="group-body">{% if group.rows %}{{ site_table(group) }}{{ site_cards(group) }}{% else %}<p>Filter by this site to see its technologies.</p>{% endif %}</div>
 </details>
 {% endfor %}
 {% endif %}

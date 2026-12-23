@@ -1471,6 +1471,8 @@ def test_due_removal_requires_matching_product_identity(snapshots_on, monkeypatc
     config, users, client = setup(snapshots_on, "auto", auto_remove="on")
     clock = [NOW]
     monkeypatch.setattr(sync, "_now", lambda: clock[0])
+    # Each tick must finish the directory pass before the replacement changes.
+    monkeypatch.setattr("cvebeacon.web_sync_maintenance.monotonic", lambda: 0)
     assert save(client, path="/about").status_code == 303
     original = product("sample", "1", identity=SCOPED_IDENTITY)
     old = replace(row("sample", "1"), asset_id=original["asset_id"] + "-m", cpe=SAMPLE_CPE)
