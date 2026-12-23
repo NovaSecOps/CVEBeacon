@@ -244,6 +244,10 @@ def create_blueprint(config):
         try:
             request_update(config, target, g.entry.proof, current_app.extensions["dashboard_users"], current=current)
         except (CVEBeaconError, OSError) as exc:
+            if getattr(exc, "reason_code", None) == "request-remove-failed":
+                flash("CVEBeacon could not remove the old update-request.json beside the configuration file. "
+                      "Check the folder permissions before trying again.", "update_request_failed")
+                return redirect(url_for("updates.index"), code=303)
             if getattr(exc, "reason_code", None) == "request-invalid":
                 return redirect(url_for("updates.index"), code=303)
             if isinstance(exc, OSError) or getattr(exc, "reason_code", None) == "queue-uncertain":

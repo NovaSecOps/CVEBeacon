@@ -15,7 +15,7 @@ from flask import Blueprint, abort, current_app, g, has_request_context, redirec
 
 from .clients import client_name, client_page
 from .dashboard import DetectionChanged, _text, requires
-from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, inventory_lock
+from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, confirm_client_name, inventory_lock
 from .dashboard_jobs import JobHistoryUnavailable, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
@@ -510,8 +510,11 @@ def _report_state(item, marks):
     return "reported" if mark["version"] == web_reported.shown_version(item) else "changed"
 
 
-def _technology_rows(rows):
-    """One row per technology, in one pass over the already filtered product rows."""
+def _technology_rows(rows, products):
+    """Keep the monitoring badge across all sites while filtering the displayed rows."""
+    coverage = {}
+    for item in products:
+        coverage.setdefault(technology_key(item), set()).add(bool(item["covered_ids"]))
     groups = {}
     for item in rows:
         group = groups.setdefault(technology_key(item), {
@@ -531,7 +534,8 @@ def _technology_rows(rows):
         if rank > group["rank"] or (rank == group["rank"] == 0):
             group["rank"], group["label"], group["class"] = rank, item["confidence_label"], item["confidence_class"]
     result = []
-    for group in groups.values():
+    for key, group in groups.items():
+        group["partial"] = len(coverage[key]) > 1
         group["status"] = actions.best_status(entry["status"] for entry in group["items"])
         group["site_count"] = len(group["sites"])
         marked = [entry for entry in group["items"] if entry["mark"] is not None]
@@ -588,7 +592,7 @@ def _cve_cell(items, findings):
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))
     results = [findings[key] for key in assets]
     top = max((result.top for result in results if result.top is not None), default=None)
-    return {"state": state, "label": label, "assets": assets, "partial": partial,
+    return {"state": state, "label": label, "assets": assets,
             "count": len({identifier for result in results for identifier in result}), "level": _severity_level(top),
             "review": any(result.review for result in results)}
 
@@ -1077,7 +1081,7 @@ def create_web_blueprint(config):
 
             by_category = flt["view"] == "category"
             by_tech = flt["view"] == "tech"
-            rows = _technology_rows(matched) if by_tech else matched
+            rows = _technology_rows(matched, products) if by_tech else matched
             product_pages = math.ceil(len(rows) / _ROW_LIMIT)
             product_page = min(_sync_page_number(request.args, "page"), product_pages)
             start = (product_page - 1) * _ROW_LIMIT
@@ -1584,6 +1588,8 @@ def create_web_blueprint(config):
                             extra_changes.append(_audit_detail(client, _host(row), stored=True))
                         row.update(authorized_by=g.user.username, authorized_at=entry["authorized_at"])
             validate_allowlist(config, path, candidate)
+            if action == "add":
+                confirm_client_name(config, client)
             details = [_audit_detail(client, _host(row), stored=True)
                        for row in current["assets"]] if action == "remove-all" else [
                            _audit_detail(client, host, stored=action == "remove")]
@@ -1878,6 +1884,7 @@ def create_web_blueprint(config):
         except ConfigurationError as exc:
             return render(client, error=str(exc), status=409)
         try:
+            confirm_client_name(config, client)
             if request.form.get("action") == "sync-add":
                 current, identity, proposal, _ = sync_add_plan(client)
                 if _revision(current.previous) != revision or actions.digest([proposal.new]) != digest:
@@ -1996,6 +2003,8 @@ def create_web_blueprint(config):
             document, _ = read_allowlist(path, client)
             if not document["assets"]:
                 raise ConfigurationError("Save an attested web asset before running detection")
+            if action == "web-detect":
+                confirm_client_name(config, document["client"])
             argv = build_command(config, action, client=document["client"])
             job = manager().submit(action, started_by=g.user.username, argv=argv)
         except (RunInProgress, JobQueueFull) as exc:

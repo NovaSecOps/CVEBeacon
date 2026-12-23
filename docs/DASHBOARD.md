@@ -1045,7 +1045,9 @@ archive by date and type the client name. Both actions require a signed-in
 account with `view` and `manage_inventory`.
 
 Restore moves the profile, inventory and saved versions back and uses up that
-archive. It cannot replace a client you created again. Dismissals end for the
+archive. It cannot replace a client you created again. CVEBeacon asks before
+you reuse the name of a removed client. On the command line, `web-detect`
+stops and names the option to continue. Dismissals end for the
 assets in the restored inventory. Other clients keep their decisions.
 The acknowledgement for host exposure lookups stays off.
 Run a scan before making new decisions. Complete and

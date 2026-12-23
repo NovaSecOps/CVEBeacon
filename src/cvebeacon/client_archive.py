@@ -442,6 +442,19 @@ def list_archives(config):
     return archive_page(config)[0]
 
 
+def removed_client(config, client):
+    """Newest complete archive that reusing this name would keep from being restored."""
+    directory, key = config.inventory_directory, client_key(client)
+    # Any live file of this client already prevents a restore.
+    if client_file_names(directory, key):
+        return None
+    matches = (p for p in _archive_paths(directory, bounded=True)
+               if p.name.startswith(key + "-") and ARCHIVE_NAME.fullmatch(p.name))
+    newest = sorted(matches, key=lambda p: _stamp(p.name), reverse=True)
+    budget = _ReadBudget(MAX_LIST_BYTES)
+    return next((p.name for p in newest if _entry(p, budget=budget).state == "complete"), None)
+
+
 def _unfinished(directory, *, config=None, key=None, skip=None):
     budget = _ReadBudget(MAX_LIST_BYTES) if skip is not None else None
     owner_only = config is not None or key is not None
@@ -879,7 +892,7 @@ def _check_settings(config):
 
 
 def restore_client(config, archive, *, users=None, actor=None, fault=None, preview=None, authorize=None):
-    """Put every archived file back and remove the empty archive folder."""
+    """Return the restored archive name, or None if only an empty folder was cleared."""
     from . import restore_marker, update_transaction
 
     lock = OperationLock(config, "client-inventory")
@@ -1023,7 +1036,7 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
         entry, manifest = _inspect(folder)
         if manifest is None:
             _discard_unpublished(folder)
-            return folder.name
+            return None
     plan = _restore_plan(config, manifest)
     current = f"{manifest.key}.json"
     linked = ("unlink", current) in plan
