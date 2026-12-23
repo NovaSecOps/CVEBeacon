@@ -256,8 +256,10 @@ def test_list_checks_only_summary_then_skips_damaged_page_details(results):
         page = client.get(url)
         assert page.status_code == 200 and "Totals are incomplete" in page.text
         assert _finding_cves(page.text) == ["CVE-2026-0002"]
-    with pytest.raises(StateError, match="stored finding"):
-        store.latest_findings()
+    baseline = store.latest_findings()
+    assert len(baseline) == 6
+    assert baseline[0]["applicability"] == "needs_review" and "stored finding" in baseline[0]["reason"]
+    assert baseline[1]["vulnerability"]["cve_id"] == "CVE-2026-0002"
 
 
 @pytest.mark.parametrize("damage", ["null", "42", "[1]", "missing"])
@@ -584,7 +586,9 @@ def test_damaged_prior_finding_waits_for_complete_scan_without_blocking_others(r
     with store.reading() as db:
         assert db.execute("SELECT payload_json FROM current_findings WHERE cve_id='CVE-2026-0001'").fetchone()[0] == "{"
         assert db.execute("SELECT COUNT(*) FROM current_findings").fetchone()[0] == 7
-    store.record_scan([QueryResult(asset, rows, ())])
+    assert len(store.record_scan([QueryResult(asset, rows, ())], channels=("mail",))[1]) == 1
+    event, = store.pending_events("mail")
+    assert event["cve_id"] == "CVE-2026-0001" and event["event_type"] == "changed"
     assert not store.dashboard_snapshot()["findings_incomplete"]
 
 

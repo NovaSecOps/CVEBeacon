@@ -230,6 +230,65 @@ def risk_sources(value, *, cisa=(), eu=(), scores=None):
             "version": "3.1", "baseScore": scores[identifier]}}]}),) if scores and identifier in scores else ()
 
 
+def test_extended_advisory_alerts_after_upgrade_and_gap_in_discovery(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    upgraded = Asset("a", purl="pkg:pypi/example@2.0.0")
+    extended = record(events=[{"introduced": "0"}, {"fixed": "3.0.0"}])
+    for asset, records, error, expected in (
+        (package(), [record()], None, 1),
+        (package(), [record()], "incomplete", 0),
+        (upgraded, [], None, 0),
+        (upgraded, [extended], None, 1),
+        (upgraded, [extended], None, 0),
+    ):
+        with engine(tmp_path, records, error) as value:
+            risk_sources(value, scores={"CVE-2026-1234": 9.8})
+            results = value.scan([asset], known_findings=store.latest_findings())
+            assert len(store.record_scan(results, channels=("mail",))[1]) == expected
+    _, event = store.pending_events("mail")
+    assert event["event_type"] == "changed"
+    assert json.loads(event["payload_json"])["asset"]["version"] == "2.0.0"
+
+
+@pytest.mark.parametrize("source", ["epss", "nvd", "cve_list", "euvd"])
+def test_healthy_osv_range_changes_alert_through_enrichment_outage(tmp_path, source):
+    store = StateStore(tmp_path / "s.db")
+    records = []
+    def offline(*args, **kwargs):
+        raise SourceError(source, "offline")
+    with engine(tmp_path, records) as value:
+        field = "cve_enabled" if source == "cve_list" else source + "_enabled"
+        value.config = replace(value.config, sources=replace(value.config.sources, **{field: True}))
+        value.epss.scores = value.nvd.by_id = value._official_evidence = value.euvd.search = offline
+        for fixed, expected in (("1.5.0", 1), ("1.6.0", 1), ("1.7.0", 1), ("1.7.0", 0)):
+            records[:] = [record(events=[{"introduced": "0"}, {"fixed": fixed}])]
+            results = value.scan([package()], known_findings=store.latest_findings())
+            assert any(h.source == source and h.status in {H.FAILED, H.DEGRADED} for h in results[0].source_health)
+            assert len(store.record_scan(results)[1]) == expected
+
+
+def test_fixed_package_does_not_inherit_score_during_other_cve_lookup_failure(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    other = record(id="OTHER-2026-2", aliases=["CVE-2026-2222"],
+                   events=[{"introduced": "0"}, {"fixed": "3.0.0"}])
+    upgraded = Asset("a", purl="pkg:pypi/example@2.0.0")
+    with engine(tmp_path, [record(), other]) as value:
+        value.config = replace(value.config, sources=replace(value.config.sources, nvd_enabled=True))
+        def healthy(identifier):
+            return [(Vulnerability(identifier, cvss_score=8.8, cvss_version="3.1", cvss_vector="CVSS:3.1/AV:N"),
+                     Evidence("nvd", "cve_enrichment", "test"))]
+        def offline(identifier):
+            raise SourceError("nvd", "offline")
+        value.nvd.by_id = healthy
+        store.record_scan(value.scan([package()]))
+        value.nvd.by_id = offline
+        store.record_scan(value.scan([upgraded]), channels=("mail",))
+        alert, = alert_items(store.pending_events("mail"))
+        assert alert.applicability == "not_affected" and alert.cvss_score is None
+        value.nvd.by_id = healthy
+        assert not store.record_scan(value.scan([upgraded]))[1]
+
+
 @pytest.mark.parametrize("listed", [True, False])
 def test_healthy_osv_keeps_score_when_metadata_lookup_fails(tmp_path, listed):
     store = StateStore(tmp_path / "s.db")
@@ -421,6 +480,19 @@ def test_missing_osv_record_does_not_forget_source_id_on_rejection(tmp_path):
     saved, = store.latest_findings()
     assert saved["vulnerability"]["rejected"]
     assert saved["vulnerability"]["source_ids"] == [record()["id"]]
+
+
+def test_product_rejection_does_not_inherit_package_source_ids(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    with engine(tmp_path, [record()]) as value:
+        store.record_scan(value.scan([package()]))
+    product = Asset("a", "Acme", "Example", "1.0.0")
+    rejected = Finding(product, Vulnerability(record()["aliases"][0], rejected=True),
+                       A.NEEDS_REVIEW, "limited", "rejected")
+    failure = SourceHealth("euvd", H.FAILED, utc_now(), "offline")
+    store.record_scan([QueryResult(product, (rejected,), (failure,), A.COVERAGE_UNKNOWN)])
+    saved, = store.latest_findings()
+    assert saved["vulnerability"]["rejected"] and not saved["vulnerability"]["source_ids"]
 
 
 def test_alias_only_lookups_need_an_existing_actionable_asset(tmp_path):

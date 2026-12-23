@@ -60,6 +60,22 @@ def test_monitoring_refreshes_rejected_cve_no_longer_in_discovery(tmp_path):
     assert result.findings[0].applicability == A.NEEDS_REVIEW
 
 
+def test_product_range_changes_still_alert_while_epss_is_down(tmp_path):
+    value = engine(tmp_path)
+    store = StateStore(tmp_path / "s.db")
+    def offline(ids):
+        raise SourceError("epss", "offline")
+    value.epss.scores = offline
+    for end, expected in (("1.5.0", 1), ("1.6.0", 1), ("1.7.0", 1), ("1.7.0", 0)):
+        match = {"vulnerable": True, "criteria": CPE, "versionEndExcluding": end}
+        parsed = NVDSource.parse_cve({"id": ID, "configurations": [
+            {"nodes": [{"operator": "OR", "cpeMatch": [match]}]}]})
+        value.nvd.vulnerabilities = lambda **kwargs: NVDResult((parsed,))
+        results = value.scan([ASSET], known_findings=store.latest_findings())
+        assert results[0].findings[0].applicability == A.AFFECTED
+        assert len(store.record_scan(results)[1]) == expected
+
+
 @pytest.mark.parametrize("provider,version", [
     ("nvd", "4.0"), ("cve_list", "3.1"), ("cve_list", "3.0"), ("euvd", "2.0"),
 ])

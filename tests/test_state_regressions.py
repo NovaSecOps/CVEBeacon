@@ -145,6 +145,45 @@ def partial_result(item):
     return QueryResult(item.asset, (item,), health, A.COVERAGE_UNKNOWN)
 
 
+@pytest.mark.parametrize("change", [{"cvss_version": "4.0"}, {"rejected": True}])
+def test_recovery_alerts_on_new_cvss_version_or_rejection_alone(tmp_path, change):
+    store = StateStore(tmp_path / "s.db")
+    asset = Asset("a", "Acme", "Widget")
+    vuln = Vulnerability("CVE-2026-1234", cvss_score=9.8, cvss_version="3.1")
+    item = Finding(asset, vuln, A.NEEDS_REVIEW, "limited", "unknown version")
+    store.record_scan([partial_result(item)])
+    recovered = QueryResult(asset, (replace(item, vulnerability=replace(vuln, **change)),), ())
+    assert len(store.record_scan([recovered])[1]) == 1
+    assert not store.record_scan([recovered])[1]
+
+
+def test_first_negative_after_catalogue_outage_is_silent(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    failure = SourceHealth("eu_kev", HealthStatus.FAILED, utc_now(), "offline")
+    assert len(store.record_scan([QueryResult(item.asset, (item,), (failure,))])[1]) == 1
+    checked = replace(item, vulnerability=replace(item.vulnerability, eu_kev=False))
+    assert not store.record_scan([QueryResult(item.asset, (checked,), ())])[1]
+    assert store.latest_findings()[0]["vulnerability"]["eu_kev"] is False
+
+
+def test_rejection_during_outage_does_not_inherit_a_cvedb_score(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    hint = replace(item, applicability=A.NEEDS_REVIEW, reason=CVEDB_ONLY_REASON,
+                   vulnerability=Vulnerability(item.vulnerability.cve_id, cvss_score=9.1, cvss_version="3.1"),
+                   evidence=(Evidence("shodan_cvedb", "independent_enrichment", "hint"),))
+    store.record_scan([QueryResult(item.asset, (hint,), ())])
+    rejected = replace(item, applicability=A.NEEDS_REVIEW,
+                       vulnerability=Vulnerability(item.vulnerability.cve_id, rejected=True),
+                       evidence=(Evidence("nvd", "applicability", "rejected"),))
+    store.record_scan([partial_result(rejected)], channels=("mail",))
+    event, = store.pending_events("mail")
+    vuln = json.loads(event["payload_json"])["vulnerability"]
+    assert vuln["rejected"] and vuln["cvss_score"] is None and vuln["cvss_version"] is None
+    assert not store.record_scan([QueryResult(item.asset, (rejected,), ())])[1]
+
+
 @pytest.mark.parametrize("missing", [
     "cvss_score", "cvss_vector", "cvss_version", "cisa_kev", "eu_kev", "rejected",
     "conflicts", "evidence", "role", "details", "source", "bad_entry",
@@ -377,6 +416,22 @@ def test_truncated_search_can_supply_a_score_but_failed_lookup_cannot(tmp_path):
             saved, = store.latest_findings()
             assert saved["vulnerability"]["cvss_score"] == score
             assert len(saved["evidence"]) == len(item.evidence) + 1
+
+
+def test_failed_metric_cannot_mask_a_comparable_rise(tmp_path):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    initial = replace(item, vulnerability=replace(item.vulnerability, cvss_version="3.1", cvss_score=6))
+    store.record_scan([QueryResult(item.asset, (initial,), ())])
+    failed = Evidence("euvd", "independent_enrichment", "stale", details={
+        "cvss": {"baseScoreVersion": "3.1", "baseScore": 9.0}})
+    official = Evidence("cve_list", "cna", "test", details={"metrics": [
+        {"cvssV4_0": {"version": "4.0", "baseScore": 9.3}},
+        {"cvssV3_1": {"version": "3.1", "baseScore": 8.8}}]})
+    current = replace(item, vulnerability=replace(item.vulnerability, cvss_version="4.0", cvss_score=9.3),
+                      evidence=(failed, official))
+    assert len(store.record_scan([partial_result(current)])[1]) == 1
+    assert store.latest_findings()[0]["vulnerability"]["cvss_score"] == 8.8
 
 
 @pytest.mark.parametrize("accepted_teams,accepted_email", [(True, True), (True, False), (False, True), (False, False)])

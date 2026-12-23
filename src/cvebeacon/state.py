@@ -215,7 +215,7 @@ def _material_change(old: dict, current: dict, fingerprint: str) -> bool:
         old_vuln.update(dict.fromkeys(_CVSS_FIELDS))
     elif old_vuln.get("cvss_version") == "":
         old_vuln["cvss_version"] = None
-    if old.get("_outage"):
+    if old.get("_outage") and Asset(**old["asset"]).target_key == Asset(**current["asset"]).target_key:
         return _alert_facts(old) != _alert_facts(current)
     return _payload_fingerprint(old) != fingerprint
 
@@ -227,25 +227,24 @@ def _higher_score(previous: dict, current: dict, health: dict) -> list[dict]:
     prior = old.get("cvss_score")
     if prior is not None and score_or_none(prior) is None:
         return []
+    available = [item for item in current["evidence"]
+                 if health.get(item["source"]) not in {HealthStatus.FAILED, HealthStatus.DISABLED}]
     if prior is not None and selected[2] != old.get("cvss_version"):
-        comparable = (claim for item in current["evidence"]
-                      if health.get(item["source"]) not in {HealthStatus.FAILED, HealthStatus.DISABLED}
+        comparable = (claim for item in available
                       for claim, _ in cvss_metrics(item["source"], item["details"], strict=True)
                       if claim[2] == old.get("cvss_version"))
         selected = max(comparable, key=lambda claim: claim[0], default=(None, None, None))
         new.update(zip(_CVSS_FIELDS, selected))
-    score, _, version = selected
-    if not version or score_or_none(score) is None or score <= (prior or 0):
+    score = selected[0]
+    if score_or_none(score) is None or score <= (prior or 0):
         return []
 
     # A truncated search can still supply an exact metric for this CVE.
     disagreement = CVSS_CONFLICT in current["conflicts"]
     evidence = []
     matched = False
-    for item in current["evidence"]:
+    for item in available:
         source = item["source"]
-        if health.get(source) in {HealthStatus.FAILED, HealthStatus.DISABLED}:
-            continue
         details = None
         for claim, fields in cvss_metrics(source, item["details"], strict=True):
             if claim == selected:
@@ -735,10 +734,11 @@ class StateStore:
                                 continue
                             payload_dict = old
                         elif old:
-                            if scores_incomplete and not _higher_score(old, payload_dict, health):
+                            if (scores_incomplete and finding.applicability != Applicability.NOT_AFFECTED
+                                    and old["reason"] != CVEDB_ONLY_REASON and not _higher_score(old, payload_dict, health)):
                                 for key in _CVSS_FIELDS:
                                     payload_dict["vulnerability"][key] = old["vulnerability"].get(key)
-                            if core_incomplete and package and finding.vulnerability.rejected:
+                            if "osv" in unavailable and finding.vulnerability.rejected:
                                 payload_dict["vulnerability"]["source_ids"] = sorted(
                                     set(old["vulnerability"].get("source_ids", ())) | set(finding.vulnerability.source_ids))
                             for source in failed_lists:
@@ -757,7 +757,7 @@ class StateStore:
                         payload = json.dumps(payload_dict, sort_keys=True, ensure_ascii=False)
                         # Keep the recovery marker out of event and export snapshots.
                         stored = payload
-                        if unavailable:
+                        if core_incomplete or unavailable & _LISTS:
                             stored = json.dumps({**payload_dict, "_outage": True}, sort_keys=True, ensure_ascii=False)
                         first_seen = previous["first_seen"] if previous else completed
                         # Keep historical finding/event/delivery rows byte-for-byte.
@@ -1035,7 +1035,7 @@ class StateStore:
             rows = db.execute(f"SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type FROM events{where} ORDER BY event_id DESC LIMIT ?", (*values, limit)).fetchall()
             return [dict(row) for row in rows]
 
-    def latest_findings(self, *, warnings: list[str] | None = None) -> list[dict[str, object]]:
+    def latest_findings(self, *, unreadable: dict[str, set[str]] | None = None) -> list[dict[str, object]]:
         """Keep unreadable rows in the scan baseline as review-only placeholders."""
         self.initialize()
         findings = []
@@ -1048,8 +1048,12 @@ class StateStore:
             for row in rows:
                 finding = _stored_finding(row["payload_json"])
                 if finding is None:
-                    if warnings is not None and STORED_FINDING_ERROR not in warnings:
-                        warnings.append(STORED_FINDING_ERROR)
+                    if unreadable is not None:
+                        identifiers = unreadable.setdefault(row["asset_id"], set())
+                        identifiers.add(row["cve_id"])
+                        identifiers.update(alias[0] for alias in db.execute(
+                            "SELECT alias FROM advisory_aliases WHERE asset_id=? AND primary_id=?",
+                            (row["asset_id"], row["cve_id"])))
                     finding = Finding(Asset(row["asset_id"]), Vulnerability(advisory_id=row["cve_id"]),
                                       Applicability.NEEDS_REVIEW, "limited", STORED_FINDING_ERROR).to_dict()
                 findings.append(finding)
