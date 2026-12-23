@@ -12,7 +12,17 @@
 {% if row.cve.state == 'version_change_pending' %}<span class="badge badge-warning">Version change pending</span>
 {% else %}<span class="badge badge-{{ status_badges[row.status] }}">{{ status_labels[row.status] }}</span>{% endif %}
 {% endmacro %}
-{% macro cve_cell(cve) %}{% if cve['state'] == 'found' %}{{ severity_badge(cve['level']) }} <a href="{{ url_for('findings', asset=cve['asset']) }}">{{ cve['count'] }} CVE{{ '' if cve['count'] == 1 else 's' }}</a>{% elif cve['state'] == 'clear' %}<span class="muted">No CVEs found yet</span>{% elif cve.get('label') %}<span class="muted">{{ cve['label'] }}</span>{% else %}<span class="muted">Not monitored</span>{% endif %}{% endmacro %}
+{% macro cve_cell(cve) %}
+{% if cve.count %}
+{{ severity_badge(cve.level) }}
+{% set count = cve.count ~ (' CVE' if cve.count == 1 else ' CVEs') %}
+{% if cve.assets | length == 1 %}<a href="{{ url_for('findings', exact_asset=cve.assets[0]) }}">{{ count }}</a>
+{% else %}<details><summary>{{ count }}</summary>{% for asset in cve.assets %}<div><a href="{{ url_for('findings', exact_asset=asset) }}">{{ asset }}</a></div>{% endfor %}</details>{% endif %}
+{% if cve.review %}<span class="muted">Needs review</span>{% endif %}
+{% elif cve.state == 'monitored' %}<span class="muted">No CVEs found yet</span>
+{% elif cve.state == 'unmonitored' %}<span class="muted">Not monitored</span>{% endif %}
+{% if cve.label %}<span class="muted">{{ cve.label }}</span>{% endif %}
+{% endmacro %}
 {% macro filter_fields(flt) %}{% for level in flt['conf'] | sort %}<input type="hidden" name="conf" value="{{ level }}">{% endfor %}<input type="hidden" name="version" value="{{ flt['version'] }}"><input type="hidden" name="inv" value="{{ flt['inv'] }}"><input type="hidden" name="rep" value="{{ flt['rep'] }}"><input type="hidden" name="category" value="{{ flt['category'] }}"><input type="hidden" name="site" value="{{ flt['site'] }}"><input type="hidden" name="tech" value="{{ flt['tech'] }}">{% endmacro %}
 {% macro reported_cell(item) %}{% if item['mark'] %}<div>{{ watch_stamp(item['mark']['reported_at']) }}</div><div class="muted">by {{ item['mark']['by'] }}</div>{% if item['mark']['note'] %}<div class="muted">{{ item['mark']['note'] }}</div>{% endif %}{% if item['rep'] == 'changed' %}<div><span class="badge badge-warning">Changed since reported</span></div><div class="muted">Reported with {{ item['mark']['version'] or 'no version' }}</div>{% endif %}{% else %}<span class="muted">Not reported</span>{% endif %}{% endmacro %}
 {% macro quick_forms(actions_list, client) %}{% for quick in actions_list %}<form method="post" class="web-quick-form" action="{{ url_for('web.inventory_preview') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}"><input type="hidden" name="action" value="filtered">{% for level in quick['levels'] %}<input type="hidden" name="conf" value="{{ level }}">{% endfor %}<button class="btn btn-secondary" type="submit">{{ quick['label'] }} ({{ quick['count'] }})</button></form>{% endfor %}{% endmacro %}

@@ -10,10 +10,8 @@ from .models import Applicability, Asset, Evidence, Finding, Vulnerability, scor
 
 
 def _claim_order(item: Vulnerability):
-    # Keep a source's raw claim ahead of an empty placeholder for a known CVE.
     score = score_or_none(item.cvss_score)
-    empty = item.cvss_score is None and item.cvss_version is None and item.cvss_vector is None
-    return (1 if score is None else -score, item.cvss_score is None, empty,
+    return (1 if score is None else -score,
             text_or_none(item.cvss_version) or "", text_or_none(item.cvss_vector) or "",
             text_or_none(item.summary) or "", text_or_none(item.modified) or "")
 
@@ -26,13 +24,16 @@ def merge_vulnerabilities(values: Iterable[Vulnerability]) -> Vulnerability:
         raise ValueError("at least one vulnerability is required")
     items.sort(key=_claim_order)
     first = items[0]
+    # A missing score and its unusable vector/version must compare like a known ID alone.
+    if score_or_none(first.cvss_score) is None:
+        first = replace(first, cvss_score=None, cvss_vector=None, cvss_version=None)
+
     def preferred(field: str):
         return next((getattr(item, field) for item in items if getattr(item, field) is not None), None)
     return replace(
         first,
         summary=preferred("summary"), published=preferred("published"), modified=preferred("modified"),
-        rejected=any(item.rejected for item in items), cvss_score=first.cvss_score,
-        cvss_vector=first.cvss_vector, cvss_version=first.cvss_version,
+        rejected=any(item.rejected for item in items),
         epss_score=preferred("epss_score"), epss_percentile=preferred("epss_percentile"),
         epss_date=preferred("epss_date"), cisa_kev=True if any(item.cisa_kev for item in items) else (False if any(item.cisa_kev is False for item in items) else None),
         eu_kev=True if any(item.eu_kev for item in items) else (False if any(item.eu_kev is False for item in items) else None),
