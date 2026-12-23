@@ -260,6 +260,9 @@ def _mark_observations(rows, data, db):
         return
     latest = data["latest"]
     run = latest and latest["run_id"]
+    attempt = data["attempt"]
+    # A failed attempt that stored no result leaves every asset uncertain. Otherwise each asset has its own check.
+    lost = attempt and attempt["status"] == "failed" and attempt["run_id"] != run
     checks = {item["asset"]["asset_id"]: item for item in data["assets"]}
     keys = None
     if len(rows) > _FINDINGS_PAGE_SIZE:
@@ -267,6 +270,7 @@ def _mark_observations(rows, data, db):
     for row in rows:
         key = row["key"][0], row["key"][1].strip().upper()
         check = checks.get(key[0])
+        coverage = check and check.get("coverage")
         observed = (latest and row["last_seen"] == latest["completed_at"] and not row.get("retained")
                     and not row.get("scan_run") and (key in keys if keys is not None else db.execute(
                         "SELECT 1 FROM scan_findings WHERE run_id=? AND asset_id=? AND advisory_id=?",
@@ -275,12 +279,13 @@ def _mark_observations(rows, data, db):
             row["observation"] = "retained"
             row["observation_reason"] = (
                 "A later scan recorded a different result." if row.get("superseded") else
-                "The latest check was incomplete. Current status is unknown." if data["failed"] else
-                "The latest scan did not confirm this finding." if row["current_inventory"] else
-                "No matching scan for this inventory entry.")
-        elif not check or check.get("coverage") or data["failed"] or row["finding"]["applicability"] == "coverage_unknown":
+                "No matching scan for this inventory entry." if not row["current_inventory"] else
+                "The latest check was incomplete. Current status is unknown." if coverage or lost else
+                "The latest scan did not confirm this finding.")
+        elif not check or coverage or lost or row["finding"]["applicability"] == "coverage_unknown":
             row["observation"] = "incomplete"
-            row["observation_reason"] = "Current coverage is unknown."
+            row["observation_reason"] = ("Coverage needs review." if coverage == "needs_review" and not lost else
+                                         "Current coverage is unknown.")
         else:
             row["observation"] = "latest"
         if check and row["current_inventory"] and check.get("coverage_reason"):

@@ -144,9 +144,9 @@ def test_failed_checks_and_old_negative_are_never_shown_as_resolved(setup, scan_
     assert "badge-success" not in page and "No match found" not in page
     assert not _finding_cves(client.get("/findings?observation=latest").text)
     scan_clock.instant += timedelta(hours=1)
+    # Another client's unreadable inventory does not make the check of this asset incomplete.
     store.record_scan([result(health=HealthStatus.OK)], inventory_incomplete=True)
-    assert _finding_cves(client.get("/findings?observation=incomplete").text) == ["CVE-2026-1234"]
-    assert not _finding_cves(client.get("/findings?observation=latest").text)
+    assert _finding_cves(client.get("/findings?observation=latest").text) == ["CVE-2026-1234"]
 
 
 def test_tied_failed_run_cannot_reveal_hidden_review_from_successful_scan(setup, scan_clock):
@@ -197,3 +197,71 @@ def test_missing_asset_check_cannot_confirm_a_negative_even_with_matching_time(s
     assert not _finding_cves(client.get("/findings?observation=latest").text)
     page = client.get("/findings?observation=incomplete").text
     assert "CVE-2026-1234" in page and "badge-success" not in page
+
+
+@pytest.mark.parametrize("problem", ["other asset", "delivery", "running", "no result"])
+def test_labels_follow_the_check_of_each_asset(setup, scan_clock, problem):
+    config, store, client = setup
+    inventory(config, "ab")
+    other = scan_row("b", (3, A.NEEDS_REVIEW))
+    if problem == "other asset":
+        other = replace(other, coverage=A.NEEDS_REVIEW, coverage_reason="Unknown release")
+    attempt = store.start_scan()
+    store.record_scan([scan_row("a", (1, A.AFFECTED), (2, A.NOT_AFFECTED)), other], attempt_id=attempt)
+    store.finish_scan(attempt, successful=problem in {"running", "no result"})
+    scan_clock.instant += timedelta(hours=1)
+    if problem in {"running", "no result"}:
+        attempt = store.start_scan()
+    if problem == "no result":
+        store.finish_scan(attempt, successful=False)
+    latest = client.get("/findings?observation=latest").text
+    incomplete = client.get("/findings?observation=incomplete").text
+    names = ["CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003"]
+    count = {"other asset": 2, "no result": 0}.get(problem, 3)
+    assert _finding_cves(latest) == names[:count] and _finding_cves(incomplete) == names[count:]
+    assert ("check again" in client.get("/findings").text) == (problem == "no result")
+    assert ("Coverage needs review." in incomplete) == (problem == "other asset")
+
+
+def test_client_link_shows_the_newest_check_of_an_unchanged_finding(setup, scan_clock):
+    config, store, client = setup
+    inventory(config, "ab")
+    row, other = scan_row("a", (1, A.NEEDS_REVIEW)), scan_row("b")
+    store.record_scan([row, other])
+    scan_clock.instant += timedelta(hours=2)
+    store.record_scan([row, replace(other, coverage=A.COVERAGE_UNKNOWN, coverage_reason="No results")])
+    page = client.get(review_link(client.get(DETAIL).text, 1)).text
+    assert _finding_cves(page) == ["CVE-2026-0001"]
+    assert "Confirmed in latest scan</span>" in page and "Retained observation</span>" not in page
+    assert scan_clock.instant.strftime("%Y-%m-%d %H:%M UTC") in page.split('data-label="Last observed"')[1]
+
+
+def test_changed_assessment_offers_no_decision_and_names_the_open_asset(ready, scan_clock):
+    config, store, _, client = ready
+    inventory(config, "ab")
+    scan_clock.instant += timedelta(minutes=5)
+    store.record_scan([scan_row("a", (1234, A.NEEDS_REVIEW)), scan_row("b", (1234, A.AFFECTED))])
+    detail = client.get(DETAIL).text
+    assert "still needs review on another asset" in detail
+    dismiss(client)
+    url = review_link(detail, 1)
+    assert "Dismissed by admin" in client.get(url).text
+    scan_clock.instant += timedelta(minutes=5)
+    store.record_scan([scan_row("a", (1234, A.NEEDS_REVIEW), client="New owner")], inventory_incomplete=True)
+    page = client.get(url).text
+    assert _finding_cves(page) == ["CVE-2026-1234"]
+    assert "Check latest finding</a>" in page and "Dismissed by admin" not in page
+    assert "/findings/dismissal?" not in page
+    assert '<input type="hidden" name="scan_client" value="Example">' in page
+
+
+def test_missing_saved_details_are_announced(setup, scan_clock):
+    config, store, client = setup
+    inventory(config, "a")
+    store.record_scan([scan_row("a", (1, A.NEEDS_REVIEW))])
+    scan_clock.instant += timedelta(hours=1)
+    store.record_scan([scan_row("a", (1, A.AFFECTED))], inventory_incomplete=True)
+    with store.transaction() as db:
+        db.execute("DELETE FROM scan_finding_details")
+    page = client.get(review_link(client.get(DETAIL).text, 1)).text
+    assert not _finding_cves(page) and "Totals are incomplete" in page

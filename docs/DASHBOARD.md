@@ -999,8 +999,9 @@ needing review**.
 need review on it. For example, a CVE affects one server and needs a version
 check on another. It counts as one affected advisory, zero advisories needing
 review and one asset needing review. Select the asset count to open those
-findings from the last successful scan. A later partial scan or reassignment
-can make the latest stored results different. Check the dates before deciding.
+findings from the last successful scan. An unchanged finding shows its latest
+check. If a later partial scan or reassignment changed it, open **Check latest
+finding** before deciding.
 
 The client summary also shows when the inventory changed, who changed it
 when known, the last successful scan and the scan schedule. **Update inventory**

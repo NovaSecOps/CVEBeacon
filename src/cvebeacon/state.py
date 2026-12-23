@@ -1167,11 +1167,12 @@ class StateStore:
                     continue
                 current = later.get(key)
                 if current and identity(current["finding"]) == identity(finding):
-                    # Preserve the work list decision only for the same asset and advisory.
-                    item = current.copy()
+                    # The same assessment. Show its latest date, evidence and decision.
+                    item = current
                 else:
-                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True)
-                item.update(last_seen=stamp, finding=finding, display_client=client, scan_run=scan["run_id"])
+                    item = dict(key=(asset, advisory), current_inventory=False, superseded=True,
+                                last_seen=stamp, finding=finding, scan_run=scan["run_id"])
+                item["display_client"] = client
                 results.append(item)
             if keys:
                 data["findings_incomplete"] = True
