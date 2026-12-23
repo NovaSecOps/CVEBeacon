@@ -53,6 +53,10 @@ _QUERY_FIELDS = {
 }
 
 
+class DetectionChanged(Exception):
+    """A submitted Check form no longer matches a saved detection."""
+
+
 def requires(permission, *, post=None):
     """Declare route policy; the request guard enforces it centrally."""
     def decorate(function):
@@ -586,6 +590,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.errorhandler(InventoryUnavailable)
     def unavailable_inventory(exc):
         return render_template("error.html", code=503, message=str(exc)), 503
+
+    @app.errorhandler(DetectionChanged)
+    def changed_detection(exc):
+        # A manual retry must not inherit the obsolete site or client.
+        mode, values, _, _ = _query_form()
+        return render_template("query.html", changed_client=request.args["client"], mode=mode,
+                               values=values, errors={}), 409
 
     @app.errorhandler(Exception)
     def error(exc):

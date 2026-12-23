@@ -304,7 +304,8 @@ def test_check_rejects_a_version_from_a_different_row(blank, asset):
     assert "asset=w-wp" in action
     response = client.post(action.replace("asset=w-wp", "asset=" + asset),
                            data={"csrf": csrf(client), "v-neighbour": "2"})
-    assert response.status_code == 404
+    assert response.status_code == 409 and "This detection has changed" in response.text
+    assert "entries below" not in response.text and 'href="/web-assets/products?client=Acme"' in response.text
 
 
 def test_typed_version_reaches_check(blank):

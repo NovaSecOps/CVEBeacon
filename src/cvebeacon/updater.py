@@ -127,8 +127,8 @@ ADVICE = {
     "run-busy": "A scan or another job holds the run lock. Check Operations and retry when it finishes.",
     "space-unknown": "Could not estimate update space. Check storage access and retry.",
     "space-low": "Free space on the affected file system and retry.",
-    "release-exists": "The release directory for this version already exists. Run cvebeacon update recover, "
-                      "then inspect the directory. Remove only a failed staging directory.",
+    "release-exists": "The release directory for this version already exists. Run cvebeacon update recover "
+                      "only if no updater is running. Then inspect the directory. Remove only a failed staging directory.",
 }
 DISK_HINT = "The disk or quota was full. Free space first."
 REASON_CODES = frozenset(ADVICE) | frozenset(REASON_STEPS.values()) | frozenset({
@@ -342,7 +342,7 @@ def read_request(path):
     return value["version"]  # No identity, path or privilege comes from this file.
 
 
-def request_update(config, target, proof, users):
+def request_update(config, target, proof, users, *, current=None):
     if not config.update.enabled:
         raise UpdateError("updates are disabled")
     release_version(target)
@@ -350,15 +350,26 @@ def request_update(config, target, proof, users):
     with users.transaction() as db:
         actor = users.require_admin_in(db, proof)
         try:
-            return read_request(path)
+            original = path.lstat()
+            waiting = read_request(path)
+            if not current or not release_version(waiting) <= release_version(current) < release_version(target):
+                return waiting
+            # Only the watched name can be obsolete. The updater renames it
+            # before reading, and all dashboard publications use the same DB lock.
+            if not os.path.samestat(original, path.lstat()):
+                return read_request(path)
+            path.unlink()
         except FileNotFoundError:
             pass
+        except (CVEBeaconError, OSError) as exc:
+            raise UpdateError("cannot read the waiting request", reason_code="request-invalid") from exc
         request = {"version": target, "user": actor.username, "time": stamp()}
         users._append_audit(db, "update_request:" + target, actor.username, request["time"], actor=actor.username)
     # Authorization and its audit are durable before the path unit can run.
     try:
         private_directory(path.parent)
-        atomic_json(path, request, mode=0o600, exclusive=True)
+        with users.transaction():
+            atomic_json(path, request, mode=0o600, exclusive=True)
     except FileExistsError:
         return read_request(path)
     except (OSError, CVEBeaconError) as exc:
@@ -1065,7 +1076,7 @@ class Native:
         try:
             with _service_credentials(self.policy):
                 config = load_config(self.policy.config, allow_state_only=True)
-                entry = blocking_archive(config)
+                entry = blocking_archive(config, allow_empty=True)
         except OPERATION_ERRORS:
             raise UpdateError(
                 "the client archive storage could not be checked",

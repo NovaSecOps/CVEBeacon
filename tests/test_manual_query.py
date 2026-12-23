@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cvebeacon import cli, dashboard, state
+from cvebeacon import cli, dashboard, state, web_assets
 from cvebeacon.engine import QueryEngine
 from cvebeacon.errors import SourceError
 from cvebeacon.inventory import validate_records
@@ -164,14 +164,64 @@ def test_web_check_permissions_and_stale_detection(blank, monkeypatch):
         users.add(role, password=ACCOUNT_PASSWORD, role=role)
         client = app.test_client()
         login(client, role)
-        if "view" in grants:
-            assert check_links(page(client)) == ([link] if "run" in grants else [])
-        assert client.get(link).status_code == (200 if len(grants) == 2 else 403)
+        if len(grants) == 2:
+            own, = check_links(page(client))
+            assert own != link and client.get(own).status_code == 200
+            assert client.get(link).status_code == 404 and admin.get(own).status_code == 404
+        else:
+            if "view" in grants:
+                assert not check_links(page(client))
+            assert client.get(link).status_code == 403
     assert admin.get(link + "&mode=cpe").status_code == 400
     save_products(config, [dict(PRODUCTS[0], versions=["1.27.0"])])
     changed = admin.get(link)
     assert changed.status_code == 404 and "This detection has changed" in changed.text
     assert 'href="/web-assets/products?client=Acme"' in changed.text
+
+
+@pytest.mark.parametrize("item", [*PRODUCTS[:3], dict(PRODUCTS[0], cpe=CPE)],
+                         ids=["product", "package", "versionless", "cpe"])
+@pytest.mark.parametrize("stage", ["query", "add"])
+def test_changed_detection_keeps_entries_without_reusing_site(blank, monkeypatch, item, stage):
+    config = blank[0]
+    client = seed(blank, [item])
+    link = check_target(client, page(client))
+    action, data = query_controls(client.get(link).text, "Query sources")
+    data.update(version="2.3.4", product="user-entry")
+    if stage == "add":
+        monkeypatch.setattr(cli, "_run_query", lambda _, assets: [QueryResult(assets[0], (), ())])
+        result = client.post(action or link, data=data)
+        action, data = query_controls(result.text, "Add to inventory")
+    monkeypatch.setattr(cli, "_run_query", lambda *_: pytest.fail("unexpected source request"))
+    save_products(config, [dict(item, versions=["3.0.0"])])
+    before = tree(config.config_path.parent)
+    changed = client.post(action or link, data=data)
+    assert changed.status_code == 409 and "This detection has changed" in changed.text
+    assert 'href="/web-assets/products?client=Acme"' in changed.text
+    retry, fields = query_controls(changed.text, "Query sources")
+    assert retry == "/query" and fields["version"] == "2.3.4"
+    assert 'value="user-entry"' in changed.text
+    if "cpe" in item:
+        assert fields["cpe"] == CPE
+    else:
+        assert fields["product"] == "user-entry"
+    assert fields["mode"] == data["mode"] and "Add to inventory" not in changed.text
+    assert item["hostname"] not in changed.text and tree(config.config_path.parent) == before
+
+
+def test_short_check_links_are_scoped_to_the_client(blank):
+    config = blank[0]
+    client = seed(blank, [PRODUCTS[0]])
+    allowlist, output = web_assets.paths(config, "Other")
+    web_assets.save_allowlist(allowlist, {"client": "Other", "assets": []})
+    review = dict(client="Other", products=[PRODUCTS[0]], reviews=[])
+    web_assets.replace_bytes(output.with_name(output.name + ".review.json"), json.dumps(review).encode())
+    first, = set(check_links(page(client, view="tech")))
+    second, = set(check_links(client.get("/web-assets/products?client=Other&view=tech").text))
+    assert re.fullmatch(r"/query\?client=Acme&web=[a-zA-Z0-9_-]{22}", first)
+    assert first.replace("Acme", "Other") != second
+    assert client.get(first.replace("Acme", "Other")).status_code == 404
+    assert client.get(second).status_code == 200
 
 
 def test_query_cannot_bypass_missing_accounts_during_inventory_recovery(setup, monkeypatch):

@@ -396,8 +396,9 @@ the client and uses the hostname as **System ID**. Preview the row before saving
 
 Check is available for directly identified products even when the version
 is missing. Inference alone, third-party services, labels and conflicting
-versions do not qualify. If the detection has changed, reopen Products to
-choose the current entry.
+versions do not qualify. Check links are specific to your account and client.
+If the detection changes, choose **Check** again in **Products** to use the
+current entry. You can also retry the submitted query without a client or site.
 
 Users with `manage_inventory` can tick products in **By site** or **By category** and
 choose **Add selected to inventory**. For a product that needs review, enter a
@@ -856,8 +857,9 @@ the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
 release (<version>).` A failed check says `The release check failed. Try again
 later.` To queue the advertised version, choose **Request update**, review the
-version and select **Confirm update request**. **Update request for VERSION is
-waiting** stays on the page until the updater picks it up. See the
+version and select **Confirm update request** in the same session. If the
+request stays on the page, check `cvebeacon-update.path` on the server.
+Leave an unreadable `update-request.json` in place for the updater. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
 Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
@@ -1010,8 +1012,10 @@ An interrupted move blocks changes to that client. If a restore stopped while
 the current inventory was being moved, saves for other clients are refused too,
 so that none can take one of its asset IDs. Check
 `cvebeacon inventory archives` and finish with
-`cvebeacon inventory restore-client ARCHIVE`. This also removes an empty archive
-folder left by an interrupted restore. Inspect invalid archives first.
+`cvebeacon inventory restore-client ARCHIVE`. Retry any refused saves afterwards.
+If deletion stopped before the manifest was saved, you can retry it. An empty
+folder or a lone verified manifest draft does not block updates. The restore
+command also clears these folders. Inspect invalid archives first.
 Backups include complete archives by default.
 
 Viewers need `view` to browse Inventory. Adding, replacing, restoring or

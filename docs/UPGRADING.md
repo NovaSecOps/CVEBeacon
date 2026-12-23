@@ -736,8 +736,9 @@ administrator account can check or request an update. Release notes are shown
 as escaped plain text with HTML comments removed. Choose **Request update**
 and review the version. **Confirm update request** saves the request and
 records it in the account audit. The **Updates** page shows **Update request
-for VERSION is waiting** until the updater picks it up. A new request cannot
-replace a waiting one. If the available version changes, review the new
+for VERSION is waiting** until the updater picks it up. Only after that
+version is installed can a new confirmation replace the old request.
+If the available version or your session changes, review the new
 version and confirm again. The dashboard itself
 never installs anything. Install
 `cvebeacon-update.path` and its one-shot service, and
@@ -959,7 +960,14 @@ ownership and mode `0750`. Keep application data and configured paths outside
 that directory. Earlier status files remain readable for upgrade and rollback
 compatibility.
 
-The request path stays beside the runtime config. For a custom installation,
+If a request stays on **Updates**, check `systemctl status cvebeacon-update.path`
+and the log for `cvebeacon-update.service`. Leave a damaged `update-request.json`
+beside the runtime config. When no updater is running, an administrator can run
+`sudo systemctl start cvebeacon-update.service` to process it. This can install a
+valid request. Check the result before requesting again. Run
+`cvebeacon update recover` only when the updater has stopped and left an unfinished update.
+
+For a custom installation,
 point the path unit and the update service's absolute `--config` at the
 policy's data directory and config. If the policy is invalid or the updater
 cannot claim a request, the system journal records “waiting for administrator”
