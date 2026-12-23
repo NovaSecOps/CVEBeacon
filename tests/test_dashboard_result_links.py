@@ -59,6 +59,7 @@ def test_reassigned_findings_follow_current_client_and_keep_evidence(results):
     page = client.get("/findings?asset=a1").text
     assert '<span class="group-title">New owner</span>' in page
     assert page.count("Scanned for ClientA") == 2
+    assert not _finding_cves(client.get("/findings?current=yes&asset=a1").text)
     assert len(_finding_cves(client.get("/findings?q=New+owner").text)) == 2
     change(path, "Widget,1,New owner", "Widget,2,New owner")
     page = client.get("/findings?asset=a1").text
@@ -383,7 +384,8 @@ def test_odd_metadata_preserves_raw_scan_comparisons_and_pages(results, monkeypa
     assert len(store.pending_events("mail")) == len(ids)
     page = client.get("/findings?severity=unknown&asset=a1").text
     assert len(_finding_cves(page)) == len(ids) and "Totals are incomplete" not in page
-    assert _summary_values(home_kpis(client.get("/").text))["Affected findings"] == str(2 + len(ids))
+    # Only a1 was included in the latest scan.
+    assert _summary_values(home_kpis(client.get("/").text))["Affected findings"] == str(1 + len(ids))
     assert _finding_cves(client.get("/findings?cvss=0&asset=a1").text) == ["CVE-2026-0001", "CVE-2026-0002"]
     summaries = store.dashboard_snapshot(asset_id="a1", summarize_findings=True)["findings"]
     assert len(summaries) == 2 + len(ids)
@@ -448,6 +450,12 @@ def test_source_metadata_can_be_merged_with_a_known_identifier():
     for score in (-1, None):
         merged = merge_vulnerabilities([known, replace(claim, cvss_score=score)])
         assert merged == replace(known, summary=42, modified=42)
+
+
+def test_invalid_high_score_cannot_displace_a_valid_claim():
+    valid = Vulnerability("CVE-2026-4001", cvss_score=7.5, cvss_version="3.1")
+    invalid = replace(valid, cvss_score=12, cvss_version="4.0")
+    assert merge_vulnerabilities([invalid, valid]) == merge_vulnerabilities([valid, invalid]) == valid
 
 
 @pytest.mark.parametrize("fields", [
@@ -707,7 +715,7 @@ def test_queued_filter_uses_selected_channel_and_otherwise_whole_event(tmp_path)
 
 def test_coverage_clear_all_removes_every_filter(results):
     _, store, client = results
-    store.record_scan([QueryResult(Asset("a1", "Acme", "Widget", "1"), (), (), A.NEEDS_REVIEW)])
+    store.record_scan([QueryResult(Asset("a1", "Acme", "Widget", "1", client="ClientA"), (), (), A.NEEDS_REVIEW)])
     page = client.get("/findings?view=coverage&applicability=coverage_unknown&client=ClientA").text
     assert _asset_ids(page) == ["a2"]
     clear = _link_for(page, "Clear all")

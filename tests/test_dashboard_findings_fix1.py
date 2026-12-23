@@ -22,7 +22,7 @@ def write_inventory(config, rows):
     )
 
 
-def add_finding(store, asset, cve, applicability=A.AFFECTED, **values):
+def observation(asset, cve, applicability=A.AFFECTED, **values):
     vulnerability = Vulnerability(
         cve,
         summary=values.pop("summary", f"{cve} summary"),
@@ -32,7 +32,11 @@ def add_finding(store, asset, cve, applicability=A.AFFECTED, **values):
     finding = Finding(
         asset, vulnerability, applicability, "high", f"{cve} reason"
     )
-    store.record_scan([QueryResult(asset, (finding,), ())])
+    return QueryResult(asset, (finding,), ())
+
+
+def add_finding(store, asset, cve, applicability=A.AFFECTED, **values):
+    store.record_scan([observation(asset, cve, applicability, **values)])
 
 
 def link_for(text, label):
@@ -97,8 +101,10 @@ def test_mixed_observations_keep_current_header_and_per_row_history(setup):
     add_finding(store, Asset("a", "Acme", "Widget", "1"), "CVE-2026-1002")
     add_finding(store, Asset("b", "Acme", "Widget", "1"), "CVE-2026-0000")
     write_inventory(config, ["a,Acme,Widget,2,", "b,Acme,Widget,2,"])
-    add_finding(store, Asset("a", "Acme", "Widget", "2"), "CVE-2026-1001")
-    add_finding(store, Asset("b", "Acme", "Widget", "2"), "CVE-2026-0009")
+    store.record_scan([
+        observation(Asset("a", "Acme", "Widget", "2"), "CVE-2026-1001"),
+        observation(Asset("b", "Acme", "Widget", "2"), "CVE-2026-0009"),
+    ])
 
     text = client.get("/findings").text
     for asset_id, old_cve, current_cve in (

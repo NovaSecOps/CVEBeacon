@@ -704,7 +704,7 @@ def test_configuration_links_match_permissions(accounts):
 
 @pytest.mark.parametrize(("values", "message"), [
     ({"mode": "purl", "purl": "pkg:invalid"}, "Enter a valid package URL"),
-    ({"mode": "product", "vendor": "Acme", "product": "Example", "version": ""}, "Enter a version"),
+    ({"mode": "product", "vendor": "Acme", "product": "Example", "version": "1" * 257}, "Use at most 256 characters"),
 ])
 def test_query_errors_keep_values(accounts, values, message):
     client = accounts[-1]
@@ -712,3 +712,13 @@ def test_query_errors_keep_values(accounts, values, message):
     page = submit(client, "/query", **values)
     assert page.status_code == 400 and message in page.text
     assert all(f'value="{value}"' in page.text for value in values.values() if value)
+
+
+def test_query_without_version_keeps_values(accounts):
+    client = accounts[-1]
+    login(client, "admin")
+    values = {"mode": "product", "vendor": "Acme", "product": "Example", "version": ""}
+    page = submit(client, "/query", **values)
+    assert page.status_code == 200 and "Version unknown" in page.text
+    assert "Compare the installed version" in page.text and ">Affected<" not in page.text
+    assert all(f'value="{value}"' in page.text for value in values.values())

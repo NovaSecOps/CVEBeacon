@@ -85,7 +85,9 @@ Each client can override the mode and automatic removal on the Web assets page.
 | `inventory_auto_remove` | `false` | `true` allows automatic removal only in `"auto"` mode. Otherwise missing products stay in the inventory until manually removed. |
 | `removal_grace_days` | `30` | Integer from `0` to `365`. Days to wait after a product is flagged before automatic removal is allowed. |
 
-See [Web assets inventory sync](DASHBOARD.md#inventory-sync).
+Auto can update or remove only unchanged rows it added or that you explicitly
+handed over. Choosing **Keep** returns a row to manual control. See
+[Web assets inventory sync](DASHBOARD.md#inventory-sync).
 
 A configured shared file can keep its optional per-asset `client` column for inventories that mix client labels. The value under `[inventory.columns]` is the source column name, not a client name: use `client = "Account"` for a column named `Account`, or `client = "client"` for the default `client` header. A row can then contain `Acme` in that column. Client names are internal, limited to 120 characters, and cannot contain control or format characters. Asset IDs must be unique case-insensitively across the configured file, enabled web snapshots and all dashboard-managed inventories.
 
@@ -212,23 +214,26 @@ no-client list from `/inventory/unassigned`, or a client list from that
 client's page. Restoring needs a usable saved version and readable storage; if
 the storage cannot be read or the page is not available, ask an administrator.
 
-To delete a client, open the client page and use **Delete client**. Type the
-client name to confirm. The client's managed inventory files move to a private
-archive under `inventories/.archive/`; web assets data and scan history are
-kept. Deleting a client also turns off its host exposure lookups; turn them on
-again from the client's exposure page if needed. Client delete needs storage
-with hard-link support, which normal local file systems have. Deletion needs
-`view` and `manage_inventory`. An
-administrator can list archives with `cvebeacon inventory archives` and restore
-one with `cvebeacon inventory restore-client ARCHIVE`. Restore refuses to replace an
-existing file or a client with the same key. An interrupted delete or restore
-blocks further writes for that client until its archive is restored with
-`restore-client`; a delete that stopped before its audit is still accounted for.
-`cvebeacon inventory archives` shows whether an archive is complete, unfinished
-or invalid. Remove a complete archive by hand only after checking that it is
-not needed; inspect an invalid folder before removing it. Backups include the
-managed `inventories/` directory by default; use `backup create --no-managed` or
-the dashboard checkbox to leave it out.
+On the client page, choose **Delete client** and type the name. The managed
+files move to a private archive. Web assets and scan history stay.
+Deleting a client also turns off its host exposure lookups; turn them on
+again from the client's exposure page if needed.
+Deleting and restoring require an account with
+`view` and `manage_inventory` and storage that supports hard links.
+
+Open **Clients → Removed clients**. Choose a complete archive by date,
+check what it contains and type the name to restore it. The profile, inventory
+and saved versions in that archive come back. Restore consumes the archive
+and cannot overwrite a recreated client. Restoring the inventory ends the
+dismissals for its assets. Run a scan before making new decisions. Confirm a new detection
+before using Auto. To resume host exposure lookups, acknowledge them again on
+the client's exposure page.
+
+If a move stops, changes to that client are blocked until it finishes. Saves
+for other clients can be blocked too. The message names the archive. Use
+`cvebeacon inventory archives` to check the archive and
+`cvebeacon inventory restore-client ARCHIVE` to finish an interrupted move.
+Ask an administrator to inspect invalid archives.
 
 ### Restoring a backup
 
@@ -239,9 +244,11 @@ become inactive, then type the backup identifier to confirm. Like
 configuration and included keys. Dashboard restores preserve accounts and job
 history. Review warnings and the safety identifier in the job detail. The old
 folders remain in `restore-kept/<safety ID>/` beside the state database until
-you remove them by hand. Check your inventory and run a complete Web detection
-to resume automatic changes. If a restore did not finish, run the displayed
-restore command again. See [Backup and restore](BACKUP.md) for recovery steps.
+you remove them by hand. Restored web rows stay under manual control. To let
+Auto manage them, run a complete Web detection, open **Changes** and confirm
+the matching rows under **Manually managed rows**. If a restore did not
+finish, run the displayed restore command again. See
+[Backup and restore](BACKUP.md) for recovery steps.
 
 ### Optional Shodan host exposure
 
@@ -317,21 +324,41 @@ Run a complete monitoring scan and create an XLSX report:
 cvebeacon --config cvebeacon.toml scan --report xlsx
 ```
 
-The run queries each identical component identity/version target once, then associates results with each asset ID. Completed findings, source health, events, and pending notification work are committed together. A run that fails before commit does not appear as successful state. Notification attempts occur after this commit so failures can retry safely.
+The run shares discovery for identical software targets. Each asset keeps its own history, so two assets with the same package and version can need different alias checks. Completed findings, source health, events, and pending notification work are committed together. A run that fails before commit does not appear as successful state. Notification attempts occur after this commit so failures can retry safely.
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
+If a stored finding cannot be read, the scan continues with the other findings.
+It warns and reports incomplete coverage if the advisory appears again or
+coverage for that asset is uncertain. Check the monitoring database.
+
 Package/PURL identities, category and system grouping work in all four input formats; `examples/general.toml` demonstrates a mixed inventory. An optional `client` label assigns an asset to a client for alert and dashboard reporting; it never affects applicability or source queries. Assets with no client stay in scans and findings and can trigger alerts under the configured rules. No accounts or credentials are needed for core scans.
 
 ## 6. Queries and assets
 
-An arbitrary manual query uses the same matching engine:
+`cvebeacon query` can check one component with just a state configuration.
+To use **Manual query** without an inventory file, start the dashboard with
+watch enabled or managed inventory set up (`managed = true` under `[inventory]`
+works even when empty). In Product mode the dashboard normalizes names like
+an inventory upload and shows the name it checked, while the command line
+keeps your spelling.
 
 ```console
 cvebeacon query --vendor "Example Vendor" --product "Example Product" --version "1.0.0"
+cvebeacon query --ecosystem npm --product example
+cvebeacon query --purl "pkg:npm/example@1.0.0"
+cvebeacon query --cpe "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*"
 ```
+
+The version is optional. A PURL or CPE can include it. Without a version,
+enabled sources check supported identities across versions within their limits.
+Compare the installed version with each advisory.
+Exit code `0` means the query ran. Check coverage and source status even if
+the list is empty. A manual query saves no scan or history and never reads
+or changes dismissals. A missing answer from an enabled exploitation list
+leaves the status unknown unless another answer confirms a listing.
 
 Query a current inventory asset by ID:
 
@@ -346,6 +373,8 @@ These commands print JSON and do not mutate scheduled finding fingerprints or no
 On **Findings**, select **Dismiss**. Give a reason, explain it in one line
 and choose a date. Confirm, then use **Open work** to hide dismissed findings.
 **All**, exposure totals, alerts, reports and exports still include them.
+Without a known version or exact commit, you can dismiss a finding for up to
+seven days. This also applies to products detected on websites.
 
 The finding returns at midnight UTC on the chosen date. A scan ends the
 dismissal sooner for exploitation, ransomware evidence, a first or higher
@@ -355,8 +384,9 @@ stored observation. Open the decision details to see why and when it ended.
 To end it yourself, choose **Reopen finding**.
 
 If a scan sees a different version or identity, the old dismissal ends
-even if that scan found no matching advisory. Restoring a backup also
-reopens findings. Scan again before making a new decision.
+even if that scan found no matching advisory. A backup restore reopens all
+findings. Restoring a removed client reopens findings for the assets in its
+restored inventory. Scan again before making a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
 eight days without confirmation. If an enabled exploitation list had no answer
@@ -387,6 +417,11 @@ cvebeacon export --format json --output report.json
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
 Each sheet records its row and column counts for read-only readers, including
 `inventory inspect`. Row counts include the header.
+
+A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
+If the score was already unknown, this alone does not trigger a new alert.
+Zero is a valid score. JSON reports use `null` for unknown scores. XLSX leaves
+the cell blank.
 
 An optional STIX 2.1 export is also available for OpenCTI, a SIEM or a data lake. It reads findings without changing them; its created-timestamp ledger is the only state write:
 

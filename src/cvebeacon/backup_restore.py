@@ -59,9 +59,10 @@ def _copy(source, target, expected=None):
             output.flush()
             os.fsync(output.fileno())
         if (payload._signature(info) != payload._signature(os.fstat(stream.fileno()))
-                or (expected is not None and checksum.hexdigest() != expected)
-                or digest(target) != checksum.hexdigest()):
+                or (expected is not None and checksum.hexdigest() != expected)):
             raise backup.BackupError("restored file checksum differs")
+    if digest(target) != checksum.hexdigest():
+        raise backup.BackupError("restored file checksum differs")
 
 
 def save_pending(config, kept):
@@ -271,6 +272,14 @@ class Folders:
                 _move_live(self.config, live, aside)
             if kept:
                 backup._at(old, _move, old, live)
+
+    def revoke_inventory(self):
+        # A retry may find all original folders already back in place.
+        directory = self.data / managed.INVENTORIES
+        for path in directory.iterdir():
+            if path.name == inventory_journal.PARTS["sync"] or inventory_journal.SYNC_STATE_NAME.fullmatch(path.name):
+                clear_restored_binding(path)
+        sync_directory(directory)
 
     def finish(self, rollback=False):
         self.marker.unlink()

@@ -1,5 +1,6 @@
 """Unprivileged, durable SQLite snapshots and independently verified restore."""
 from contextlib import closing
+import errno
 import hashlib
 import json
 import os
@@ -29,7 +30,7 @@ from .snapshot import (
     sync_file,
 )
 from .state import StateStore
-from .updater import ADVISORY_MARKER, ADVISORY_MARKER_BYTES, read_bounded
+from .updater import ADVISORY_MARKER, ADVISORY_MARKER_BYTES, disk_full, read_bounded
 from .watch.store import WatchStore
 from .watch.users import UserStore
 from .web_assets import replace_bytes
@@ -122,6 +123,8 @@ def _copy_sqlite_bounded(source, destination, *, wait_seconds=BACKUP_BUSY_WAIT_S
         env={"PATH": os.defpath, "LANG": "C.UTF-8"},
         cwd=Path.cwd(),
     )
+    if process.returncode == 74:
+        raise OSError(errno.ENOSPC, "disk or quota full")
     if process.returncode == 75:
         raise BackupDatabaseBusy("database remained busy during backup")
     if process.returncode:
@@ -522,5 +525,7 @@ if __name__ == "__main__":
         main()
     except BackupDatabaseBusy:
         raise SystemExit(75) from None
-    except (CVEBeaconError, OSError, ValueError, KeyError, sqlite3.Error):
+    except (CVEBeaconError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
+        if disk_full(exc):
+            raise SystemExit(74) from None
         raise SystemExit("state snapshot operation failed") from None

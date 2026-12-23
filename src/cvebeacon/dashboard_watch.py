@@ -27,6 +27,7 @@ from flask import (
     render_template,
     request,
     send_file,
+    session,
     stream_with_context,
     url_for,
 )
@@ -114,6 +115,12 @@ def register_watch(app, config: AppConfig) -> None:
         if request.endpoint == "watch.statement":
             request.max_content_length = MAX_REQUEST_BYTES
             request.max_form_memory_size = MAX_REQUEST_BYTES
+        elif request.endpoint in {"query", "client_inventory.inventory_add"} and request.method == "POST":
+            # A URL-encoded character may take twelve bytes, plus version and CSRF.
+            limit = WEB_INVENTORY_REQUEST_BYTES if "web" in request.args else 32 * 1024
+            request.max_content_length = request.max_form_memory_size = limit
+            if (request.content_length or 0) > 8192 and not {"product", "purl", "cpe"}.intersection(request.form):
+                abort(413)
         elif request.endpoint in {"client_inventory.upload", "client_inventory.inventory_upload"}:
             request.max_content_length = UPLOAD_REQUEST_BYTES
             request.max_form_memory_size = 128 * 1024
@@ -537,7 +544,6 @@ def clients():
     limit = 50
     from .dashboard_inventory import client_results
     scan, summaries, total, status, counts = client_results(config, limit=limit, offset=(page - 1) * limit)
-    from .client_archive import ARCHIVE_NAME
     from .managed_inventory import client_key, profiles
     managed = {}
     if config.managed_inventory and page == 1:
@@ -562,13 +568,12 @@ def clients():
             if item.is_cve and item.cve_id not in cve_paths:
                 cve_paths[item.cve_id] = url_for("watch.cve", cve_id=item.cve_id)
         findings[client.name] = groups
-    deleted = request.args.get("deleted", "")
     return render_template(
         "watch_clients.html",
         scan=scan, scan_status=status, current_counts=counts, expanded=request.args.get("expand") == "yes",
         clients=summaries, findings=findings, cve_paths=cve_paths,
         managed_clients=managed,
-        deleted_archive=deleted if ARCHIVE_NAME.fullmatch(deleted) else None,
+        notice=session.pop("client_notice", {}),
         managed_enabled=config.managed_inventory,
         client_links={client.name: client_key(client.name) for client in summaries
                       if client.name.strip()},

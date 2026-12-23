@@ -422,17 +422,20 @@ def test_home_marks_stale_inventory_counts_with_age_and_warning(tmp_path):
 
 def test_home_keeps_known_findings_when_one_product_has_no_version(tmp_path):
     config, _, client = make_home(tmp_path)
-    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\n",
+    config.inventory.path.write_text("asset_id,vendor,product,version\na,Acme,Widget,\nb,Acme,Other,1\n",
                                      encoding="utf-8", newline="\n")
     asset = Asset("a", "Acme", "Widget")
     result = QueryResult(asset, (finding(asset, "CVE-2026-2222", A.AFFECTED),
                                  finding(asset, "CVE-2026-2223", A.NEEDS_REVIEW)), (),
                          coverage=A.NEEDS_REVIEW, coverage_reason="Version not known")
-    StateStore(config.database_path).record_scan([result])
+    exact = Asset("b", "Acme", "Other", "1")
+    StateStore(config.database_path).record_scan([
+        result, QueryResult(exact, (finding(exact, "CVE-2026-2224", A.AFFECTED),), ()),
+    ])
     page = client.get("/").text
     kpis = home_kpis(page)
     assert '<span class="stat-value">1</span><span class="stat-label">Affected findings</span>' in kpis
-    assert '<span class="stat-value">1</span><span class="stat-label">Needs review</span>' in kpis
+    assert '<span class="stat-value">2</span><span class="stat-label">Needs review</span>' in kpis
     assert "<rect" in home_severity(page) and "It may be incomplete." in home_severity(page)
     assert home_severity(page).count(">Not known<") == 10
     assert page.count("coverage was incomplete") == 1

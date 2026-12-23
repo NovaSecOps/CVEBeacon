@@ -1,7 +1,7 @@
 """Build a client technology exposure report from saved observations and findings."""
 
 from collections import defaultdict
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -10,22 +10,21 @@ import re
 import sqlite3
 
 from . import web_inventory_actions as actions
-from . import web_inventory_sync as sync
 from .dashboard_web import _CONFIDENCE_CHOICES as CONFIDENCE_CHOICES
 from .dashboard_web import (
-    _CONFIDENCE_RANK, _in_snapshot, _read_managed, _review_metadata,
-    _severity_level, _site_label, _snapshot_ids, section_show_changes, section_tab_counts,
+    _CONFIDENCE_RANK, _read_managed, _review_metadata,
+    _severity_level, _site_label, section_show_changes, section_tab_counts,
 )
 from .errors import CVEBeaconError, ConfigurationError, StateError
-from .identity import identity_conflict
 from .inventory_journal import pending_exists
-from .models import Applicability, Asset, display_vulnerability
+from .models import Applicability, display_vulnerability
 from .optional_sources import CVEDB_ONLY_REASON
 from .sources.common import cve_id
 from .watch.rules import _exploitation_level, _exploitation_sources
 from .watch.store import WatchStore
-from .web_assets import client_key, read_allowlist, read_paths
-from .web_inventory import decode_json, read_bytes, read_web_snapshot
+from .web_assets import read_allowlist, read_paths
+from .web_inventory import (WebCoverage, decode_json, matches_target, read_bytes, read_web_snapshot,
+                            technology_key, unknown_release)
 
 PRESETS = ("7", "30", "60", "90")
 FIELDS = {
@@ -35,6 +34,7 @@ FIELDS = {
 }
 SEVERITIES = ("unknown", "none", "low", "medium", "high", "critical")
 EXPLOITATION = {"active": "Active", "poc": "PoC", "none": "None", "unknown": "Unknown"}
+UNDISCLOSED = "Version not disclosed"
 PAGE_ROWS = 1_000
 PAGE_CVES_PER_ROW = 200
 EXPORT_CVES = 50_000
@@ -145,79 +145,22 @@ def read_filters(args, sites, categories, *, vulncheck=False):
     }
 
 
-def _technology_key(item):
-    # The detector can record a technology once per endpoint. Group repeated
-    # observations on the same hostname while preserving distinct package/CPE identities.
-    return (
-        _site_label(item).casefold(), item.get("vendor", "").casefold(),
-        (item.get("product") or item.get("name", "")).casefold(),
-        item.get("ecosystem", ""), item.get("package", ""), item.get("cpe", ""),
-    )
-
-
-def _identities(vendor, product, cpe, ecosystem):
-    if ecosystem:
-        yield ecosystem, product
-        return
-    if cpe and (identity := sync._coverage_identity(vendor, product, cpe=cpe)):
-        yield identity
-    if vendor and product:
-        yield sync._coverage_identity(vendor, product)
-
-
-def match_products(client, products, snapshot, snapshots_on, managed_assets):
-    """Match the client's inventory by site and product before resolving version changes."""
-    snapshot_ids = _snapshot_ids(snapshot, client)
-    index = defaultdict(list)
-    enabled = (a for a in snapshot if snapshots_on and a.asset_id in snapshot_ids)
-    for asset in (*managed_assets, *enabled):
-        if asset.commit or identity_conflict(asset):
-            continue
-        for identity in _identities(asset.vendor, asset.product, asset.cpe, asset.ecosystem):
-            index[asset.system_id.casefold(), identity].append(asset)
-
-    def candidates(item, site):
-        vendor, product = item.get("vendor", ""), item.get("product", "")
-        if vendor in actions.GENERIC_VENDORS:
-            vendor = product
-        for identity in _identities(vendor, item.get("package") or product, item.get("cpe"), item.get("ecosystem")):
-            for location in {site, ""}:
-                for asset in index.get((location, identity), ()):
-                    if identity[0] == "cpe" or not (asset.cpe and item.get("cpe")):
-                        yield asset
-
-    targets, unmatched, explained = {}, [], set()
-    managed_ids = {asset.asset_id.casefold() for asset in managed_assets}
+def match_products(client, products, snapshots, managed_assets):
+    """Match the whole review before filtering endpoints or looking up current findings."""
+    coverage = WebCoverage(client, managed_assets, snapshots, products=products)
+    targets = {}
     for item in products:
-        item["in_inventory"] = _in_snapshot(item, snapshot_ids)
-        site = item.get("hostname", "").casefold()
-        versions = set(actions.detected_versions(item))
-        covered, other = [], []
-        for asset in candidates(item, site):
-            if not versions or asset.version in versions:
-                covered.append(asset.asset_id)
-                targets[asset.asset_id] = asset.target_key
-                explained.add((site, asset.asset_id))
-            elif asset.version:
-                other.append(asset)
-        item["covered_ids"], item["inventory_versions"] = covered, []
-        item["id_in_use"] = (item.get("asset_id", "") + actions.MANUAL_SUFFIX).casefold() in managed_ids
-        if covered:
-            item["status"] = "monitored"
-        else:
-            unmatched.append((item, site, other))
-    # A different version can belong to another endpoint at this site.
-    for item, site, other in unmatched:
-        item["inventory_versions"] = sorted({a.version for a in other if (site, a.asset_id) not in explained})
-        item["status"] = "review" if item["inventory_versions"] or item["id_in_use"] else actions.unmonitored_status(item)
+        item["status"], item["covered_ids"] = coverage.classify(item)
+        for key in item["covered_ids"]:
+            targets[key] = coverage.rows[key]
     return targets
 
 
 def _group_products(products):
     groups = {}
     for item in products:
-        key = _technology_key(item)
         site = _site_label(item)
+        key = site.casefold(), technology_key(item)
         name = item.get("name") or f"{item.get('vendor', '')}/{item.get('product', '')}"
         row = groups.setdefault(key, {
             "site": site, "technology": name, "versions": set(), "categories": set(),
@@ -225,14 +168,14 @@ def _group_products(products):
             "status": "service", "confidence": "unknown",
         })
         row["status"] = actions.best_status((row["status"], item["status"]))
-        versions = actions.detected_versions(item)
+        versions = item["releases"]
         if not item["covered_ids"] and versions:
             row["uncovered"] = True
         row["covered_ids"].update(item["covered_ids"])
         row["inventory_versions"].update(item["inventory_versions"])
         if item.get("asset_id"):
             row["asset_ids"].add(item["asset_id"])
-        row["versions"].update(versions)
+        row["versions"].update(versions or [UNDISCLOSED])
         row["categories"].update(item.get("categories") or [item.get("category") or "Category not recorded"])
         confidence = item.get("confidence", "").casefold()
         if _CONFIDENCE_RANK.get(confidence, 0) > _CONFIDENCE_RANK.get(row["confidence"], 0):
@@ -255,36 +198,29 @@ def managed_inventory_pending(config):
         return True
 
 
-def _read_technologies(config, client, notices, *, output=None):
-    snapshot = ()
+def _read_technologies(config, client, notices, output):
+    snapshots = {}
     snapshots_on = config.inventory is not None and config.inventory.web_snapshots
     managed_assets = []
-    if output is None:
-        _, output = read_paths(config, client)
     review = output.with_name(output.name + ".review.json")
     try:
         detail = decode_json(read_bytes(review))
     except FileNotFoundError:
-        return [], {}
-    products, _, _ = _review_metadata(detail, client)
+        return [], {}, 0, []
+    products, reviews, _ = _review_metadata(detail, client)
     if output.exists() or output.is_symlink():
         try:
-            snapshot = read_web_snapshot(output, preserve_client=True)[0]
+            snapshots = actions.snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
         except (CVEBeaconError, OSError, ValueError):
-            snapshots_on = False
             notices.append("The saved web snapshot could not be read. Snapshot coverage is unavailable.")
     if config.managed_inventory and products:
         try:
-            _, managed_assets = _read_managed(config, client, preserve_client=True)
+            _, managed_assets = _read_managed(config, client)
         except ConfigurationError:
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
-    targets = match_products(client, products, snapshot, snapshots_on, managed_assets)
-    return _group_products(products), targets
-
-
-def reported_marks(client):
-    """Return saved reporting marks keyed by detection asset ID when available."""
-    return {}
+    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
+    ready = actions.ready_count(products)
+    return _group_products(products), targets, ready, reviews
 
 
 def _timestamp(value):
@@ -332,42 +268,41 @@ def _finding(record, *, vulncheck=False):
     return value
 
 
-def _is_client(value, expected_key):
-    try:
-        return client_key(value) == expected_key
-    except ConfigurationError:
-        return False
-
-
 class _ObservedFindings(list):
-    """Keep actual findings even if the scan could not establish complete coverage."""
+    """Findings, or just their IDs and highest score for Products."""
 
-    def __init__(self, checked, version):
+    def __init__(self, checked, asset):
         super().__init__()
-        self.review = not version
+        self.version = asset.version or UNDISCLOSED
+        self.top = None
+        self.review = unknown_release(asset)
         self.checked = checked and not self.review
 
 
-def _read_findings(path, client, targets, *, vulncheck=False, cvedb=True):
+def _read_findings(path, targets, *, vulncheck=False, cvedb=True, db=None, summary=False):
     """Read bounded, client-scoped findings in one read-only transaction."""
     by_asset = {}
     if not targets or not path.exists():
         return by_asset, False
     asset_ids = sorted(targets)
-    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+    connection = (nullcontext(db) if db is not None else
+                  closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)))
+    with connection as db:
         db.row_factory = sqlite3.Row
-        db.execute("BEGIN")
+        if not db.in_transaction:
+            db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='current_findings' AND type='table'").fetchone():
             return by_asset, False
-        expected_key = client_key(client)
 
-        @lru_cache(maxsize=1)
+        @lru_cache(maxsize=500)
         def matches(identifier, payload):
-            asset = Asset(**json.loads(payload))
-            return (asset.asset_id == identifier and _is_client(asset.client, expected_key)
-                    and targets.get(identifier) == asset.target_key)
+            try:
+                return matches_target(targets[identifier], json.loads(payload))
+            except (TypeError, ValueError):
+                return False
 
         db.create_function("report_matches", 2, matches)
+        db.create_function("report_cve", 1, cve_id)
         # A disabled optional source contributes no visible current finding, so
         # exclude its provenance before the result cap is charged.
         cvedb_clause = ""
@@ -378,19 +313,26 @@ def _read_findings(path, client, targets, *, vulncheck=False, cvedb=True):
                 "AND json_extract(f.payload_json, '$.applicability') = ?) "
             )
             cvedb_values = (CVEDB_ONLY_REASON, Applicability.NEEDS_REVIEW.value)
+        fields = (
+            "json_extract(f.payload_json, '$.vulnerability.cve_id') AS identifier, "
+            "CASE WHEN json_type(f.payload_json, '$.vulnerability.cvss_score') IN ('real','integer') "
+            "THEN json_extract(f.payload_json, '$.vulnerability.cvss_score') END AS score"
+            if summary else
+            "f.first_seen, f.last_seen, json_extract(f.payload_json, '$.vulnerability') AS vulnerability"
+        )
         remaining = FINDINGS_CAP
         for start in range(0, len(asset_ids), 500):
             chunk = asset_ids[start:start + 500]
             placeholders = ",".join("?" for _ in chunk)
             # Only an explicit null coverage marker establishes a checked zero.
             for record in db.execute(
-                "SELECT asset_id, json_extract(payload_json, '$.asset.version') AS version, "
+                "SELECT asset_id, "
                 "json_type(payload_json, '$.coverage') = 'null' AS checked "
                 "FROM scan_assets WHERE run_id=(SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1) "
                 f"AND asset_id IN ({placeholders}) AND report_matches(asset_id, json_extract(payload_json, '$.asset'))",
                 chunk,
             ):
-                by_asset[record["asset_id"]] = _ObservedFindings(record["checked"], record["version"])
+                by_asset[record["asset_id"]] = _ObservedFindings(record["checked"], targets[record["asset_id"]])
             # Current findings outlive an inventory change. Require the latest
             # observation and the finding itself to agree with the live target.
             observed = [key for key in chunk if key in by_asset]
@@ -398,9 +340,8 @@ def _read_findings(path, client, targets, *, vulncheck=False, cvedb=True):
                 continue
             placeholders = ",".join("?" for _ in observed)
             statement = (
-                "SELECT f.asset_id, f.cve_id, f.first_seen, f.last_seen, "
-                "json_extract(f.payload_json, '$.applicability') AS applicability, "
-                "json_extract(f.payload_json, '$.vulnerability') AS vulnerability "
+                f"SELECT f.asset_id, f.cve_id, {fields}, "
+                "json_extract(f.payload_json, '$.applicability') AS applicability "
                 f"FROM current_findings f WHERE f.asset_id IN ({placeholders}) "
                 "AND report_matches(f.asset_id, json_extract(f.payload_json, '$.asset')) "
                 "AND COALESCE(json_extract(f.payload_json, '$.applicability'), '') != 'not_affected' "
@@ -408,28 +349,39 @@ def _read_findings(path, client, targets, *, vulncheck=False, cvedb=True):
                 "AND NOT EXISTS (SELECT 1 FROM advisory_aliases a WHERE a.asset_id=f.asset_id "
                 "AND a.alias=f.cve_id AND a.primary_id!=f.cve_id) ORDER BY f.asset_id, f.cve_id LIMIT ?"
             )
-            for record in db.execute(
-                statement, (*observed, *cvedb_values, remaining),
-            ):
-                finding = (
-                    _finding(record, vulncheck=True) if vulncheck else _finding(record)
+            if summary:
+                # Apply the cap before aggregation. Keep IDs to deduplicate across sites.
+                statement = (
+                    "SELECT asset_id, json_group_array(COALESCE(report_cve(identifier), cve_id)) AS ids, "
+                    "MAX(CASE WHEN score BETWEEN 0 AND 10 THEN score END) AS top, "
+                    "MAX(applicability = 'needs_review') AS review "
+                    f"FROM ({statement}) GROUP BY asset_id"
                 )
-                observed_findings = by_asset[record["asset_id"]]
-                if observed_findings.review:
-                    finding["applicability"] = "needs_review"
-                observed_findings.append(finding)
-                remaining -= 1
+            for record in db.execute(statement, (*observed, *cvedb_values, remaining)):
+                found = by_asset[record["asset_id"]]
+                if summary:
+                    found.extend(json.loads(record["ids"]))
+                    found.top = record["top"]
+                    found.review = found.review or record["review"]
+                    remaining -= len(found)
+                else:
+                    finding = _finding(record, vulncheck=True) if vulncheck else _finding(record)
+                    if found.review:
+                        finding["applicability"] = "needs_review"
+                    finding["versions"] = [found.version]
+                    found.append(finding)
+                    remaining -= 1
                 if not remaining:
                     return by_asset, True
     return by_asset, False
 
 
-def read_results(config, client, rows, targets, *, vulncheck=False):
+def read_results(config, rows, targets, *, vulncheck=False, summary=False):
     """Apply the same saved observations, source selection and coverage to both views."""
     selected = {key: targets[key] for row in rows for key in row["covered_ids"]}
     try:
-        by_asset, capped = _read_findings(config.database_path, client, selected, vulncheck=vulncheck,
-                                          cvedb=config.cvedb_active())
+        by_asset, capped = _read_findings(config.database_path, selected, vulncheck=vulncheck,
+                                         cvedb=config.cvedb_active(), summary=summary)
     except (CVEBeaconError, sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         by_asset, capped = None, False
     for row in rows:
@@ -445,14 +397,17 @@ def read_results(config, client, rows, targets, *, vulncheck=False):
             coverage = "coverage_unknown"
         else:
             coverage = "monitored"
+        row["possible"] = any(unknown_release(targets[key]) for key in ids)
         row["coverage"] = coverage
     return by_asset, capped
 
 
 def coverage_label(row, *, pending="Version change pending"):
     if row["coverage"] == "version_change_pending":
-        return (f"{pending} (detected {', '.join(row['versions'])}, "
+        return (f"{pending} (detected {', '.join(row.get('releases') or row['versions'])}, "
                 f"inventory {', '.join(row['inventory_versions'])})")
+    if row["coverage"] == "coverage_unknown" and row.get("possible"):
+        return "Coverage unknown · Possible matches need review"
     return {"awaiting_scan": "Awaiting scan", "coverage_unknown": "Coverage unknown",
             "unavailable": "Unavailable"}.get(row["coverage"])
 
@@ -473,6 +428,7 @@ def _merge_finding(left, right):
     for key in ("vulncheck_kev", "vulncheck_date_added"):
         if key in left or key in right:
             left[key] = _ignore_missing((left.get(key), right.get(key)))
+    left["versions"] = sorted(set(left["versions"] + right["versions"]))
     for key in ("fixed_versions", "references"):
         left[key] = list(dict.fromkeys((*left[key], *right[key])))
     if right["applicability"] == "affected" or not left["applicability"]:
@@ -581,17 +537,17 @@ def build_report(config, client, args, *, export=False, now=None):
         document = read_allowlist(allowlist, client)[0]
         client = document["client"]
         show_changes = section_show_changes(config, allowlist, document)
-        technologies, targets = _read_technologies(config, client, notices, output=output)
+        technologies, targets, ready, reviews = _read_technologies(config, client, notices, output=output)
     except (CVEBeaconError, ValueError, OSError, TypeError, KeyError):
         notices.append("Saved web detections could not be read.")
-        technologies, targets = [], {}
+        technologies, targets, ready, reviews = [], {}, 0, []
     sites = sorted({row["site"] for row in technologies}, key=str.casefold)
     categories = sorted({category for row in technologies for category in row["categories"]}, key=str.casefold)
     vulncheck_on = bool(getattr(config, "vulncheck_active", lambda: False)())
     filters = read_filters(args, sites, categories, vulncheck=vulncheck_on)
     selected = [row for row in technologies if _technology_matches(row, filters)]
     unmonitored = sum(row["status"] != "monitored" for row in selected)
-    by_asset, findings_capped = read_results(config, client, selected, targets, vulncheck=vulncheck_on)
+    by_asset, findings_capped = read_results(config, selected, targets, vulncheck=vulncheck_on)
     if by_asset is None:
         notices.append("Current CVE findings could not be read. Counts for monitored technologies are unavailable.")
     if findings_capped:
@@ -612,6 +568,10 @@ def build_report(config, client, args, *, export=False, now=None):
         for row in selected:
             coverage = row["coverage"]
             current = _current_cves(row, by_asset) if coverage in {"monitored", "coverage_unknown"} else ()
+            if current:
+                # Only put the scanned releases beside findings, even in a mixed group.
+                row["versions"] = sorted({by_asset[key].version for key in row["covered_ids"]
+                                          if by_asset.get(key) and by_asset[key].version})
             cves = list(_matching_cves(current, window, filters, exploitation))
             if not cves and not filters["show_empty"] and coverage in {"monitored", "unmonitored"}:
                 continue
@@ -621,14 +581,14 @@ def build_report(config, client, args, *, export=False, now=None):
             site = row["site"] or "Site not recorded"
             group = site_totals.setdefault(site, {
                 "site": site, "technologies": set(), "technology_count": 0, "monitored": 0,
-                "current_count": 0, "severity": "unknown",
+                "current_ids": set(), "severity": "unknown",
             })
             group["technologies"].add(row["technology"])
             group["technology_count"] += 1
             group["monitored"] += row["status"] == "monitored"
             if coverage != "monitored":
                 incomplete_sites.add(site)
-            group["current_count"] += len(current)
+            group["current_ids"].update(cve["cve_id"] for cve in current)
             for cve in cves:
                 identifier = cve["cve_id"]
                 rank = SEVERITIES.index(cve["severity"])
@@ -674,7 +634,7 @@ def build_report(config, client, args, *, export=False, now=None):
         group["severity"] = SEVERITIES[max((entry["severity"] for entry in entries), default=0)]
         empty = None if site in incomplete_sites else 0
         group["window_count"] = len(entries) or empty
-        group["current_count"] = group["current_count"] or empty
+        group["current_count"] = len(group.pop("current_ids")) or empty
         for key in ("critical", "high"):
             group[key] = sum(entry["severity"] == SEVERITIES.index(key) for entry in entries) or empty
         for key in ("cisa_kev", "eu_kev", "vulncheck_kev", "active"):
@@ -695,7 +655,7 @@ def build_report(config, client, args, *, export=False, now=None):
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
         "tab_counts": {} if export else section_tab_counts(
-            config, client, output=output, document=document),
+            config, client, output=output, document=document, ready_count=ready, reviews=reviews),
         "show_changes": show_changes,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

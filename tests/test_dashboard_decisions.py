@@ -225,6 +225,41 @@ def test_invalid_input(ready, change):
     assert preview(ready[-1], **change).status_code == 400
 
 
+def test_product_lookup_does_not_consult_or_modify_dismissals(ready, monkeypatch):
+    config, store, users, client = ready
+    dismiss(client)
+    assert active(client)
+    before = dump(store)
+    queries = []
+
+    def trace(cls):
+        connect = cls._connect
+
+        def traced(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(queries.append)
+            return db
+
+        monkeypatch.setattr(cls, "_connect", traced)
+
+    def lookup(self, assets, *, known_findings):
+        assert not known_findings
+        asset, = assets
+        result = observation()
+        return [replace(result, asset=asset, findings=(replace(result.findings[0], asset=asset),))]
+
+    trace(UserStore)
+    trace(StateStore)
+    monkeypatch.setattr(cli.QueryEngine, "scan", lookup)
+    page = post(client, "/query", vendor="Acme", product="Widget", version="1")
+    assert page.status_code == 200 and CVE in page.text
+    assert NOTE not in page.text and "Dismissed by" not in page.text
+    assert cli.main(["--config", str(config.config_path), "query", "--vendor", "Acme",
+                     "--product", "Widget", "--version", "1"]) == 0
+    assert not [sql for sql in queries if re.search(r"cb_finding_decision|review_changes", sql, re.I)]
+    assert dump(store) == before and active(client)
+
+
 def test_unknown_version(ready, scan_clock):
     config, store, users, client = ready
     inventory(config, version="")
@@ -447,7 +482,7 @@ def test_outputs_unchanged(ready, tmp_path):
         with ZipFile(write_xlsx([value], tmp_path / "out.xlsx")) as archive:
             sheets = [archive.read(f) for f in archive.namelist() if f.startswith("xl/")]
         bundle = export_stix(store.path, tmp_path / "bundle.json", generated_at=stamp).read_bytes()
-        technology = tech_report._read_findings(config.database_path, "Example", {"a": value.asset.target_key})
+        technology = tech_report._read_findings(config.database_path, {"a": value.asset})
         assert all(CVE in str(output) for output in (alerts, report, sheets, bundle, technology))
         return alerts, report, sheets, bundle, technology, dump(store)
 
@@ -745,6 +780,32 @@ def test_reopen_is_final_and_visible_after_evidence_returns(ready):
         at = db.execute("SELECT at FROM cb_finding_decision WHERE action='reopened'").fetchone()[0]
     assert f"Open · Reopened manually · {datetime.fromisoformat(at):%Y-%m-%d %H:%M UTC}" in client.get("/findings").text
     assert "Dismissed by admin" not in client.get("/findings").text
+
+
+def test_home_dismissal_count_and_link_follow_current_exposures(ready):
+    from test_dashboard_page_performance import _summary_values
+
+    config, store, _, client = ready
+    dismiss(client)
+    with config.inventory.path.open("a", encoding="utf-8", newline="\n") as out:
+        out.write("b,Acme,Widget,1,Example,\n")
+    value = observation()
+    asset = replace(value.asset, asset_id="b")
+    other = replace(value, asset=asset, findings=(replace(value.findings[0], asset=asset),))
+    store.record_scan([other])
+    assert active(client)
+    assert "1 dismissed finding" not in client.get("/").text
+    # Dismiss the current finding too. Only this one belongs to the Home totals.
+    page = detail(client, client.get("/findings?current=yes"))
+    data = dict(form(page), reason="Feature unused", note=NOTE)
+    assert client.post(URL, data=form(client.post(URL, data=data), "confirm")).status_code == 303
+    home = client.get("/").text
+    assert _summary_values(home)["Affected findings"] == "1"
+    link = re.search(r'href="([^"]+)">1 dismissed finding</a>', home)
+    assert link and "1 matching finding" in client.get(unescape(link[1])).text
+    assert "2 matching findings" in client.get("/findings?work=dismissed").text
+    store.record_scan([value, other])
+    assert "2 dismissed findings" in client.get("/").text
 
 
 def test_other_assets_failure_cannot_change_one_asset_view(ready):

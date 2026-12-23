@@ -1701,11 +1701,11 @@ def test_cvedb_only_rows_disappear_from_current_views_when_disabled(setup, monke
     # The report query applies the same provenance rule before its result cap.
     monkeypatch.setattr(tech_report, "FINDINGS_CAP", 1)
     off, _ = tech_report._read_findings(
-        config.database_path, "Acme", {"a": asset.target_key}, vulncheck=False, cvedb=False,
+        config.database_path, {"a": asset}, vulncheck=False, cvedb=False,
     )
     assert [item["cve_id"] for item in off["a"]] == ["CVE-2026-1234"]
     on, _ = tech_report._read_findings(
-        config.database_path, "Acme", {"a": asset.target_key}, vulncheck=False, cvedb=True,
+        config.database_path, {"a": asset}, vulncheck=False, cvedb=True,
     )
     assert [item["cve_id"] for item in on["a"]] == ["CVE-2026-0009"]
 

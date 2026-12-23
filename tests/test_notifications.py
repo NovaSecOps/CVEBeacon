@@ -110,10 +110,12 @@ def test_version_summaries_distinct_clients_kev_ranking_and_other_reasons(tmp_pa
     reviews = version_result(asset, 1234)
     other = replace(reviews.findings[0], reason="conflicting evidence",
                     vulnerability=Vulnerability("CVE-2026-8000"))
-    confirmed = replace(other, applicability=Applicability.AFFECTED,
+    exact = replace(asset, asset_id="exact", version="1.0")
+    confirmed = replace(other, asset=exact, applicability=Applicability.AFFECTED,
                         vulnerability=Vulnerability("CVE-2026-9000"))
     store.record_scan([
-        replace(reviews, findings=(*reviews.findings, other, confirmed)),
+        replace(reviews, findings=(*reviews.findings, other)),
+        QueryResult(exact, (confirmed,), ()),
         version_result(replace(asset, asset_id="b", client="EXAMPLE"), 5),
         version_result(replace(asset, asset_id="c", client=""), 1),
         version_result(replace(asset, asset_id="d", product="Other"), 1),
@@ -520,3 +522,33 @@ def test_version_review_trims_client_for_grouping_and_display():
     assert version_product(asset) == version_product({"product": "Widget"})
     assert VersionSummary.from_asset(asset).text().startswith("No client ·")
     assert VersionSummary.from_asset(dict(asset, client=" Acme ")).client == "Acme"
+
+
+@pytest.mark.parametrize("reason,applicability", [("saved", Applicability.AFFECTED),
+                                                 ("unknown", Applicability.NEEDS_REVIEW)])
+def test_equivalent_blank_npm_alerts_keep_every_event(tmp_path, reason, applicability):
+    from cvebeacon.applicability import VERSION_UNKNOWN_REASON
+    from cvebeacon.notifications import GroupedAlert, alert_items
+
+    store = StateStore(tmp_path / "events.db")
+    results = []
+    for i, purl in enumerate(("pkg:npm/%40team/widget", "", "pkg:npm/%40team/widget?repo=private")):
+        asset = Asset(str(i), product="@team/widget", client="Acme", system_id=f"{i}.test",
+                      purl=purl, ecosystem="npm")
+        vuln = Vulnerability(None, advisory_id="GHSA-2345-6789-cfgh")
+        finding = Finding(asset, vuln, applicability, "low", VERSION_UNKNOWN_REASON if reason == "unknown" else reason)
+        results.append(QueryResult(asset, (finding,), ()))
+    _, ids = store.record_scan(results, channels=("teams",))
+    groups = alert_items(store.pending_events("teams"))
+    assert len(groups) == 2 and all(isinstance(group, GroupedAlert) for group in groups)
+    assert groups[0].event_ids == ids[:2] and groups[1].event_ids == ids[2:]
+    assert "1 possible advisory" in groups[0].summary.text()
+
+
+@pytest.mark.parametrize("fields", [{"purl": "pkg:npm/widget@1.2"},
+                                    {"cpe": "cpe:2.3:a:acme:widget:4.2:*:*:*:*:*:*:*"},
+                                    {"repository": "https://example.com/widget", "commit": "a" * 40}])
+def test_exact_embedded_or_commit_identity_is_not_a_blank_summary(fields):
+    from cvebeacon.alert_groups import version_product
+
+    assert version_product({"product": "widget", **fields}) is None

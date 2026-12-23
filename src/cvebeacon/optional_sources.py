@@ -21,11 +21,12 @@ from .models import (
     Evidence,
     Finding,
     HealthStatus,
+    QueryCVE,
     QueryResult,
     SourceHealth,
     Vulnerability,
 )
-from .sources.common import cve_id, now_health
+from .sources.common import cve_ids, now_health
 from .sources.shodan_cvedb import CVE_URL as CVEDB_CVE_URL
 from .sources.shodan_cvedb import ShodanCVEDBSource
 from .sources.vulncheck import VulnCheckSource
@@ -95,10 +96,6 @@ def is_cvedb_only(payload: dict[str, Any]) -> bool:
     )
 
 
-def _identifiers(vulnerability: Vulnerability) -> tuple[str, ...]:
-    return tuple(sorted({identifier for identifier in vulnerability.identifiers if cve_id(identifier)}))
-
-
 def _exact_cpe(config: Any, asset: Asset) -> str | None:
     if asset.identity_path in {"purl", "ecosystem", "commit"}:
         return None
@@ -165,6 +162,7 @@ def _vulncheck(
     state: OptionalContext,
     findings: list[Finding],
     health: list[SourceHealth],
+    cves: dict[str, QueryCVE],
 ) -> tuple[list[Finding], list[SourceHealth]]:
     if not findings:
         health.append(now_health("vulncheck", HealthStatus.OK, "on; not requested; no discovered CVEs"))
@@ -176,7 +174,9 @@ def _vulncheck(
         return findings, health
     updated: list[Finding] = []
     for finding in findings:
-        identifiers = _identifiers(finding.vulnerability)
+        identifiers = cve_ids(finding.vulnerability)
+        for key in identifiers:
+            cves.setdefault(key, QueryCVE()).catalogs["vulncheck_kev"] = key in catalog
         matched = next((identifier for identifier in identifiers if identifier in catalog), None)
         vulnerability = replace(
             finding.vulnerability,
@@ -204,6 +204,7 @@ def _cvedb(
     asset: Asset,
     findings: list[Finding],
     health: list[SourceHealth],
+    cves: dict[str, QueryCVE],
 ) -> tuple[list[Finding], list[SourceHealth]]:
     source = state.cvedb
     records: dict[str, Any] = {}
@@ -234,7 +235,7 @@ def _cvedb(
     existing_ids = {
         identifier
         for finding in findings
-        for identifier in _identifiers(finding.vulnerability)
+        for identifier in cve_ids(finding.vulnerability)
     }
     pending = sorted(existing_ids - records.keys())
     completed = lookup_failures = 0
@@ -256,9 +257,12 @@ def _cvedb(
         messages.append("lookup cap reached")
         failed = True
 
+    for record in records.values():
+        if record.kev is not None:
+            cves.setdefault(record.cve_id.upper(), QueryCVE()).catalogs["shodan_cvedb_kev"] = record.kev
     enriched: list[Finding] = []
     for finding in findings:
-        matched = [records.get(identifier) for identifier in _identifiers(finding.vulnerability)]
+        matched = [records.get(identifier) for identifier in cve_ids(finding.vulnerability)]
         if not any(matched):
             enriched.append(finding)
             continue
@@ -340,14 +344,10 @@ def apply(
     findings = list(result.findings)
     health = list(result.source_health)
     if vulncheck:
-        findings, health = _vulncheck(engine, state, findings, health)
+        findings, health = _vulncheck(engine, state, findings, health, result.cves)
     if cvedb:
-        findings, health = _cvedb(engine, state, asset, findings, health)
-    return replace(
-        result,
-        findings=tuple(findings),
-        source_health=tuple(health),
-    )
+        findings, health = _cvedb(engine, state, asset, findings, health, result.cves)
+    return replace(result, findings=tuple(findings), source_health=tuple(health))
 
 
 def filter_payload(

@@ -169,14 +169,14 @@ def test_recent_alerts_prioritize_exploitation_before_display_cap(tmp_path):
     from cvebeacon.applicability import VERSION_UNKNOWN_REASON
 
     store = StateStore(tmp_path / "state.db")
-    asset = Asset("a", "Acme", "Widget")
+    asset = Asset("a", "Acme", "Widget", "1.0")
     first = Finding(asset, Vulnerability("CVE-2025-0001", eu_kev=True), Applicability.AFFECTED, "high", "exact")
     second = replace(first, vulnerability=Vulnerability("CVE-2025-0002", cvss_score=10))
     other = replace(first, applicability=Applicability.NEEDS_REVIEW, reason="conflict",
                     vulnerability=Vulnerability("CVE-2025-0003"))
     groups = []
     for i in range(22):
-        product = replace(asset, asset_id=f"p{i}", product=f"Product-{i:02d}")
+        product = replace(asset, asset_id=f"p{i}", product=f"Product-{i:02d}", version="")
         groups.append(result(replace(other, asset=product, reason=VERSION_UNKNOWN_REASON,
                                      vulnerability=Vulnerability("CVE-2025-0004", cisa_kev=i == 0))))
     store.record_scan([*groups, QueryResult(asset, (first, second, other), ())], channels=("teams",))

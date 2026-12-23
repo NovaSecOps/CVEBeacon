@@ -8,12 +8,14 @@ import unicodedata
 from .applicability import VERSION_UNKNOWN_REASON, known_version
 from .identity import PURL_ECOSYSTEMS, name_key, package_name, parse_purl, purl_string
 from .sources.nvd import split_cpe23
+from .web_inventory import npm_purl, valid_npm_name
 
 
 def version_group(finding: dict) -> tuple[str, ...] | None:
-    if finding.get("applicability") != "needs_review" or finding.get("reason") != VERSION_UNKNOWN_REASON:
-        return None
-    return version_product(finding["asset"])
+    if (finding.get("applicability") == "affected"
+            or (finding.get("applicability") == "needs_review" and finding.get("reason") == VERSION_UNKNOWN_REASON)):
+        return version_product(finding.get("asset") or {})
+    return None
 
 
 def version_product(asset: dict) -> tuple[str, ...] | None:
@@ -30,11 +32,15 @@ def version_product(asset: dict) -> tuple[str, ...] | None:
         fields = split_cpe23(cpe, keep_escapes=True)
         if len(fields) != 11 or fields[0] not in {"a", "o", "h"} or not all(fields):
             return None
+        if known_version(fields[3]):
+            return None
         # Keep every component except version and update.
         cpe = ":".join(fields[:3] + fields[5:])
     if asset.get("purl"):
         try:
             package = parse_purl(asset["purl"])
+            if known_version(package.version or ""):
+                return None
             name = name_key(PURL_ECOSYSTEMS.get(package.type, ""), package.name)
             purl = purl_string(package._replace(name=name, version=None))
         except ValueError:
@@ -44,6 +50,8 @@ def version_product(asset: dict) -> tuple[str, ...] | None:
     if not product:
         return None
     if ecosystem := asset.get("ecosystem"):
+        if ecosystem == "npm" and valid_npm_name(product):
+            return client, repository, cpe, "purl", npm_purl(product, "")
         return client, repository, cpe, "ecosystem", ecosystem, name_key(ecosystem, product)
     return client, repository, cpe, "product", asset.get("vendor", "").casefold(), product if cpe else product.casefold()
 

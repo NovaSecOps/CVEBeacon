@@ -21,15 +21,15 @@ from flask import Flask, abort, g, redirect, render_template, request, send_file
 from werkzeug.exceptions import HTTPException, SecurityError
 
 from . import restore_marker
-from .inventory_journal import InventoryUnavailable
+from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
+from .applicability import VERSION_UNKNOWN_REASON
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
-from .errors import CVEBeaconError, ConfigurationError, PasswordCheckUnavailable, StateError
-from .inventory import load_inventory
-from .identity import normalize_asset
+from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
+from .inventory import has_control_characters, load_inventory, validate_records
 from .managed_inventory import ManagedInventoryCollision, inventory_files
-from .models import Applicability, Asset
+from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
     filter_health,
     filter_payload,
@@ -37,13 +37,20 @@ from .optional_sources import (
     off_health_rows,
 )
 from .reporting import write_json, write_xlsx
+from .sources.common import cve_id, cve_ids
 from .state import SNAPSHOT_PARTS, StateStore
+from .web_inventory import matches_target, unknown_release
 from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
 
 LOG = logging.getLogger("cvebeacon")
 STALE_AFTER = timedelta(hours=24)
 ACCOUNT_COOKIE = "cvebeacon_account"
+_QUERY_SLOT = Lock()
+_QUERY_FIELDS = {
+    "product": ("vendor", "product"), "package": ("ecosystem", "product"),
+    "purl": ("purl",), "cpe": ("cpe",),
+}
 
 
 def requires(permission, *, post=None):
@@ -93,6 +100,120 @@ def _cvss_severity(score: float | None) -> str:
     if score > 0:
         return "low"
     return "none"
+
+
+def _query_form(web=None):
+    """Validate one public identity, retaining the original text for redisplay."""
+    posting = request.method == "POST"
+    form = request.form if posting else request.args
+    mode = form.get("mode", web["mode"] if web else "product")
+    if web and mode != web["mode"]:
+        abort(400)
+    invalid = mode not in _QUERY_FIELDS or len(form.getlist("mode")) > 1
+    if invalid:
+        supplied = set(form) - {"mode", "version", "csrf"}
+        mode = next((name for name, keys in _QUERY_FIELDS.items() if supplied <= set(keys)), "product")
+    fields = _QUERY_FIELDS[mode]
+    initial = web["fields"] if web else dict.fromkeys((*fields, "version"), "")
+    values = {key: form.get(key, "") for key in initial} if posting else initial
+
+    def error(key, message):
+        return mode, values, None, {key: message}
+
+    if invalid or (posting and set(form) - values.keys() - {"mode", "csrf"}):
+        return error("mode", "Choose one query mode and enter only its fields.")
+    if not posting:
+        return mode, values, None, {}
+    for key, value in values.items():
+        limit = max(len(initial[key]), 2048 if key in {"purl", "cpe"} else 256)
+        if len(form.getlist(key)) > 1:
+            return error(key, "Enter just one value here.")
+        if len(value) > limit:
+            return error(key, f"Use at most {limit} characters.")
+        if has_control_characters(value):
+            return error(key, "Remove control characters from this field.")
+        if key != "version" and not value.strip():
+            return error(key, "Enter a value for this field.")
+    try:
+        target, = validate_records([dict(values, asset_id="manual-query")])
+    except InventoryValidationError as exc:
+        if "version contradict" in exc.issues[0].message:
+            return error("version", f"Use the version in the {mode.upper()} or leave this field blank.")
+        if mode == "cpe":
+            return error("cpe", "Enter a complete CPE 2.3 name with a vendor and product.")
+        if mode == "purl":
+            return error("purl", "Enter a valid package URL such as pkg:npm/example.")
+        return error(fields[0], "Check the name and remove invalid characters.")
+    return mode, values, target, {}
+
+
+def _query_result(scan: QueryResult) -> dict:
+    """Count each CVE once, giving review priority over conflicting claims."""
+    result = scan.to_dict()
+    versioned = not unknown_release(scan.asset)
+    catalogs = {"cisa_kev": "CISA KEV", "eu_kev": "EU KEV",
+                "vulncheck_kev": "VulnCheck KEV", "shodan_cvedb_kev": "Shodan CVEDB"}
+    unassigned = Counter()
+    cves = {}
+    for finding, row in zip(scan.findings, result["findings"]):
+        vuln = finding.vulnerability
+        if not versioned and finding.applicability != Applicability.NEEDS_REVIEW:
+            row.update(applicability="needs_review", confidence="limited", reason="Compare the installed version.")
+        ids = cve_ids(vuln)
+        row["heading"] = cve_id(vuln.primary_id) or vuln.primary_id
+        row["cves"] = ids
+        if not ids:
+            unassigned[row["applicability"]] += 1
+        for key in ids:
+            observed = scan.cves.get(key)
+            if observed and observed.states:
+                # Package assessments retain each alias's own state before a dispute flags the row.
+                cves[key] = observed
+                continue
+            if key not in cves:
+                cves[key] = QueryCVE(observed.best, observed.catalogs.copy()) if observed else QueryCVE()
+            entry = cves[key]
+            entry.states.add(Applicability(row["applicability"]))
+            if len(ids) == 1:
+                entry.consider(vuln)
+                for source in catalogs:
+                    if (flag := row["vulnerability"].get(source)) is not None:
+                        entry.catalogs[source] = flag or entry.catalogs.get(source, False)
+
+    for row in result["findings"]:
+        ids = row.pop("cves")
+        row["listings"] = [f"{key} · {catalogs[source]}" for key in ids
+                           for source, listed in cves[key].catalogs.items() if listed]
+        if row["applicability"] != "needs_review" and any(len(cves[key].states) > 1 for key in ids):
+            row.update(applicability="needs_review", confidence="limited",
+                       reason="Sources disagree on applicability. Check the evidence for this CVE.")
+
+    active = [e for e in cves.values() if e.status != Applicability.NOT_AFFECTED]
+    applies = sum(e.status == Applicability.AFFECTED for e in active)
+    highest = max((e.best.cvss_score for e in active if e.best), default=None)
+    enabled = {h.source for h in scan.source_health if h.status != "disabled"}
+    required = {field for field in catalogs if field.removesuffix("_kev") in enabled or field in enabled}
+    exploited = sum(any(e.catalogs.values()) for e in active)
+    if not exploited and (not active or any(not e.catalogs or not required.issubset(e.catalogs) for e in active)):
+        exploited = None
+    result["findings"].sort(key=lambda row: (
+        not row["listings"], row["vulnerability"]["cvss_score"] is None,
+        -(row["vulnerability"]["cvss_score"] or 0), row["vulnerability"]["advisory_id"]))
+    problems = {}
+    for health in result["source_health"]:
+        health.update(asset_id=scan.asset.asset_id, freshness="query observation")
+        if health["status"] in {"failed", "degraded"}:
+            label = "Failed" if health["status"] == "failed" else "Incomplete"
+            if health["status"] == "degraded" and re.search(r"\b(limit|truncated|cap reached)\b", health["message"], re.I):
+                label = "Cut off"
+            problems.setdefault(label, []).append(health["source"])
+    result.update(checked=datetime.now(timezone.utc).isoformat(), versioned=versioned,
+                  applies=applies, review=len(active) - applies, exploited=exploited, cvedb_on="shodan_cvedb" in enabled,
+                  highest=highest, severity=_cvss_severity(highest), unassigned=unassigned.total(),
+                  other_affected=unassigned["affected"],
+                  other_review=unassigned["needs_review"] + unassigned["coverage_unknown"],
+                  unscored=sum(e.best is None for e in active), problems=problems)
+    return result
 
 
 def _unreadable_snapshot_directory(path: Path) -> bool:
@@ -230,8 +351,7 @@ def _report_inventory_stamp(inventory, snapshot_directory):
 
 def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session_app=None) -> Flask:
     running_version = package_version("cvebeacon")
-    if (not restore_marker.present(config.database_path.parent) and config.effective_inventory is None
-            and not (config.watch.enabled or config.has_managed_dashboard)):
+    if not restore_marker.present(config.database_path.parent) and not config.can_serve:
         raise CVEBeaconError(
             "the dashboard requires an inventory or watch mode; add [inventory] path or set [watch] enabled = true"
         )
@@ -278,10 +398,12 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     def protect_request():
         g.restore_record = restore_marker.pending_restore(config)
         g.restore_warning = restore_marker.describe(config, g.restore_record)
-        if g.restore_warning:
+        if g.restore_warning or request.endpoint == "query" or (
+                request.endpoint == "client_inventory.inventory_add" and request.method == "POST"):
             g.read_only_storage = True
         if request.method in {"GET", "HEAD", "OPTIONS"} and (
                 request.blueprint in {"web", "tech_report", "web_exposure"} or
+                request.path.startswith("/watch/clients/removed") or
                 (request.endpoint is None and request.path.startswith("/web-assets/"))):
             # Permission failures and routing errors also render the shared navigation.
             g.read_only_storage = True
@@ -473,20 +595,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         message = exc.MESSAGE if isinstance(exc, PasswordCheckUnavailable) else None
         return render_template("error.html", code=code, message=message), code
 
-    def inventory_matcher(assets):
-        keys = {identifier: asset.target_key for identifier, asset in assets.items()}
-        previous = result = None
-
-        def matches(item):
-            nonlocal previous, result
-            # The list projection reuses the same object for adjacent identical assets.
-            if item is not previous:
-                result = keys.get(item["asset_id"]) == Asset(**item).target_key
-                previous = item
-            return result
-
-        return matches
-
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
                  asset_id: str | None = None, now: datetime | None = None, db=None, prior=None):
@@ -546,12 +654,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         data["stale"] = bool(latest and _old(latest["completed_at"], now))
         data["failed"] = bool(latest and latest["status"] != "completed") or bool(attempt and attempt["status"] != "completed")
         data["unfinished"] = bool(attempt and attempt["status"] == "running")
-        matches_inventory = inventory_matcher(assets)
 
         observed_assets = {}
         for item in data["assets"]:
             asset = item["asset"]
-            if matches_inventory(asset):
+            if matches_target(assets.get(asset["asset_id"]), asset):
                 observed_assets[asset["asset_id"]] = item
 
         coverage = []
@@ -589,17 +696,26 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if not cvedb_on and is_cvedb_only(finding):
                 continue
             asset = finding["asset"]
-            current = matches_inventory(asset)
-            if home and prior and row["key"] in prior:
+            identifier = row["key"][0]
+            observed = observed_assets.get(identifier)
+            live = assets.get(identifier)
+            current = observed is not None and (
+                asset == observed["asset"] or matches_target(live, asset))
+            if current and finding["applicability"] == "affected" and unknown_release(live):
+                finding["applicability"] = "needs_review"
+                finding["reason"] = VERSION_UNKNOWN_REASON
+            if not home or (prior and row["key"] in prior):
+                row["current_inventory"] = current
                 findings.append(row)
             if not home:
                 if not summarize_findings:
                     row["stored"] = finding
                     row["finding"] = filter_payload(finding, vulncheck=vulncheck_on, cvedb=cvedb_on)
-                row["current_inventory"] = current
-                row["display_client"] = (assets[asset["asset_id"]].client if current
-                                         else asset.get("client") or "").strip()
-                findings.append(row)
+                # Group reassigned history with the same product, retaining the scanned owner.
+                owner = (asset.get("client") or "").strip()
+                if current or (live and live.client != owner and matches_target(live, asset, check_owner=False)):
+                    owner = live.client
+                row["display_client"] = owner
             elif current:
                 if finding["applicability"] == "affected":
                     affected += 1
@@ -644,7 +760,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if prior:
                 # Only the totals belong in the Home cache.
                 review = data.copy()
-                data["dismissed"] = decisions.assess(config, review, prior, now, assets, db)
+                # Ended decisions can refer to history, but the cards count current exposures only.
+                decisions.assess(config, review, prior, now, assets, db)
+                data["dismissed"] = sum(row["current_inventory"] and row["dismissed"] for row in findings)
                 data["ended"] = review["ended"]
                 data["findings_incomplete"] = review["findings_incomplete"]
             for key in ("changes", "runs"):
@@ -784,7 +902,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             summary = VersionSummary.from_asset(event["finding"]["asset"])
             review_label = f"{summary.product} · {summary.client or 'No client'}"
         view = _text(request.args, "view")
-        if view not in {"", "coverage"} or filters["current"] not in {"", "yes"}:
+        web_asset = filters["exact_asset"] if filters["current"] == "web" else ""
+        if view not in {"", "coverage"} or (filters["current"] not in {"", "yes"} and not web_asset):
             abort(400)
         page = _page_number(request.args)
         if filters["applicability"] not in {"", *(item.value for item in Applicability)}:
@@ -854,7 +973,24 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         now = datetime.now(timezone.utc)
         with store.reading() as db:
             prior = decisions.latest(users)
-            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior)
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
+                            asset_id=web_asset or None)
+            if web_asset:
+                from .tech_report import _read_findings
+
+                # Follow the same target and source checks as the Products count,
+                # in this page's read transaction, including equivalent npm forms.
+                asset = data["inventory"].get(web_asset)
+                results, capped = _read_findings(config.database_path, {web_asset: asset} if asset else {},
+                                                 cvedb=data["cvedb_on"], db=db)
+                if capped:
+                    abort(503)
+                included = {item["advisory_id"]: item["applicability"] for item in results.get(web_asset, ())}
+                for row in data["findings"]:
+                    advisory = row["key"][1]
+                    row["current_inventory"] = advisory in included
+                    if row["current_inventory"]:
+                        row["finding"]["applicability"] = included[advisory]
             if prior is None:
                 data["decision_error"] = decisions.UNAVAILABLE
             if not g.accounts or prior is None:
@@ -878,6 +1014,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if payload is None:
                     data["findings_incomplete"] = True
                     continue
+                payload["applicability"] = row["finding"]["applicability"]
+                payload["reason"] = row["finding"]["reason"]
                 row["stored"] = payload
                 row["finding"] = filter_payload(payload, vulncheck=vulncheck_on, cvedb=data["cvedb_on"])
                 page_rows.append(row)
@@ -949,7 +1087,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if key == "review_event":
                 shown = review_label
             changes = {"view": "coverage", key: ""} if view == "coverage" else {key: ""}
+            if web_asset and key == "exact_asset":
+                changes["current"] = ""
             label = "Current inventory only" if key == "current" else f"{filter_labels[key]}: {shown}"
+            if web_asset and key == "current":
+                label = "Current web results"
             filter_chips.append({"label": label,
                                  "url": findings_url(**changes)})
         clear_filters_url = url_for("findings")
@@ -1092,34 +1234,28 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     @app.route("/query", methods=["GET", "POST"])
     @requires("run", post=("run", "view"))
     def query():
-        if config.effective_inventory is None:
-            return inventory_required("Manual query", status=400 if request.method == "POST" else 200)
-        result = None
-        mode = _text(request.form if request.method == "POST" else request.args, "mode") or "product"
-        if mode not in {"product", "package", "purl"}:
-            abort(400)
-        keys = {"product": ("vendor", "product", "version"), "package": ("ecosystem", "product", "version"), "purl": ("purl",)}[mode]
-        values = {key: "" for key in keys}
-        error = None
-        if request.method == "POST":
-            values = {key: _text(request.form, key, limit=2048 if key == "purl" else 256) for key in values}
-            prompts = {"vendor": "a vendor", "product": "a package name" if mode == "package" else "a product",
-                       "version": "a version", "ecosystem": "an ecosystem", "purl": "a valid package URL"}
-            missing = next((key for key, value in values.items() if not value), None)
-            if missing:
-                error = f"Enter {prompts[missing]}."
-            else:
-                try:
-                    target = normalize_asset(Asset("manual-query", **values))
-                except ValueError:
-                    error = "Enter a valid package URL, for example pkg:pypi/requests@2.31.0."
-                else:
-                    from .cli import _run_query
-                    result = _run_query(config, [target])[0].to_dict()
-                    for health in result["source_health"]:
-                        health["asset_id"] = result["asset"]["asset_id"]
-        return render_template("query.html", result=result, values=values, mode=mode, error=error,
-                               vulncheck_on=config.vulncheck_active()), 400 if error else 200
+        from .dashboard_web import query_product
+        # A pending managed change needs its accounts. Never replay it from a lookup.
+        if config.managed_inventory and not g.accounts and pending_exists(config.inventory_directory):
+            abort(503)
+        web = query_product(config)
+        mode, values, target, errors = _query_form(web)
+
+        def page(status=200, result=None, busy=False):
+            return render_template("query.html", result=result, values=values, mode=mode, web=web,
+                                   errors=errors, busy=busy, vulncheck_on=config.vulncheck_active(),
+                                   can_add=config.managed_inventory and g.accounts
+                                   and {"view", "manage_inventory"} <= g.permissions), status
+
+        if target is None:
+            return page(400 if errors else 200)
+        if not _QUERY_SLOT.acquire(blocking=False):
+            return page(429, busy=True)
+        try:
+            from .cli import _run_query
+            return page(result=_query_result(_run_query(config, [target])[0]))
+        finally:
+            _QUERY_SLOT.release()
 
     report_cache = None
     report_cache_lock = Lock()

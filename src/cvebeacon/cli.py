@@ -34,14 +34,14 @@ from .http import HttpClient
 from .inventory import inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
-from .models import Asset, HealthStatus
+from .models import Applicability, Asset, HealthStatus
 from .notifications import GraphMailNotifier, TeamsNotifier, alert_items, configured_channels, message_batches
 from .reporting import write_json, write_xlsx
 from .scheduling import default_command, describe, install, make_plan, remove, status
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import STORED_FINDING_ERROR, StateStore
+from .state import STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -64,7 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
-    query = commands.add_parser("query", help="query a product or package without changing monitoring or delivery state")
+    query = commands.add_parser(
+        "query", help="check one component without an inventory or state changes",
+        description="Check a product, package, PURL or CPE without an inventory. "
+                    "Omit the version to check across versions. Results are not saved.",
+    )
     for field in ("vendor", "product", "version", "ecosystem", "purl", "cpe", "repository", "commit"):
         query.add_argument("--" + field, default="")
     query.add_argument("--asset-id", default="manual-query")
@@ -1468,7 +1472,7 @@ def run(args: argparse.Namespace) -> int:
         args.command == "export"
         and getattr(args, "export_command", None) == "stix"
     )
-    state_only = stix_export or (
+    state_only = stix_export or args.command == "query" or (
         args.command == "backup" and args.backup_command in {"restore", "list"}
     ) or (
         args.command == "inventory"
@@ -1489,7 +1493,7 @@ def run(args: argparse.Namespace) -> int:
             if args.command == "doctor":
                 print(json.dumps({"configuration": "ok", "state": "not checked during restore"}))
                 return 0
-        elif not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
+        elif args.command == "doctor" and not (config.inventory or config.watch.enabled or config.has_managed_dashboard):
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
@@ -1593,7 +1597,7 @@ def run(args: argparse.Namespace) -> int:
                 if name != "live_sources"
             )
             return 2 if failed_local or failed_live else 0
-        if args.command == "serve" and not warning and config.effective_inventory is None and not (config.watch.enabled or config.has_managed_dashboard):
+        if args.command == "serve" and not warning and not config.can_serve:
             raise CVEBeaconError(
                 "serve requires an inventory or watch mode; add [inventory] path "
                 "or set [watch] enabled = true"
@@ -1608,6 +1612,12 @@ def run(args: argparse.Namespace) -> int:
             return _run_scan(config, report=args.report)
         store = StateStore(config.database_path)
         return _run_configured(args, config, store)
+    except (CVEBeaconError, OSError, sqlite3.Error) as exc:
+        if args.command in ("migrate", "doctor") and os.environ.get("CVEBEACON_UPDATE_CHILD") == "1":
+            from .updater import disk_full
+            if disk_full(exc):
+                return 74
+        raise
     finally:
         if lock is not None:
             lock.release()
@@ -1751,10 +1761,22 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 for result in results if (damaged_ids := unreadable.get(result.asset.asset_id))
             )
             channels = configured_channels(config)
-            run_id, events = store.record_scan(
-                results, channels=channels, attempt_id=attempt_id,
-                inventory_incomplete=bool(managed_warnings or stored_warning),
-            )
+            observations = list(results)
+            while True:
+                try:
+                    run_id, events = store.record_scan(
+                        observations, channels=channels, attempt_id=attempt_id,
+                        inventory_incomplete=bool(managed_warnings or stored_warning),
+                    )
+                    break
+                except AliasCollision as exc:
+                    # The transaction rolled back. Retain the affected asset's
+                    # baseline and report both claims, then save the other assets.
+                    index = exc.index
+                    results[index] = replace(results[index], coverage=Applicability.COVERAGE_UNKNOWN,
+                                             coverage_reason=str(exc))
+                    observations[index] = replace(results[index], findings=())
+                    LOG.warning("%s for asset %s; previous findings retained", exc, results[index].asset.asset_id)
             failures = []
             with HttpClient(config.http) as http:
                 for channel in channels:

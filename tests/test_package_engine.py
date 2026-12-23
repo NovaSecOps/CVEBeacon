@@ -142,7 +142,7 @@ def test_commit_identity_without_exact_membership_stays_uncertain(tmp_path, repo
     assert result.coverage_reason == "one or more package assessments require review"
 
 
-def test_grouping_changes_share_lookup_but_keep_local_metadata(tmp_path):
+def test_grouping_changes_share_lookup_but_keep_local_metadata(tmp_path, monkeypatch):
     first = package()
     second = replace(first, asset_id="b", category="other", system_id="second-system")
     with engine(tmp_path, [record()]) as value:
@@ -154,8 +154,16 @@ def test_grouping_changes_share_lookup_but_keep_local_metadata(tmp_path):
         results = value.scan([first, second])
         assert len(calls) == 1
         previous = [finding.to_dict() for result in results for finding in result.findings]
+        assessed = []
+        assess = value.query_asset
+
+        def count(asset):
+            assessed.append(asset)
+            return assess(asset)
+
+        monkeypatch.setattr(value, "query_asset", count)
         results = value.scan([first, second], known_findings=previous)
-        assert len(value._known_package_aliases[first.target_key]) == 1
+        assert assessed == [first]
     assert len(calls) == 2
     assert results[1].asset == second and results[1].findings[0].asset == second
 

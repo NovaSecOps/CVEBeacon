@@ -361,3 +361,17 @@ def test_new_column_widths_come_from_header_classes(web):
         assert f".{table} thead th.web-reported-cell {{ width:" in css
         widths = [int(w) for w in re.findall(rf"\.{table} thead th\.web-[a-z]+-cell \{{ width: (\d+)%", css)]
         assert sum(widths) == 100, (table, widths)
+
+
+def test_mark_tracks_embedded_version_and_preserves_conflicts(web):
+    def wordpress(version):
+        return item(1, "a.example", "WordPress", versions=(),
+                    cpe=f"cpe:2.3:a:wordpress:wordpress:{version}:*:*:*:*:*:*:*")
+
+    conflict = item(2, "a.example", "Beta", versions=("1.0", "2.0"))
+    client = seed(web, [wordpress("6.7.2"), conflict])
+    assert mark(client, [wid(1), wid(2)]).status_code == 303
+    assert stored(web[0])[wid(1)]["version"] == "6.7.2"
+    assert stored(web[0])[wid(2)]["version"] == "1.0, 2.0"
+    reseed(web, [wordpress("6.7.3"), conflict])
+    assert "WordPress" in products_card(page(client, rep="changed"))

@@ -1,34 +1,96 @@
-{% extends 'base.html' %}{% from 'macros.html' import finding_detail, health_table %}
-{% from 'ui.html' import page_header, card, callout, empty_state, field, button, applicability_badge %}
+{% extends 'base.html' %}
+{% from 'macros.html' import finding_detail, health_table %}
+{% from 'ui.html' import page_header, card, callout, empty_state, field, button, applicability_badge, severity_badge, kev_badge %}
 {% block title %}Manual query · CVEBeacon{% endblock %}
 {% block content %}
-{{ page_header('Manual query', 'Check one product, package or package URL against enabled sources without changing your saved findings.') }}
-{% call callout('info', 'What this does') %}<p>Queries enabled public sources using the same assessment engine as a scan. This may take several minutes. Manual investigation does not change scheduled findings, events, or notification delivery state.</p>{% endcall %}
-<div class="pagination" role="group" aria-label="Query mode">
-{% for value, label in [('product','Product'),('package','Package'),('purl','Package URL (PURL)')] %}<a class="btn btn-secondary btn-small" href="{{ url_for('query', mode=value) }}"{% if mode == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+{{ page_header('Manual query', 'Check one product or package without saving findings or changing alerts.') }}
+{% if web %}
+<p class="break">Detected on {{ web.site }} for {{ web.client }}{% if web.product and mode == 'package' %} · {{ web.product }}{% endif %}. Only software details go to public sources.</p>
+{% endif %}
+{% if result %}
+{% set asset = result.asset %}
+{% call card('Query results') %}
+<p class="break"><strong>{{ asset.purl or asset.cpe or ((asset.ecosystem or asset.vendor) ~ ' · ' ~ asset.product) }}</strong>
+{% if result.versioned %} · Version {{ asset.version }}{% endif %}</p>
+<p class="muted">Checked <time datetime="{{ result.checked }}">{{ watch_stamp(result.checked) }}</time> without scan history.</p>
+{% if not result.versioned %}
+{% call callout('warning', 'Version unknown') %}<p>Results include CVEs for any version. Compare the installed version with each advisory.</p>{% endcall %}
+{% endif %}
+{% if result.problems or result.coverage %}
+{% call callout('warning', 'Partial results' if result.problems else 'Needs review' if result.coverage == 'needs_review' else 'Coverage unknown') %}
+{% for label, sources in result.problems.items() %}<p><strong>{{ label }}</strong> · {{ sources | join(', ') }}</p>{% endfor %}
+{% if result.coverage_reason %}<p>{{ result.coverage_reason }}</p>{% endif %}
+<p>Check the <a href="#sources">source observations</a> for gaps.</p>
+{% endcall %}
+{% endif %}
+{% if result.findings %}
+<p><strong>Distinct CVEs</strong> · {% if result.versioned %}{{ result.applies }} {{ 'applies' if result.applies == 1 else 'apply' }} · {% endif %}{{ result.review }} {{ 'needs' if result.review == 1 else 'need' }} review · {% if result.exploited is none %}Exploitation unknown{% else %}{{ result.exploited }} known exploited{% endif %}</p>
+<p>Highest CVSS seen · {% if result.highest is not none %}<strong>{{ result.highest }}</strong> {{ severity_badge(result.severity) }}{% else %}Unknown{% endif %} · {{ result.unscored }} unscored</p>
+{% if result.unassigned %}<p>{{ result.unassigned }} {{ 'advisory' if result.unassigned == 1 else 'advisories' }} without a CVE · {% if result.versioned %}{{ result.other_affected }} affected · {% endif %}{{ result.other_review }} {{ 'needs' if result.other_review == 1 else 'need' }} review</p>{% endif %}
+{% else %}
+{{ empty_state('No advisories returned', 'Coverage is uncertain. The sources checked may have missed vulnerabilities.') }}
+{% endif %}
+{% if can_add %}
+<form method="post" action="{{ url_for('client_inventory.inventory_add', client=web.client, web=web.key) if web else url_for('client_inventory.inventory_add') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="mode" value="{{ mode }}">
+{% for key, value in values.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+{{ button('Add to inventory', kind='secondary') }}
+</form>
+{% endif %}
+{% endcall %}
+<details class="disclosure"><summary>Edit this query</summary>
+{% endif %}
+{% if busy %}{% call callout('warning', 'Another query is already running') %}<p>Your entries are still here. Try again in a moment.</p>{% endcall %}{% endif %}
+<div class="pagination" role="group" aria-label="Query mode"{% if errors.mode %} aria-invalid="true" aria-describedby="f-mode-error"{% endif %}>
+{% for value, label in [('product','Product'),('package','Package'),('purl','PURL'),('cpe','CPE')] %}
+<a class="btn btn-{{ 'secondary' if mode != value else 'primary' }} btn-small" href="{{ url_for('query', mode=value) }}"{% if mode == value %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
 </div>
-{% set description = 'Use a package URL (PURL): a standard name for a software package. Example: pkg:pypi/requests@2.31.0. Qualifiers and subpaths are preserved but may require review.' if mode == 'purl' else 'Use the source ecosystem name, such as PyPI, npm, Maven, Go, crates.io or NuGet, together with the package and version.' if mode == 'package' else 'Use the software vendor, product name and installed version as they appear in your inventory.' %}
-{% call card('Describe what to check', description) %}
-{% if error %}{% call callout('danger', 'Check your query') %}{{ error }}{% endcall %}{% endif %}
+{% if errors.mode %}<p class="field-error" id="f-mode-error">{{ errors.mode }}</p>{% endif %}
+{% set labels = {'vendor': 'Vendor', 'product': 'Package name' if mode == 'package' else 'Product', 'version': 'Version', 'ecosystem': 'Ecosystem', 'purl': 'Package URL (PURL)', 'cpe': 'CPE 2.3 name'} %}
+{% set helps = {
+  'version': 'Leave blank to use the version in the identifier, or check across versions if none is given.' if mode in ('cpe','purl') else 'Leave blank to check across versions.',
+  'ecosystem': 'For example, PyPI, npm, Maven, Go, crates.io or NuGet.',
+  'purl': 'For example, pkg:npm/example@1.2.3 or pkg:npm/example.',
+  'cpe': 'For example, cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*'
+} %}
+{% call card('Describe what to check', 'Only enter public software details. The check sends them to enabled public sources and may take several minutes.') %}
+{% if errors.mode %}
+{% for key in labels if key not in values and request.form.getlist(key) | length == 1 %}
+{{ field(labels[key], key, value=request.form[key], help='This entry is outside the selected mode and will be left out.') }}
+{% endfor %}
+{% endif %}
 <form method="post" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="mode" value="{{ mode }}">
-{% for key in values %}{% set labels = {'vendor': 'Vendor', 'product': 'Package name' if mode == 'package' else 'Product', 'version': 'Version', 'ecosystem': 'Ecosystem', 'purl': 'PURL'} %}{% set helps = {'vendor': 'Use the vendor name as printed by the software maker.', 'product': 'Use the package name, for example requests.' if mode == 'package' else 'Use the product name as it appears in the inventory.', 'version': 'Use the installed version. Write unknown if the version is not known.', 'ecosystem': 'For example PyPI, npm, Maven, Go, crates.io or NuGet.', 'purl': 'Example: pkg:pypi/requests@2.31.0. Qualifiers and subpaths are kept but may need review.'} %}{{ field(labels.get(key, key | capitalize), key, value=values[key], required=true, maxlength=2048 if key == 'purl' else 256, help=helps.get(key)) }}{% endfor %}
-<div class="form-actions">{{ button('Query sources') }}</div>
+{% for key, value in values.items() %}
+{{ field(labels[key], key, value=value, required=key != 'version', optional=key == 'version', maxlength=none if web else 2048 if key in ('purl','cpe') else 256, help=helps.get(key), error=errors.get(key)) }}
+{% endfor %}
+{% if accounts and 'view' not in permissions %}<p>You need view permission to query sources and see the results.</p>
+{% else %}<div class="form-actions">{{ button('Query sources') }}</div>{% endif %}
 </form>
 {% endcall %}
 {% if result %}
-{% call card('Query results', 'What the enabled sources returned for this query. Results are not saved and do not change your findings.') %}
-{% if result.coverage %}{% call callout('warning', 'Coverage was incomplete') %}<p>{{ applicability_badge(result.coverage) }}</p><p>{{ result.coverage_reason or 'Some sources could not be checked, so the coverage of this query is unknown.' }}</p><p>This is not proof that the software is unaffected.</p>{% endcall %}{% endif %}
-{% for f in result.findings %}<section>
-<h3>{{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}</h3>
-{{ finding_detail(f, vulncheck_on) }}
-</section>{% if not loop.last %}<hr>{% endif %}{% else %}
-{{ empty_state('No advisories returned', 'This is not proof of complete vulnerability coverage. Check the source observations below and try again when more sources are available.') }}
+</details>
+{% if result.findings %}
+{% call card('Advisories', 'Known exploitation comes first, then the highest scores. Open a row for evidence.') %}
+{% for group in result.findings | batch(50) %}
+<details class="disclosure" name="advisories"{% if loop.first %} open{% endif %}>
+<summary>{{ loop.index0 * 50 + 1 }}–{{ loop.index0 * 50 + group | length }} of {{ result.findings | length }}</summary>
+{% for f in group %}
+<details class="disclosure"><summary class="break">{{ f.heading }} · {{ applicability_badge(f.applicability) }}
+{% for listing in f.listings %}{{ kev_badge(listing ~ ' · Known exploited') }}{% endfor %}
+{% if f.vulnerability.cvss_score is not none %}CVSS {{ f.vulnerability.cvss_score }}{% else %}Unscored{% endif %}</summary>
+{{ finding_detail(f, vulncheck_on, result.cvedb_on) }}
+</details>
 {% endfor %}
-{% if result.coverage %}<details class="disclosure"><summary>Technical details for this query</summary><dl><dt>Coverage state</dt><dd>{{ result.coverage }}</dd>{% if result.coverage_reason %}<dt>Coverage reason</dt><dd>{{ result.coverage_reason }}</dd>{% endif %}</dl></details>{% endif %}
+</details>
+{% endfor %}
 {% endcall %}
-{% call card('Source observations for this query', 'What each source reported during this query. A failed or disabled source provides no coverage.') %}
+{% endif %}
+{% call card('Source observations for this query', 'Disabled sources provide no coverage.', id='sources') %}
+{% if result.coverage %}<p data-coverage="{{ result.coverage }}">Coverage · {{ applicability_badge(result.coverage) }}</p>{% endif %}
 {{ health_table(result.source_health) }}
 {% endcall %}
 {% endif %}

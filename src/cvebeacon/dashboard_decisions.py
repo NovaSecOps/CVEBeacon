@@ -63,7 +63,7 @@ def blocked(data, row, asset, *, confirm_in=None):
     if g.get("restore_warning"):
         return "A restore is unfinished. Findings stay open."
     if (key, "") not in data["changes"]:
-        return "Run a new scan. Scan history is missing or a backup was restored."
+        return "Run a new scan. Scan history is missing or a client or backup was restored."
     if data["settings"] is None:
         return f"Cannot read the configuration file {data['config_name']}."
     if data["identities"].get(key) != asset_key(asset):
@@ -101,7 +101,7 @@ def _changed(data, row, prior):
     key = row["key"]
     asset = changes.get((key[0], ""))
     if not asset or prior["run_id"] not in runs:
-        return "Dismissal ended because scan history is missing or a backup was restored."
+        return "Dismissal ended because scan history is missing or a client or backup was restored."
     identity_reason = "Asset identity changed or scan history restarted."
     run, reason = changes.get(key, (asset[0], identity_reason))
     if runs[asset[0]] > runs[run]:
