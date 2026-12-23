@@ -59,9 +59,10 @@ def _copy(source, target, expected=None):
             output.flush()
             os.fsync(output.fileno())
         if (payload._signature(info) != payload._signature(os.fstat(stream.fileno()))
-                or (expected is not None and checksum.hexdigest() != expected)
-                or digest(target) != checksum.hexdigest()):
+                or (expected is not None and checksum.hexdigest() != expected)):
             raise backup.BackupError("restored file checksum differs")
+    if digest(target) != checksum.hexdigest():
+        raise backup.BackupError("restored file checksum differs")
 
 
 def save_pending(config, kept):

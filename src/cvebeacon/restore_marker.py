@@ -24,6 +24,15 @@ def present(data):
     return True
 
 
+def _valid_staging(entry):
+    from .backup import STAGING_FILE
+
+    if isinstance(entry, str):
+        return STAGING_FILE.fullmatch(entry)
+    return (isinstance(entry, list) and len(entry) == 3 and STAGING_FILE.fullmatch(entry[0])
+            and all(type(n) is int for n in entry[1:]) and entry[2] != 0)
+
+
 def pending_restore(config):
     from . import backup
 
@@ -40,8 +49,8 @@ def pending_restore(config):
                         and all(type(n) is int for n in v) for v in roots.values())
                 and record["skip"] in ([], ["jobs", "users"])
                 and isinstance(staged, dict)
-                and all(Path(p).is_absolute() and "\0" not in p and backup.STAGING_FILE.fullmatch(name)
-                        for p, name in staged.items())
+                and all(Path(p).is_absolute() and "\0" not in p and _valid_staging(entry)
+                        for p, entry in staged.items())
                 and isinstance(record["absent"], list)
                 and all(Path(p).is_absolute() and "\0" not in p for p in [record["store"], *record["absent"]])
                 and backup._valid_hash(record["manifest"])):
