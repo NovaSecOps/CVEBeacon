@@ -16,7 +16,7 @@
 </nav>
 {% endif %}
 
-{% call page_header('Web assets', section.description, eyebrow=client or none) %}
+{% call page_header('Web assets', section.description) %}
 {% if client %}
 <details class="client-switcher">
 <summary><span>Client: <strong>{{ client }}</strong></span><svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -50,8 +50,8 @@
 {% set tabs = [
   {'label': 'Overview', 'url': url_for('web.index', client=client), 'current': section.page == 'overview'},
   {'label': 'Sites', 'url': url_for('web.sites', client=client), 'current': section.page == 'sites', 'count': counts.get('sites', 0), 'tone': 'neutral'},
-  {'label': 'Detection', 'url': url_for('web.detection', client=client), 'current': section.page == 'detection', 'count': counts.get('detection', 0), 'tone': 'warning'},
-  {'label': 'Products', 'url': url_for('web.products', client=client), 'current': section.page == 'products', 'count': counts.get('products', 0), 'tone': 'info'}
+  {'label': 'Detection', 'url': url_for('web.detection', client=client), 'current': section.page == 'detection', 'count': counts.get('detection', 0), 'tone': 'warning', 'unit': 'to review'},
+  {'label': 'Products', 'url': url_for('web.products', client=client), 'current': section.page == 'products', 'count': counts.get('products', 0), 'tone': 'info', 'unit': 'ready to add'}
 ] %}
 {% if show_changes %}{% set tabs = tabs + [
   {'label': 'Changes', 'url': url_for('web.changes', client=client), 'current': section.page == 'changes'}
@@ -63,6 +63,9 @@
 {% endif %}
 
 {% if error %}{% call callout('danger', 'The change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
+{% if client and section.page in ('overview', 'changes') and request.args.get('sync_result') == 'update' %}
+{% call callout('success') %}<p>Version saved. {% if can('run') and has_client_inventory and not g.restore_warning %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>{% endcall %}
+{% endif %}
 {% if added and client %}{% call callout('success', 'Products added') %}<p>Added {{ added }} product{{ '' if added == 1 else 's' }} to {{ client }}'s inventory. The next scan checks {{ 'it' if added == 1 else 'them' }} for CVEs. <a href="{{ url_for('client_inventory.detail', key=client_key, name=client) }}">Open the client's inventory</a>.</p>
 {% if section.page == 'products' %}<p>{{ added }} in this batch · {{ ready_shown }} remaining ready to add{% if flt.active %} with these filters{% endif %}.</p>{% endif %}{% endcall %}
 {% elif marked is not none and client %}{% call callout('success', 'Report marks saved') %}<p>Marked {{ marked }} technolog{{ 'y' if marked == 1 else 'ies' }} as reported.</p>{% endcall %}

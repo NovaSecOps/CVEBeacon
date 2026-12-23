@@ -229,6 +229,10 @@ class QueryResult:
     coverage: Applicability | None = None
     coverage_reason: str | None = None
     cves: dict[str, QueryCVE] = field(default_factory=dict, repr=False, compare=False)
+    discovery_inconclusive: bool = False
+    # Only this source answered with a lasting gap for this asset: it stopped at our own
+    # result limit or no longer has an earlier advisory. Repeating the scan would not help.
+    capped_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -136,7 +136,7 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     store.record_scan([result()])
     store.record_scan([result(status=A.NOT_AFFECTED, health=H.DEGRADED)])
     text = client.get("/findings").text
-    assert "Findings recorded for your inventory, including retained observations from earlier scans." in text
+    assert "One finding per asset and advisory." in text and "Use the Observation filter" not in text
     assert "Every known vulnerability" not in text
     assert "Stored observations, grouped by client and asset." in text
     assert "newest evidence first" not in text
@@ -146,7 +146,7 @@ def test_findings_safety_copy_and_retained_warning_styling(setup):
     assert "unknown coverage is not the same as no vulnerabilities" in text
     assert "Retained observations are not proof of current coverage" in text
     assert '<span class="badge badge-warning">Retained observation</span>' in text
-    assert "Not refreshed in the latest scan or over 24 hours old" in text
+    assert "The latest check was incomplete. Current status is unknown." in text
 
 
 def test_findings_historical_row_keeps_warning_badge(setup):
@@ -239,9 +239,11 @@ def test_commit_only_asset_keeps_applicability_without_the_no_version_warning(se
 
     assets = client.get("/assets").text
     commit_rows = rows_for(assets, "commit")
-    assert commit_rows and all("No version" not in row for row in commit_rows)
+    assert commit_rows and all("No version" not in row and "Version unknown" not in row
+                               and "Check the installed version" not in row
+                               for row in commit_rows)
     product_rows = rows_for(assets, "php")
-    assert product_rows and all("No version" in row for row in product_rows)
+    assert product_rows and all("Version unknown" in row and "Check the installed version" in row for row in product_rows)
 
     findings = client.get("/findings").text
     commit_sections = finding_sections_for(findings, "commit")
@@ -304,7 +306,7 @@ def test_findings_summary_and_chips_preserve_filters(setup):
     store.record_scan([result()])
     text = client.get("/findings?q=Widget").text
     assert '<a class="stat stat-critical" href="/findings?q=Widget&amp;applicability=affected"><span class="stat-value">1</span>' in text
-    assert '<a class="stat" href="/findings?q=Widget&amp;cisa=yes"><span class="stat-value">1</span><span class="stat-label">KEV</span>' in text
+    assert '<a class="stat" href="/findings?q=Widget&amp;cisa=yes"><span class="stat-value">1</span><span class="stat-label">CISA KEV findings</span>' in text
     assert '<a class="filter-chip" href="/findings">Search: Widget' in text
     assert "Filters (1 active)" in text
     assert "data-active-filters" in text
@@ -336,7 +338,7 @@ def test_findings_coverage_callout_links_to_filtered_views(setup):
     client = setup[2]
     text = client.get("/findings").text
     assert "1 asset has unresolved coverage." in text
-    assert '<a href="/findings?applicability=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
+    assert '<a href="/findings?coverage=coverage_unknown&amp;view=coverage">Review 1 asset with unknown coverage</a>' in text
     filtered = client.get("/findings?applicability=coverage_unknown&asset=a").text
     assert "1 asset has unresolved coverage." in filtered
     missing = client.get("/findings?applicability=coverage_unknown&asset=absent").text

@@ -751,6 +751,7 @@ def test_changes_warn_about_incomplete_evidence_without_proposals(blank):
     assert "No inventory changes in the checked sites" in text
     assert text.index(warning) < text.index("No inventory changes in the checked sites")
     assert "Detection found no additions, version changes or missing products for this client." not in text
+    assert "No changes are waiting for review" not in text
 
 
 def test_changes_show_waiting_explanation_above_retained_flags(blank):
@@ -3458,6 +3459,7 @@ def test_owner_mismatch_blocks_changes_and_retry(blank):
         assert managed_rows(config) == [saved] and not auto_events(users)
         text = client.get("/web-assets/changes", query_string={"client": label}).text
         assert "owner does not match" in text and "No inventory changes to review" not in text
+        assert "No changes are waiting for review" not in text
 
 
 @pytest.mark.parametrize("source", ["version", "category", "products", "review"])
@@ -3592,7 +3594,9 @@ def test_fresh_handover_supersedes_a_keep(blank, decision):
     text = page(client)
     assert "web-sync-table" in text.split("Manually managed rows", 1)[1] and 'data-label="Version"' in text
     check = post(client, "handover", **handover_form(text))
-    assert post(client, "confirm-handover", **handover_form(check.text)).status_code == 303
+    saved = post(client, "confirm-handover", **handover_form(check.text))
+    assert saved.status_code == 303
+    assert "Permission saved. Switch to Auto" in client.get(saved.location, follow_redirects=True).text
     assert post(client, "mode", mode="auto", auto_remove="on").status_code == 303
     assert managed_rows(config) == [row("widget", "1")]
     if decision == "keep-version":
@@ -3603,6 +3607,15 @@ def test_fresh_handover_supersedes_a_keep(blank, decision):
         complete(config, 6)
         proposal = sync.inspect(config, "Acme").proposals[original["asset_id"]]
         assert proposal.can_remove and not proposal.kept and not proposal.manual
+
+
+def test_auto_summary_and_empty_review_queue_can_coexist(blank):
+    config, _, client = setup(blank, "auto")
+    complete(config, 1, [product("widget", "1")])
+    complete(config, 2, [product("widget", "2"), product("studio", "1")])
+    text = page(client)
+    assert "1 added · 1 updated" in text
+    assert "No changes are waiting for review" in text and "Detection found no additions" not in text
 
 
 def test_auto_reserves_each_version_at_a_site(blank, monkeypatch):
@@ -3764,6 +3777,7 @@ def test_auto_explains_add_waiting_for_a_missing_snapshot(snapshots_on):
     complete(config, 1, [product("sample", "1")])
     text = card(page(client))
     assert sync.COVERAGE_WARNING in text and "No inventory changes to review" not in text
+    assert "No changes are waiting for review" not in text
 
 
 def test_personal_update_never_promises_a_future_auto_write(blank):

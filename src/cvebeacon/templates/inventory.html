@@ -3,10 +3,14 @@
 {% from 'ui.html' import button, callout, empty_state, link_button, page_header, table_wrap %}
 {% block title %}{{ 'Add inventory' if add_page|default(false) else 'Inventory' }} · CVEBeacon{% endblock %}
 {% block content %}
-{% if add_page|default(false) %}
+{% if save_notice %}
+{{ page_header('Inventory import') }}
+{% call callout('warning', save_notice) %}<p>Check <a href="{{ url_for('client_inventory.index') }}">Inventory</a> before trying again.</p>{% endcall %}
+{% elif add_page|default(false) %}
 {% call page_header('Add inventory', 'Choose a file or paste rows, then review them before saving.') %}
 {{ link_button('Back to Inventory', url_for('client_inventory.index'), kind='secondary') }}
 {% endcall %}
+{% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check <a href="{{ url_for('client_inventory.index') }}">Inventory</a> before you preview the file again.{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Inventory could not be checked') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 <section class="card">
   <form method="post" class="stack inventory-add-form" enctype="multipart/form-data" action="{{ url_for('client_inventory.inventory_upload') }}">
@@ -15,7 +19,7 @@
       <label for="inventory-client">Client (optional)</label>
       <select id="inventory-client" name="client" aria-describedby="inventory-client-help">
         <option value=""{% if not selected_client %} selected{% endif %}>No client</option>
-        {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+        {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ 'Client “No client”' if name == 'No client' else name }}</option>{% endfor %}
       </select>
       <p class="help" id="inventory-client-help">Choose a client only if you want findings grouped under that client.</p>
     </div>
@@ -52,6 +56,7 @@
 {{ link_button('Browse assets', url_for('assets'), kind='secondary') }}
 {% if can_manage %}{{ link_button('Add inventory', url_for('client_inventory.inventory_add')) }}{% endif %}
 {% endcall %}
+{% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check the saved lists below.{% endcall %}{% endif %}
 {% if storage_warning %}{% call callout('warning', 'Inventory storage could not be read') %}<p>Check inventory storage and try again.</p>{% endcall %}{% endif %}
 {% if not has_inventory %}
 {{ empty_state('No inventory yet.', 'Add a list of the assets you want CVEBeacon to check.') }}

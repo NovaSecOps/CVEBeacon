@@ -201,12 +201,12 @@ def test_versionless_web_dismissal_keeps_exposure_totals(site, monkeypatch):
     assert decision_preview(browser, end=day(8)).status_code == 400
     dismiss(browser, end=day(7))
     home = browser.get("/").text
-    assert "1 dismissed finding" in home and _summary_values(home)["Needs review"] == "1"
+    assert "1 dismissed finding" in home and _summary_values(home)["Findings needing review"] == "1"
     products = products_page(env, "Acme", "tech")
     assert "1 CVE" in products and f"exact_asset={asset.asset_id}" in products
     query = {"current": "web", "exact_asset": asset.asset_id}
     page = browser.get("/findings", query_string=query).text
-    assert _summary_values(page)["Needs review"] == "1"
+    assert _summary_values(page)["Findings needing review"] == "1"
     assert id_for(50) in page and "Dismissed by admin" in page
     assert id_for(50) not in browser.get("/findings", query_string={**query, "work": "open"}).text
 
@@ -223,11 +223,11 @@ def test_auto_web_dismissal_keeps_all_exposures_and_one_open_item(site):
     dismiss(browser)
     home = browser.get("/").text
     assert "1 dismissed finding" in home and _summary_values(home)["Affected findings"] == "2"
-    assert 'aria-label="Acme · Affected · 2"' in browser.get("/watch/clients").text
+    assert 'aria-label="Acme · Affected advisories · 2"' in browser.get("/watch/clients").text
     assert products_page(env, "Acme", "tech").split("</table>")[0].count("1 CVE</a>") == 2
     for query, count in (("", "2"), ("work=open", "1"), ("work=dismissed", "1")):
         page = browser.get("/findings?" + query).text
-        assert _summary_values(page)["Affected"] == "2"
+        assert _summary_values(page)["Affected findings"] == "2"
         assert f"{count} matching finding" in page
 
 
@@ -900,6 +900,21 @@ def test_report_separates_uncovered_version_and_conflicting_evidence(site, monke
     inventory(browser, f"new,sample,sample,1.25.5,{HOST},\n")
     new = endpoint(["1.25.5"])
     assert "Awaiting scan" in new and "Critical" not in new
+
+
+@pytest.mark.parametrize("status", ["monitored", "review"])
+def test_technology_badge_includes_sites_hidden_by_inventory_status(site, status):
+    env, detect = site
+    _, browser = env
+    other = "other.example.com"
+    detect({"/": ("nginx/1.2.3", ""), (other, "/"): ("nginx", "")})
+    assert save_inventory(browser, preview(browser, action="all")).status_code == 303
+    response = browser.get("/web-assets/products", query_string=dict(client="Acme", view="tech", inv=status))
+    assert response.status_code == 200
+    group = response.text.split('id="detected-products"', 1)[1]
+    assert group.count(">Partially monitored</span>") == 2
+    assert 'data-label="Sites">1</td>' in group
+    assert (other in group) == (status == "review")
 
 
 def test_technology_distinguishes_unmonitored_sites_from_uncovered_releases(site):

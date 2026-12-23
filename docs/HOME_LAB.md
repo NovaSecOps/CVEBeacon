@@ -140,7 +140,7 @@ data; they do not verify package origin on a real host.
 
 All public vulnerability sources are deliberately disabled. Every asset remains
 `coverage_unknown`, there are zero findings, events and deliveries, and the core
-records each of the three runs as `failed` because coverage is incomplete. The
+records three `completed` runs with ten coverage warnings each. The
 demo exits successfully only when those expected safeguards and lifecycle checks
 pass. Its success means orchestration worked, not that a vulnerability assessment
 succeeded. Qualified DEB/RPM identities also remain outside the current core's

@@ -287,6 +287,37 @@ def _metadata(info):
             info.st_nlink, info.st_uid, info.st_mode)
 
 
+def _manifest_draft(folder):
+    """Before the first move, the only possible file is the unpublished manifest."""
+    error = StateError(f"Inspect the files and missing manifest in client archive {folder.name}.")
+    with os.scandir(folder) as entries:
+        first = next(entries, None)
+        if first is None:
+            return None
+        if next(entries, None) or not re.fullmatch(r"\.manifest-[0-9a-f]{16}\.tmp", first.name):
+            raise error
+    path = folder / first.name
+    # A short write may stop anywhere in the fixed header, even before byte one.
+    prefix = f'{{"version":{MANIFEST_VERSION},"client_key":"{folder.name[:64]}","client":'.encode()
+    # Path and handle times can differ on Windows. Compare the path with itself.
+    before = path.lstat()
+    with os.fdopen(private_file(path, readonly=True), "rb") as stream:
+        if (before.st_size > MAX_MANIFEST_BYTES or stream.read(len(prefix)) != prefix[:before.st_size]
+                or _metadata(path.lstat()) != _metadata(before)):
+            raise error
+    return path
+
+
+def _discard_unpublished(folder):
+    """Only under the inventory lock, after inspection found no manifest or payload."""
+    private_directory(folder, owner_only=True, create=False)
+    draft = _manifest_draft(folder)
+    if draft:
+        draft.unlink()
+    folder.rmdir()
+    sync_directory(folder.parent)
+
+
 def _inspect(folder, *, owner_only=True, budget=None):
     """Classify a stable set of names without reading any archived payload."""
     match = ARCHIVE_NAME.fullmatch(folder.name)
@@ -298,7 +329,8 @@ def _inspect(folder, *, owner_only=True, budget=None):
     try:
         original = _metadata(path.lstat())
     except FileNotFoundError as exc:
-        if not any(folder.iterdir()) and _metadata(folder.lstat()) == before:
+        _manifest_draft(folder)
+        if _metadata(folder.lstat()) == before:
             return ArchiveEntry(folder.name, "", match["key"], "", 0, "unfinished"), None
         raise StateError("the client archive manifest is missing") from exc
     manifest = _read_manifest(folder, match["key"], owner_only=owner_only, budget=budget)
@@ -410,6 +442,19 @@ def list_archives(config):
     return archive_page(config)[0]
 
 
+def removed_client(config, client):
+    """Newest complete archive that reusing this name would keep from being restored."""
+    directory, key = config.inventory_directory, client_key(client)
+    # Any live file of this client already prevents a restore.
+    if client_file_names(directory, key):
+        return None
+    matches = (p for p in _archive_paths(directory, bounded=True)
+               if p.name.startswith(key + "-") and ARCHIVE_NAME.fullmatch(p.name))
+    newest = sorted(matches, key=lambda p: _stamp(p.name), reverse=True)
+    budget = _ReadBudget(MAX_LIST_BYTES)
+    return next((p.name for p in newest if _entry(p, budget=budget).state == "complete"), None)
+
+
 def _unfinished(directory, *, config=None, key=None, skip=None):
     budget = _ReadBudget(MAX_LIST_BYTES) if skip is not None else None
     owner_only = config is not None or key is not None
@@ -421,7 +466,7 @@ def _unfinished(directory, *, config=None, key=None, skip=None):
         if folder == skip or not matches:
             continue
         entry = _entry(folder, config=config, owner_only=owner_only, budget=budget)
-        if entry.state != "complete":
+        if entry.state != "complete" and not (skip and entry.state == "unfinished" and not entry.files):
             yield entry
 
 
@@ -430,8 +475,18 @@ def unfinished_archives(directory: Path):
     return tuple(entry.name for entry in _unfinished(directory))
 
 
-def blocking_archive(config, key=None):
-    return next(_unfinished(config.inventory_directory, config=config, key=key), None)
+def blocking_archive(config, key=None, *, allow_empty=False):
+    entries = _unfinished(config.inventory_directory, config=config, key=key)
+    return next((e for e in entries if not allow_empty or e.state == "invalid" or e.files), None)
+
+
+def blocked_client_keys(config, keys):
+    """Inspect only archives that could block a live inventory choice."""
+    budget = _ReadBudget(MAX_LIST_BYTES)
+    for folder in _archive_paths(config.inventory_directory, bounded=True):
+        key = folder.name.partition("-")[0]
+        if key in keys and _entry(folder, config=config, budget=budget).state != "complete":
+            yield key
 
 
 def archive_warning(entry):
@@ -443,7 +498,7 @@ def archive_warning(entry):
 
 def require_no_unfinished_archive(config, key: str):
     """Refuse a managed-file write while a delete or restore is unfinished."""
-    entry = blocking_archive(config, key)
+    entry = blocking_archive(config, key, allow_empty=True)
     if entry:
         raise ConfigurationError(archive_warning(entry))
 
@@ -699,7 +754,10 @@ def _delete_locked(config, key, name, *, users, actor, fault=None):
         raise ConfigurationError("This client has no managed inventory files to delete.")
     private_directory(directory, owner_only=True)
     _cleanup_probes(directory)
-    require_no_unfinished_archive(config, key)
+    for entry in list(_unfinished(directory, config=config, key=key)):
+        if entry.state == "invalid" or entry.files:
+            raise ConfigurationError(archive_warning(entry))
+        _discard_unpublished(directory / ARCHIVE_DIRECTORY / entry.name)
     _validate_sources(directory, current)
     root_present = _present(directory / ARCHIVE_DIRECTORY)
     folder, payload = _new_archive(directory, key, client, actor, current)
@@ -834,7 +892,7 @@ def _check_settings(config):
 
 
 def restore_client(config, archive, *, users=None, actor=None, fault=None, preview=None, authorize=None):
-    """Put every archived file back and remove the empty archive folder."""
+    """Return the restored archive name, or None if only an empty folder was cleared."""
     from . import restore_marker, update_transaction
 
     lock = OperationLock(config, "client-inventory")
@@ -977,10 +1035,8 @@ def _restore_locked(config, archive, *, users, actor, fault, preview, authorize)
         _cleanup_probes(directory)
         entry, manifest = _inspect(folder)
         if manifest is None:
-            # CLI retry after removing the manifest but before removing the folder.
-            folder.rmdir()
-            sync_directory(directory / ARCHIVE_DIRECTORY)
-            return folder.name
+            _discard_unpublished(folder)
+            return None
     plan = _restore_plan(config, manifest)
     current = f"{manifest.key}.json"
     linked = ("unlink", current) in plan

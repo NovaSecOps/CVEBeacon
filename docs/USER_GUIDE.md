@@ -74,7 +74,7 @@ A product or package row without a version is accepted, whether it uses vendor/p
 
 An inventory is optional in watch-only mode. Set `[watch] enabled = true` and no `[inventory] path` to keep KEV, critical-severity and custom-rule alerting; those alerts work without an inventory. To enable asset applicability, findings and reports, add an inventory from **Clients → Inventory** or configure an `[inventory] path`. The Client field is optional and defaults to **No client**. See [watch mode](WATCH.md#configuration).
 
-The dashboard assigns one optional client to a whole managed inventory. Leave it at **No client** to keep the list without a client profile; those assets are still scanned, reported and eligible for alerts.
+The dashboard assigns one optional client to a whole managed inventory. Check the destination beside **Save inventory**. If the file selected a client, choose **Use No client instead** to leave the list unassigned. These assets are still scanned, reported and eligible for alerts.
 
 For products added from Web assets, `[web]` defines the inventory sync defaults.
 Each client can override the mode and automatic removal on the Web assets page.
@@ -97,6 +97,9 @@ Two optional sources extend exploitation and discovery evidence:
 
 - **VulnCheck KEV** is enabled by default but stays off until a token is set. Get a free community token at [vulncheck.com](https://vulncheck.com/) and set `VULNCHECK_API_TOKEN`, another environment variable named by `vulncheck_api_key_env`, or an owner-only file named by `vulncheck_api_key_file`. Without a token, Settings and the Sources view report `off: no token`; scans record no VulnCheck row and continue normally. The token is never displayed, logged, exported, written to state or retained from a response. The token file follows the same backup rule as the NVD key file: excluded by default and copied only when secret inclusion is selected.
 - **Shodan CVEDB** is free and needs no key, but is disabled by default. When explicitly enabled it sends product CPE identifiers and CVE IDs to `cvedb.shodan.io`; no client names, hostnames or IP addresses are sent. It adds corroborating evidence and, for a CVE only it reports, a `needs_review` finding with the reason `reported by Shodan CVEDB only; confirm applicability`. It never changes an NVD or OSV applicability decision and is capped at 500 CVE lookups and 500 discovery results per run.
+
+Each scan replaces the previous VulnCheck and Shodan CVEDB answers for a finding.
+If a source gives no answer, its status for that finding becomes unknown.
 
 Settings shows each source as `on`, `off: no token` or `off: disabled`. Check Shodan's and VulnCheck's terms of use for your use case. See [vulnerability data sources](SOURCES.md) for endpoints, fields and limits.
 
@@ -138,13 +141,55 @@ have a 1,000,000-cell limit on the declared range of each sheet. Use a smaller
 used range or split larger inventories. For YAML inventories, write each
 value directly. Aliases and merge keys are refused.
 
+### Compare client scans
+
+From **Home** or **Clients**, open **Client progress**. Check both scan times.
+The default looks back 30 days from the latest successful scan. Choose **7
+days**, **90 days** or a date to use the last earlier successful scan on or
+before that day in UTC. Select a client name to open its lists. A single
+client opens directly. Select a current identifier to see its findings
+for that client.
+
+Read paired values from earlier to latest. Each advisory counts once per
+client, including dismissed findings. Assets without a client are excluded.
+**All clients** can count the same advisory for several clients. Check the
+warning above the table before comparing totals if clients joined or left.
+
+**Known exploited** counts affected advisories on the lists named below
+the numbers. These include CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. A list checked in just one scan can leave the
+other scan's answer **not recorded**. A dash replaces the count if no
+lists apply.
+
+**New** and **Still found** include advisories awaiting review. A returning
+advisory is new again with its original first seen date. **No longer found**
+means the later scan stopped reporting it as affected or needing review.
+An asset may have moved or been removed. This does not confirm a repair.
+Check **Assets with incomplete checks** and **Not compared** before interpreting a
+lower count. **No results** means the searches returned nothing. An earlier
+finding followed by an empty answer goes under **Not compared**, unless the
+product has a new version or commit. Packages stay under **Not compared**, and so
+do products missing from the latest saved web detection. Expand **How to read this page** for the column definitions.
+
+Choose **Print this client** or **Printable view · all clients**. The latter
+starts with the full table and totals, then gives each client a fresh page.
+Use the browser's Print command to print or save as PDF.
+
 ### Inventory and clients
 
-Open **Clients** to see each client once. **Currently affected** counts
-confirmed advisories from the latest successful scan. **Needs review** counts
-advisories awaiting confirmation. If the same advisory has both statuses on
-different assets, it counts once under **Currently affected**. Profiles absent
-from that scan appear separately.
+Open **Clients** to see results from the last successful scan. Each advisory
+counts once per client under **Affected advisories** or **Advisories needing
+review**. If an advisory affects one asset and needs review on another, it
+counts as affected. Select **Assets needing review** to see every version
+check still recorded for that client, including the second asset. Each asset
+counts once, even if several findings need review. Counts include dismissed
+findings. Profiles absent from that scan appear separately.
+
+A successful scan read the whole inventory and got answers from every
+enabled required source it queried. It can still exit `4`. Check the number
+of assets without a conclusive result alongside each client's findings.
+It includes unknown coverage and coverage needing review, even when there
+are no findings.
 
 Select a client to see findings, saved assets and version history. The summary
 links each count to its list and shows the last inventory change, last
@@ -171,6 +216,13 @@ contact is for reference and receives no automatic notifications.
    in a matched column are flagged by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
+   If you selected none, the preview checks the **Client** column. It selects
+   a client from the list if every row names that client. Check **Rows will be
+   saved under** beside **Save inventory**. If every row names one new client,
+   choose **Create client** to review that destination before saving, or keep
+   **No client**. You can switch without uploading again. Other names are not
+   used, and the preview says so. Upload one file per client to keep several
+   clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
@@ -214,11 +266,11 @@ no-client list from `/inventory/unassigned`, or a client list from that
 client's page. Restoring needs a usable saved version and readable storage; if
 the storage cannot be read or the page is not available, ask an administrator.
 
-On the client page, choose **Delete client** and type the name. The managed
+On the client page, choose **Remove client** and type the name. The managed
 files move to a private archive. Web assets and scan history stay.
-Deleting a client also turns off its host exposure lookups; turn them on
+Removing a client also turns off its host exposure lookups. Turn them on
 again from the client's exposure page if needed.
-Deleting and restoring require an account with
+Removing and restoring require an account with
 `view` and `manage_inventory` and storage that supports hard links.
 
 Open **Clients → Removed clients**. Choose a complete archive by date,
@@ -238,7 +290,8 @@ Ask an administrator to inspect invalid archives.
 ### Restoring a backup
 
 On **Backups**, check the date, included keys and list of clients that will
-become inactive, then type the backup identifier to confirm. Like
+become inactive, then type the backup identifier to confirm. Restore reopens
+all dismissed findings. Scan again before dismissing. Like
 `cvebeacon backup restore ID`, this replaces included managed folders. Select
 **Skip managed files** or use `--no-managed` to restore only databases,
 configuration and included keys. Dashboard restores preserve accounts and job
@@ -359,6 +412,8 @@ Exit code `0` means the query ran. Check coverage and source status even if
 the list is empty. A manual query saves no scan or history and never reads
 or changes dismissals. A missing answer from an enabled exploitation list
 leaves the status unknown unless another answer confirms a listing.
+To save the product in the dashboard, choose **Add to inventory**, select a
+client or keep **No client**, then preview the row.
 
 Query a current inventory asset by ID:
 
@@ -455,12 +510,21 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
-After an old, unfinished, incomplete or failed scan, Home shows a warning and
-the last known counts. A scan count that would be zero says **Not known**,
-including in the severity breakdown.
-In **Findings**, the totals include every page matching your filters. Use
-**Switch to** to change a filter. The coverage links above the list count
-assets with unresolved coverage separately from findings.
+If the scan is old or the latest attempt failed or is unfinished, Home shows
+a warning and the last known counts. A zero says **Not known**, including
+in the severity breakdown. Asset coverage warnings alone do not hide zeros.
+**Home** and **Findings** count one finding per asset and advisory. The same
+advisory on two assets counts twice. Open **Affected findings** or **Findings
+needing review** on Home to see matching findings for the current inventory,
+including retained results. In **Findings**, totals cover every page matching
+your filters. Use **Show these** to change the selection. Coverage links count assets
+with unresolved coverage separately.
+
+Check **Last observed** for the date and any reason the result was retained.
+Use **Filters → Observation** to choose **Latest scan**, **Retained**
+or **Incomplete**. Check each asset separately. A failed attempt without
+saved results leaves all current checks uncertain until a result is saved.
+See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed).
 
 **Notification delivery** separates scan alerts from CVE watch alerts by
 channel. Scan totals count findings, including those grouped into one row.
@@ -470,7 +534,7 @@ underway. A report mark records a separate action. Open the CVE for recent
 channel details or expand its highest score to compare versions and vectors.
 Select a filter chip to remove it.
 
-Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV is required and NVD/CVE/EUVD are optional enrichment; an enrichment outage does not invalidate native applicability. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
+Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV alone decides applicability, so an outage of NVD, CVE List or EUVD does not invalidate it. The scan still counts as failed while one of these enabled sources does not answer. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.
 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
@@ -490,7 +554,7 @@ cvebeacon doctor --live
 cvebeacon source-status
 ```
 
-`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
+`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
 
 Common failures:
 

@@ -8,7 +8,7 @@ import re
 
 import pytest
 
-from cvebeacon import dashboard_web, web_assets, web_inventory_actions as actions
+from cvebeacon import dashboard_web, web_assets, web_inventory_actions as actions, web_inventory_sync
 from cvebeacon.config import load_config
 from cvebeacon.dashboard import create_app
 from cvebeacon.inventory import load_inventory
@@ -155,6 +155,90 @@ def save_inventory(client, response, **override):
 def managed_rows(config, client_name="Acme"):
     path = config.inventory_directory / f"{client_key(client_name)}.json"
     return read_inventory(path.read_bytes())
+
+
+@pytest.mark.parametrize("route", ["site", "import", "products"])
+def test_web_save_confirms_removed_name(blank, route):
+    from test_client_archive import continue_with_removed_name, removed
+    from test_web_assets_import import do_import, saved
+
+    config, users, _, client = blank
+    if route == "products":
+        seed(blank)
+    archive = removed(config, users, "Acme")
+    if route == "site":
+        warning = save(client)
+    elif route == "import":
+        warning = do_import(client, "hostname,allow_private_address\na.example.com,true\n", private=True)
+    else:
+        warning = save_inventory(client, preview(client, action="all"))
+    assert not (config.inventory_directory / f"{client_key('Acme')}.client").exists()
+    if route != "products":
+        assert not saved(config)
+    assert continue_with_removed_name(client, warning, archive).status_code == 303
+    if route == "products":
+        assert {a.product for a in managed_rows(config)} == {"nginx", "lodash"}
+    else:
+        assert len(saved(config)) == 1
+
+
+def test_web_only_writer_learns_nothing_about_removed_names(blank):
+    from test_client_archive import removed
+
+    config, users, app, _ = blank
+    archive = removed(config, users, "Acme")
+    client = app.test_client()
+    login(client, "webonly")
+    result = save(client)
+    assert result.status_code == 303
+    assert archive not in result.text and archive not in client.get(result.location).text
+
+
+def test_detection_confirms_removed_name_before_queueing(blank, monkeypatch):
+    from test_client_archive import continue_with_removed_name, removed
+
+    config, users, app, client = blank
+    assert save(client).status_code == 303
+    archive = removed(config, users, "Acme")
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    warning = client.post("/web-assets/run", data=dict(csrf=csrf(client), client="Acme", action="web-detect"))
+    assert not manager.store.recent(1)
+    assert continue_with_removed_name(client, warning, archive).status_code == 303
+    job = manager.store.recent(1)[0]
+    assert job.operation == "web-detect"
+    # The first detection saves its state, so a later one has nothing left to protect.
+    assert manager.cancel(job.id)
+    web_inventory_sync.detection_started(config, "Acme", "a" * 32)
+    data = dict(csrf=csrf(client), client="Acme", action="web-detect")
+    assert client.post("/web-assets/run", data=data).status_code == 303
+
+
+def test_cli_detection_requires_deliberate_reuse_of_removed_name(blank, monkeypatch, capsys):
+    from cvebeacon import cli
+    from test_client_archive import removed
+
+    config, users, _, client = blank
+    assert save(client).status_code == 303
+    archive = removed(config, users, "Acme")
+    calls = []
+
+    def detect(cfg, name, plan):
+        calls.append((name, plan))
+        if not plan:
+            web_inventory_sync.detection_started(cfg, "Acme", "a" * 32)
+        return 0
+
+    monkeypatch.setattr(web_assets, "run_detection", detect)
+    args = ["--config", str(config.config_path), "web-detect", "acme"]
+    assert cli.main(args) == 1 and not calls
+    error = capsys.readouterr().err
+    assert "removed client" in error and f"--reuse-archive {archive}" in error and "restore-client" in error
+    assert ".web-sync" in error and "blocks a later restore" in error
+    assert cli.main([*args, "--plan"]) == 0
+    assert cli.main([*args, "--reuse-archive", archive]) == 0
+    assert cli.main(args) == 0  # A scheduled detection is asked only once.
+    assert calls == [("acme", True), ("acme", False), ("acme", False)]
 
 
 def write_managed(config, assets, client_name="Acme"):
@@ -406,6 +490,7 @@ def test_inventory_status_filter_values(blank):
     assert len(names(page(client, inv="bogus"))) == 4
     tech = page(client, view="tech", inv="ready")
     assert "Lodash" in tech and "Ready to add" in tech and "nginx<" not in tech
+    assert '<span class="stat-value">2</span><span class="stat-label">Products needing review</span>' in tech
 
 
 # Add flow --------------------------------------------------------------------
@@ -483,7 +568,7 @@ def test_all_sites_contribute_to_counts_actions_and_findings(blank):
     assert post(client, "mode", mode="off").status_code == 303
     for path in ("", "/sites", "/products", "/detection", "/report"):
         text = client.get(f"/web-assets{path}?client=Acme").text
-        assert 'Products <span class="badge badge-info">1500</span>' in text
+        assert 'Products <span class="badge badge-info">1500 ready to add</span>' in text
         if not path:
             assert "Add 1500 products to inventory" in text
         if path == "/detection":
@@ -1311,7 +1396,7 @@ def test_current_views_require_latest_and_retained_target(saved_web, case):
     if review:
         assert "CVE-2026-1202" in client.get(f"/findings?review_event={events[0]}").text
     home = client.get("/").text
-    for label, count in (("Needs review", int(review)), ("Affected findings", int(affected))):
+    for label, count in (("Findings needing review", int(review)), ("Affected findings", int(affected))):
         assert f'<span class="stat-value">{count}</span><span class="stat-label">{label}</span>' in home
     assert "CVE-2026-1202" in client.get("/findings").text
     for current in ("yes", "web"):

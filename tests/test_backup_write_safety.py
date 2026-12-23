@@ -876,7 +876,7 @@ def test_zero_keep_min_footer_and_opt_out_help_are_accurate(tmp_path, capsys):
     visible = page_text(response.text).casefold()
     assert "deleting expired backups never removes" not in visible
     assert "with a minimum of zero, expired backups can be deleted even if they are the last verified copy" in visible
-    assert ('data-confirm="Delete backups older than 1 day(s)? With a minimum of zero, expired backups can be deleted even if they are the last verified copy."'
+    assert ('data-confirm="Delete backups older than 1 day? With a minimum of zero, expired backups can be deleted even if they are the last verified copy."'
             in response.text)
     assert "a backup without managed data also counts for retention" in visible
     with pytest.raises(SystemExit) as error:

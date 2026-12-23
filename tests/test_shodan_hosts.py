@@ -75,10 +75,13 @@ def save_sites(config, hosts=("example.invalid",), *, authorized_at=AUTHORIZED_A
     return save_entries(config, entries, client=client)
 
 
-def make_client_profile(client, name="Acme"):
+def make_client_profile(client, name="Acme", *, reuse=None):
     response = client.post("/watch/clients/add", data={
         "csrf": csrf(client), "name": name, "notes": "", "contact": "",
     })
+    if reuse is not None:
+        from test_client_archive import continue_with_removed_name
+        response = continue_with_removed_name(client, response, reuse)
     assert response.status_code == 303, response.text
     return managed_client_key(name)
 
@@ -2312,6 +2315,8 @@ def test_deleting_needs_only_the_client_delete_permissions(on_app):
 
 
 def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
+    from cvebeacon.client_archive import list_archives
+
     config, _, _, client = on_app
     key = make_client_profile(client, name="Acme")
     enable(config, "Acme")
@@ -2321,7 +2326,8 @@ def test_recreating_a_deleted_client_keeps_host_lookups_off(on_app):
     })
     assert response.status_code == 303
     assert not (config.inventory_directory / f"{key}.client").exists()
-    assert make_client_profile(client, name="ACME") == key
+    archive, = list_archives(config)
+    assert make_client_profile(client, name="ACME", reuse=archive.name) == key
     assert (config.inventory_directory / f"{key}.client").exists()
     assert shodan_internetdb.is_enabled(config, "ACME") is False
     row = consent(config)
@@ -2344,7 +2350,7 @@ def test_failed_host_lookup_disable_refuses_the_delete(on_app, monkeypatch):
         "csrf": csrf(client, detail), "confirm_name": "Acme",
     })
     assert response.status_code == 503
-    assert "The client could not be deleted. Check storage and retry." in response.text
+    assert "The client could not be removed. Check storage and retry." in response.text
     assert path.exists()
     assert not (config.inventory_directory / ".archive").exists()
     assert shodan_internetdb.is_enabled(config, "Acme") is True
@@ -2356,6 +2362,6 @@ def test_user_guide_says_deleting_a_client_turns_off_host_lookups():
     ).read_text(encoding="utf-8")
     flat = " ".join(guide.split())
     assert (
-        "Deleting a client also turns off its host exposure lookups; turn them "
+        "Removing a client also turns off its host exposure lookups. Turn them "
         "on again from the client's exposure page if needed."
     ) in flat

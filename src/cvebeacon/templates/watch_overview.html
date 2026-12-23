@@ -24,8 +24,9 @@
   {{ stat(status.reported, 'Reported to clients', 'Report marks that are currently active.', href=url_for('watch.reported')) }}
 {% endcall %}
 
-{% call card('How alerts arrive', 'A watch rule creates an alert when it matches a CVE. The alert goes out the next time watch monitoring runs.') %}
+{% call card('How alerts arrive') %}
 <p>Alerts are queued when a rule matches. They go out the next time watch monitoring runs, or when you choose <strong>Deliver pending alerts</strong> on <a href="{{ url_for('operations.index') }}">Operations</a>. Unsent alerts stay queued and appear in the delivery table below.</p>
+<p>{% if accounts and 'edit_rules' in permissions %}<a href="{{ url_for('config_editor.rules') }}">Watch a product</a> by adding it to an alert rule.{% else %}To watch another product, add it to an alert rule. Ask someone who can edit alert rules.{% endif %}</p>
 {% call callout('info', 'What an empty list does not mean') %}
 <p>No alert means no stored rule matched. It is not proof that a flaw is absent, not exploited, or not present in your systems.</p>
 {% endcall %}

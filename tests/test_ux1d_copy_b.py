@@ -161,7 +161,7 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
     for expected in (
         "<th>Databases</th>",
         "<th>Passwords and keys</th>",
-        "<th>Database versions</th>",
+        "<summary>Details</summary><strong>Database versions</strong>",
         "Delete expired backups",
         "Readable is not proof it can be restored. Use Verify.",
         ">Readable<",
@@ -260,8 +260,8 @@ password_file = "missing-secret.txt"
     row = next(r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if created.id in r)
     cells = [re.sub(r"<[^>]+>", "", cell).strip()
              for cell in re.findall(r"<td[^>]*>.*?</td>", row, re.S)]
-    assert cells[3] == "Included"
-    assert cells[5] == "Requested"
+    assert cells[4] == "Included"
+    assert cells[6] == "Requested"
 
 
 def test_updates_explain_signature_and_backup_without_feed_jargon(tmp_path, monkeypatch):
@@ -388,7 +388,7 @@ def test_confirmation_text_remains_copy_pinned(tmp_path, monkeypatch):
     assert account.status_code == backups.status_code == updates.status_code == 200
     assert 'data-confirm="Log out everywhere, including this browser?"' in account.text
     assert (
-        'data-confirm="Delete backups older than 7 day(s)? CVEBeacon keeps the newest 3 usable backups, '
+        'data-confirm="Delete backups older than 7 days? CVEBeacon keeps the newest 3 usable backups, '
         'the latest usable copy of each database and the latest complete set of managed files. '
         'If fewer than 3 backups can be verified, nothing is deleted."'
         in backups.text

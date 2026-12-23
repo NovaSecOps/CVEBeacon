@@ -55,7 +55,7 @@ def test_coverage_callout_lists_unscanned_assets_and_keeps_filters(setup):
     target = link_for(page.text, "Review 1 asset with unknown coverage")
     query = parse_qs(urlparse(target).query)
     assert query == {
-        "applicability": ["coverage_unknown"],
+        "coverage": ["coverage_unknown"],
         "view": ["coverage"],
     }
 
@@ -63,7 +63,7 @@ def test_coverage_callout_lists_unscanned_assets_and_keeps_filters(setup):
                             "Review 1 asset with unknown coverage")
     query = parse_qs(urlparse(filtered_url).query)
     assert query["vendor"] == ["Acme"]
-    assert query["applicability"] == ["coverage_unknown"]
+    assert query["coverage"] == ["coverage_unknown"]
     assert query["view"] == ["coverage"]
 
     page = client.get(filtered_url)
@@ -158,8 +158,8 @@ def test_summary_tiles_count_only_rows_that_pass_active_filters(setup):
 
     text = client.get("/findings?applicability=not_affected&cisa=no").text
     assert "0 matching findings in 0 assets" in text
-    assert stat_value(client, text, "Affected") == "0"
-    assert stat_value(client, text, "KEV") == "0"
+    assert stat_value(client, text, "Affected findings") == "0"
+    assert stat_value(client, text, "CISA KEV findings") == "0"
     assert 'href="/findings?applicability=affected&amp;cisa=no"' in text
     assert 'href="/findings?applicability=not_affected&amp;cisa=yes"' in text
 
@@ -210,14 +210,14 @@ def test_findings_paginate_server_side_with_full_totals(setup):
     assert first.count('<tr class="finding-row"') == 100
     assert first.count('<tr class="finding-detail-row"') == 100
     assert "Showing 1–100 of 150 matching findings in 150 assets" in first
-    assert stat_value(client, first, "Affected") == "150"
+    assert stat_value(client, first, "Affected findings") == "150"
     assert 'href="/findings?page=2"' in first
     assert "a000" in first and "a099" in first and "a149" not in first
 
     second = client.get("/findings?page=2").text
     assert second.count('<tr class="finding-row"') == 50
     assert "Showing 101–150 of 150 matching findings in 150 assets" in second
-    assert stat_value(client, second, "Affected") == "150"
+    assert stat_value(client, second, "Affected findings") == "150"
     assert 'href="/findings?page=1"' in second
     assert "a149" in second and "a000" not in second
 
@@ -263,10 +263,12 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
     assert "Findings matching all active filters" in text
     assert 'href="/findings?applicability=needs_review&amp;cisa=no"><span class="stat-value">' not in text
     assert 'href="/findings?applicability=affected&amp;cisa=yes"><span class="stat-value">' not in text
-    assert "Switch to Needs review" in text and "Switch to CISA KEV" in text
+    assert 'aria-label="Show these · Findings needing review">Show these</a>' in text
+    assert 'aria-label="Show these · CISA KEV findings">Show these</a>' in text
     filtered = client.get("/findings?applicability=affected").text
-    assert stat_value(client, filtered, "Affected") == "1"
-    switched = client.get(link_for(filtered, "Switch to Needs review"))
+    assert stat_value(client, filtered, "Affected findings") == "1"
+    switch = re.search(r'href="([^"]+)" aria-label="Show these · Findings needing review"', filtered)
+    switched = client.get(html.unescape(switch[1]))
     assert "of 2 matching findings" in switched.text and "CVE-2026-0002" in switched.text
     assert "CVE-2026-0001" not in switched.text
 
@@ -274,11 +276,11 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
 def test_zero_count_switches_omit_already_selected_filters(setup):
     _, _, client = setup
     page = client.get("/findings?q=absent&applicability=affected&cisa=yes").text
-    for label, help_text in (("Affected", "Known to apply"), ("KEV", "CISA known exploited")):
+    for label in ("Affected findings", "CISA KEV findings"):
         assert stat_value(client, page, label) == "0"
-        assert help_text in page
-    assert "Switch to Affected" not in page and "Switch to CISA KEV" not in page
-    assert "Switch to Needs review" in page
+        assert f'aria-label="Show these · {label}"' not in page
+    assert "Recorded as affected" not in page and "CISA known exploited" in page
+    assert 'aria-label="Show these · Findings needing review"' in page
 
 
 def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setup):

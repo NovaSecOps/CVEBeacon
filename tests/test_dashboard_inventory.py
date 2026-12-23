@@ -961,17 +961,21 @@ def test_inventory_add_selects_clients_and_resolves_case_variants_atomically(dep
     assert all("private-asset" not in action and "case-variant" not in action for action in audits)
 
 
-def test_inventory_add_uses_the_same_client_options_as_web_assets(deployment, monkeypatch):
-    from cvebeacon import dashboard_web
+def test_inventory_add_only_offers_managed_clients_but_web_assets_keeps_scan_names(deployment):
+    from cvebeacon.models import Asset, QueryResult
+    from cvebeacon.state import StateStore
 
-    _, _, _, browser = deployment
-    names = ("Managed client", "Client from a scan")
-    monkeypatch.setattr(dashboard_web, "_inventory_clients", lambda config: list(names))
+    config, _, _, browser = deployment
+    add(browser, "Managed client")
+    asset = Asset("a", "Acme", "Widget", "1", client="Client from a scan")
+    StateStore(config.database_path).record_scan([QueryResult(asset, (), ())])
     add_page = browser.get("/inventory/add").text
     web_page = browser.get("/web-assets").text
-    for name in names:
-        assert f'<option value="{name}">{name}</option>' in add_page
+    for name in ("Managed client", "Client from a scan"):
         assert f'<option value="{name}">' in web_page
+    assert '<option value="Managed client">Managed client</option>' in add_page
+    assert 'value="Client from a scan"' not in add_page
+    assert general_upload(browser, client="Client from a scan").status_code == 400
 
 
 def test_inventory_save_refuses_a_client_profile_created_after_preview(deployment):
@@ -1516,7 +1520,7 @@ def test_client_summary_and_actions_precede_update_and_danger_areas(deployment):
         assert section in browser.get(html.unescape(re.search(link, text).group(1))).text
     labels = ["Last inventory change", "Last successful scan", "Scan schedule", "Latest findings for",
               "CVE-2026-0001", "Version history", "Restore this version", "<summary>Update inventory",
-              "private-contact@", "private-notes-marker", "Remove this inventory", "Delete this client"]
+              "private-contact@", "private-notes-marker", "Remove this inventory", "Remove client"]
     positions = [text.index(label) for label in labels]
     assert positions == sorted(positions)
     assert opened in paste_upload(browser, detail, "bad", file=CSV).text

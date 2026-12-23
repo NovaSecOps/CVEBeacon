@@ -349,6 +349,7 @@ def test_midnight_without_scan(ready, monkeypatch):
     instant = midnight
     assert not active(client) and "1 dismissed" not in client.get("/").text
     assert f"Dismissal expired · {midnight:%Y-%m-%d %H:%M UTC}" in client.get(ASSET).text
+    assert f"Open · Dismissal expired · {midnight:%Y-%m-%d %H:%M UTC}" in detail(client).text
 
 
 def test_merged_primary_does_not_inherit(ready):
@@ -610,7 +611,7 @@ def test_exact_work_list_totals_and_coverage(ready):
     query = "work=open&current=yes&client=Example&exact_asset=a&exact_advisory=" + CVE
     page = client.get("/findings?" + query).text
     assert "1 dismissed hidden" in page and "0 matching findings" in page
-    assert _summary_values(page)["Affected"] == "1"
+    assert _summary_values(page)["Affected findings"] == "1"
     assert "Example East" not in page
     assert "Dismissed by admin" in client.get("/findings?" + query.replace("open", "dismissed")).text
     assert "1 matching finding" in client.get("/findings?work=open&exact_asset=ab").text
@@ -2076,6 +2077,8 @@ def test_restore_ended_dismissal(ready, monkeypatch):
     assert not active(fresh)
     page = detail(fresh).text
     assert "Dismissal ended" in page and "backup was restored" in page and "Private" in page
+    assert "Open · Dismissal ended" in page and page.count("backup was restored") == 1
+    assert "Run a new scan" in page and page.index("Run a new scan") < page.index("Decision history")
     assert UserStore(config.watch.users_database).verify_audit() is None
 
 

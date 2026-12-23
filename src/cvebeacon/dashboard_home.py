@@ -23,33 +23,35 @@ _INVENTORY_CARDS = (
     (
         "Affected findings",
         "Affected findings",
-        "Findings that apply to the current inventory.",
+        "",
         "findings",
     ),
     (
+        "Findings needing review",
         "Needs review",
-        "Needs review",
-        "Findings that need a decision.",
+        "",
         "review",
     ),
     (
         "Assets with unknown coverage",
         "Coverage unknown assets",
-        "Assets without a conclusive scan result.",
+        "Includes searches with no results. Assets needing review are counted separately.",
         "coverage",
     ),
 )
 
+_KEV_UNIT = "Each primary CVE ID counts once. A match can come from an alias."
+_KEV_FILTERS = {"CISA KEV CVEs": "cisa", "EU KEV CVEs": "eu", "VulnCheck KEV CVEs": "vulncheck"}
 _SECONDARY_CARDS = (
     ("Assets", "Assets", "Software and systems in your inventory."),
     ("Assets to check", "Assets needing coverage review", "Assets whose scan result is unclear and should be checked."),
-    ("CISA KEV CVEs", "CISA KEV CVEs", "Vulnerabilities on the US government list of known exploited flaws."),
-    ("EU KEV CVEs", "EU KEV CVEs", "Vulnerabilities on the European list of known exploited flaws."),
+    ("CISA KEV CVEs", "CISA KEV CVEs", "On the US government list of known exploited flaws. " + _KEV_UNIT),
+    ("EU KEV CVEs", "EU KEV CVEs", "On the European list of known exploited flaws. " + _KEV_UNIT),
 )
 _VULNCHECK_CARD = (
     "VulnCheck KEV CVEs",
     "VulnCheck KEV CVEs",
-    "Vulnerabilities on the VulnCheck known exploited list matched to current inventory findings.",
+    "On the VulnCheck list of known exploited flaws. " + _KEV_UNIT,
 )
 
 _SEVERITY_BANDS = (
@@ -241,9 +243,15 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
         elif title != "Assets" and (inventory_state == "no_scan_recorded"
                                     or inventory_state == "uncertain" and not value):
             value = "Not known"
+        linked = _KEV_FILTERS.get(count_key) if isinstance(value, int) and value else None
+        if linked:
+            if value == 1:
+                title = title.removesuffix("s")
+            assets = data["kev_assets"][linked]
+            description = f"{assets} affected asset{'s' if assets != 1 else ''}. {description}"
         if isinstance(value, int) and count_key in data.get("kev_unknown", {}):
             description = f"confirmed · {data['kev_unknown'][count_key]} unknown. {description}"
-        result.append({"title": title, "help": description, "value": value})
+        result.append({"title": title, "help": description, "value": value, "filter": linked})
     return result
 
 
@@ -274,7 +282,7 @@ def _severity_chart(data: dict, inventory_state: str) -> dict:
     if inventory_state not in ("available", "uncertain"):
         return chart
     chart["state"] = "available"
-    chart["note"] = ("This shows current findings, not history." if inventory_state == "available"
+    chart["note"] = ("For assets in the current inventory." if inventory_state == "available"
                      else "From the last stored result. It may be incomplete.")
     for key, label, css_class in _SEVERITY_BANDS:
         value = counts.get(key, 0)
@@ -292,7 +300,7 @@ def _severity_chart(data: dict, inventory_state: str) -> dict:
 
 _COVERAGE_CHART_DESCRIPTION = (
     "Each point is the latest scan recorded in that week; the count includes assets marked "
-    "needs review or coverage unknown. A completed run plots its count, normally 0. A failed "
+    "needs review or coverage unknown. A completed run plots its count with a solid marker. A failed "
     "run with coverage warnings plots the count with a hollow marker, and a key says Count "
     "from an incomplete run; a failed run with no warnings is labelled Incomplete and is not "
     "plotted. Only the latest plotted week shows its count on the chart. Every point names "
@@ -562,10 +570,13 @@ def build_home_context(
                 if value:
                     tone = "critical"
                 else:
-                    description += " No affected findings recorded for this inventory."
+                    description = "No affected findings recorded for this inventory."
             cards.append({
                 "title": title, "value": value, "help": description, "tone": tone,
                 "href": links["inventory"] if inventory_source_incomplete else links[link_key],
+                "observations": data.get("observations", {}).get(
+                    {"findings": "affected", "review": "needs_review"}.get(link_key)
+                ) if isinstance(value, int) and value else None,
             })
 
     watch_counts = _watch_delivery_counts(watch_store) if config.watch.enabled else None

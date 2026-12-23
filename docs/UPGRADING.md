@@ -15,6 +15,40 @@ Before upgrading, keep a verified backup that includes managed data and
 separate copies of the configuration and any inputs outside the backup.
 Install matching versions of Core and any companion packages you use.
 
+**Before updating from 0.4.0**, run
+`cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as
+the service account. Repair everything it reports and run it again until it ends
+with code `0`. If an update fails, the rollback uses the health check of 0.4.0.
+That check stops at the same problems, so the dashboard stays off and scans stay
+blocked. Repairing a client list at that point does not help, because recovery
+restores the copy from the backup. Keep the update journal and the backup in
+that case.
+
+**Run an inventory scan after upgrading.** Only administrators can dismiss
+findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
+roles that need it. A new scan is required before the first dismissal.
+
+A scan succeeds when the whole inventory was read and every enabled required
+source answered its requests. Missing versions, unidentified products, empty
+searches and disabled sources can still leave assets without a conclusive
+result. Check that count on Home, Clients and Client progress. Exit code
+`4` and the coverage count are unchanged. A failed delivery still fails the
+attempt even when the scan results were saved.
+
+Clients, comparisons, statements, alerts and STIX can now use these scans.
+Older failed runs stay failed because the database cannot show whether an
+inventory file was skipped. If there is no earlier successful scan, run two
+scans and choose **Compare with the oldest scan**. If a client appears only
+in older scans, choosing another period may show **No results for this
+client**. Choose a date that includes it.
+
+**Check scheduled `web-detect` commands.** For a removed client, detection
+stops with exit code `1`. Restore the client first, or confirm reuse of the
+name with `--reuse-archive ARCHIVE` using the archive named in the message.
+Reuse leaves the archive intact. Detection writes a new `.web-sync` file
+that blocks a later restore. Stop detection and move that file aside before
+retrying the restore.
+
 **Products** now counts all saved products and shows up to 500 rows per page.
 Check each batch of up to 2,000 ready products before saving it. When direct
 evidence identifies a product but gives no version, choose **Add without
@@ -22,9 +56,9 @@ a version** where available. Possible matches need review. Inference alone
 cannot be added. See [Web assets](DASHBOARD.md#client-web-technology-detection)
 for the matching rules.
 
-**Affected findings** and **Needs review** on Home now also need a matching
-observation in the latest scan. The numbers can drop after the upgrade although
-the inventory is unchanged. Older results stay in **Findings**.
+**Affected findings** and **Needs review** on Home count retained findings
+when the asset matches the client, site, product and version in the latest
+scan. Counts can drop after the upgrade. Older results stay in **Findings**.
 
 The Technology report now counts each ID once per site in **Total current
 CVEs**, even across products. Detail exports identify the inventory versions
@@ -48,8 +82,8 @@ backup puts the restored rows under manual control again.
 
 1. Stop scheduled jobs and standalone detectors, turn off Auto and finish
    any pending restore with the current release. Stop all writers.
-2. Save the newer data separately. Later edits will be lost on rollback
-   unless you reconcile them separately.
+2. Save the newer data separately. Restoring the old copies loses dismissals
+   and later edits. Alerts sent since those copies were made can be sent again.
 3. Restore the matching 0.4.0 Core and Extensions together with the
    pre-upgrade configuration, accounts, databases, managed inventory and
    Web assets, including the original `.web-sync` files. Use the paired
@@ -81,9 +115,11 @@ exit 2 before changing any data. Correct the setting before continuing.
 
 1. **Send waiting alerts first** if you can. With 0.3.x, `cvebeacon run` sends
    scan and watch alerts, and `cvebeacon-auto notify run` those of the extra
-   channels. Then check that no delivery is still waiting or failed. If you
-   later go back to the copies taken here, alerts that were still waiting in
-   them are sent again.
+   channels. Each Automation run makes at most 32 delivery attempts across
+   all channels. Repeat `cvebeacon-auto notify run` until
+   `cvebeacon-auto notify status` shows nothing pending. Check for failed
+   deliveries too. If you go back to the copies taken here, alerts that were
+   still waiting in them are sent again.
 2. **Copy what a 0.3.x backup leaves out.** It holds only the databases, the
    configuration file and selected secret files. Also copy the configured
    inventory file, the whole `inventories/` directory including hidden entries
@@ -262,7 +298,7 @@ regard to ASCII case, and rejected:
   `.inventory-pending-profile`, `.inventory-pending-archive` and
   `.inventory-pending-sync`
 
-The `inventories/.archive/` directory holds client deletion archives. Managed
+The `inventories/.archive/` directory holds archives of removed clients. Managed
 storage ignores it when loading inventories, and a configured `[inventory].path`
 inside it is rejected. Remove an archive folder by hand only after checking that its client
 does not need restoring.
@@ -705,10 +741,15 @@ daily = false
 allow_prereleases = false
 ```
 
-Check manually:
+Check for releases without installing one.
 
 ```console
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml update check
+```
+
+Only when ready to install, choose one of these commands.
+
+```console
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version VERSION
 ```
@@ -736,8 +777,9 @@ administrator account can check or request an update. Release notes are shown
 as escaped plain text with HTML comments removed. Choose **Request update**
 and review the version. **Confirm update request** saves the request and
 records it in the account audit. The **Updates** page shows **Update request
-for VERSION is waiting** until the updater picks it up. A new request cannot
-replace a waiting one. If the available version changes, review the new
+for VERSION is waiting** until the updater picks it up. Only after that
+version is installed can a new confirmation replace the old request.
+If the available version or your session changes, review the new
 version and confirm again. The dashboard itself
 never installs anything. Install
 `cvebeacon-update.path` and its one-shot service, and
@@ -774,9 +816,9 @@ including partial installations. Retention is unchanged.
 
 ### When an update is refused
 
-If a disk or quota filled, free space first. Follow the original error and
-run `cvebeacon update recover` for unfinished recovery. Unknown reasons get
-generic guidance. Check the service log if status and audit writes failed.
+Check the updater log for details. If a disk or quota filled, free space first.
+Run `cvebeacon update recover` only after the updater stops with an unfinished
+transaction. Recovery can restore state or finish a committed update.
 The updater may already have picked up an unconfirmed request. Wait for a
 result on **Updates** or check the updater log before retrying.
 
@@ -784,8 +826,7 @@ result on **Updates** or check the updater log before retrying.
 release list larger than 512 KiB. GitHub lists every artifact of each release, so
 the list outgrew that limit once 0.2.6 was published, and every check from the
 Updates page or the daily timer fails. Version 0.2.7 reads larger lists. Update
-once from the command line with an explicit version, which fetches only that
-release:
+once from the command line when ready to install version 0.2.7.
 
 ```sh
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.2.7
@@ -801,10 +842,11 @@ update, the Updates page works again.
 | `update-busy` | Another updater holds the update lock. Wait for it to finish and check its result before retrying. |
 | `config-busy` | A configuration change holds the editor lock. Let it finish and retry. |
 | `run-busy` | A scan or another writer holds a run lock. Check Operations and retry when it finishes. |
-| `release-exists` | This version’s directory exists. Run `cvebeacon update recover`, then inspect it. Remove only a confirmed failed staging directory. |
+| `release-exists` | This version’s directory exists. Finish any pending recovery before inspecting it. Remove only a confirmed failed staging directory. |
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
+| `preflight-doctor` | The installed version did not pass its health check. Nothing was stopped or changed. Run `cvebeacon doctor`. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
 | `check-failed` | The release response could not be checked. |
@@ -862,6 +904,12 @@ The updater's `doctor` uses `--local-state --allow-watch-only`: it checks the
 configuration, inventory when present, and local databases. Notification
 environment variables are loaded by the restarted service units and are not
 passed through the privileged updater. This health check sends no test alerts.
+It lists client lists and saved web detections that cannot be read, but they do not
+stop an update, or a rollback to 0.5.0 or later. Scans stay incomplete until you
+repair them. A missing configured inventory, a folder that cannot be read or
+duplicate asset IDs do stop it. From 0.5.0 on, the updater runs this check once
+before it stops anything and refuses the update with `preflight-doctor`. A
+`doctor` that you run yourself also lists the damaged files and ends with code `2`.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
 in `units`; it can have a custom name. Its ExecStart must use `current`. Health
@@ -922,7 +970,8 @@ A guard may itself complete that durability barrier before the updater's
 fsync returns; an admitted write then follows a persisted completion which
 recovery finalizes without restoring older data.
 A subsequent apply recovers the pending transaction first, without
-checking another release or replacing the record. Explicit recovery is:
+checking another release or replacing the record. Once the updater has stopped,
+use this command to recover an unfinished transaction.
 
 ```console
 sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update recover
@@ -959,12 +1008,21 @@ ownership and mode `0750`. Keep application data and configured paths outside
 that directory. Earlier status files remain readable for upgrade and rollback
 compatibility.
 
-The request path stays beside the runtime config. For a custom installation,
+If a request stays on **Updates**, check `systemctl status cvebeacon-update.path`
+and the log for `cvebeacon-update.service`. Leave a damaged `update-request.json`
+beside the runtime config. Starting the service can install a valid pending request.
+When no updater is running, an administrator can run
+`sudo systemctl start cvebeacon-update.service` to process it.
+Check the result before requesting again. Run
+`cvebeacon update recover` only when the updater has stopped and left an unfinished update.
+
+For a custom installation,
 point the path unit and the update service's absolute `--config` at the
 policy's data directory and config. If the policy is invalid or the updater
 cannot claim a request, the system journal records “waiting for administrator”
 and the updater stops `cvebeacon-update.path`. Inspect and repair the policy or
-request location, then rearm the watcher:
+request location. Starting the watcher can install a valid pending request.
+Rearm it when ready to install.
 
 ```sh
 sudo systemctl reset-failed cvebeacon-update.service cvebeacon-update.path

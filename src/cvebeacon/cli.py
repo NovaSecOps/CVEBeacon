@@ -17,6 +17,7 @@ import warnings
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
+from enum import IntEnum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,7 +32,7 @@ from .clients import (
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import inspect_inventory, load_inventory, normalize_version
+from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Applicability, Asset, HealthStatus
@@ -41,7 +42,8 @@ from .scheduling import default_command, describe, install, make_plan, remove, s
 from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
-from .state import STORED_FINDING_ERROR, AliasCollision, StateStore
+from .optional_sources import lookup_failed
+from .state import ASSET_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -137,6 +139,7 @@ def _parser() -> argparse.ArgumentParser:
     web_detect = commands.add_parser("web-detect", help="observe a saved client web allowlist")
     web_detect.add_argument("client")
     web_detect.add_argument("--plan", action="store_true", help="show requests without sending them")
+    web_detect.add_argument("--reuse-archive", metavar="ARCHIVE", help="confirm reuse of a removed client's name")
     web = commands.add_parser("web", help="manage saved web assets and host exposure")
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
@@ -1314,6 +1317,28 @@ def _schedule_check() -> str:
     return f"installed ({first})"
 
 
+def _check_companion_versions() -> None:
+    """A Core-only pip upgrade can leave incompatible companions installed."""
+    from importlib import metadata
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    for name in ("cvebeacon-extensions", "cvebeacon-automation"):
+        try:
+            dependencies = metadata.requires(name) or ()
+        except metadata.PackageNotFoundError:
+            continue
+        try:
+            for dependency in dependencies:
+                requirement = Requirement(dependency)
+                if requirement.name.lower() == "cvebeacon" and not requirement.specifier.contains(__version__, prereleases=True):
+                    raise ConfigurationError(
+                        f"{name} requires {requirement}, but Core is {__version__}. "
+                        "Please upgrade all installed CVEBeacon packages together."
+                    )
+        except InvalidRequirement:
+            raise ConfigurationError(f"Cannot read the installed requirements for {name}.") from None
+
+
 def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     directory = _data_directory_check(config.watch.database.parent)
     state_directory = _data_directory_check(config.database_path.parent)
@@ -1334,6 +1359,11 @@ def _watch_only_doctor_checks(config: AppConfig) -> dict[str, object]:
     return checks
 
 
+class _ScanExit(IntEnum):
+    # Keep the public code while distinguishing it from source or inventory failure.
+    ASSET_WARNINGS = 4
+
+
 def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
     store = StateStore(config.database_path)
     attempt_id = store.start_scan()
@@ -1346,7 +1376,7 @@ def _run_scan(config: AppConfig, *, report: str | None = None) -> int:
         except CVEBeaconError:
             LOG.error("scan completion status could not be recorded")
         raise
-    store.finish_scan(attempt_id, successful=code == 0)
+    store.finish_scan(attempt_id, successful=code == 0 or code is _ScanExit.ASSET_WARNINGS)
     return code
 
 
@@ -1378,7 +1408,8 @@ def _run_all(config: AppConfig, *, yes: bool = False) -> int:
     if 3 in parts:
         return 3
     if 4 in parts:
-        return 4
+        # A combined job only gets the scan's warning marker if Watch also succeeded.
+        return parts[0] if not any(parts[1:]) else 4
     if 1 in parts:
         return 1
     if any(code != 0 for code in parts):
@@ -1450,7 +1481,12 @@ def run(args: argparse.Namespace) -> int:
             print(scheduling.timer_control(args.action))
         return 0
     from .update_transaction import ensure_ready
-    ensure_ready(args.command)
+    transaction = ensure_ready(args.command)
+    if args.command == "doctor":
+        _check_companion_versions()
+        # The 0.4.0 updater sets no marker. Its open transaction and flags identify the check.
+        args.updating = os.environ.get("CVEBEACON_UPDATE_CHILD") == "1" or bool(
+            transaction and transaction["phase"] == "health" and args.local_state and args.allow_watch_only)
     if args.command == "dashboard":
         from .dashboard_auth import hash_password
         print(hash_password())
@@ -1536,7 +1572,15 @@ def run(args: argparse.Namespace) -> int:
                 return 1
             return 4 if summary.status == "partial" else 0
         if args.command == "web-detect":
+            from .client_archive import removed_client
             from .web_assets import run_detection
+            if not args.plan and config.managed_inventory and dashboard_job_id() is None:
+                archive = removed_client(config, args.client)
+                if archive and args.reuse_archive != archive:
+                    print(f"A removed client has this name. Run cvebeacon inventory restore-client {archive} "
+                          f"or repeat with --reuse-archive {archive} to continue. Reusing the name creates "
+                          "a .web-sync file that blocks a later restore while it is in place.", file=sys.stderr)
+                    return 1
             return run_detection(config, args.client, plan=args.plan)
         if args.command == "backup":
             from .backup import cli as backup_cli
@@ -1684,7 +1728,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         if args.inventory_command == "restore-client":
             from .client_archive import restore_client
             name = restore_client(config, args.archive)
-            print(f"restored {name}")
+            print(f"restored {name}" if name else "Cleared empty folder. Nothing was restored.")
             return 0
         inventory_config = _inventory_for(config, args.path)
         if args.inventory_command == "inspect":
@@ -1709,7 +1753,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if warnings:
             print(
-                "Inventory is incomplete. Restore the no-client list from "
+                "Inventory is incomplete. Run detection again if the warning names a "
+                "saved web detection. Restore the no-client list from "
                 "/inventory/unassigned or a client list from its client page, then "
                 "retry. Restoring needs a usable saved version and readable storage; "
                 "if the storage cannot be read or the page is not available, ask an "
@@ -1743,7 +1788,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise
         if managed_warnings and args.command == "export":
             print(
-                "Report unavailable because an inventory is unreadable. Restore the "
+                "Report unavailable because an inventory is unreadable. Run detection "
+                "again if the warning names a saved web detection. Restore the "
                 "no-client list from /inventory/unassigned or a client list from its "
                 "client page. Restoring needs a usable saved version and readable "
                 "storage; if the storage cannot be read or the page is not available, "
@@ -1762,17 +1808,19 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             )
             channels = configured_channels(config)
             observations = list(results)
+            incomplete = bool(managed_warnings or stored_warning)
             while True:
                 try:
                     run_id, events = store.record_scan(
                         observations, channels=channels, attempt_id=attempt_id,
-                        inventory_incomplete=bool(managed_warnings or stored_warning),
+                        inventory_incomplete=incomplete,
                     )
                     break
                 except AliasCollision as exc:
                     # The transaction rolled back. Retain the affected asset's
                     # baseline and report both claims, then save the other assets.
                     index = exc.index
+                    incomplete = True
                     results[index] = replace(results[index], coverage=Applicability.COVERAGE_UNKNOWN,
                                              coverage_reason=str(exc))
                     observations[index] = replace(results[index], findings=())
@@ -1803,7 +1851,9 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             if failures:
                 for failure in failures: print(f"notification warning: {failure}", file=sys.stderr)
                 return 3
-            return 4 if warnings or degraded or managed_warnings or stored_warning else 0
+            if incomplete or lookup_failed(results):
+                return 4
+            return _ScanExit.ASSET_WARNINGS if warnings or degraded else 0
         results = _run_query(config, assets)
         path = Path(args.output).resolve() if args.output else _report_path(config, args.format)
         if path in {inventory_config.path, config.config_path, config.database_path} or path.is_relative_to(config.inventory_directory):
@@ -1830,10 +1880,18 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         migrate(config)
         inventory_config = _inventory_config(config)
         managed_warnings: list[str] = []
-        assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        # The updater must be able to finish or roll back when a list was already damaged.
+        # The dashboard is needed to repair it.
+        try:
+            assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
+        except EmptyInventoryError:
+            if not managed_warnings:
+                raise
+            assets = []
         store.initialize()
         checks = {"configuration": "ok", "inventory": f"ok ({len(assets)} assets)", "state": "ok", "teams_secret": "not required" if not config.teams.enabled else ("set" if config.secret(config.teams.webhook_env) else "missing"), "email_secrets": "not required" if not config.email.enabled else ("set" if all(config.secret(x) for x in (config.email.tenant_id_env, config.email.client_id_env, config.email.client_secret_env)) else "missing")}
         if managed_warnings:
+            checks["inventory"] = f"incomplete ({len(assets)} readable assets)"
             checks["managed_inventory"] = managed_warnings
         if args.local_state:
             checks["teams_secret"] = checks["email_secrets"] = "not checked (local state only)"
@@ -1841,7 +1899,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["live_sources"] = _live_source_checks(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
-        return 2 if "missing" in checks.values() or failed_live or managed_warnings else 0
+        return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not args.updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
         target = args.schedule_target or default_command(
@@ -1938,7 +1996,10 @@ def main(argv: list[str] | None = None) -> int:
         # The HTTP library logs full request URLs at INFO. A Teams Workflow URL is a secret.
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
-        return run(args)
+        code = run(args)
+        if code is _ScanExit.ASSET_WARNINGS and dashboard_job_id() is not None:
+            print(ASSET_WARNINGS)
+        return int(code)
     except CVEBeaconError as exc:
         print(f"error: {exc}", file=sys.stderr); return 2
     except MemoryError:

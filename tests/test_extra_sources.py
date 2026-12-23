@@ -1683,7 +1683,7 @@ def test_cvedb_only_rows_disappear_from_current_views_when_disabled(setup, monke
     assert home.status_code == 200
     match = re.search(
         r'<span class="stat-value">([^<]*)</span>'
-        r'<span class="stat-label">Needs review</span>',
+        r'<span class="stat-label">Findings needing review</span>',
         home.text,
     )
     assert match is not None and match.group(1) == "0"

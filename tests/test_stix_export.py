@@ -378,7 +378,7 @@ def test_old_details_are_pruned_but_latest_successful_is_kept(tmp_path):
                 Applicability.COVERAGE_UNKNOWN,
                 "synthetic incomplete coverage",
             )
-        ]
+        ], inventory_incomplete=True,
     )
     with closing(sqlite3.connect(tmp_path / "state.db")) as db:
         remaining = {
@@ -968,7 +968,7 @@ def test_export_uses_latest_successful_scan(tmp_path):
                 Applicability.COVERAGE_UNKNOWN,
                 "synthetic incomplete coverage",
             )
-        ]
+        ], inventory_incomplete=True,
     )
     snapshot = read_latest_successful_scan(tmp_path / "state.db")
     assert snapshot.run_id == successful_run

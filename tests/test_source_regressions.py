@@ -66,6 +66,15 @@ def test_second_nvd_page_failure_does_not_return_partial_success():
         NVDSource(SimpleNamespace(get_json=get), interval=0).vulnerabilities(cpe_name=CPE)
 
 
+def test_euvd_format_change_is_no_search_without_results():
+    def search(item):
+        return EUVDSource(SimpleNamespace(get_json=lambda *a, **kw: {"items": [item], "total": 1})).search("Acme", "Widget")
+
+    assert search({"id": "EUVD-2026-1", "aliases": "GHSA-xxxx-xxxx-xxxx\n"}) == []
+    with pytest.raises(SourceError, match="without identifiers"):
+        search({"id": "EUVD-2026-1", "alternativeNames": "CVE-2026-0001\n"})
+
+
 def test_euvd_retains_each_alias_and_duplicate_source_evidence():
     item = {"id": "EUVD-2026-1234", "aliases": "CVE-2026-1234 CVE-2026-1235"}
     source = EUVDSource(SimpleNamespace(get_json=lambda *a, **kw: {"items": [item, item], "total": 2}))

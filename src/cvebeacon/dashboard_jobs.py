@@ -32,7 +32,7 @@ from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .private_storage import private_directory, private_file, validate_file
 from .launching import command_prefix, child_environment
-from .state import STORED_FINDING_ERROR
+from .state import ASSET_WARNINGS, STORED_FINDING_ERROR
 from .watch.users import _pin_database
 
 LOG = logging.getLogger(__name__)
@@ -127,7 +127,7 @@ def exit_meaning(code: int | None, operation: str | None = None) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat()
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +355,19 @@ class JobStore:
             for row in self._rows(
                 "SELECT * FROM dashboard_job WHERE status IN ('queued','running') "
                 "ORDER BY id"
+            )
+        )
+
+    def last_failures(self) -> tuple[Job, ...]:
+        """Failed jobs with no later success of the same kind; a cancelled job settles nothing."""
+        return tuple(
+            self._job(row)
+            for row in self._rows(
+                "WITH recent AS (SELECT id, operation, status FROM dashboard_job "
+                "WHERE status IN ('succeeded','failed','cancelled') ORDER BY id DESC LIMIT ?) "
+                "SELECT * FROM dashboard_job WHERE status='failed' AND id IN "
+                "(SELECT max(id) FROM recent WHERE status!='cancelled' GROUP BY operation) ORDER BY id DESC",
+                (MAX_JOBS,),
             )
         )
 
@@ -1207,6 +1220,10 @@ class JobManager(_JobLane):
         elif code == 0:
             status = "succeeded"
             message = None
+        elif (code == 4 and job.operation in {"scan", "run"}
+              and self.store.log_tail(job).splitlines()[-1:] == [ASSET_WARNINGS]):
+            status = "succeeded"
+            message = ASSET_WARNINGS
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)

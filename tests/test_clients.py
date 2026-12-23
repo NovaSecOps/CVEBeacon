@@ -46,7 +46,7 @@ def scan(store: StateStore, results, *, failed: bool = False) -> str:
             )
             for result in results
         ]
-    run_id, _ = store.record_scan(results)
+    run_id, _ = store.record_scan(results, inventory_incomplete=failed)
     return run_id
 
 

@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import Iterable
 
 from . import optional_sources
-from .applicability import (Decision, VERSION_UNKNOWN_REASON, evaluate_cve_evidence, evaluate_nvd_evidence,
+from .applicability import (Decision, UNIDENTIFIED_REASON, VERSION_UNKNOWN_REASON, evaluate_cve_evidence, evaluate_nvd_evidence,
                             exact_cpe_version, identity_text, known_version, wildcard_cpe_version)
 from .config import AppConfig
 from .errors import SourceError
@@ -19,7 +19,7 @@ from .sources import CVEListSource, EPSSSource, EUVDSource, KEVSource, NVDSource
 from .sources.common import cvss_metrics, now_health
 from .sources.epss import EPSS_URL
 from .sources.nvd import MAX_WILDCARD_RESULTS
-from .sources.osv import OSVSource, OSVResult
+from .sources.osv import ADVISORY_GONE_ERROR, OSVSource, OSVResult, UNSUPPORTED_IDENTITY, query_identity
 
 
 class QueryEngine:
@@ -110,6 +110,15 @@ class QueryEngine:
             raise cached
         return cached
 
+    def _absent_from_nvd(self, identifier: str) -> bool:
+        # A product search alone cannot establish that NVD lacks a CVE.
+        if not self.config.sources.nvd_enabled:
+            return False
+        try:
+            return not self.nvd.by_id(identifier)
+        except SourceError:
+            return False
+
     def query_asset(self, asset: Asset) -> QueryResult:
         asset = normalize_asset(asset)
         if identity_conflict(asset):
@@ -118,6 +127,10 @@ class QueryEngine:
             if not self.config.sources.osv_enabled:
                 return QueryResult(asset, (), (now_health("osv", HealthStatus.DISABLED, "disabled by configuration"),),
                                    Applicability.COVERAGE_UNKNOWN, "required package source OSV is disabled")
+            if query_identity(asset) is None:
+                # Nothing is sent, so this is a limit of this asset and no source failure.
+                return QueryResult(asset, (), (now_health("osv", HealthStatus.OK, f"not requested; {UNSUPPORTED_IDENTITY}"),),
+                                   Applicability.COVERAGE_UNKNOWN, UNSUPPORTED_IDENTITY)
             from .package_query import query_package
             data = getattr(self, "_osv_results", {}).get(asset.target_key)
             if data is None:
@@ -130,7 +143,12 @@ class QueryEngine:
                     try:
                         records[identifier] = self.osv.record(identifier)
                     except SourceError as exc:
-                        error = str(exc)
+                        # OSV answered the query. A deleted advisory leaves a lasting gap here,
+                        # but any other error still counts as a failed lookup.
+                        if exc.status_code != 404:
+                            error = str(exc)
+                        elif error is None:
+                            error = ADVISORY_GONE_ERROR
             return query_package(self, asset, OSVResult(tuple(records.values()), error, data.matched_ids), history)
         health: list[SourceHealth] = []
         claims: dict[str, list[Vulnerability]] = defaultdict(list)
@@ -138,6 +156,8 @@ class QueryEngine:
         decisions: dict[str, list[Decision]] = defaultdict(list)
         nvd_ids: set[str] = set()
         cpe: str | None = None
+        # A completed lookup can still leave product coverage uncertain.
+        inconclusive = capped = False
         version_known = known_version(asset.version)
         for identifier in getattr(self, "_known_targets", {}).get(asset.target_key, ()):
             claims[identifier].append(Vulnerability(identifier))
@@ -155,6 +175,7 @@ class QueryEngine:
                             else Decision(Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON))
                         nvd_ids.add(vuln.cve_id)
                     if data.truncated:
+                        capped = True
                         health.append(now_health(
                             "nvd", HealthStatus.DEGRADED,
                             f"{resolution}; result limit reached after {len(nvd_ids)} CVEs"))
@@ -162,7 +183,8 @@ class QueryEngine:
                         matches = f"{len(nvd_ids)} exact-version matches" if version_known else f"{len(nvd_ids)} CVEs for all versions"
                         health.append(now_health("nvd", HealthStatus.OK, f"{resolution}; {matches}"))
                 else:
-                    health.append(now_health("nvd", HealthStatus.DEGRADED, resolution))
+                    inconclusive = True
+                    health.append(now_health("nvd", HealthStatus.OK, resolution))
             except SourceError as exc:
                 health.append(now_health("nvd", HealthStatus.FAILED, str(exc)))
         else:
@@ -174,14 +196,18 @@ class QueryEngine:
                 for vuln, item in values:
                     claims[vuln.cve_id].append(vuln)
                     evidence[vuln.cve_id].append(item)
-                status = HealthStatus.OK if values else HealthStatus.DEGRADED
-                health.append(now_health("euvd", status, f"{len(values)} product search results" + ("; independent discovery coverage is unconfirmed" if not values else "")))
+                message = f"{len(values)} product search results"
+                if not values:
+                    inconclusive = True
+                    message += "; independent discovery coverage is unconfirmed"
+                health.append(now_health("euvd", HealthStatus.OK, message))
             except SourceError as exc:
                 health.append(now_health("euvd", HealthStatus.FAILED, str(exc)))
         else:
             health.append(now_health("euvd", HealthStatus.DISABLED, "disabled by configuration"))
 
         identifiers = sorted(claims)
+        missing_records = 0
         if self.config.sources.cve_enabled:
             failures = 0
             for identifier in identifiers:
@@ -196,11 +222,19 @@ class QueryEngine:
                         decisions[identifier].append(evaluate_cve_evidence(asset, item))
                         if item.details.get("state") == "REJECTED":
                             claims[identifier] = [replace(vuln, rejected=True) for vuln in claims[identifier]]
-                except (SourceError, ValueError):
-                    failures += 1
+                except (SourceError, ValueError) as exc:
+                    # Findings from earlier scans count too. EUVD may no longer list them.
+                    if (getattr(exc, "status_code", None) == 404
+                            and identifier not in nvd_ids and self._absent_from_nvd(identifier)):
+                        missing_records += 1
+                    else:
+                        failures += 1
                     decisions[identifier].append(Decision(Applicability.NEEDS_REVIEW, "official CVE applicability record could not be retrieved or parsed"))
             status = HealthStatus.OK if failures == 0 else HealthStatus.DEGRADED
-            health.append(now_health("cve_list", status, f"{len(identifiers) - failures}/{len(identifiers)} records retrieved"))
+            message = f"{len(identifiers) - failures - missing_records}/{len(identifiers)} records retrieved"
+            if missing_records:
+                message += f"; {missing_records} possibly unpublished CVEs"
+            health.append(now_health("cve_list", status, message))
         else:
             health.append(now_health("cve_list", HealthStatus.DISABLED, "disabled by configuration"))
 
@@ -256,7 +290,7 @@ class QueryEngine:
                     EPSS_URL, score_date.isoformat(),
                     details={"score": score, "percentile": percentile, "score_date": score_date.isoformat()},
                 ))
-            if any(item.source in {"nvd", "cve_list", "euvd"} and item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for item in health):
+            if inconclusive or any(item.source in {"nvd", "cve_list", "euvd"} and item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} for item in health):
                 decisions[identifier].append(Decision(Applicability.NEEDS_REVIEW, "core applicability sources are incomplete"))
             finding = reconcile(asset, vuln, evidence[identifier], decisions[identifier])
             if not version_known:
@@ -277,16 +311,21 @@ class QueryEngine:
         findings.sort(key=priority)
         any_failed = any(item.status in {HealthStatus.FAILED, HealthStatus.DEGRADED} or (item.source in {"nvd", "cve_list", "euvd"} and item.status == HealthStatus.DISABLED) for item in health)
         if not cpe:
-            coverage, reason = Applicability.COVERAGE_UNKNOWN, "product identity could not be resolved unambiguously"
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, UNIDENTIFIED_REASON
         elif any_failed:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "one or more authoritative sources were unavailable or incomplete"
+        elif missing_records:
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, "official metadata unavailable for a possibly unpublished CVE"
         elif not findings:
             coverage, reason = Applicability.COVERAGE_UNKNOWN, "no results is not proof of complete vulnerability coverage"
+        elif inconclusive:
+            coverage, reason = Applicability.COVERAGE_UNKNOWN, "EUVD returned no matching products"
         elif not version_known:
             coverage, reason = Applicability.NEEDS_REVIEW, VERSION_UNKNOWN_REASON
         else:
             coverage, reason = None, None
-        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason)
+        return QueryResult(asset, tuple(findings), tuple(health), coverage, reason,
+                           discovery_inconclusive=inconclusive, capped_source="nvd" if capped else None)
 
     def scan(self, assets: Iterable[Asset], *, known_findings: Iterable[dict] = ()) -> list[QueryResult]:
         assets = [normalize_asset(asset) for asset in assets]

@@ -108,7 +108,7 @@
   {{ link_button('All configuration sections', url_for('config_editor.index'), kind='secondary') }}
 {% endcall %}
 {{ steps(['Change settings', 'Review changes', 'Saved'], current=3 if saved else 2 if preview else 1) }}
-{% if saved %}{% call callout('success', 'Saved') %}<p>Saved. Settings take effect on the next run. Restart other running commands to use them.</p>{% endcall %}{% endif %}
+{% if saved %}{% call callout('success') %}<p>Saved. {% if section == 'rules' %}Rules apply on the next run.{% else %}Settings take effect on the next run. Restart other running commands to use them.{% endif %}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Configuration could not be loaded or saved') %}<div class="error-summary" id="error-summary"><p>{{ error }}</p>{% if field_error_control %}<ul><li><a href="#control-{{ field_error_control }}">Go to the setting that needs attention</a></li></ul>{% endif %}</div><p>Secret contents, unvalidated row labels and invalid credential references are not redisplayed. Re-enter changed row labels before submitting again.</p>{% endcall %}{% endif %}
 {% if read_only %}{% call callout('warning', 'Read-only configuration') %}<p>The dashboard service cannot write to the configuration directory. You can inspect these values, but saving is disabled. Ask the operator to enable editing for the dashboard service, then restart the other services after a save.</p>{% endcall %}{% endif %}
 

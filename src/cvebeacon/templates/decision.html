@@ -30,7 +30,7 @@
 {{ button('Confirm dismissal') }} {{ link_button('Cancel', row.back, kind='secondary') }}
 </form>
 {% else %}
-<dt>Work list</dt><dd>{% if row.dismissed %}Dismissed by {{ row.prior.username }} until {{ row.prior.end_date }} UTC{% elif row.finding.applicability == 'not_affected' %}Not affected {{ row.why }}{% else %}Open {{ row.why }}{% endif %}</dd>
+<dt>Work list</dt><dd>{% if row.dismissed %}Dismissed by {{ row.prior.username }} until {{ row.prior.end_date }} UTC{% else %}{{ 'Not affected' if row.finding.applicability == 'not_affected' else 'Open' }}{% if row.why %} · {{ row.why }}{% endif %}{% endif %}</dd>
 </dl>
 {{ controls(row) }}
 {% endif %}

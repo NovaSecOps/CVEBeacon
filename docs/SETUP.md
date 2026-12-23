@@ -20,8 +20,8 @@ The inventory step is Done when a configured file exists, an enabled managed
 inventory file exists, or an enabled web snapshot directory contains a snapshot
 file. Its detail reads “An inventory is set up.” The check does not read the
 inventory. If a snapshot folder cannot be listed, Home shows Unknown; individual
-snapshots that fail validation are skipped and logged. Scan status stays in the
-Scan activity area. **Done** does not guarantee complete vulnerability coverage or
+snapshots that fail validation are skipped and make the scan incomplete. Scan
+status stays in the Scan activity area. **Done** does not guarantee complete vulnerability coverage or
 that a person received a test alert. See the [dashboard guide](DASHBOARD.md).
 
 For guided channel setup, open **Configuration → Alert channels → Guided
@@ -43,8 +43,10 @@ prints `Configuration saved: <path>`, shows the next steps, and exits 0.
    file is loaded once so a bad path or format can be corrected immediately,
    or skipped and fixed later. Paths in the file are relative to the
    configuration directory. With dashboard setup, this is the first asset
-   step: add an inventory and leave Client as **No client** unless you want
-   findings grouped with a client.
+   step. Add an inventory and check the destination beside **Save inventory**.
+   If the file selected a client, choose **Use No client instead** to leave
+   the list unassigned. For a new name, choose **Create client** to preview
+   the assignment before saving.
 3. **Watch sources.** NVD, EUVD, CISA KEV, EU KEV and EPSS are enabled by
    default; NVD cannot be disabled. Disabling EPSS warns that `epss_min` rules
    will be unavailable. Disabling both KEV catalogs or EUVD warns that the

@@ -528,6 +528,7 @@ def register(blueprint, config, render):
                     {**entry, "authorized_by": g.user.username, "authorized_at": authorised}
                     for entry in to_add]}
                 dashboard_web.validate_allowlist(config, path, candidate)
+                dashboard_web.confirm_client_name(config, client)
                 users = current_app.extensions["dashboard_users"]
                 original = read_bytes(path) if path.exists() or path.is_symlink() else None
                 writing = False

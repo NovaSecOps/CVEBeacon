@@ -7,7 +7,9 @@
 <span>{{ badge(item.state|capitalize, 'success' if item.state == 'complete' else 'warning') }}</span>
 {% if listing and item.state == 'complete' %}<a href="{{ url_for('client_inventory.removed_detail', archive=item.name) }}">Preview<span class="visually-hidden"> {{ item.client }} from {{ item.name.split('-')[1] }}</span></a>{% endif %}
 <p class="muted"><code>{{ item.name }}</code></p>
-{% if item.state == 'unfinished' %}
+{% if item.state == 'unfinished' and not item.files %}
+<p>No client files are in this folder. If you were removing a client, you can retry the removal. To clear the folder, run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
+{% elif item.state == 'unfinished' %}
 <p>Finish the interrupted move on the command line. Run <code>cvebeacon inventory restore-client {{ item.name }}</code>.</p>
 {% elif item.state == 'invalid' %}
 <p>Ask an administrator to inspect this archive and its manifest.</p>
@@ -20,7 +22,12 @@
 {{ page_header('Restore client' if token else 'Client archive') }}
 {% call card(entry.client or ('Unfinished archive' if entry.state == 'unfinished' else 'Invalid archive')) %}
 {{ archive_info(entry) }}
-{% if token %}
+{% if occupied %}
+{% call callout('warning') %}
+{% if live %}<p>{{ entry.client }} already exists. Restore cannot overwrite it. <a href="{{ url_for('client_inventory.detail', key=entry.key) }}">Open the current client</a>.</p>
+{% else %}<p>Files for this client already exist. Restore cannot overwrite them.</p>{% endif %}
+{% endcall %}
+{% elif token %}
 <h3>What comes back</h3>
 <ul>
   {% if entry.profile %}<li>Client profile</li>{% endif %}
@@ -30,7 +37,7 @@
 </ul>
 <p>Restoring uses up this archive. It cannot replace an existing client or merge inventories.</p>
 <p>The acknowledgement for host exposure lookups does not come back. Web settings and earlier findings may still exist.</p>
-<p>Run a scan for current results. Complete and confirm a new detection before using Auto.</p>
+<p>{% if entry.current %}Restore reopens dismissed findings for assets in this inventory. Scan again before dismissing.{% else %}Run a scan for current results.{% endif %} Complete and confirm a new detection before using Auto.</p>
 <form class="stack" method="post" action="{{ url_for('client_inventory.restore_removed') }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="token" value="{{ token }}">
@@ -56,7 +63,7 @@
 {% endfor %}
 {% endcall %}
 {% elif page > 1 %}<p>No archives on this page.</p>
-{% elif not skipped %}{{ empty_state('No removed clients', 'When you delete a client, its archive appears here.') }}{% endif %}
+{% elif not skipped %}{{ empty_state('No removed clients', 'When you remove a client, its archive appears here.') }}{% endif %}
 {% if page > 1 or has_next %}
 {{ pagination(page, url_for('client_inventory.removed', page=page - 1) if page > 1 else none,
               url_for('client_inventory.removed', page=page + 1) if has_next else none, 'archives') }}

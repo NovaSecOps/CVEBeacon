@@ -1,16 +1,20 @@
 """Deleting a client moves its managed files into a restorable archive."""
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 import errno
 import hashlib
+from html import unescape
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlencode
+from types import SimpleNamespace
+from urllib.parse import urlencode, urljoin
 
 import pytest
+from werkzeug.datastructures import MultiDict
 
 from cvebeacon import backup, cli, client_archive, update_state, web_inventory_sync
 from cvebeacon.client_archive import (
@@ -153,6 +157,116 @@ def _crash_before_audit(label):
         raise Crash(label)
 
 
+@pytest.mark.parametrize("stage", ["folder", "opened", "partial", "flushed"])
+@pytest.mark.parametrize("retry", ["delete", "restore"])
+def test_stopped_before_manifest_publication(tmp_path, stage, retry):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
+    key, payloads = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    if stage != "folder":
+        client_archive._write_manifest(folder, dict(version=1, client_key=key, client=CLIENT,
+                                       created_at="2026-01-01T12:00:00+00:00", created_by="admin", files=list(payloads)))
+        draft = (folder / "manifest.json").rename(folder / ".manifest-0123456789abcdef.tmp")
+        if stage != "flushed":
+            draft.write_bytes(b"" if stage == "opened" else draft.read_bytes()[:50])
+    assert _only_archive(config).state != "invalid"
+    if retry == "delete":
+        archive = delete_client(config, key, CLIENT, users=users, actor="admin")
+        _assert_no_loss(config, key, payloads)
+        assert restore_client(config, archive, users=users, actor="admin") == archive
+    else:
+        assert restore_client(config, folder.name, users=users, actor="admin") is None
+        assert not any(row.action.startswith("client_") for row in users.audit_entries())
+    assert not folder.exists() and not list_archives(config)
+    assert {name: (config.inventory_directory / name).read_bytes() for name in payloads} == payloads
+
+
+def test_manifest_draft_allows_different_path_and_handle_times(tmp_path, monkeypatch):
+    # Python 3.12 and later on Windows report another st_ctime for an open file.
+    folder = tmp_path / f"{managed_client_key(CLIENT)}-20260101T120000000000Z"
+    draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    fstat = os.fstat
+
+    def handle_times(descriptor):
+        info = fstat(descriptor)
+        values = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+        return SimpleNamespace(**{**values, "st_ctime_ns": info.st_ctime_ns + 1})
+
+    monkeypatch.setattr(os, "fstat", handle_times)
+    assert client_archive._manifest_draft(folder) == draft
+
+
+@pytest.mark.parametrize("draft_first", [True, False])
+def test_draft_with_an_extra_file_is_never_discarded(tmp_path, monkeypatch, draft_first):
+    folder = tmp_path / f"{managed_client_key(CLIENT)}-20260101T120000000000Z"
+    draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    extra = _write(folder, f"{managed_client_key(CLIENT)}.client", b"{")
+    order = [draft, extra] if draft_first else [extra, draft]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", lambda path: nullcontext(iter(order)))
+        with pytest.raises(StateError, match="missing manifest"):
+            client_archive._discard_unpublished(folder)
+    assert draft.read_bytes() == b'{"version":1,' and extra.read_bytes() == b"{"
+
+
+@pytest.mark.parametrize("damage", ["extra", "name", "linked", "directory", "oversize", "payload"])
+def test_uncertain_manifest_draft_stays_blocked(tmp_path, damage):
+    config = write_config(tmp_path, inventory=False)
+    users = UserStore(config.watch.users_database)
+    key, payloads = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    draft = folder / ".manifest-0123456789abcdef.tmp"
+    if damage == "directory":
+        private_directory(draft, owner_only=True)
+    else:
+        _write(folder, draft.name, b"")
+        if damage == "extra":
+            _write(folder, f"{key}.json", b"archived")
+        elif damage == "name":
+            draft.rename(folder / ".manifest-short.tmp")
+        elif damage == "linked":
+            os.link(draft, tmp_path / "linked")
+        elif damage == "oversize":
+            draft.write_bytes(b" " * (MAX_MANIFEST_BYTES + 1))
+        else:
+            draft.write_bytes(b"unidentified content")
+    original = set(folder.iterdir())
+    assert _only_archive(config).state == "invalid"
+    with pytest.raises(ConfigurationError, match=folder.name) as caught:
+        delete_client(config, key, CLIENT, users=users, actor="admin")
+    assert "manifest" in str(caught.value)
+    with pytest.raises((StateError, ConfigurationError)):
+        restore_client(config, folder.name, users=users, actor="admin")
+    assert set(folder.iterdir()) == original
+    assert {name: (config.inventory_directory / name).read_bytes() for name in payloads} == payloads
+
+
+def test_removed_clients_explains_draft_without_a_move(deployment):
+    config, _, _, browser = deployment
+    key, _ = write_client(config, CLIENT)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    draft = _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    for url in (REMOVED, f"{REMOVED}/{folder.name}"):
+        page = browser.get(url).text
+        assert "No client files are in this folder" in page and "retry the removal" in page
+        assert folder.name in page and "Invalid archive" not in page
+        assert draft.read_bytes() == b'{"version":1,'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation needs POSIX")
+def test_draft_cleanup_rechecks_the_archive_directory(tmp_path):
+    folder = tmp_path / f"{managed_client_key(CLIENT)}-20260101T120000000000Z"
+    other = tmp_path / "other"
+    draft = _write(other, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    folder.symlink_to(other, target_is_directory=True)
+    with pytest.raises(StateError):
+        client_archive._discard_unpublished(folder)
+    assert draft.read_bytes() == b'{"version":1,'
+
+
 def _crash_after_link(label):
     if label.startswith("linked:"):
         raise Crash(label)
@@ -209,7 +323,7 @@ def test_delete_moves_only_the_clients_managed_files(deployment):
     assert CLIENT not in browser.get("/inventory").text
     notice = browser.get(location).text
     assert name in notice and "Removed clients" in notice and CLIENT not in notice
-    assert "Client deleted" not in browser.get(f"{location}?deleted={name}").text
+    assert "Client removed" not in browser.get(f"{location}?deleted={name}").text
 
     audits = [entry.action for entry in users.audit_entries() if entry.action.startswith("client_deleted:")]
     assert len(audits) == 1
@@ -271,7 +385,7 @@ def test_delete_confirmation_with_invalid_unicode_returns_400(deployment):
             "csrf": csrf(browser, detail), "confirm_name": typed,
         })
         assert response.status_code == 400
-        assert "Type the client name exactly to delete it." in response.text
+        assert "Type the client name exactly to remove it." in response.text
         assert all((config.inventory_directory / name).exists() for name in payloads)
     assert _archives(config) == ()
 
@@ -288,7 +402,7 @@ def test_delete_card_is_hidden_without_managed_client_files(deployment):
     page = browser.get(f"/watch/clients/{key}?name=History%20only")
     assert page.status_code == 200
     assert name in page.text
-    assert "Delete this client" not in page.text
+    assert "Remove client" not in page.text
     assert f"/watch/clients/{key}/delete" not in page.text
 
 
@@ -311,7 +425,7 @@ def test_delete_form_carries_the_name_for_a_history_client_with_leftover_files(
     page = browser.get(detail)
     assert page.status_code == 200
     assert name in page.text
-    assert "Delete this client" in page.text
+    assert "Remove client" in page.text
     action = f"/watch/clients/{key}/delete?{urlencode({'name': name})}"
     assert action in page.text
 
@@ -1188,7 +1302,7 @@ def test_restore_finishes_after_the_manifest_was_already_removed(deployment):
         page = browser.get(path).text
         assert command in page and "Invalid archive" not in page
 
-    assert restore_client(config, archive, users=users, actor="admin") == archive
+    assert restore_client(config, archive, users=users, actor="admin") is None
     assert not folder.exists()
     assert sum(entry.action.startswith("client_restored:") for entry in users.audit_entries()) == 1
 
@@ -1573,6 +1687,19 @@ def test_archive_directory_is_ignored_by_managed_storage(tmp_path):
     assert {path.name for path in config.inventory_directory.iterdir()} >= {ARCHIVE_DIRECTORY}
 
 
+@pytest.mark.parametrize("draft", [False, True])
+def test_cli_clears_an_empty_archive_without_claiming_a_restore(deployment, capsys, draft):
+    config, users, _, _ = deployment
+    folder = _archive_folder(config, f"{managed_client_key(CLIENT)}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    if draft:
+        _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    assert cli.main(["--config", str(config.config_path), "inventory", "restore-client", folder.name]) == 0
+    output = capsys.readouterr().out.lower()
+    assert "cleared empty folder" in output and "nothing was restored" in output
+    assert not folder.exists() and not any(a.action.startswith("client_restor") for a in users.audit_entries())
+
+
 def test_cli_lists_and_restores_an_archive(tmp_path, capsys):
     config = write_config(tmp_path, inventory=False)
     users = UserStore(config.watch.users_database)
@@ -1663,6 +1790,80 @@ def restore_form(browser, archive, name=CLIENT):
         field: re.search(fr'name="{field}" value="([^"]+)"', page.text)[1]
         for field in ("token", "csrf")
     }}
+
+
+def continue_with_removed_name(browser, warning, archive):
+    assert warning.status_code == 409
+    assert "A removed client has this name" in warning.text and "Continue" in warning.text
+    assert f'href="{REMOVED}/{archive}"' in warning.text
+    assert "private-notes-marker" not in warning.text and "private-contact" not in warning.text
+    form, = [f for f in re.findall(r"<form .*?</form>", warning.text, re.S) if "Continue" in f]
+    action = unescape(re.search(r'action="([^"]+)"', form)[1])
+    fields = MultiDict((unescape(k), unescape(v)) for k, v in
+                       re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+    encoding = "multipart/form-data" if 'enctype="multipart/form-data"' in form else None
+    return browser.post(urljoin(warning.request.url, action), data=fields, content_type=encoding)
+
+
+def recreate_client(browser, archive):
+    url = "/watch/clients/add"
+    warning = browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT, "notes": "new"})
+    assert continue_with_removed_name(browser, warning, archive).status_code == 303
+
+
+def test_add_client_confirms_the_latest_removed_name(deployment):
+    config, users, _, browser = deployment
+    older, newer = sorted(removed(config, users) for _ in range(2))
+    url = "/watch/clients/add"
+    data = {"csrf": csrf(browser, url), "name": "  ＥXAMPLE CLIENT  ", "notes": 'new & "different"'}
+    warning = browser.post(url, data=data, query_string={"reuse_archive": older})
+    assert not profiles(config.inventory_directory)
+    assert not any(a.action.startswith("client_added:") for a in users.audit_entries())
+    assert continue_with_removed_name(browser, warning, newer).status_code == 303
+    profile, = profiles(config.inventory_directory)
+    assert profile["name"] == "EXAMPLE CLIENT" and profile["notes"] == data["notes"]
+    assert len(list_archives(config)) == 2
+
+
+@pytest.mark.parametrize("paste", [False, True])
+def test_upload_confirms_removed_name_before_first_save(deployment, paste):
+    from test_dashboard_inventory import general_paste, general_submit, general_upload
+
+    config, users, _, browser = deployment
+    rows = "asset_id,vendor,product,version\nnew,Example,Widget,1\n"
+    archive = removed(config, users)
+    preview = (general_paste(browser, rows, new_client=CLIENT.lower()) if paste
+               else general_upload(browser, rows.encode(), new_client=CLIENT.lower()))
+    warning = general_submit(browser, preview)
+    assert not client_file_names(config.inventory_directory, managed_client_key(CLIENT))
+    assert continue_with_removed_name(browser, warning, archive).status_code == 303
+    assert load_inventory(config.effective_inventory)[0].asset_id == "new"
+    again = general_paste(browser, rows.replace("new,", "another,"), client=CLIENT.lower())
+    assert general_submit(browser, again).status_code == 303
+
+
+@pytest.mark.parametrize("draft", [False, True])
+@pytest.mark.parametrize("operation", ["restore", "save"])
+def test_dashboard_writes_beside_unpublished_archive(deployment, draft, operation):
+    from test_dashboard_inventory import general_paste, general_submit
+
+    config, users, _, browser = deployment
+    key = managed_client_key(CLIENT)
+    if operation == "restore":
+        archive = removed(config, users)
+        form = restore_form(browser, archive)
+    folder = _archive_folder(config, f"{key}-20260101T120000000000Z")
+    private_directory(folder, owner_only=True)
+    if draft:
+        _write(folder, ".manifest-0123456789abcdef.tmp", b'{"version":1,')
+    if operation == "restore":
+        response = browser.post(RESTORE, data=form)
+    else:
+        rows = "asset_id,vendor,product,version\nnew,Example,Widget,1\n"
+        response = general_submit(browser, general_paste(browser, rows, new_client=CLIENT))
+    assert response.status_code == 303
+    assert (config.inventory_directory / f"{key}.json").is_file()
+    assert [p.read_bytes() for p in folder.iterdir()] == ([b'{"version":1,'] if draft else [])
 
 
 @pytest.mark.parametrize("route", ["dashboard", "retry", "cli"])
@@ -1765,8 +1966,7 @@ def test_recreated_client_is_not_a_restore_retry(deployment, current):
     archive = removed(config, users, history=0, sync=0, current=current)
     folder = _archive_folder(config, archive)
     key = managed_client_key(CLIENT)
-    url = "/watch/clients/add"
-    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT, "notes": "new"}).status_code == 303
+    recreate_client(browser, archive)
     (folder / f"{key}.client").unlink()
     for url in (REMOVED, f"{REMOVED}/{archive}"):
         page = browser.get(url)
@@ -1812,8 +2012,7 @@ def test_later_deletion_allows_retry_of_older_generation(deployment):
     config, users, _, browser = deployment
     users.record_action("inventory_saved", username="admin", detail=managed_client_key(OTHER) + ":old")
     older = removed(config, users)
-    url = "/watch/clients/add"
-    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+    recreate_client(browser, older)
     newer = delete_client(config, managed_client_key(CLIENT), CLIENT, users=users, actor="admin")
     with pytest.raises(Crash):
         restore_client(config, older, fault=_crash_after_moves(1))
@@ -1826,8 +2025,7 @@ def test_interrupted_second_deletion_is_recoverable(deployment):
     # The deletion of the earlier generation must not count as this one.
     config, users, _, browser = deployment
     older = removed(config, users)
-    url = "/watch/clients/add"
-    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+    recreate_client(browser, older)
     key, payloads = write_client(config, CLIENT)
     with pytest.raises(Crash):
         delete_client(config, key, CLIENT, users=users, actor="admin", fault=_crash_after_moves(1))
@@ -1884,8 +2082,7 @@ def test_restore_after_recreation_names_the_client(deployment):
     config, users, _, browser = deployment
     archive = removed(config, users)
     form = restore_form(browser, archive)
-    url = "/watch/clients/add"
-    assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+    recreate_client(browser, archive)
     response = browser.post(RESTORE, data=form)
     assert response.status_code == 409 and "same name" in response.text
 
@@ -2142,8 +2339,7 @@ def test_dashboard_backup_preserves_history_but_starts_a_new_restore(deployment,
     archive = removed(config, users, sync=0)
     saved = backup.create(config)
     if recreated:
-        url = "/watch/clients/add"
-        assert browser.post(url, data={"csrf": csrf(browser, url), "name": CLIENT}).status_code == 303
+        recreate_client(browser, archive)
     else:
         assert browser.post(RESTORE, data=restore_form(browser, archive)).status_code == 303
     monkeypatch.setattr(backup, "dashboard_job_id", lambda: 1)
@@ -2577,4 +2773,4 @@ def test_removed_notice_is_latest_action_and_scan_link_requires_run(deployment):
     form = restore_form(admin, archive, " Ｅxample client ")
     assert admin.post(RESTORE, data=form).status_code == 303
     page = admin.get("/watch/clients").text
-    assert "Client restored" in page and "Client deleted" not in page and ">Run a scan</a>" in page
+    assert "Client restored" in page and "Client removed" not in page and ">Run a scan</a>" in page

@@ -1,8 +1,8 @@
 """Forms and results for explicitly authorised client web assets."""
 
+from base64 import urlsafe_b64encode
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import hashlib
 import hmac
 import json
 import math
@@ -14,8 +14,8 @@ from urllib.parse import urlsplit
 from flask import Blueprint, abort, current_app, g, has_request_context, redirect, render_template, request, url_for
 
 from .clients import client_name, client_page
-from .dashboard import _text, requires
-from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, inventory_lock
+from .dashboard import DetectionChanged, _text, requires
+from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, confirm_client_name, inventory_lock
 from .dashboard_jobs import JobHistoryUnavailable, JobQueueFull, build_command
 from .dashboard_ops import require_accounts
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
@@ -291,7 +291,6 @@ _SYNC_MESSAGES = {
     "confirm-handover": "Auto can manage the selected rows after the next complete detection.",
     "ignore": "Product ignored until it changes.",
     "keep-version": "Kept the inventory version. Auto can no longer change this row.",
-    "update": "Updated the inventory version.",
     "remove": "Removed the product from the inventory.",
     "keep-removal": "Kept the product in the inventory. Auto can no longer change this row.",
     "reconsider": "The product is eligible for removal again after complete detection. It stays under manual control.",
@@ -446,13 +445,15 @@ def _check_fields(item):
     return fields
 
 
-def _check_key(item):
+def _check_key(client, item):
     # Keep long names out of the URL and never open a different detection after a refresh.
     identity = [item.get(k) for k in ("hostname", "vendor", "product", "ecosystem", "package", "cpe", "versions")]
-    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    data = json.dumps(["check", g.user.id, client, identity]).encode()
+    digest = hmac.digest(current_app.secret_key, data, "sha256")
+    return urlsafe_b64encode(digest[:16]).rstrip(b"=").decode("ascii")
 
 
-def query_product(config):
+def query_product(config, *, asset=None):
     """Resolve a Products link read-only, including on query and inventory prefill POSTs."""
     if "web" not in request.args:
         return None
@@ -465,12 +466,16 @@ def query_product(config):
         review = decode_json(read_bytes(output.with_name(output.name + ".review.json")))
         products, _, _ = _review_metadata(review, client)
     except (CVEBeaconError, OSError, ValueError):
-        abort(404)
+        products = ()
     for item in products:
-        if _check_key(item) == key and (fields := _check_fields(item)):
+        if asset is not None and item.get("asset_id") != asset:
+            continue
+        if _check_key(client, item) == key and (fields := _check_fields(item)):
             mode = "package" if "ecosystem" in fields else "cpe" if "cpe" in fields else "product"
             return dict(client=client, site=item.get("hostname", ""), key=key, mode=mode,
                         product=item.get("product", ""), fields=fields)
+    if request.method == "POST":
+        raise DetectionChanged
     abort(404)
 
 
@@ -504,8 +509,11 @@ def _report_state(item, marks):
     return "reported" if mark["version"] == web_reported.shown_version(item) else "changed"
 
 
-def _technology_rows(rows):
-    """One row per technology, in one pass over the already filtered product rows."""
+def _technology_rows(rows, products):
+    """Keep the monitoring badge across all sites while filtering the displayed rows."""
+    coverage = {}
+    for item in products:
+        coverage.setdefault(technology_key(item), set()).add(bool(item["covered_ids"]))
     groups = {}
     for item in rows:
         group = groups.setdefault(technology_key(item), {
@@ -525,7 +533,8 @@ def _technology_rows(rows):
         if rank > group["rank"] or (rank == group["rank"] == 0):
             group["rank"], group["label"], group["class"] = rank, item["confidence_label"], item["confidence_class"]
     result = []
-    for group in groups.values():
+    for key, group in groups.items():
+        group["partial"] = len(coverage[key]) > 1
         group["status"] = actions.best_status(entry["status"] for entry in group["items"])
         group["site_count"] = len(group["sites"])
         marked = [entry for entry in group["items"] if entry["mark"] is not None]
@@ -553,7 +562,7 @@ def _severity_level(score):
 
 def _cve_cell(items, findings):
     """Count distinct findings and keep a link to each contributing inventory row."""
-    from .tech_report import coverage_label
+    from .tech_report import UNDISCLOSED, coverage_label
 
     ids = {key for item in items for key in item["covered_ids"]}
     if not ids:
@@ -578,11 +587,12 @@ def _cve_cell(items, findings):
     if missing:
         label = " · ".join(filter(None, (label, f"Not monitored on {missing} of {len(sites)} sites")))
     scanned = {findings[key].version for key in assets if findings[key].version}
-    if scanned and scanned != {v for item in items for v in item["shown_versions"]}:
+    shown = {v for item in items for v in item["shown_versions"]} or {UNDISCLOSED}
+    if scanned and scanned != shown:
         label = " · ".join(filter(None, (label, "Scanned " + ", ".join(sorted(scanned)))))
     results = [findings[key] for key in assets]
     top = max((result.top for result in results if result.top is not None), default=None)
-    return {"state": state, "label": label, "assets": assets, "partial": partial,
+    return {"state": state, "label": label, "assets": assets,
             "count": len({identifier for result in results for identifier in result}), "level": _severity_level(top),
             "review": any(result.review for result in results)}
 
@@ -968,7 +978,9 @@ def create_web_blueprint(config):
                     try:
                         snapshot_rows, snapshot = read_web_snapshot(output, preserve_client=True)
                     except (CVEBeaconError, ValueError, OSError):
-                        error = error or "The saved snapshot is invalid; it will be skipped by scans"
+                        error = error or (
+                            "The saved detection could not be read. Run detection again, or remove all sites and "
+                            "results. Scans that include web snapshots stay incomplete until then.")
                 review_path = output.with_name(output.name + ".review.json")
                 if review_path.exists() or review_path.is_symlink():
                     detail = decode_json(read_bytes(review_path))
@@ -1041,7 +1053,9 @@ def create_web_blueprint(config):
         ))
         categories = sorted({c for item in products for c in item["category_labels"]}, key=str.casefold)
         site_names = sorted({_site_label(item) for item in products}, key=str.casefold)
-        flt = _filter_args(request.args, set(categories), set(site_names))
+        retry = page == "products" and request.method == "POST"
+        filters = request.form if retry else request.args
+        flt = _filter_args(filters, set(categories), set(site_names))
         chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
         matched = []
         for item in products:
@@ -1071,9 +1085,9 @@ def create_web_blueprint(config):
 
             by_category = flt["view"] == "category"
             by_tech = flt["view"] == "tech"
-            rows = _technology_rows(matched) if by_tech else matched
+            rows = _technology_rows(matched, products) if by_tech else matched
             product_pages = math.ceil(len(rows) / _ROW_LIMIT)
-            product_page = min(_sync_page_number(request.args, "page"), product_pages)
+            product_page = min(_sync_page_number(filters, "page"), product_pages)
             start = (product_page - 1) * _ROW_LIMIT
             if by_tech:
                 tech_rows = rows[start:start + _ROW_LIMIT]
@@ -1105,11 +1119,24 @@ def create_web_blueprint(config):
                     first["open"] = True
                 for number, item in enumerate(visible, start + 1):
                     _product_row(item, number)
+                if retry:
+                    for group in product_groups:
+                        for item in group["items"]:
+                            if not item["pickable"] or item["status"] != "review":
+                                continue
+                            typed = request.form.get("v-" + item["asset_id"])
+                            if typed is None or len(typed) > 100 or has_control_characters(typed):
+                                continue
+                            if error and typed.strip() and typed != item["prefill"]:
+                                group["open"] = True
+                                item["selection_error"], error = error, None
+                            item["prefill"] = typed
             can_check = g.accounts and {"view", "run"} <= g.permissions and not g.restore_warning
             for item in visible:
                 item["check_url"] = None
                 if can_check and item["status"] in {"ready", "review"} and _check_fields(item):
-                    item["check_url"] = url_for("query", client=client, web=_check_key(item))
+                    item["check_key"] = _check_key(client, item)
+                    item["check_url"] = url_for("query", client=client, web=item["check_key"])
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
@@ -1577,6 +1604,8 @@ def create_web_blueprint(config):
                             extra_changes.append(_audit_detail(client, _host(row), stored=True))
                         row.update(authorized_by=g.user.username, authorized_at=entry["authorized_at"])
             validate_allowlist(config, path, candidate)
+            if action == "add":
+                confirm_client_name(config, client)
             details = [_audit_detail(client, _host(row), stored=True)
                        for row in current["assets"]] if action == "remove-all" else [
                            _audit_detail(client, host, stored=action == "remove")]
@@ -1697,6 +1726,9 @@ def create_web_blueprint(config):
         flt = _filter_args(request.form, categories, sites)
         return actions.ready_picks(item for item in products if _matches(item, flt)), flt
 
+    class NoProductSelected(ConfigurationError):
+        """Keep the selection error beside the editable version."""
+
     def plan(client, *, preview=False):
         """Rebuild everything to add from saved data plus the asset IDs and versions typed."""
         from .tech_report import match_products
@@ -1712,7 +1744,7 @@ def create_web_blueprint(config):
                 "Too many products were selected at once. Select at most 2,000, or use Add all ready products.")
         picks = selected
         if mode == "selected" and not picks:
-            raise ConfigurationError("Select at least one product to add.")
+            raise NoProductSelected("Select at least one product to add.")
         versions = {pick: request.form.get("v-" + pick, "") for pick in set(picks)}
         profile, data, assets = _owned_inventory(config, client)
         products, snapshots = saved_products(client)
@@ -1818,6 +1850,19 @@ def create_web_blueprint(config):
         return redirect(url_for("web.changes", client=client, sync_result=action,
                                 sync_page=sync_page if sync_page > 1 else None), code=303)
 
+    @blueprint.post("/products/check")
+    @requires(("view", "run"))
+    def check_version():
+        """Carry the version from the matching saved detection into Check."""
+        asset = _text(request.args, "asset", required=True)
+        version = _text(request.form, "v-" + asset, limit=100)
+        if has_control_characters(version):
+            abort(400)
+        product = query_product(config, asset=asset)
+        if not product:
+            abort(400)
+        return redirect(url_for("query", client=product["client"], web=product["key"], version=version or None), code=303)
+
     @blueprint.post("/inventory/preview")
     @requires(MANAGE)
     def inventory_preview():
@@ -1833,6 +1878,8 @@ def create_web_blueprint(config):
                 skipped, unknown, flt, remaining = [], 0, None, 0
             else:
                 profile, data, _, rows, skipped, unknown, flt, remaining = plan(client, preview=True)
+        except NoProductSelected as exc:
+            return render(client, page="products", error=str(exc), status=400)
         except (ConfigurationError, ValueError, OSError, StateError, InventoryValidationError) as exc:
             return render(client, error=str(exc) if isinstance(exc, ConfigurationError)
                           else "The products could not be checked. Check storage and retry.", status=400)
@@ -1858,6 +1905,7 @@ def create_web_blueprint(config):
         except ConfigurationError as exc:
             return render(client, error=str(exc), status=409)
         try:
+            confirm_client_name(config, client)
             if request.form.get("action") == "sync-add":
                 current, identity, proposal, _ = sync_add_plan(client)
                 if _revision(current.previous) != revision or actions.digest([proposal.new]) != digest:
@@ -1976,6 +2024,8 @@ def create_web_blueprint(config):
             document, _ = read_allowlist(path, client)
             if not document["assets"]:
                 raise ConfigurationError("Save an attested web asset before running detection")
+            if action == "web-detect":
+                confirm_client_name(config, document["client"])
             argv = build_command(config, action, client=document["client"])
             job = manager().submit(action, started_by=g.user.username, argv=argv)
         except (RunInProgress, JobQueueFull) as exc:
