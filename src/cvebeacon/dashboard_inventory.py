@@ -281,7 +281,7 @@ def current_client_counts(config):
                 return None if warnings else Counter(asset.client.casefold() for asset in assets)
 
             return current_app.extensions["client_asset_counts"].get(stamp, read_counts)
-    except (OSError, CVEBeaconError, UnicodeError):
+    except (OSError, CVEBeaconError, ValueError, RecursionError):
         return None
 
 

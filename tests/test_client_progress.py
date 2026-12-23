@@ -15,6 +15,7 @@ import pytest
 from cvebeacon import dashboard
 from cvebeacon.client_progress import client_progress
 from cvebeacon.clients import client_page
+from cvebeacon.config import load_config
 from cvebeacon.models import Applicability, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 from cvebeacon.state import StateStore
@@ -536,6 +537,21 @@ def test_first_scan_outage_does_not_hide_later_complete_answers(page, source, ci
     assert "CISA or EU KEV Not listed → Not listed" in plain(body(browser))
 
 
+@pytest.mark.parametrize("source", ["nvd", "euvd", "cve_list"])
+def test_source_that_is_off_does_not_hide_saved_values(page, source):
+    path, browser = page
+    store = StateStore(path)
+    enabled = dict.fromkeys(("nvd", "euvd", "cve_list", "cisa_kev", "eu_kev"), "ok")
+    off = {**enabled, source: "disabled"}
+    scan(store, "2026-09-10", health(risk(score=4.2), **off))
+    scan(store, "2026-09-30", health(risk(score=4.2), **off))
+    scan(store, "2026-10-31", health(risk(score=8.7, cisa=True), **off))
+    for query in ({"month": "2026-10"}, {"date": "2026-09-30"}):
+        text = plain(body(browser, **query))
+        assert "CISA or EU KEV 0 → 1" in text and "CISA or EU KEV Not listed → Yes" in text
+        assert "CVSS 4.2 → 8.7" in text and "First seen not recorded" not in text
+
+
 def test_overview_names_findings_that_were_not_compared(page, monkeypatch):
     path, browser = page
     monkeypatch.setattr("cvebeacon.config.AppConfig.cvedb_active", lambda self: True)
@@ -966,6 +982,23 @@ def test_comparison_end_and_removed_client(page, monkeypatch):
     for counts in (None, {"alder": 1}):
         monkeypatch.setattr("cvebeacon.dashboard_inventory.current_client_counts", lambda config: counts)
         assert "No longer in the inventory" not in body(browser, client="ALDER")
+
+
+@pytest.mark.parametrize("name,data", [("list.csv", b"\0" * 64), ("list.yaml", b"- asset_id: 2026-99-99\n")],
+                         ids=["zeros", "impossible-date"])
+def test_unreadable_inventory_does_not_block_the_report(tmp_path, name, data):
+    config = write_config(tmp_path)
+    source = config.config_path.read_text(encoding="utf-8").replace("missing-inventory.csv", name)
+    config.config_path.write_text(source, encoding="utf-8", newline="\n")
+    (tmp_path / name).write_bytes(data)
+    app = dashboard.create_app(load_config(config.config_path))
+    store = StateStore(config.database_path)
+    for stamp in (THEN, NOW):
+        scan(store, stamp, risk())
+    browser = app.test_client()
+    text = body(browser)
+    assert "Still found · 1" in text and "No longer in the inventory" not in text
+    assert "Could not check" in browser.get("/watch/clients").text
 
 
 def test_last_month_link_and_validation(page, monkeypatch):
