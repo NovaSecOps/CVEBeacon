@@ -1530,6 +1530,62 @@ def test_schedule_names_other_target_before_replacement(ops, monkeypatch, system
     assert any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_schedule_distinguishes_interpreters_in_one_directory(ops, monkeypatch, system):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: system)
+    monkeypatch.setattr(sys, "argv", ["__main__.py"])
+    folder = config.config_path.parent / "Program Files"
+    old = folder / ("python-old.exe" if system == "Windows" else "python3.13")
+    monkeypatch.setattr(sys, "executable", str(old))
+    plan = scheduling.make_plan(config.config_path, 4)
+    state = {}
+    runner, calls = fake_scheduler(state)
+    if system == "Windows":
+        state["windows"] = scheduling._windows_xml(plan, now=datetime(2026, 11, 26))
+    else:
+        scheduling.install(plan, run=runner)
+    calls.clear()
+    app.extensions["dashboard_schedule_runner"] = runner
+    monkeypatch.setattr(sys, "executable", str(folder / ("python.exe" if system == "Windows" else "python3.14")))
+    login(client, "scheduler")
+    url = "/operations/schedule"
+    page = client.get(url).text
+    assert "different program path" in page and str(old) in html.unescape(page)
+    assert submit(client, url + "/install", mode="interval", every="6", command="watch").status_code == 409
+    assert not any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
+
+
+def test_schedule_recognizes_a_link_to_the_current_launcher(tmp_path, monkeypatch):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    config = tmp_path / "settings.toml"
+    launcher = tmp_path / "bin" / "cvebeacon"
+    launcher.parent.mkdir()
+    launcher.touch()
+    link = tmp_path / "cvebeacon"
+    try:
+        link.symlink_to(launcher)
+    except PermissionError:
+        if os.name == "nt":
+            pytest.skip("Creating symlinks requires Windows developer mode or permission")
+        raise
+    monkeypatch.setattr(sys, "argv", [str(launcher)])
+    command = shlex.join([str(link), "--config", str(config), "run"])
+    assert scheduling.native_schedule("Commands:\n  " + command, config, windows=False) == ("scan", None)
+
+    # Sharing a system interpreter does not make two virtual environments the same.
+    python = tmp_path / "python"
+    python.touch()
+    current = launcher.with_name("python")
+    current.symlink_to(python)
+    other = tmp_path / "other" / "python"
+    other.parent.mkdir()
+    other.symlink_to(python)
+    monkeypatch.setattr(sys, "executable", str(current))
+    command = shlex.join([str(other), "-m", "cvebeacon", "--config", str(config), "run"])
+    assert scheduling.native_schedule("Commands:\n  " + command, config, windows=False)[0] == "unknown"
+
+
 def test_schedule_accepts_both_ways_to_start_one_environment(tmp_path, monkeypatch):
     config, folder = tmp_path / "cvebeacon.toml", tmp_path / "venv" / "bin"
     monkeypatch.setattr(sys, "executable", str(folder / "python"))
@@ -1574,6 +1630,23 @@ def test_cli_schedule_names_other_target_before_replacement(tmp_path, monkeypatc
     capsys.readouterr()
     assert cli.main([*args, "install", "--every", "6", "--yes"]) == 0
     assert str(other) in capsys.readouterr().out and len(installed) == 1
+
+
+@pytest.mark.parametrize("command", [("status",), ("install", "--every", "6", "--yes")])
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_missing_scheduler_is_a_handled_error(tmp_path, monkeypatch, capsys, command, system):
+    config = make_config(tmp_path)
+    monkeypatch.setattr(scheduling.platform, "system", lambda: system)
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
+    monkeypatch.setattr(cli, "install", lambda *a, **kw: pytest.fail("unexpected installation"))
+
+    def missing(args, **kw):
+        assert args[:2] in (["crontab", "-l"], ["schtasks", "/Query"])
+        raise FileNotFoundError("missing scheduler")
+
+    monkeypatch.setattr(cli, "status", lambda **kw: scheduling.status(run=missing))
+    assert cli.main(["--config", str(config.config_path), "schedule", *command]) == 2
+    assert "could not be checked" in capsys.readouterr().err
 
 
 def test_cli_can_preview_but_not_replace_an_unreadable_schedule(tmp_path, monkeypatch, capsys):

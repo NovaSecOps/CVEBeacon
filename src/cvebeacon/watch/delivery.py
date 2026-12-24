@@ -920,7 +920,8 @@ def deliver_pending(
     hold_initial = (
         metadata.get("initial_mode", config.watch.initial) in ("backfill", "full")
         and "initial_evaluated_at" not in metadata
-        and bool(metadata.get("sync_nvd_error"))
+        and (bool(metadata.get("sync_nvd_error"))
+             or ("initial_mode" in metadata and "initialized_at" not in metadata))
     )
     since = (
         metadata.get("initial_window_start")

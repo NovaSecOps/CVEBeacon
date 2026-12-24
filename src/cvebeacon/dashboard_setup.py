@@ -25,6 +25,7 @@ from .errors import CVEBeaconError
 from .locking import OperationLock
 from .managed_inventory import has_managed_inventory
 from .watch.reported import format_timestamp
+from .watch.sync import last_sync_was_baseline
 
 STALE_SYNC_DAYS = 3
 STALE_BACKUP_DAYS = 7
@@ -209,8 +210,8 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
             "sources", SOURCES_TITLE, "unknown", WATCH_UNREADABLE,
             _link(viewer, "view", "watch.overview", "Open Watch overview", None),
         )
-    initial_pending = bool(meta.get("initial_mode") and not meta.get("initial_sync_completed_at"))
-    if initial_pending:
+    completion = "initialized_at" if meta.get("initial_mode") == "baseline" else "initial_sync_completed_at"
+    if meta.get("initial_mode") and not meta.get(completion):
         return _step(
             "sources", "Finish the first Watch download", "todo",
             "The first sync has not finished. Run it again if it stopped.",
@@ -252,6 +253,13 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
             f"The last sync started {age.days} days ago. Data may be out of date.",
             _link(viewer, "view", "watch.overview", "See sync details", None),
         )
+    if last_sync_was_baseline(meta):
+        return _step(
+            "sources", SOURCES_TITLE, "todo",
+            "Starting point set. Run Watch again to check for changes.",
+            _link(viewer, "run", "operations.index", "Open Operations",
+                  "Ask someone who may run jobs to run Watch again."),
+        )
     pending = [name for name in sources if not meta.get(f"sync_{name}_at")]
     if pending:
         return _step(
@@ -260,7 +268,8 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
         )
     return _step(
         "sources", SOURCES_TITLE, "done",
-        f"Watching {len(sources)} sources. Last sync {format_timestamp(last_sync_at)}.",
+        f"Watching {len(sources)} {'source' if len(sources) == 1 else 'sources'}. "
+        f"Last sync {format_timestamp(last_sync_at)}.",
     )
 
 
