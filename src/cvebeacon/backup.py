@@ -421,8 +421,8 @@ def _gzip_budget(size):
 
 
 def _compress_state(plain, row):
-    if not row["schema"]:
-        raise BackupError("Cannot compress scan history without a database schema version.")
+    if not row["schema"] or _history_size(plain) != (row["schema"], row["size"]):
+        raise BackupError("Cannot compress scan history with an invalid schema version or size.")
     path = plain.with_suffix(".db.gz")
     _require_space((path.parent, _gzip_budget(row["size"])))
     with os.fdopen(private_file(path, create=True, exclusive=True), "wb") as output:
@@ -483,8 +483,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             raise BackupError("data directory has too many databases for one backup")
         if compress_state and config.database_path.is_file():
             _, size = _history_size(config.database_path)
-            other = sum(_live_size(p) + _live_size(Path(str(p) + "-wal"))
-                        for p, role in targets if role != "state")
+            other = sum(_snapshot_size(p) for p, role in targets if role != "state")
             if include_secrets:
                 other += sum(_live_size(p) for p in _secret_files(config) if not p.is_symlink())
             _require_space((root, size + _gzip_budget(size) + other + _live_size(config.config_path)))
@@ -617,6 +616,8 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             except Exception as exc:
                 manifest_error = f"Could not replace {destination / BACKUP_MANIFEST} ({_detail(exc)})"
         sync()
+        if encoded:
+            _unchanged(*encoded)
         saved = _saved(destination, identifier)
         if saved is None or not saved.valid:
             raise BackupError("backup manifest is unreadable")
@@ -846,6 +847,8 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
         seen_paths.add(path)
         if type(row.get("exists")) is not bool:
             raise BackupError("invalid backup database existence marker")
+        if version == 3 and ("role" not in row or "schema" not in row):
+            raise BackupError("missing backup database role or schema")
         role = row.get("role")
         if role is not None and (not isinstance(role, str) or role not in {"state", "watch", "users", "jobs"}):
             raise BackupError("invalid backup database role")
@@ -913,8 +916,9 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
     if not isinstance(files, list) or not files:
         raise BackupError("invalid backup file list")
     if compressed:
-        if type(manifest["schema_versions"]["state"]) is not int:
-            raise BackupError("invalid compressed state schema version")
+        if not _valid_size(manifest.get("total_size")) or any(
+                v is not None and type(v) is not int for v in manifest["schema_versions"].values()):
+            raise BackupError("invalid compressed backup size or schema version")
         if any(isinstance(item, dict) and ENCODING_FIELDS.intersection(item)
                for item in (config_row, *secrets, *files)):
             raise BackupError("unexpected backup file encoding")
@@ -1642,30 +1646,44 @@ def _live_size(path):
         return 0
 
 
+def _snapshot_size(path):
+    # A WAL can hold many revisions of one page. SQLite copies only the latest committed image.
+    if not path.is_file() or not _live_size(Path(str(path) + "-wal")):
+        return _live_size(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        return _page_bytes(db)
+
+
 def _restore_space(config, manifest, section, databases, secrets, skip):
     """The expanded stage already occupies space. Allow for safety, other stages and journals."""
     data, store = config.database_path.parent, backup_root(config)
-    current = databases | {p.resolve() for p, _ in _configured_databases(config)} | _sqlite_files(data, store.resolve())
-    sizes = {p: _live_size(p) + _live_size(Path(str(p) + "-wal")) for p in current}
-    safety = sum(sizes.values()) + _live_size(config.config_path)
-    if secrets:
-        safety += sum(_live_size(p) for p in _secret_files(config, secrets))
+    configured = {p.resolve(): role for p, role in _configured_databases(config)}
+    current = databases | configured.keys() | _sqlite_files(data, store.resolve())
+    sizes = {p: _snapshot_size(p) for p in current}
+    keys = {p: _live_size(p) for p in _secret_files(config, secrets) if not p.is_symlink()} if secrets else {}
+    config_size = _live_size(config.config_path)
+    safety = sum(sizes.values()) + config_size + sum(keys.values())
     try:
         safety += sum(item.size for item in managed.enumerate_sources(config).files)
     except (OSError, CVEBeaconError):
         pass  # The safety copy can still save the databases without managed files.
-    costs = [(store, safety), (config.config_path.parent, manifest["config"]["size"])]
-    if section:
-        costs.append((data, sum(row["size"] for row in section["files"])))
+    costs = [(config.config_path.parent, max(config_size, manifest["config"]["size"]))]
     for row in manifest["secrets"]:
-        costs.append((Path(row["path"]).parent, row["size"]))
+        path = Path(row["path"])
+        keys[path] = max(keys.get(path, 0), row["size"])
+    costs.extend((p.parent, size) for p, size in keys.items())
     for row in manifest["databases"]:
         if row["exists"] and row["role"] not in skip:
             path = Path(row["path"])
             size = row.get("uncompressed_size", row["size"])
             stage = 0 if "encoding" in row else size
-            costs.append((path.parent, stage + 2 * max(size, sizes[path])))
-    _require_space(*costs)
+            costs.append((path.parent, stage + 2 * max(size, sizes.pop(path))))
+    # Undo stages every database in the safety copy, including live-only databases.
+    costs.extend((p.parent, 2 * size) for p, size in sizes.items() if size and configured.get(p) not in skip)
+    managed_size = sum(row["size"] for row in section["files"]) if section else 0
+    _require_space((store, safety), (data, managed_size), *costs)
+    return costs
 
 
 def _restore_locked(config, backup_id, include_managed, cleanup, progress):
@@ -1690,7 +1708,7 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
     if expanded:
         if expanded.target != restored.database_path.resolve() or expanded.target.parent != expanded.temporary.parent.resolve():
             raise BackupError("compressed state database path does not match the saved configuration")
-        _restore_space(config, manifest, section, databases, secrets, skip)
+        remaining = _restore_space(config, manifest, section, databases, secrets, skip)
         _check_staging(expanded.temporary, expanded.identity)
         _unchanged(*progress.encoded)
     shodan_internetdb.reset_restore_generation(config)
@@ -1706,6 +1724,8 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
     plan.prepare()
     try:
         if expanded:
+            # Local files carried into the new folders can take additional space.
+            _require_space(*remaining)
             _unchanged(*progress.encoded)
         _at(plan.marker, plan.mark)
         _require_idle(config, own_job)
@@ -2017,12 +2037,15 @@ def _growth(backups, path, schema, size, free):
     return estimate, months
 
 
+def _page_bytes(db):
+    return db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+
+
 def _history_size(path):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         (schema,), = db.execute("SELECT version FROM schema_info LIMIT 2")
-        size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
-        return schema, size
+        return schema, _page_bytes(db)
 
 
 def space_forecast(config: AppConfig, *, backups=None) -> dict:

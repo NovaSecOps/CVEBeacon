@@ -100,7 +100,8 @@ def test_read_compressed_copy(tmp_path, monkeypatch, managed):
     "encoding", "missing encoding", "second state", "no state", "absent", "other role",
     "filename", "plain name", "size", "negative", "hash", "missing size", "missing hash",
     "schema", "mode", "logical", "listing", "v2", "v2 metadata", "plain v3", "bad managed",
-    "config encoding", "file encoding", "zero stored", "schema type",
+    "config encoding", "file encoding", "zero stored", "schema type", "total type",
+    "watch schema type", "missing role", "missing schema",
 ])
 def test_strict_compressed_manifest(encoded, problem):
     config, saved, stored = encoded
@@ -129,6 +130,15 @@ def test_strict_compressed_manifest(encoded, problem):
         row["schema"] = data["schema_versions"]["state"] = None
     elif problem == "schema type":
         data["schema_versions"]["state"] = float(row["schema"])
+    elif problem == "watch schema type":
+        data["schema_versions"]["watch"] = float(watch["schema"])
+    elif problem == "total type":
+        data["total_size"] = float(data["total_size"])
+    elif problem == "missing role":
+        del watch["role"], data["schema_versions"]["watch"]
+    elif problem == "missing schema":
+        watch["role"] = None
+        del watch["schema"], data["schema_versions"]["watch"]
     elif problem == "config encoding":
         data["config"]["encoding"] = "gzip"
     elif problem == "file encoding":
@@ -383,6 +393,69 @@ def test_automatic_undo_of_compressed_restore(tmp_path, monkeypatch):
     assert not list(tmp_path.rglob(".backup-db-*"))
 
 
+def test_restore_needs_room_to_undo_a_live_only_database(encoded, tmp_path, monkeypatch):
+    config, saved, _ = encoded
+    with closing(sqlite3.connect(tmp_path / "extra.db")) as db, db:
+        db.execute("CREATE TABLE extra AS SELECT zeroblob(4000000)")
+    monkeypatch.setattr(backup, "_volume", lambda p: (2, 20_000_000) if p == saved.path.parent else (1, 3_000_000))
+    with pytest.raises(backup.BackupError, match="space"):
+        backup.restore(config, saved.id)
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+    assert not backup_restore.pending_restore(config)
+
+
+def test_restore_needs_room_to_undo_a_live_only_key(tmp_path, monkeypatch):
+    config = secret_config(tmp_path)
+    seed(config)
+    saved = backup.create(config, compress_state=True, include_secrets=True)
+    directory = tmp_path / "keys"
+    directory.mkdir(mode=0o700)
+    key = directory / "current.txt"
+    key.write_bytes(b"synthetic")
+    config = replace(config, sources=replace(config.sources, nvd_api_key_file=key))
+    monkeypatch.setattr(backup, "_volume", lambda p: (2, 0) if p == directory else (1, 10_000_000))
+    with pytest.raises(backup.BackupError, match="space"):
+        backup.restore(config, saved.id)
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+
+
+def test_restore_rechecks_room_after_carrying_local_files(tmp_path, monkeypatch):
+    config, saved = example(tmp_path)
+    encode(saved)
+    (config.inventory_directory / "local.csv").write_bytes(b"x" * 3_000_000)
+    kept = tmp_path / backup_restore.KEPT
+
+    def volume(directory):
+        used = sum(p.stat().st_size for p in kept.glob("*/.new/inventories/local.csv"))
+        return (2, 10_000_000) if directory == saved.path.parent else (1, 3_010_000 - used)
+
+    monkeypatch.setattr(backup, "_volume", volume)
+    monkeypatch.setattr(backup_restore.Folders, "mark", lambda plan: pytest.fail("started publication"))
+    with pytest.raises(backup.BackupError, match="space"):
+        backup.restore(config, saved.id)
+    check(config, False)
+    assert not backup_restore.pending_restore(config)
+
+
+@pytest.mark.parametrize("operation", ["create", "restore"])
+def test_snapshot_space_counts_committed_pages_once(encoded, monkeypatch, operation):
+    config, saved, _ = encoded
+    with closing(sqlite3.connect(config.watch.database)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        for _ in range(4):
+            db.execute("UPDATE backup_sentinel SET value=randomblob(700000)")
+            db.commit()
+        assert Path(str(config.watch.database) + "-wal").stat().st_size > 2_000_000
+        store = saved.path.parent
+        monkeypatch.setattr(backup, "_volume", lambda p: (2, 2_000_000) if p == store else (1, 20_000_000))
+        if operation == "create":
+            result = backup.create(config, compress_state=True)
+        else:
+            result = backup.verify(config, backup.restore(config, saved.id)["safety"])
+        assert result.total_size < 2_000_000
+
+
 def test_staged_state_changed_after_review_clearing(tmp_path, monkeypatch):
     config, saved = example(tmp_path)
     encode(saved)
@@ -531,6 +604,32 @@ def test_writer_without_scan_history_leaves_legacy_format(tmp_path):
     saved = backup.create(config, compress_state=True)
     assert not saved.compressed and manifest(saved)["version"] == 2
     assert not config.database_path.exists()
+
+
+def test_writer_detects_state_lost_during_managed_copy(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    stage = backup.managed_payload.stage
+
+    def interrupted(config, directory):
+        section = stage(config, directory)
+        next(directory.glob("*.db.gz")).unlink()
+        return section
+
+    monkeypatch.setattr(backup.managed_payload, "stage", interrupted)
+    with pytest.raises(backup.BackupError, match="verify"):
+        backup.create(config, compress_state=True)
+    assert values(config.database_path) == ["state original"]
+
+
+def test_compressed_writer_cannot_round_a_damaged_schema_version(tmp_path):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    with closing(sqlite3.connect(config.database_path)) as db, db:
+        db.execute("UPDATE schema_info SET version=version+0.5")
+    with pytest.raises(backup.BackupError, match="schema"):
+        backup.create(config, compress_state=True)
+    assert not backup.list_backups(config)
 
 
 @pytest.mark.parametrize("managed", ["included", "omitted", "failed"])

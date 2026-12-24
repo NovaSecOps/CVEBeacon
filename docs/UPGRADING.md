@@ -325,8 +325,10 @@ before switching releases.
    version is still installed, run `cvebeacon --config CONFIG backup create`
    without `--compress-state`, then `cvebeacon --config CONFIG backup verify BACKUP_ID`.
    Check for missing managed files and copy the whole ID folder to private
-   storage outside the backup store. Keep the matching pre-upgrade recovery
-   set too. A new copy cannot make an older release read a newer database schema.
+   storage outside the backup store. This command leaves out password and key
+   files. Save them and the [other separate files](#back-up) from the same
+   point in time. Keep the matching pre-upgrade recovery set too. A new copy
+   cannot make an older release read a newer database schema.
 2. **0.5.0** — [clear any timer pause](#going-back-to-050) with 0.6.0 still selected.
    Keep the compatible data and skip the backup restore.
 

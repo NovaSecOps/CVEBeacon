@@ -96,11 +96,17 @@ Growth compares the original sizes of scan history. The list shows stored sizes.
 - Restore expands once beside the live database. Allow room there for the full
   replacement and SQLite journals, plus the other databases, managed files
   and any folders kept during restore. The backup disk also needs room for
-  a full uncompressed safety copy. Add these amounts on a shared disk.
+  a full uncompressed safety copy. Undo can need space to stage databases and
+  keys that exist only in that safety copy. Add these amounts on a shared disk.
 
-If a space check fails, free space on the named disk and try again. A check
-cannot reserve space against other writers. After a forced stop, keep any
-restore marker and follow [the recovery steps](#finishing-an-interrupted-restore).
+SQLite can log several changes to the same page. The space check counts each
+page once for the snapshot. Restore checks free space again after copying
+local files into the new folders, before replacing live files. If a check
+fails, free space on the named disk and try again. A check cannot reserve
+space against other writers.
+
+After a forced stop, keep any restore marker and follow
+[the recovery steps](#finishing-an-interrupted-restore).
 Folders without a published manifest stay out of the list. Inspect them and
 any private `.backup-db-*` files after recovery and before removing them.
 
@@ -280,6 +286,13 @@ Included secret files are restored with the databases. An external key can be
 restored if either the current or the saved configuration names it. On Windows,
 close programs writing to the configuration or key files and clear any read-only
 attributes on those targets before restoring.
+
+Restore must first load the current configuration. If a missing key prevents
+that, put back your separate copy of the key. If the key is in the backup
+instead, stop writers and keep a private copy of the current configuration.
+Temporarily use a valid configuration at the same path without the missing
+key reference. Keep the same database and backup paths. Restore the backup
+and check the saved configuration and key before restarting.
 
 ## Settings
 
