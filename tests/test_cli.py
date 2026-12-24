@@ -146,7 +146,7 @@ def test_timer_control_disable_works_without_runtime_config(monkeypatch, capsys)
     assert called == [("disable", {})]
     output = capsys.readouterr().out
     assert "dashboard schedule control disabled" in output
-    assert "direct timer" in output and "saved pause" in output and "enable" in output
+    assert "--if-due" in output and "any pause" in output and "schedule resume" in output
 
 
 def test_timer_control_enable_passes_explicit_data_dir_without_loading_config(tmp_path, monkeypatch, capsys):

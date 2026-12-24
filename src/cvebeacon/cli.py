@@ -1511,8 +1511,8 @@ def run(args: argparse.Namespace) -> int:
         else:
             print(scheduling.timer_control(args.action))
             if args.action == "disable":
-                print("The direct timer runs on its original schedule when active. "
-                      "Any saved pause applies again when you enable dashboard control.")
+                print("A service that runs with --if-due still follows the saved schedule and any pause. "
+                      "Use schedule resume to restart automatic runs. Other services run on the timer's own schedule.")
         return 0
     from .update_transaction import ensure_ready
     transaction = ensure_ready(args.command)

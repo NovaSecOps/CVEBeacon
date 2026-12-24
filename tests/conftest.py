@@ -10,7 +10,10 @@ import pytest
 
 @pytest.fixture(scope="session", autouse=True)
 def compiled_templates():
-    """Reuse only Jinja bytecode. Each app still has its own environment and globals."""
+    """Reuse only Jinja bytecode. Each app still has its own environment and globals.
+
+    Autoescape and filters on constant text are fixed by the first compilation.
+    """
     from flask import Flask
     from jinja2 import BytecodeCache
 
