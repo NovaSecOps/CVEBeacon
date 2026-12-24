@@ -591,7 +591,9 @@ def client_progress():
         if not report or not report["clients"]:
             abort(503 if report is None else 404)
         name, data = workbook(report, report["clients"][0])
-        return send_file(BytesIO(data), as_attachment=True, download_name=name)
+        # Python 3.11 on Windows does not know this file type.
+        return send_file(BytesIO(data), as_attachment=True, download_name=name,
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     if month:
         selection = {"month": month.isoformat()[:7]}
     else:
