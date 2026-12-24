@@ -78,7 +78,7 @@
 {% if nav_shown %}<div class="nav-group">{% if group %}<p class="nav-heading">{{ group }}</p>{% endif %}<ul>{% for endpoint, label, icon in nav_shown %}<li><a href="{{ url_for(endpoint) }}"{% if nav_current == endpoint %} aria-current="page"{% endif %}><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-{{ icon }}"/></svg><span>{{ label }}</span></a></li>{% endfor %}</ul></div>{% endif %}{% endfor %}
 </nav>{% endif %}
 <div class="main-col">
-<main id="content" tabindex="-1"{% if g.restore_warning and request.endpoint != 'login' %} class="restore-pending"{% endif %}>
+<main id="content" tabindex="-1"{% if request.method == 'POST' %} data-submitted{% endif %}{% if g.restore_warning and request.endpoint != 'login' %} class="restore-pending"{% endif %}>
 {% if g.restore_warning %}<p role="alert" class="warning break">
 {% if not nav_can.admin %}An administrator has to finish a restore
 {% elif g.restore_record.unreadable and request.blueprint != 'backups' %}The restore marker is unreadable. <a href="{{ url_for('backups.index') }}">See recovery instructions</a>

@@ -41,6 +41,10 @@
 {% call card('Current status', 'What this server currently has installed for CVEBeacon.') %}
 {% if status_error %}
 {% call callout('warning', 'Schedule status is unavailable') %}<p>{{ status_error }}</p><p>Check that this computer allows the dashboard account to manage scheduled tasks.</p>{% endcall %}
+{% elif cron_hint %}
+{% call callout('warning', 'Cannot pause or resume this schedule') %}<p>{{ cron_hint }}</p>{% endcall %}
+{% elif replacement %}
+{% call callout('warning', 'Check the existing schedule') %}<p class="break">The current schedule uses {{ replacement.target }}. Installing here will replace it.</p>{% endcall %}
 {% elif status_text == 'not installed' %}
 <p>{{ badge('Not installed', 'neutral') }}</p>
 <p>CVEBeacon does not run automatically yet. Install a schedule below, or ask an administrator to do it.</p>
@@ -104,6 +108,7 @@
 {% call card('Install or update') %}<p>The dashboard will not install a schedule in this setup.</p>{% endcall %}
 {% else %}
 {% call card('Install or update', 'Choose how often CVEBeacon should run and what it should do. Installing replaces any schedule the dashboard set up before.') %}
+{% if update_policy %}{% call callout('warning') %}<p>The updater cannot install updates while this cron schedule exists, even when paused.</p>{% endcall %}{% endif %}
 <form method="post" class="stack" action="{{ url_for('operations.schedule_install') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="schedule-mode">How often</label>
@@ -128,7 +133,8 @@
 <input id="schedule-password" name="password" type="password" maxlength="1024" autocomplete="off" disabled aria-describedby="schedule-password-help">
 <p class="help" id="schedule-password-help">A Windows logged-out task stores the password with the operating system task service. The dashboard passes it to the existing installer and does not keep or log it.</p></div>
 {% endcall %}
-<div class="form-actions">{{ button('Install schedule') }}</div>
+{% if replacement %}<div class="field field-check"><input id="schedule-replace" type="checkbox" name="replace" value="{{ replacement.token }}" required><label class="break" for="schedule-replace">Replace the schedule that uses {{ replacement.target }}.</label></div>{% endif %}
+<div class="form-actions">{{ button('Replace schedule' if replacement else 'Install schedule') }}</div>
 </form>
 {% endcall %}
 {% endif %}
@@ -137,7 +143,7 @@
 {% call card('Remove a managed cron schedule', 'This removes only the dashboard-managed cron entry. The systemd timer will continue to run.', tone='danger') %}
 <form method="post" action="{{ url_for('operations.schedule_remove') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirm" value="remove">{{ button('Remove managed cron schedule', kind='danger', confirm='Remove the managed cron schedule? The systemd timer will continue to run.') }}</form>
 {% endcall %}
-{% else %}
+{% elif not replacement %}
 {% call card('Remove the schedule', 'Removing stops all automatic runs. You can install a schedule again later.', tone='danger') %}
 <form method="post" action="{{ url_for('operations.schedule_remove') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirm" value="remove">{{ button('Remove the CVEBeacon schedule', kind='danger', confirm='Remove the schedule? CVEBeacon will stop running automatically.') }}</form>
 {% endcall %}

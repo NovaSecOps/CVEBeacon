@@ -417,7 +417,7 @@ def sync_watch(
         )
 
     api_key = config.nvd_api_key()
-    nvd_before = http.requests
+    nvd_error: str | None = None
     nvd_records = nvd_new = nvd_changed = 0
     lookup_failures = 0
     touched: set[str] = set(policy_touched)
@@ -428,16 +428,35 @@ def sync_watch(
         touched.update(identifiers)
     nvd_before = http.requests
     pending_windows = list(reversed(feeds.nvd_windows(nvd_start, nvd_end)))
+    if not pending_windows and (initial_run or metadata.get("sync_nvd_error")):
+        # A clock correction can leave no window to retry. It cannot prove recovery.
+        error = SourceError("nvd", "no window to retry yet. Check the system clock.")
+        nvd_error = str(error)
+        if initial_run:
+            _record_sync_status(store, (SourceSummary("nvd", error=nvd_error), *summaries), now)
+            raise error
     first_commit = True
     while pending_windows:
         window_start, window_end = pending_windows.pop()
-        feed = feeds.fetch_nvd_window(
-            http,
-            start=window_start,
-            end=window_end,
-            api_key=api_key,
-            interval=interval,
-        )
+        try:
+            feed = feeds.fetch_nvd_window(
+                http,
+                start=window_start,
+                end=window_end,
+                api_key=api_key,
+                interval=interval,
+            )
+        except SourceError as exc:
+            # Keep completed windows. Only the first NVD import must stop here.
+            nvd_error = str(exc)
+            failed = SourceSummary(
+                "nvd", http.requests - nvd_before, nvd_records, nvd_new, nvd_changed,
+                error=nvd_error,
+            )
+            _record_sync_status(store, (failed, *summaries), now)
+            if initial_run:
+                raise
+            break
         if feed.split:
             middle = window_start + (window_end - window_start) / 2
             pending_windows.append((middle, window_end))
@@ -460,17 +479,6 @@ def sync_watch(
         nvd_new += counts.new
         nvd_changed += counts.changed
         touched.update(counts.touched_ids)
-
-    if initial_run and first_commit:
-        meta = {
-            "nvd_cursor": nvd_end.isoformat(),
-            "initial_mode": mode,
-            "initial_window_start": initial_window_start.isoformat(),
-            "initialized_at": initialized_at,
-        }
-        if "euvd" in watch.sources and "euvd_cursor" not in metadata:
-            meta["euvd_cursor"] = intended_euvd_start.isoformat()
-        store.set_metadata(meta)
 
     nvd_requests = http.requests - nvd_before
 
@@ -869,7 +877,9 @@ def sync_watch(
         include_euvd="euvd" in watch.sources,
     )
     lookup_before = http.requests
-    for row in store.due_lookups(now=now, limit=LOOKUP_LIMIT):
+    # Keep new triggers queued without spending attempts during an outage.
+    lookups = () if nvd_error else store.due_lookups(now=now, limit=LOOKUP_LIMIT)
+    for row in lookups:
         try:
             result = feeds.fetch_nvd_cve(
                 http, row.cve_id, api_key=api_key, interval=interval
@@ -895,6 +905,7 @@ def sync_watch(
             nvd_new,
             nvd_changed,
             lookup_failures=lookup_failures,
+            error=nvd_error,
         ),
     )
 
@@ -981,11 +992,34 @@ def euvd_progress(metadata: Mapping[str, str]) -> str:
     return ""
 
 
+def kev_counts(status, sources):
+    """Keep positive NVD evidence when the CISA list is off. An unread list is unknown, not zero."""
+    def count(name):
+        matches = status[f"{name}_watched"]
+        if f"{name}_kev" not in sources:
+            return f"{matches or 'Unknown'} (list off)"
+        synced = status.get("meta", {}).get(f"sync_{name}_kev_success_at")
+        return matches if matches or status[f"{name}_kev"] or synced else "Unknown (not synced yet)"
+
+    lists = f"CISA {count('cisa')}, EU {count('eu')}"
+    return status["any_watched"] or ("Unknown" if "Unknown" in lists else 0), lists
+
+
+BASELINE_MESSAGE = ("Starting point set. Later runs look for changes. "
+                    "Zero requests means Watch did not contact that source.")
+
+
+def last_sync_was_baseline(meta: Mapping[str, str]) -> bool:
+    return (meta.get("initial_mode") == "baseline" and bool(meta.get("initialized_at"))
+            and meta["initialized_at"] == meta.get("last_sync_at"))
+
+
 def watch_status(watch: WatchConfig) -> str:
     _require_enabled(watch)
     store = WatchStore(watch.database)
     status = store.status(catalogs=watch.sources)
     meta = status["meta"]
+    total, lists = kev_counts(status, watch.sources)
     euvd_cursor = f"euvd cursor: {meta.get('euvd_cursor', 'not set')}"
     if "euvd" in watch.sources:
         progress = euvd_progress(meta)
@@ -1005,21 +1039,31 @@ def watch_status(watch: WatchConfig) -> str:
         euvd_cursor,
         cve_list_cursor,
         f"epss score date: {status['epss_date'] or 'not set'}",
-        f"rows: {status['rows']}",
+        f"Stored CVEs: {status['rows']}",
         f"euvd items: {status['euvd_items']}",
         f"KEV catalog entries: CISA {status['cisa_kev']}, EU {status['eu_kev']}",
-        f"watched CVEs in KEV: {status['any_watched']} "
-        f"(CISA {status['cisa_watched']}, EU {status['eu_watched']})",
+        f"Stored CVEs in KEV: {total} ({lists})",
         f"with active SSVC: {status['active_ssvc']}",
         f"with EPSS: {status['epss_rows']}",
         f"lookups pending/backing off: {status['lookups']}",
         f"reported to clients: {status['reported']}",
     ]
+    for source in watch.sources:
+        prefix = f"sync_{source}"
+        if not meta.get("last_sync_at") or meta.get(f"{prefix}_at") != meta["last_sync_at"]:
+            result = "not checked"
+        elif meta.get(f"{prefix}_error"):
+            result = "failed"
+        else:
+            result = "OK" if meta.get(f"{prefix}_requests") != "0" else "no request"
+        lines.append(f"{source}: {result}")
+    if last_sync_was_baseline(meta):
+        lines.append(BASELINE_MESSAGE)
     for row in store.delivery_status(channel.name for channel in watch.channels):
         lines.append(
-            f"channel {row.channel}: pending {row.pending}, "
+            f"channel {row.channel}: Waiting {row.pending}, "
             f"failed {row.failed} ({row.given_up} given up), "
-            f"ambiguous {row.ambiguous}, sending {row.sending}, last success "
+            f"Unsure {row.ambiguous}, sending {row.sending}, last success "
             f"{row.last_success or 'never'}"
         )
     return "\n".join(lines)

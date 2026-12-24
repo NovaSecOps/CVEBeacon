@@ -10,23 +10,9 @@ The tool is deliberately conservative. A missing CPE, empty search result, unsup
 
 A source installation requires Python 3.11 or newer, DNS, and outbound HTTPS access described in [network requirements](NETWORK_REQUIREMENTS.md).
 
-Windows PowerShell:
-
-```console
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
-.venv\Scripts\python.exe -m pip install .
-.venv\Scripts\cvebeacon.exe --help
-```
-
-Linux:
-
-```console
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade 'pip>=26.2'
-.venv/bin/python -m pip install .
-.venv/bin/cvebeacon --help
-```
+Follow the [quick start](../README.md#quick-start) to install CVEBeacon,
+create an administrator and scan a CSV. The commands below assume the same
+terminal and data folder. Continue with [alerts, scheduling and backups](SETUP.md).
 
 Show the installed Core version with `cvebeacon --version`.
 Use `--verbose` before the command for detailed logging. The short forms
@@ -36,37 +22,23 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ## 3. Initial configuration
 
+Use the [quick start configuration](../README.md#create-the-administrator)
+or the [setup wizard](SETUP.md#setup-wizard). The file
+`cvebeacon.example.toml` points to sample data. If you copy it, change
+`[inventory] path` to your file before validating.
+
+Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one.
+
 ### Set up from the dashboard
 
-On **Home**, follow the next step to the **Getting started** checklist
-at the bottom of the page. It guides you through turning on watch data and completing the first
-sync, setting up and testing an alert channel, choosing a rule, adding an
-inventory, installing a schedule, and making a backup. Inventory comes before
-client setup, and its client assignment is optional. The list reflects recorded
-settings and activity; it is not a coverage guarantee. **Done** means only that
-the condition for that step is recorded. A successful channel test
-means the destination service accepted the message, so check the destination
-yourself. The dashboard keeps the last 200 finished jobs in history; older
-channel tests eventually leave that history. See the [dashboard guide](DASHBOARD.md)
-for details.
+After creating the administrator, run `cvebeacon serve` and sign in at
+`http://127.0.0.1:8787`. On **Home**, open **Getting started**. Inventory comes first if
+configured, already present or explicitly enabled with `[inventory] managed = true`
+(as in the wizard). Otherwise it comes after the rule. Upload is optional for Watch. See the [checklist](DASHBOARD.md#home-setup-checklist)
+for what **Done** means and [guided setup](SETUP.md#dashboard-setup)
+to add an alert channel.
 
-To add an alert destination, open **Configuration → Alert channels → Guided
-setup**. Choose the channel type, enter its details, review and save the
-change, then send a test. Use the full channel form for options not shown in
-the guided setup.
-
-Copy `cvebeacon.example.toml` to `cvebeacon.toml`. Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one. The minimum configuration is:
-
-```toml
-[inventory]
-path = "inventory.csv"
-
-[inventory.columns]
-asset_id = "asset_id"
-vendor = "vendor"
-product = "product"
-version = "version"
-```
+### Inventory fields
 
 The legacy product path requires `asset_id`, `vendor`, and `product` as nonblank text; `version` is optional on every path. Explicit package/PURL/CPE/commit identities may omit generic fields; see [identity rules and optional mappings](IDENTITY.md). Asset IDs must be unique without regard to case. CVEBeacon normalizes surrounding whitespace but does not rewrite the source inventory. Store versions as text, including `7.0`, `7.0.0`, and leading zeros; numeric, date, boolean, and compound values are rejected because their original spelling cannot be recovered reliably. Quote versions in JSON and YAML and format Excel cells as text before entering them.
 
@@ -334,7 +306,8 @@ contact is for reference and receives no automatic notifications.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved
-web asset results. **Saved** shows the last save or file modification time
+web asset results. **Automatic inclusion off** means saved web results do
+not automatically join the scan. **Saved** shows the last save or file modification time
 in UTC when available. For web results it shows when the newest file was
 written.
 Choose **Browse assets** to search the current inventory.
@@ -622,12 +595,25 @@ timer, compare the [scheduled times and results](DASHBOARD.md#home).
 If the scan is old or the latest attempt failed or is unfinished, Home shows
 a warning and the last known counts. A zero says **Not known**, including
 in the severity breakdown. Asset coverage warnings alone do not hide zeros.
+
+If a scan stops unexpectedly, the next inventory run or timer check that
+gets the scan lock marks the attempt as interrupted. A saved result stays
+in the scan history.
+
+If the clock was wrong and a stored scan is dated in the future, **Home**,
+`scan` and `run` show the stored time in UTC. **Home** and **Findings**
+can miss newer results until another scan is saved at or after that time.
+Check the server clock and run a scan then.
+
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,
 including retained results. In **Findings**, totals cover every page matching
-your filters. Use **Show these** to change the selection. Coverage links count assets
-with unresolved coverage separately.
+your filters. On a zero count, **Switch to CISA KEV** replaces the
+applicability filter. Switching to **Needs review** or another applicability
+list clears the CISA KEV filter. Both keep your work list and other filters.
+Coverage links count assets without a conclusive result, including new assets
+that have yet to be scanned.
 
 Check **Last observed** for the date and any reason the result was retained.
 Use **Filters → Observation** to choose **Latest scan**, **Retained**
@@ -639,7 +625,8 @@ See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed
 channel. Scan totals count findings, including those grouped into one row.
 Open **Alerts** to see each alert's delivery status. Mixed outcomes show
 channel counts. **Waiting** means queued and **Sending** means delivery is
-underway. A report mark records a separate action. For waiting or failed
+underway. **Unsure** means the message may have arrived. Check the destination
+before retrying. A report mark records a separate action. For waiting or failed
 deliveries, select **Recent deliveries** to open the CVE's **Events** section.
 **Latest recorded failure** shows the most recent failure time still recorded for
 the matching channels. A retry can replace that time.
@@ -651,6 +638,12 @@ Source health is recorded per asset and source. Home summarises observations by 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
 During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
+
+When a scan keeps an earlier product assessment, a newer EPSS score for the same target and CVE still replaces the old one. This includes decreases. The score, percentile, date and evidence update together. A failed, missing or older answer leaves them unchanged. In Findings and on the asset page, open **Evidence and assessment** to see the EPSS date. It can be later than **Last observed**. EPSS alone creates no scan alert or history event.
+
+If a later scan gets an older dated EPSS score for the same product and CVE,
+Findings keeps the newer verified score. The scan report shows the answer
+received during that scan, so the dates can differ.
 
 When a core source or KEV list recovers for the same target, monitoring updates the evidence silently if applicability, rejection status, score, CVSS version and positive KEV listings are unchanged. Changes to affected versions still trigger alerts during an EPSS outage or a package metadata outage when OSV is healthy.
 
@@ -665,6 +658,8 @@ cvebeacon doctor
 cvebeacon doctor --live
 cvebeacon source-status
 ```
+
+With an inventory, `doctor` shows scan history size, free disk space and estimated monthly growth under `space`. The time left covers history alone. Free up space if the next full backup cannot fit or less than a month remains. This warning leaves the exit code unchanged.
 
 `doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
 
@@ -770,14 +765,23 @@ cvebeacon --config /absolute/path/cvebeacon.toml schedule install --dry-run
 cvebeacon --config /absolute/path/cvebeacon.toml schedule install
 ```
 
-The interactive setup asks for an interval or fixed times, shows the proposal, and requires confirmation. Fixed times use `--times 07:00,19:00`; `--command scan|watch|both` selects the action and defaults to the configured mode. For automation, provide a value such as `--every 4h --yes`; Windows accepts 2 through 24 whole hours, while Linux cron accepts 2, 3, 4, 6, 8, 12, or 24. Inspect and remove with `schedule status` and `schedule remove`. See [scheduling](SCHEDULING.md) for exact ownership and safe manual native scheduling.
+Without a time or interval, `schedule install` asks for the interval in hours.
+The preview shows the plan without installing it. Check any warning about another
+configuration or program path. Installation asks before replacing that schedule.
+For automation, `--every 4h --yes` skips the question and can replace another
+installation's schedule.
+
+Fixed times use `--times 07:00,19:00`. Choose `--command scan|watch|both` or
+keep the configured mode. Windows accepts 2 through 24 whole hours. Linux cron
+accepts 2, 3, 4, 6, 8, 12 or 24. Inspect and remove with `schedule status` and
+`schedule remove`. See [scheduling](SCHEDULING.md) for ownership and manual installation.
 
 Ensure the scheduled account can read the inventory/configuration, write state/reports, reach source endpoints, and obtain notification environment variables.
 
 ## 14. Standalone use and upgrades
 
-The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Back up the SQLite file before a version upgrade. Run `doctor`, an inventory validation, and a dry-run schedule proposal after replacement. Reinstall the native schedule if the executable path changed.
+The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Follow [upgrading](UPGRADING.md) for your version. Stop jobs, verify a complete backup and keep any extra files before switching executables. Validate inventory if used and preview the new schedule before enabling it.
 
 The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception. Authenticated operators can start scans, watch runs, evaluations, deliveries and channel tests as single-flight background jobs with bounded logs and audited history, and can install or remove the native schedule where the host setup is safe. See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
 
-State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. Back up the database while the scanner and dashboard are stopped before upgrading; to roll back to an older application, restore that matching backup. Historical scans do not acquire invented coverage or attempt metadata.
+State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.

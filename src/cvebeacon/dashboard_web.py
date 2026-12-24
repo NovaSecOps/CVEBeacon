@@ -171,7 +171,7 @@ def _ready_product_count(config, client, output, products):
         try:
             managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
-            pass
+            return None
     match_products(client, products, snapshots, managed_assets)
     return actions.ready_count(products)
 
@@ -575,11 +575,13 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(items, findings):
+def _cve_cell(items, findings, *, inventory_unavailable=False):
     """Count distinct findings and keep a link to each contributing inventory row."""
     from .tech_report import UNDISCLOSED, coverage_label
 
     ids = {key for item in items for key in item["covered_ids"]}
+    if inventory_unavailable and not ids:
+        return {"label": "Unavailable"}
     if not ids:
         item = next((item for item in items if item["inventory_versions"]), items[0])
         label = coverage_label(item, pending="Unavailable")
@@ -599,7 +601,7 @@ def _cve_cell(items, findings):
         state = "coverage_unknown"
     assets = sorted(key for key in ids if findings and findings.get(key))
     label = coverage_label({"coverage": state, "possible": any(item["possible"] for item in items)})
-    if missing:
+    if missing and not inventory_unavailable:
         label = " · ".join(filter(None, (label, f"Not monitored on {missing} of {len(sites)} sites")))
     scanned = {findings[key].version for key in assets if findings[key].version}
     shown = {v for item in items for v in item["shown_versions"]} or {UNDISCLOSED}
@@ -1071,6 +1073,8 @@ def create_web_blueprint(config):
         retry = page == "products" and request.method == "POST"
         filters = request.form if retry else request.args
         flt = _filter_args(filters, set(categories), set(site_names))
+        if managed_warning:
+            flt["inv"] = "any"
         chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
         matched = []
         other_filters = dict(flt, rep="any")
@@ -1083,9 +1087,10 @@ def create_web_blueprint(config):
                     matched.append(item)
         active_filters = _filter_params(flt)
         flt["active"] = bool(active_filters)
-        can_add = bool(g.accounts and config.managed_inventory and {"view", "manage_inventory"} <= g.permissions)
+        can_add = bool(not (managed_warning and page == "products") and g.accounts and config.managed_inventory
+                       and {"view", "manage_inventory"} <= g.permissions)
         can_report = bool(g.accounts and "report" in g.permissions)
-        ready_total = chips["ready"] = actions.ready_count(products)
+        ready_total = chips["ready"] = 0 if managed_warning else actions.ready_count(products)
         ready_shown = actions.ready_count(matched) if active_filters else ready_total
         quick = []
         for levels, label in (
@@ -1133,7 +1138,8 @@ def create_web_blueprint(config):
                         items.sort(key=lambda i: (i["display_name"].casefold(), i["site_label"].casefold()))
                     page_items = items[first:last]
                     product_groups.append(dict(title=name, primary=name if by_category else "",
-                                               items=page_items, count=len(items), badges=_status_badges(items),
+                                               items=page_items, count=len(items),
+                                               badges=[] if managed_warning else _status_badges(items),
                                                open=name == flt["category" if by_category else "site"]))
                     visible.extend(page_items)
                 if by_category and not any(group["open"] for group in product_groups):
@@ -1162,7 +1168,8 @@ def create_web_blueprint(config):
                     item["check_url"] = url_for("query", client=client, web=item["check_key"])
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
-                row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
+                row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings,
+                                       inventory_unavailable=bool(managed_warning))
         filter_chips = []
         if flt["conf"] != set(_CONFIDENCE_CHOICES):
             for level in _CONFIDENCE_CHOICES:
@@ -1267,7 +1274,7 @@ def create_web_blueprint(config):
         elif page == "products":
             section_description = (
                 "Filter detected products, add them to inventory and record report marks."
-                if client else "Inspect detected products for a client.")
+                if client and not managed_warning else "Inspect detected products for a client.")
         elif page == "changes":
             section_description = (
                 "Configure inventory sync and review the changes detection proposes."
@@ -1288,12 +1295,22 @@ def create_web_blueprint(config):
                     "url": url_for("web.sites", client=client, _anchor="add-asset"),
                     "action_label": "Add site"})
             else:
+                if site_summary["expired"] or site_summary["soon"]:
+                    next_steps.append({
+                        "state": "attention", "title": "Check site authorisation",
+                        "detail": f"{site_summary['expired']} expired, {site_summary['soon']} due within 30 days.",
+                        "url": url_for("web.sites", client=client), "action_label": "Open Sites"})
                 if not run:
                     next_steps.append({
                         "state": "todo", "title": "Run the first detection",
                         "detail": "Detection is manual and has not run for this client.",
                         "url": url_for("web.detection", client=client),
                         "action_label": "Run detection"})
+                elif run_tone == "warning":
+                    next_steps.append({
+                        "state": "attention", "title": "Check the last detection",
+                        "detail": run_label if run.get("status") != "success" else "The results may be out of date.",
+                        "url": url_for("web.detection", client=client), "action_label": "Open Detection"})
                 if reviews:
                     next_steps.append({
                         "state": "attention",
@@ -1301,7 +1318,13 @@ def create_web_blueprint(config):
                         "detail": "Saved results include entries that need a person to decide.",
                         "url": url_for("web.detection", client=client, _anchor="reviews"),
                         "action_label": "Review"})
-                if chips["ready"]:
+                if chips["review"] and not managed_warning:
+                    next_steps.append({
+                        "state": "attention",
+                        "title": f"{chips['review']} product{'' if chips['review'] == 1 else 's'} to review",
+                        "url": url_for("web.products", client=client, inv="review"),
+                        "action_label": "Review products"})
+                if chips["ready"] and config.managed_inventory:
                     next_steps.append({
                         "state": "todo",
                         "title": f"Add {chips['ready']} product{'' if chips['ready'] == 1 else 's'} to inventory",
@@ -1315,6 +1338,11 @@ def create_web_blueprint(config):
                         "detail": "Detection proposes additions, updates or removals in the inventory.",
                         "url": url_for("web.changes", client=client),
                         "action_label": "Open"})
+            if not show_changes and change_counts["remove"]:
+                missing = change_counts["remove"]
+                next_steps.append({
+                    "state": "attention", "title": f"Review {missing} missing product{'' if missing == 1 else 's'}",
+                    "url": "#missing-products", "action_label": "Review"})
             if not next_steps and sync_warning:
                 next_steps.append({
                     "state": "attention", "title": "Inventory sync unavailable",
@@ -1326,7 +1354,6 @@ def create_web_blueprint(config):
                     "detail": "No outstanding work for this client.",
                     "url": url_for("tech_report.index", client=client),
                     "action_label": "Open report"})
-        next_steps = next_steps[:3]
         tab_counts = section_tab_counts(
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)

@@ -574,7 +574,7 @@ def smoke() -> None:
         step("watch notify test through the loopback sink")
 
         baseline = checked([*base, "watch", "run"], timeout=180, env=env)
-        assert "baseline" in baseline.stdout.casefold(), baseline.stdout
+        assert "Starting point set." in baseline.stdout, baseline.stdout
         assert database.exists(), "watch run did not create the database"
         status = checked([*base, "watch", "status"], timeout=120, env=env)
         assert str(database).casefold() in status.stdout.casefold(), (
@@ -595,6 +595,10 @@ def smoke() -> None:
                 break
         times = sorted(times)
         times_arg = ",".join(times)
+        # The reply text depends on the Windows language. This code must not.
+        for action in (["/Query", "/XML"], ["/Delete", "/F"]):
+            missing = command(["schtasks", action[0], "/TN", f"{TASK} missing", "/HRESULT", action[1]])
+            assert missing.returncode & 0xFFFFFFFF == 0x80070002, (action, missing)
         installed = True
         checked(
             [*base, "schedule", "install", "--times", times_arg, "--command", "watch", "--yes"],

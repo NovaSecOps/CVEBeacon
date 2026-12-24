@@ -18,24 +18,26 @@
 {% endif %}
 
 {% call stat_grid() %}
-  {{ stat(status.rows, 'Watched CVEs', 'Known flaws followed by your watch rules.') }}
-  {{ stat(status.any_watched, 'Watched CVEs in KEV', 'On the KEV lists of flaws known to be actively exploited: CISA ' ~ status.cisa_watched ~ ', EU ' ~ status.eu_watched ~ '.', tone='warning' if status.any_watched else none) }}
+  {{ stat(status.rows, 'Stored CVEs', 'All CVEs in the Watch database, including those that match no rule.') }}
+  {{ stat(kev[0], 'Stored CVEs in KEV', 'Known matches from enabled sources. KEV lists flaws known to be exploited. ' ~ kev[1] ~ '.', tone='warning' if status.any_watched else none) }}
   {{ stat(status.active_ssvc, 'Active exploitation (SSVC)', 'SSVC is a decision guide that rates urgency. Active means a source reports exploitation now.', tone='critical' if status.active_ssvc else none) }}
   {{ stat(status.reported, 'Reported to clients', 'Report marks that are currently active.', href=url_for('watch.reported')) }}
 {% endcall %}
 
 {% call card('How alerts arrive') %}
+{% if watch_enabled %}
 <p>Alerts are queued when a rule matches. They go out the next time watch monitoring runs, or when you choose <strong>Deliver pending alerts</strong> on <a href="{{ url_for('operations.index') }}">Operations</a>. Unsent alerts stay queued and appear in the delivery table below.</p>
 <p>{% if accounts and 'edit_rules' in permissions %}<a href="{{ url_for('config_editor.rules', new='product') }}">Watch a product</a> with a new alert rule.{% else %}To watch another product, add it to an alert rule. Ask someone who can edit alert rules.{% endif %}</p>
+{% endif %}
 {% call callout('info', 'What an empty list does not mean') %}
-<p>No alert means no stored rule matched. It is not proof that a flaw is absent, not exploited, or not present in your systems.</p>
+<p>An empty list means no alert has been recorded for this selection. A rule can match now without an earlier alert. An empty list is not proof that a flaw is absent, not exploited, or not present in your systems.</p>
 {% endcall %}
 {% endcall %}
 
 {% call card('Last sync by source', 'What each data source returned on its last run.') %}
 {% if last_sync_at %}<p class="muted">Last sync started {{ last_sync_at }}.</p>{% else %}<p class="muted">No sync summary has been recorded yet.</p>{% endif %}
+{% if baseline_message %}<p>{{ baseline_message }}</p>{% endif %}
 {% call table_wrap('Last sync by source') %}
-<table>
 <thead><tr><th scope="col">Source</th><th scope="col">Last sync</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Records</th><th scope="col" class="num">New</th><th scope="col" class="num">Changed</th><th scope="col">Result</th></tr></thead>
 <tbody>{% for row in sources %}<tr>
   <td>{{ row.source }}</td>
@@ -44,17 +46,15 @@
   <td class="num">{{ value(row.records) }}</td>
   <td class="num">{{ value(row.new) }}</td>
   <td class="num">{{ value(row.changed) }}</td>
-  <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% else %}{{ badge('OK', 'success') }}{% endif %}</td>
+  <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif baseline_message and row.requests == '0' %}{{ badge('Starting point set', 'info') }}{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
 </tr>{% else %}<tr><td colspan="7">No sources are configured.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 <p class="help">Requests and records count the last attempt. A failed or unstarted sync leaves coverage for that source uncertain.</p>
 {% endcall %}
 
-{% call card('Alert delivery', 'Where queued alerts are in the delivery process.') %}
+{% call card('Alert and report notice delivery', 'Home and Alerts exclude report notices.') %}
 {% call table_wrap('Channel delivery health') %}
-<table>
-<thead><tr><th scope="col">Channel</th><th scope="col" class="num">Pending</th><th scope="col" class="num">Sending</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Gave up</th><th scope="col" class="num">Unsure</th><th scope="col">Last success</th></tr></thead>
+<thead><tr><th scope="col">Channel</th><th scope="col" class="num">Waiting</th><th scope="col" class="num">Sending</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Gave up</th><th scope="col" class="num">Unsure</th><th scope="col">Last success</th></tr></thead>
 <tbody>{% for row in deliveries %}<tr>
   <td>{{ row.channel }}</td>
   <td class="num">{{ row.pending }}</td>
@@ -64,14 +64,13 @@
   <td class="num">{{ row.ambiguous }}</td>
   <td>{{ stamp(row.last_success) }}</td>
 </tr>{% else %}<tr><td colspan="7">No channels are configured and no deliveries are recorded.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
-<p class="help">Pending means queued but not sent yet. Gave up is counted inside Failed. Unsure means the service may or may not have received the alert. Check the destination before sending again.</p>
+<p class="help">Waiting means queued but not sent yet. Gave up is counted inside Failed. Unsure means the service may or may not have received the alert. Check the destination before sending again.</p>
 {% endcall %}
 
 {% call card('First load', 'How the first history window was filled when this instance started.') %}
 {% set first_load_labels = {
-  'baseline': 'Existing flaws recorded silently',
+  'baseline': 'Set a starting point for later checks',
   'backfill': 'Alerts for flaws in the window shown above',
   'full': 'Everything stored',
   'not initialized': 'Not started yet',
@@ -80,11 +79,13 @@
   <dt>What the first load did</dt><dd>{{ first_load_labels.get(initial.mode, 'Not known') }}</dd>
   <dt>Window start</dt><dd>{{ value(initial.window_start, 'not set') }}</dd>
   <dt>First load started</dt><dd>{{ stamp(initial.initialized_at) }}</dd>
+  {% if initial.mode != 'baseline' %}
   <dt>Data download finished</dt><dd>{{ stamp(initial.sync_completed_at) }}{% if initial.sync_pending %} {{ badge('Pending', 'warning') }}{% endif %}</dd>
   <dt>First alert check finished</dt><dd>{{ stamp(initial.evaluated_at) }}{% if initial.evaluation_pending %} {{ badge('Pending', 'warning') }}{% endif %}</dd>
+  {% endif %}
 </dl>
 {% call explain('What do the first-load modes mean?') %}
-<p><strong>Baseline</strong> records existing flaws silently, so the first load does not raise alerts for old flaws. <strong>Backfill</strong> sends alerts for flaws published in the window shown above. <strong>Full</strong> stores everything and can alert on it.</p>
+<p><strong>Baseline</strong> sets a starting point without raising alerts for old flaws. <strong>Backfill</strong> sends alerts for flaws published in the window shown above. <strong>Full</strong> stores everything and can alert on it.</p>
 {% endcall %}
 {% endcall %}
 

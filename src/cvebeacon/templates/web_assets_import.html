@@ -10,13 +10,12 @@
 {% if counts.error %}<p class="muted">Rows with an error are left out. Fix them in your file and import again, or save the valid rows now.</p>{% endif %}
 {% endcall %}
 {% call card('Sites in this import (' ~ rows | length ~ ')') %}
-{% call table_wrap('Sites in this import') %}
-<table><thead><tr><th scope="col">Row</th><th scope="col">URL</th><th scope="col">Redirects</th><th scope="col">Expiry</th><th scope="col">Private addresses</th><th scope="col">Status</th></tr></thead><tbody>
+{% call table_wrap('Sites in this import') %}<thead><tr><th scope="col">Row</th><th scope="col">URL</th><th scope="col">Redirects</th><th scope="col">Expiry</th><th scope="col">Private addresses</th><th scope="col">Status</th></tr></thead><tbody>
 {% for row in rows %}{% set entry = row.entry %}<tr><td>{{ row.number }}</td>
 {% if entry %}<td class="break">{{ display_url(entry) }}</td><td>{{ ('Allowed (maximum ' ~ entry.max_redirects ~ ')') if entry.allow_redirects else 'Not allowed' }}</td><td>{% if entry.expires_at %}<time datetime="{{ entry.expires_at }}">{{ entry.expires_at }}</time>{% else %}No expiry{% endif %}</td><td>{{ 'Allowed' if entry.allow_private_address else 'Not allowed' }}</td>
 {% else %}<td class="muted">Not read</td><td></td><td></td><td></td>{% endif %}
 <td>{{ badge(status_labels[row.status], status_badges[row.status]) }}{% if row.reason %} {{ row.reason }}{% endif %}</td></tr>
-{% endfor %}</tbody></table>
+{% endfor %}</tbody>
 {% endcall %}
 {% endcall %}
 {% if add_count %}

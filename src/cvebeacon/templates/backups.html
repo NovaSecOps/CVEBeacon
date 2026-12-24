@@ -6,9 +6,19 @@
 {{ page_header('Backups', 'Keep restorable copies of the CVEBeacon data files and configuration so you can recover after a failure.') }}
 {% if error %}{% call callout('danger', 'The backup action was not completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if active is none %}{% call callout('warning') %}<p>Job history is unavailable. Queued and running jobs cannot be shown.</p>{% endcall %}{% endif %}
-{% call card('Status', 'How many backups are kept and when the last one was taken.') %}
+{% call card('Status') %}
+{% if space.warning %}{% call callout('warning') %}<p>{{ space.warning }}</p>{% endcall %}{% endif %}
+<dl>
+<dt>Scan history</dt><dd>{{ space.history }}</dd>
+<dt>Database log (WAL)</dt><dd>{{ space.wal }}</dd>
+{% if space.backup_free is defined %}
+<dt>Free on history disk</dt><dd>{{ space.free }}</dd>
+<dt>Free on backup disk</dt><dd>{{ space.backup_free }}</dd>
+{% else %}<dt>Free disk space</dt><dd>{{ space.free }}</dd>{% endif %}
+</dl>
+<p>{{ space.estimate }}</p>
 <dl><dt>Retained backups</dt><dd>{{ stats.count }}</dd><dt>Last backup</dt><dd>{{ watch_stamp(stats.last) or 'Never' }}{% if last_age %} · {{ last_age }} ago{% endif %}</dd>{% if can_admin %}<dt>Retention</dt><dd>{{ duration }}, minimum {{ keep_min }} backup{{ '' if keep_min == 1 else 's' }}</dd>{% endif %}</dl>
-{% if not can_admin %}<p class="muted">Backups are managed by an administrator. This page shows when the last backup was taken and how many are retained.</p>{% endif %}
+{% if not can_admin %}<p class="muted">Backups are managed by an administrator.</p>{% endif %}
 {% endcall %}
 {% if can_admin %}
 {% if not pending %}
@@ -54,8 +64,7 @@
 <h2>Retained backups</h2>
 {% if backups %}
 <p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Choose Restore to review the scope or skip managed files. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
-{% call table_wrap('Retained backups') %}
-<table class="backups"><thead><tr><th>Backup</th><th>Actions</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>State</th></tr></thead><tbody>
+{% call table_wrap('Retained backups', 'backups') %}<thead><tr><th>Backup</th><th>Actions</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>State</th></tr></thead><tbody>
 {% for backup in backups %}
 <tr>
 <td><code>{{ backup.id }}</code>
@@ -64,10 +73,10 @@
 <td class="nowrap">
 {% if backup.valid %}
 {% if not pending %}
-<form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary') }}</form>
-<form method="post" action="{{ url_for('backups.download_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Download', kind='secondary') }}</form>
+<form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary', context='backup ' ~ backup.id) }}</form>
+<form method="post" action="{{ url_for('backups.download_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Download', kind='secondary', context='backup ' ~ backup.id) }}</form>
 {% endif %}
-<a href="{{ url_for('backups.index', restore=backup.id) }}">Restore</a>
+<a aria-label="Restore backup {{ backup.id }}" href="{{ url_for('backups.index', restore=backup.id) }}">Restore</a>
 {% endif %}
 </td>
 <td>{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
@@ -78,7 +87,7 @@
 <td>{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
 </tr>
 {% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 {% if not pending %}<p class="muted">Readable is not proof it can be restored. Use Verify.</p>{% endif %}
 {% else %}

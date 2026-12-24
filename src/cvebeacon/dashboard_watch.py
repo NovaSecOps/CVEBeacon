@@ -59,7 +59,7 @@ from .watch.statements import (
     write_statement,
 )
 from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
-from .watch.sync import euvd_progress
+from .watch.sync import BASELINE_MESSAGE, euvd_progress, kev_counts, last_sync_was_baseline
 
 STATE_KEY = "dashboard_watch"
 # The 262,014-byte quote-heavy TOML fixture posts 1,461,491 URL-encoded bytes.
@@ -162,6 +162,7 @@ def register_watch(app, config: AppConfig) -> None:
         "config": config,
         "store": WatchStore(config.watch.database),
     }
+    app.jinja_env.globals["watch_enabled"] = config.watch.enabled
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
@@ -384,8 +385,9 @@ def overview():
             "evaluation_pending": bool(initial_mode and not meta.get("initial_evaluated_at")),
         },
         last_sync_at=_stamp(meta.get("last_sync_at")),
+        baseline_message=BASELINE_MESSAGE if last_sync_was_baseline(meta) else None,
         failures=meta.get("last_sync_failures", ""),
-        watch_enabled=config.watch.enabled,
+        kev=kev_counts(status, config.watch.sources),
     )
 
 
@@ -451,9 +453,9 @@ def events():
     options = dict(states=states, kinds=EVENT_KINDS, rule_names=[rule.name for rule in config.watch.rules],
                    filters=filters, clients_incomplete=clients_incomplete)
 
-    def invalid(message):
+    def invalid(message, field=None):
         return render_template("watch_events.html", **options, client_names=available_clients,
-                               error=message), 400
+                               error=message, error_field=field), 400
 
     if filters["kind"] and filters["kind"] not in EVENT_KINDS:
         return invalid("Choose a type of alert from the list.")
@@ -466,19 +468,19 @@ def events():
     try:
         since = _filter_date(filters["since"])
     except ValueError:
-        return invalid("From date must be a valid date in YYYY-MM-DD format.")
+        return invalid("From date must be a valid date in YYYY-MM-DD format.", "since")
     try:
         until = _filter_date(filters["until"])
     except ValueError:
-        return invalid("To date must be a valid date in YYYY-MM-DD format.")
+        return invalid("To date must be a valid date in YYYY-MM-DD format.", "until")
     if since is not None and until is not None and since > until:
-        return invalid("From date must be on or before To date.")
+        return invalid("From date must be on or before To date.", "since")
     cve = None
     if filters["cve"]:
         try:
             cve = normalize_cve_id(filters["cve"])
         except ConfigurationError:
-            return invalid("Enter a CVE ID such as CVE-2026-1234.")
+            return invalid("Enter a CVE ID such as CVE-2026-1234.", "cve")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:

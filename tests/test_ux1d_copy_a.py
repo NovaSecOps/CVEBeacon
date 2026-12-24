@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import re
-import shlex
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from cvebeacon import dashboard, scheduling
+from cvebeacon import __version__, dashboard, scheduling
 from cvebeacon.locking import RunLock, run_lock_path
 from cvebeacon.models import (
     Applicability,
@@ -425,11 +424,8 @@ def test_operations_shows_a_plain_schedule_summary(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
     config = make_config(tmp_path, inventory=False)
     app = dashboard.create_app(config)
-    installed = (
-        scheduling.CRON_BEGIN
-        + f"\n0 */4 * * * cvebeacon --config {shlex.quote(str(config.config_path))} watch run\n"
-        + scheduling.CRON_END
-    )
+    plan = scheduling.make_plan(config.config_path, 4, command="watch")
+    installed = "\n".join([scheduling.CRON_BEGIN, *scheduling._cron_lines(plan), scheduling.CRON_END])
     app.extensions["dashboard_schedule_runner"] = fake_scheduler(installed)
     client = app.test_client()
     try:
@@ -544,38 +540,28 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "New backups include managed inventories, Web assets data and archived "
         "clients by default"
     ) in upgrading
-    assert (
-        "Backups made by a version with format 2 already include the managed "
-        "folders"
-    ) in upgrading
-    assert (
-        "Back up first, including the inventory, Web assets and fingerprint files "
-        "and folders that a backup does not contain."
-    ) in upgrading
-    assert (
-        "A backup contains only the databases, the configuration file and, when "
-        "selected, referenced secret files; it does not contain inventory or Web "
-        "assets data."
-    ) in upgrading
-    assert (
-        "Always copy by hand the configured inventory file from `[inventory].path`, the "
-        "private `inventories/` directory beside the state database, the "
-        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
-        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
-        "directory beside the state database, any Web allowlist CA bundle, and custom "
-        "snapshot files, wherever they are stored, including inside the managed folders."
-    ) in upgrading
-    assert (
-        "Check that a backup shows managed data `included`; format 2 alone does not prove it."
-    ) in upgrading
-    assert (
-        "Also copy by hand the configured inventory file from `[inventory].path`, the "
-        "private `inventories/` directory beside the monitoring database, the "
-        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
-        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
-        "directory beside the state database, any Web allowlist CA bundle, and custom "
-        "snapshot files, wherever they are stored, including inside the managed folders."
-    ) in upgrading
+    copies = upgrading.split("## Back up ", 1)[1].split("## Release signing key", 1)[0]
+    assert "Back up first, including the inventory, Web assets and fingerprint files and folders that a backup does not contain." in copies
+    assert "backup create --include-secrets" in copies
+    assert "backup verify BACKUP_ID" in copies
+    assert "managed data included" in copies
+    common, omitted = copies.split("**0.3.x and earlier, or managed data omitted**")
+    for item in (
+        "configured inventory (`[inventory].path`)", "`inventories/*.web-sync`",
+        "`web-fingerprints/`", "Web allowlist CA bundle",
+        "custom snapshots with manifests, even inside managed folders",
+    ):
+        assert item in common
+    extra, included = omitted.split("**Managed data included**")
+    for item in (
+        "only databases, configuration and selected secret files are in the backup",
+        "copy the whole private `inventories/` directory beside the state database",
+        "hidden files and history", "`web-inventory/` (saved Web snapshots)",
+        "`web-assets/` (client allowlists and settings)",
+    ):
+        assert item in extra
+    assert "the backup covers the managed folders" in included
+    assert "Check that a backup shows managed data `included`. Format 2 alone does not prove it." in upgrading
     assert (
         "Before an upgrade, stop the scanner/dashboard and back up the state "
         "databases and the private `inventories/` directory."
@@ -599,7 +585,7 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     ) in dashboard
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
-        "0.2.9 never creates that file; 0.3.0 reads it as the No client inventory",
+        "0.2.9 never creates that file. 0.3.0 reads it as the No client inventory",
         "Keep a verified copy of the pre-upgrade backup outside the data directory",
         "the installed 0.2.9 updater can rewrite backups stored inside it during a "
         "rollback",
@@ -646,34 +632,44 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_060_operator_notes():
+def test_release_notes_include_the_070_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.6.0" in notes
+    assert "## What's new in 0.7.0" in notes
     for fact in (
-        "`client-reports`", "`run --if-due`", "First stored in Watch", "Detections",
+        "NVD", "KEV", "EUVD", "EPSS", "keyboard", "screen reader", "first scan",
+        "`watch status`", "`--yes`", "docs/UPGRADING.md#upgrading-from-06x-to-070",
         "docs/UPGRADING.md#upgrading-from-05x-to-060",
         "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-04x-to-050",
         "docs/UPGRADING.md#upgrading-from-03x-to-040", "docs/UPGRADING.md#upgrading-from-02x-to-030",
     ):
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
-    current = " ".join(upgrading.split("## Upgrading from 0.5.x to 0.6.0")[1]
-                       .split("## Upgrading from 0.4.x to 0.5.0")[0].split())
+    assert "| 0.6.x |" in upgrading.split("## Native updater")[0]
+    current = " ".join(upgrading.split("## Upgrading from 0.6.x to 0.7.0")[1]
+                       .split("## Upgrading from 0.5.x to 0.6.0")[0].split())
+    for fact in (
+        ">=0.7.0,<0.8", "`watch status`", "Waiting", "Unsure", "Stored CVEs", "no request",
+        "NVD", "`2`", "`3`", "`4`", "Unknown", "Could not check", "`--yes`", "Scan interrupted",
+        "Going back to 0.6.0", "queued first summary", "`schedule.json`", "`*.web-sync`",
+    ):
+        assert fact in current
+    previous = " ".join(upgrading.split("## Upgrading from 0.5.x to 0.6.0")[1]
+                        .split("## Upgrading from 0.4.x to 0.5.0")[0].split())
     for fact in (
         ">=0.6.0,<0.7", "`run --if-due`", "`client-reports`", "Detections", "First stored in Watch",
         "Last successful scan", "Include older findings", "Nothing changed",
         "`paused_at`", "`schedule.json`", "`cvebeacon --config CONFIG schedule resume`", "cron", "Windows",
     ):
-        assert fact in current
-    previous = " ".join(upgrading.split("## Upgrading from 0.4.x to 0.5.0")[1]
-                        .split("## Upgrading from 0.3.x to 0.4.0")[0].split())
+        assert fact in previous
+    older = " ".join(upgrading.split("## Upgrading from 0.4.x to 0.5.0")[1]
+                     .split("## Upgrading from 0.3.x to 0.4.0")[0].split())
     for fact in (
         "cvebeacon>=0.5.0,<0.6", "cvebeacon-extensions>=0.5.0,<0.6", "`dismiss_findings`",
         "`*.web-sync`", "Only administrators can dismiss", "code `4`", "`--reuse-archive ARCHIVE`",
         "after two successes", "sent again",
     ):
-        assert fact in previous
+        assert fact in older
     section = " ".join(upgrading.split("## Upgrading from 0.3.x to 0.4.0")[1]
                        .split("## Upgrading from 0.2.x to 0.3.0")[0].split())
     for fact in (
@@ -687,3 +683,40 @@ def test_release_notes_include_the_060_operator_notes():
                 .replace("{{DATE}}", "2026-01-01")
                 .replace("{{IMAGE_DIGEST}}", "sha256:0"))
     assert "{{" not in rendered
+
+
+def test_direct_upgrade_with_the_026_release_list_limit():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    older = guide.split("## Upgrading from 0.2.x to 0.3.0", 1)[1].split("\n## ", 1)[0]
+    assert "release response exceeds the size limit" in older
+    assert f"update apply --version {__version__}" in older
+    assert "#manual-upgrades" in older
+
+
+def test_legacy_updater_rollback_explains_how_to_recover_a_verified_copy():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    older = guide.split("## Upgrading from 0.2.x to 0.3.0", 1)[1].split("\n## ", 1)[0]
+    warning = older.split("Keep the [backup]", 1)[1].split("\n\n", 1)[0]
+    assert "0.2.6" in warning and "0.2.9" in warning
+    assert "backup file checksum differs" in warning
+    assert "backup verify BACKUP_ID" in warning
+    assert "migrate-failed" in older
+
+
+def test_return_to_02x_restores_the_backup_and_managed_files_before_doctor():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    assert "0.2.x and 0.3.0 have no top-level `--version`" in guide
+    steps = guide.split("## Return to the previous release", 1)[1].split("\n## ", 1)[0]
+    assert "#going-back-to-02x" in steps
+    older = guide.split("### Going back to 0.2.x", 1)[1].split("\n## ", 1)[0]
+    assert older.index("backup verify BACKUP_ID") < older.index("backup restore BACKUP_ID")
+    for folder in ("inventories/", "web-assets/", "web-inventory/"):
+        assert older.index("backup restore BACKUP_ID") < older.index(folder) < older.index("doctor")
+    assert "users list" in older and "watch status" in older
+
+
+def test_general_upgrade_steps_name_the_packaged_release():
+    text = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    steps = text.split("## Native updater", 1)[1].split("\n## Upgrading from ", 1)[0]
+    named = re.findall(r'(?:--version |==|release-|"available": "|"version": "|Expect `cvebeacon |and `cvebeacon )(\d+\.\d+\.\d+)', steps)
+    assert len(named) >= 10 and set(named) == {__version__}

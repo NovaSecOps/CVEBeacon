@@ -1,6 +1,101 @@
 # CVEBeacon
 
-CVEBeacon is a general-purpose conservative vulnerability inventory monitor, with a command-line interface and an optional local web dashboard. It supports supplied inventories of appliances, operating systems, infrastructure, applications, databases, and packages. It correlates primary public sources, preserves claim provenance, records material changes in SQLite, and reports uncertainty instead of treating missing coverage as a clean result. Coverage depends on public evidence and is not universal.
+CVEBeacon checks a list of software against public records of known flaws.
+It reports findings and gaps in coverage. You can also watch for new or
+changed records and send alerts.
+
+## Quick start
+
+Use Python 3.11 or newer with `venv` and outbound HTTPS. You need no API key
+for a scan. Start in the [source folder](https://github.com/NovaSecOps/CVEBeacon)
+that contains `pyproject.toml` (download and unpack the ZIP or clone it first).
+Use a private account. Keep your data outside the source folder.
+
+On Linux, run these commands in one terminal. For
+[Windows PowerShell](#windows-powershell) or [Docker](docs/DEPLOY.md#b-docker),
+follow the linked instructions.
+
+```console
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade 'pip>=26.2'
+.venv/bin/python -m pip install .
+. .venv/bin/activate
+mkdir -m 700 "$HOME/cvebeacon-data"
+cd "$HOME/cvebeacon-data"
+```
+
+If `venv` is missing, install your distribution's Python venv package and
+retry. In a new terminal, repeat the activation from the source folder
+and return to the data folder. Keep the environment in place for scheduled runs.
+
+### Create the administrator
+
+In the data folder, save this as `cvebeacon.toml` in UTF-8 without a byte order mark.
+
+```toml
+[inventory]
+path = "inventory.csv"
+```
+
+```console
+cvebeacon users add admin --admin
+```
+
+Enter a unique password of at least 12 characters twice. Expect `added admin`.
+If the command reports an unsafe directory, check the named folder and its
+parents. On Linux, use a location owned by you or root that others cannot
+write to. Create the administrator before starting the dashboard.
+
+### Scan your inventory
+
+Save `inventory.csv` beside `cvebeacon.toml`. Keep the header and replace
+the example with your software. Use a unique ID for each row and keep the
+version as text. Public sources receive product details. Asset IDs stay local
+during lookups.
+
+```csv
+asset_id,vendor,product,version
+app-01,Example,Widget,2.1
+```
+
+```console
+cvebeacon inventory validate
+```
+
+Expect `valid: 1 asset(s)` for one row. If validation fails, check the file
+name, column names and the row in the error. Fix it and validate again.
+
+```console
+cvebeacon scan --report xlsx
+```
+
+Open the workbook at the printed path under `reports/`. Check your asset ID
+and the scan summary. Exit code 4 means coverage is uncertain or a source
+had a problem. Even with zero findings, check the version and run
+`cvebeacon source-status` to see which lookups failed. Retry after fixing
+the problem.
+
+Next, [test an alert channel, schedule runs, add a viewer and make a backup](docs/SETUP.md).
+Before starting the dashboard on Linux, run `chmod 600 cvebeacon.toml`
+to keep the configuration private. Run `cvebeacon serve` and sign in at
+`http://127.0.0.1:8787`. Stop it with Ctrl+C before editing the configuration.
+
+### Windows PowerShell
+
+From the same source folder, run the following in one PowerShell window.
+Use a private user profile. The PATH change lasts for this window only.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
+.venv\Scripts\python.exe -m pip install .
+$env:Path = "$PWD\.venv\Scripts;$env:Path"
+New-Item -ItemType Directory -Path "$HOME\cvebeacon-data"
+Set-Location "$HOME\cvebeacon-data"
+```
+
+Continue with [Create the administrator](#create-the-administrator).
+For a service account, use the [Windows deployment guide](docs/DEPLOY.md#c-windows-native).
 
 ## Capabilities
 
@@ -17,37 +112,12 @@ CVEBeacon is a general-purpose conservative vulnerability inventory monitor, wit
 - Windows Task Scheduler and Linux user-cron integration
 - dashboard for scan activity, findings, history, asset lookup, manual queries, and reports
 
-## Quick start
+## Other commands
 
-Quick start: `cvebeacon setup` asks for the mode, sources, rules, channels and
-schedule, then writes a validated `cvebeacon.toml` with commented defaults.
-
-CVEBeacon requires Python 3.11 or newer for a source installation. CPython 3.11–3.14 are tested on Windows and Linux; see the [validation matrix](docs/VALIDATION.md). On Windows PowerShell:
-
-```console
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
-.venv\Scripts\python.exe -m pip install .
-copy cvebeacon.example.toml cvebeacon.toml
-.venv\Scripts\cvebeacon.exe inventory validate
-.venv\Scripts\cvebeacon.exe scan --report xlsx
-```
-
-On Linux:
-
-```console
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade 'pip>=26.2'
-.venv/bin/python -m pip install .
-cp cvebeacon.example.toml cvebeacon.toml
-.venv/bin/cvebeacon inventory validate
-.venv/bin/cvebeacon scan --report xlsx
-```
-
-Edit `cvebeacon.toml` before your first scan. The CSV, XLSX, JSON and YAML
-examples in `examples/` all use **Example Client**.
-After a successful scan, run `cvebeacon serve` and open **Client progress**.
-Choose **Print this client** to save a PDF. A second successful scan lets you compare results.
+For a new configuration, `cvebeacon setup` offers an
+[interactive wizard](docs/SETUP.md#setup-wizard). The examples in `examples/`
+use **Example Client**. To compare scans or print a PDF, see
+[Client progress](docs/USER_GUIDE.md#compare-client-scans).
 
 Common commands:
 
@@ -56,21 +126,21 @@ cvebeacon query --vendor "Example Vendor" --product "Example Product" --version 
 cvebeacon query --ecosystem PyPI --product requests --version 2.31.0
 cvebeacon query --purl pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1
 cvebeacon inventory validate --identities
-cvebeacon asset asset-001
+cvebeacon asset app-01
 cvebeacon history
 cvebeacon export --format xlsx
 cvebeacon export stix --output findings.json
 cvebeacon doctor
 cvebeacon source-status
-cvebeacon schedule install --every 4
-cvebeacon serve
 ```
 
-Notifications are optional and obtain credentials from environment variables or protected files. Native schedules default to every four hours and require confirmation unless `--yes` is supplied. The dashboard defaults to `http://127.0.0.1:8787` without login; optional password authentication uses an environment-supplied hash generated by `cvebeacon dashboard hash-password`. Remote binding requires authentication or an explicit unauthenticated override, and remote password sessions require HTTPS to protect against interception. Scheduled scans and watches remain separate short-lived processes; authenticated dashboard accounts can also start them as single-flight background jobs. See the [dashboard guide](docs/DASHBOARD.md) before exposing it to a network. Core monitoring requires no API key or account.
+Notifications can read credentials from environment variables or protected files.
+Read the [dashboard guide](docs/DASHBOARD.md#network-and-security) before
+allowing remote access. Remote password sessions need HTTPS.
 
 See the [deployment guide](docs/DEPLOY.md), [user guide](docs/USER_GUIDE.md), [STIX export guide](docs/STIX.md), [source notes](docs/SOURCES.md), [network requirements](docs/NETWORK_REQUIREMENTS.md), [scheduling guide](docs/SCHEDULING.md), and [validation workflow](docs/VALIDATION.md).
 
-CVEBeacon is agentless and network-isolated from monitored assets: it reads supplied inventory and does not discover software or probe devices. Public lookups transmit component identity terms; asset IDs, system IDs, categories, and other operational metadata stay local to vulnerability lookups. Optional notifications intentionally send alert labels to the configured recipient. See the [identity guide](docs/IDENTITY.md) and [zero-credential acceptance procedure](docs/ZERO_CREDENTIAL_ACCEPTANCE.md).
+An inventory scan reads the list you supply. It sends component names and versions to public sources. Asset IDs, system IDs and categories stay local during those lookups. Optional notifications send alert labels to the configured recipient. See the [identity guide](docs/IDENTITY.md) and [zero-credential acceptance procedure](docs/ZERO_CREDENTIAL_ACCEPTANCE.md).
 
 ## System requirements
 
@@ -151,11 +221,16 @@ for one JSON report per scan (about 8 MiB with five assets) and for backups.
   least 2 GB RAM and 2 GB free disk; full history can exceed the measured 0.7 GB
   as EUVD completes (estimate). Scheduled runs afterwards are light and fit the
   2 GB class once the initial load, including the EUVD catch-up, is complete.
-- If the small device will be the long-term host, run the first load on the
-  larger machine and copy the finished watch database with SQLite's online
-  backup while no CVEBeacon process is running (the
-  [deployment guide](docs/DEPLOY.md#upgrade) has the command), using the same
-  CVEBeacon version on both.
+- With the default sources, even a short backfill can need several GiB for the
+  full CVE List archive. Check [disk requirements](docs/SOURCES.md#cve-list-watch-feed)
+  before relying on the figures above.
+- To move a fresh first load to a smaller host, use the same CVEBeacon version
+  on both. Get the database path from `watch status`, then stop writers on both
+  hosts. In a new private directory run `umask 077` and
+  `sqlite3 -readonly /path/to/cvebeacon-watch.db ".backup watch-copy.db"`
+  with the actual source path. Transfer the copy securely to the configured Watch
+  path on the empty host. For an existing installation, keep the matching accounts,
+  inventory and other state together. See [backup and restore](docs/BACKUP.md).
 
 An NVD API key is optional. It raises the NVD pacing limit from 5 to 50 requests
 per 30 seconds and shortens NVD-heavy first loads. EUVD is paced at one request

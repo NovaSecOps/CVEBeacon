@@ -2,12 +2,14 @@
 import json
 import os
 import re
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import web_assets
+from cvebeacon import dashboard, dashboard_web, web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.state import StateStore
@@ -193,6 +195,10 @@ def test_section_tab_counts_match_on_every_page(web):
             assert 'stat-label">Detected products</span>' in page.text
             assert 'stat-label">Monitored</span>' in page.text
             assert "Covered by scans" not in page.text
+        if path == pages[0]:
+            steps = page.text.split("Next steps", 1)[1]
+            assert "Review 1 detection entry" in steps and "Add 1 product to inventory" in steps
+            assert "1 product to review" in steps and "Review 2 inventory changes" in steps
         tabs.append(re.sub(r' aria-current="page"', "", tab_markup(page.text)))
     assert len(set(tabs)) == 1
     assert re.findall(r'badge-(?:neutral|warning|info)">(\d+)', tabs[0]) == ["1", "1", "1"]
@@ -919,6 +925,77 @@ RUN = {
     "saved_snapshot_generated_at": "2026-11-27T09:15:00+00:00",
     "snapshot_updated": False,
 }
+
+
+@pytest.fixture
+def dated_overview(web, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 28, 12, tzinfo=tz)
+
+    monkeypatch.setattr(dashboard_web, "datetime", Clock)
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed_detection(config, run=RUN)
+    return config, client
+
+
+def test_overview_skips_add_step_without_managed_inventory(dated_overview):
+    config, client = dated_overview
+    seed_products(config, [sync_product("sample", "1")])
+    url = "/web-assets?client=Acme"
+    assert "Add 1 product to inventory" in client.get(url).text
+    client = dashboard.create_app(replace(config, managed_inventory=False)).test_client()
+    login(client, "admin")
+    page = client.get(url).text
+    assert "1 ready to add" in page
+    assert "Add 1 product to inventory" not in page.split("Next steps", 1)[1]
+
+
+def test_overview_links_to_products_needing_review(dated_overview):
+    config, client = dated_overview
+    _, output = paths(config, "Acme")
+    item = sync_product("sample", "1")
+    item.update(versions=[], inventory=False)
+    detail = dict(client="Acme", products=[item], reviews=[], run=RUN)
+    web_assets.replace_bytes(Path(str(output) + ".review.json"), json.dumps(detail).encode("utf-8"))
+    page = client.get("/web-assets?client=Acme").text
+    assert "0 ready to add, 1 to review" in page
+    steps = page.split("Next steps", 1)[1]
+    assert "No outstanding work" not in steps and "1 product to review" in steps
+    assert 'href="/web-assets/products?client=Acme&amp;inv=review"' in steps
+    assert item["asset_id"] in client.get("/web-assets/products?client=Acme&inv=review").text
+
+
+@pytest.mark.parametrize("expires", ["2026-11-25", "2026-12-01"])
+def test_overview_site_authorisation_needs_attention(dated_overview, expires):
+    config, client = dated_overview
+    web_assets.save_allowlist(paths(config, "Acme")[0], {
+        "client": "Acme", "assets": [{"hostname": "example.invalid", "expires_at": expires + "T12:00:00Z"}]})
+    steps = client.get("/web-assets?client=Acme").text.split("Next steps", 1)[1]
+    assert "Check site authorisation" in steps and 'href="/web-assets/sites?client=Acme"' in steps
+    assert "No outstanding work" not in steps
+
+
+def test_overview_card_names_expired_and_expiring_sites(dated_overview):
+    config, client = dated_overview
+    dates = {"a.invalid": "2026-11-25", "b.invalid": "2026-12-01", "c.invalid": "2026-12-02"}
+    for expected in ("1 expired, 2 expire within 30 days", "2 expire within 30 days", "1 expires within 30 days"):
+        web_assets.save_allowlist(paths(config, "Acme")[0], {"client": "Acme", "assets": [
+            {"hostname": name, "expires_at": day + "T12:00:00Z"} for name, day in dates.items()]})
+        assert f">{expected}<" in client.get("/web-assets?client=Acme").text
+        dates.pop(min(dates))
+
+
+@pytest.mark.parametrize("changes", [{"status": "failed"}, {"status": "partial"},
+                                     {"status": "no-usable-versions"}, {"started_at": "2026-11-01T12:00:00Z"}])
+def test_overview_detection_warning_needs_attention(dated_overview, changes):
+    config, client = dated_overview
+    seed_detection(config, run={**RUN, **changes})
+    steps = client.get("/web-assets?client=Acme").text.split("Next steps", 1)[1]
+    assert "Check the last detection" in steps and 'href="/web-assets/detection?client=Acme"' in steps
+    assert "No outstanding work" not in steps
 
 
 def test_detection_page_owns_run_controls_summary_and_reviews(web):

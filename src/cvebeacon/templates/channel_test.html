@@ -4,7 +4,7 @@
 {% block title %}{% if job %}Test result for "{{ channel_name }}"{% else %}Test channel "{{ channel_name }}"{% endif %} · CVEBeacon{% endblock %}
 {% block head %}{% if job and job.active %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
 {% block content %}
-{% set can_test = accounts and 'test_channel' in permissions %}
+{% set can_test = watch_enabled and can('test_channel') %}
 {% set can_edit_channels = accounts and 'edit_channels' in permissions %}
 {% set can_edit_rules = accounts and 'edit_rules' in permissions %}
 {% set channels_url = url_for('config_editor.channels') if has_endpoint('config_editor.channels') and can_edit_channels else url_for('operations.index') %}
@@ -34,11 +34,11 @@
 {% if can_test %}<form method="post" action="{{ url_for('operations.channel_test_submit', name=channel_name) }}"><input type="hidden" name="csrf" value="{{ csrf }}">{{ button('Send the test again', kind='secondary') }}</form>{% endif %}
 {% if can_edit_channels and has_endpoint('config_editor.channels') %}{{ link_button('Edit the channel', url_for('config_editor.channels'), kind='secondary') }}{% endif %}
 </div>
-{% if not can_test %}<p class="help">Ask someone who may send tests.</p>{% endif %}
+{% if watch_enabled and not can_test %}<p class="help">Ask someone who may send tests.</p>{% endif %}
 {% if not can_edit_channels %}<p class="help">Ask someone who may edit alert channels.</p>{% endif %}
 {% endcall %}
 {% elif job.status == 'failed' %}
-{% call callout('danger') %}<p>{% if job.exit_code is none %}The test stopped before it finished, for example because the dashboard restarted. Send the test again.{% else %}The test could not run. {{ job.exit_meaning }}.{% endif %}</p>{% endcall %}
+{% call callout('danger') %}<p>{% if job.exit_code is none %}The test stopped before it finished, for example because the dashboard restarted.{% if can_test %} Send the test again.{% endif %}{% else %}The test could not run. {{ job.exit_meaning }}.{% endif %}</p>{% endcall %}
 {% elif job.status == 'cancelled' %}
 {% call callout('info') %}<p>The test was cancelled.</p>{% endcall %}
 {% endif %}
@@ -48,6 +48,8 @@
 <p><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">Open job {{ job.id }}</a></p>
 <pre>{{ log or 'No output yet.' }}</pre>
 {% endcall %}
+{% elif not watch_enabled %}
+{{ page_header('Test channel "' ~ channel_name ~ '"', 'Watch mode is off', channels_url, 'Back') }}
 {% else %}
 {% call page_header('Test channel "' ~ channel_name ~ '"', 'Send a test message to check that the channel can deliver. Nothing is sent until you press the button.') %}
 {{ link_button('Back to alert channels' if can_edit_channels and has_endpoint('config_editor.channels') else 'Back to Operations', channels_url, kind='secondary') }}

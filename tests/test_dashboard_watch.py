@@ -11,7 +11,7 @@ import sqlite3
 import pytest
 
 import cvebeacon.clients as clients_module
-from cvebeacon import dashboard, dashboard_watch
+from cvebeacon import cli, dashboard, dashboard_watch
 from cvebeacon.errors import CVEBeaconError, ConfigurationError
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
@@ -476,7 +476,8 @@ def test_overview_shows_database_cursors_sync_health_and_initial_state(watch):
     assert "Last sync started 2026-11-03 12:00 UTC" in text
     assert "hook" in text and "pending" in text
     assert "backfill" in text
-    assert "Watched CVEs" in text
+    assert "Stored CVEs" in text and "Watched CVEs" not in text
+    assert "A rule can match now without an earlier alert." in text
     assert "KEV" in text
     assert "SSVC" in text
     assert "Reported to clients" in text
@@ -498,6 +499,7 @@ def test_empty_database_pages_render(tmp_path):
     response = client.get("/watch")
     assert response.status_code == 200
     assert "No sync summary has been recorded yet" in response.text
+    assert response.text.count(">Not synced yet</span>") == 3 and ">OK</span>" not in response.text
     assert client.get("/watch/events").status_code == 200
     assert "No matching events" in client.get("/watch/events").text
     assert client.get("/watch/reported").status_code == 200
@@ -1177,7 +1179,7 @@ def test_authenticated_report_rechecks_the_account_before_writing(tmp_path):
     assert store.report_trail("CVE-2026-0001") == ()
 
 
-def test_sync_records_last_source_status(tmp_path):
+def test_sync_records_last_source_status(tmp_path, capsys):
     config = write_config(
         tmp_path,
         sources=("nvd",),
@@ -1195,6 +1197,21 @@ def test_sync_records_last_source_status(tmp_path):
     assert metadata["sync_nvd_at"] == SYNC_NOW.isoformat()
     assert metadata["sync_nvd_requests"] == "0"
     assert metadata["last_sync_failures"] == ""
+    client = dashboard.create_app(config).test_client()
+    page = client.get("/watch").text
+    assert "Starting point set" in page and ">OK<" not in page
+    assert "Data download finished" not in page and "First alert check finished" not in page
+    assert "Later runs look for changes" in page
+    cli._print_sync_report(report)
+    output = capsys.readouterr().out
+    assert "Starting point set" in output and "Later runs look for changes" in output
+    assert "0 request(s)" in output
+    assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
+    assert "Starting point set" in capsys.readouterr().out
+    later = SYNC_NOW.replace(year=SYNC_NOW.year + 1).isoformat()
+    WatchStore(config.watch.database).set_metadata({"last_sync_at": later, "sync_nvd_at": later})
+    page = client.get("/watch").text
+    assert ">OK<" in page and "Starting point set" not in page
 
 
 def test_head_on_statement_route_is_the_page_not_a_download(watch, monkeypatch):
@@ -1233,7 +1250,7 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
 
     for status, attempts, label in [
         ("pending", 0, "Waiting"), ("sending", 1, "Sending"), ("failed", 1, "Failed"),
-        ("failed", 10, "Gave up"), ("ambiguous", 1, "Unsure"), ("sent", 1, "Sent"),
+        ("failed", 10, "Gave up"), ("ambiguous", 1, "Unsure"), ("sent", 0, "Sent"), ("sent", 1, "Sent"),
     ]:
         with store.transaction() as db:
             db.execute("UPDATE watch_delivery SET status=?, attempts=? WHERE event_id=?",
@@ -1244,7 +1261,8 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
         assert ("Latest recorded failure" in delivery) == (status == "failed")
         detail = client.get("/watch/cve/CVE-2026-0001").text
         assert 'id="events"' in detail
-        assert f"hook: {label} ({attempts} attempt{'s' if attempts != 1 else ''})" in detail
+        assert f"hook: {label}</span>" in detail and f"({attempts} attempt" not in detail
+        assert ("Notified at" if status == "sent" else "Status updated") in detail
         assert f"hook · {label}: " in client.get("/").text
         if status == "sending":
             assert 'data-label="Delivery">Sending' in client.get("/watch/events?pending=no").text
@@ -1430,4 +1448,74 @@ def test_neither_needs_two_successful_checks(tmp_path):
     assert "<dt>EU KEV</dt><dd>Not listed</dd>" in client.get(path).text
     response = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
     assert "Known exploited: no" in response.text and "EU KEV: no" in response.text
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_source_without_sync_is_not_ok(watch):
+    *_, client = watch
+    login(client, "reader")
+    text = client.get("/watch").text
+    assert text.count(">OK</span>") == 2
+    assert "Not synced yet" in text.split("<td>epss</td>")[1].split("</tr>")[0]
+
+
+def test_disabled_catalog_keeps_nvd_evidence(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    text = client.get("/watch").text
+    assert "CISA 1 (list off)" in text and "EU Unknown (list off)" in text
+    assert "CISA due date</dt><dd>Unknown" in client.get("/watch/cve/CVE-2026-0001").text
+    assert "2026-11-20" in client.get("/watch/cve/CVE-2026-0002").text
+    store.upsert_nvd([record("CVE-2026-0002", last_modified="2026-11-05")])
+    text = client.get("/watch").text
+    assert "CISA Unknown (list off)" in text
+    assert 'stat-value">Unknown</span><span class="stat-label">Stored CVEs in KEV' in text
+
+
+def test_unread_catalog_is_unknown_not_zero():
+    from cvebeacon.watch.sync import kev_counts
+
+    sources = ("nvd", "cisa_kev", "eu_kev")
+    status = dict(any_watched=0, cisa_watched=0, eu_watched=0, cisa_kev=0, eu_kev=0)
+    unread = "Unknown (not synced yet)"
+    assert kev_counts(status, sources) == ("Unknown", f"CISA {unread}, EU {unread}")
+    status.update(any_watched=2, cisa_watched=2, cisa_kev=5)
+    assert kev_counts(status, sources) == (2, f"CISA 2, EU {unread}")
+    status.update(cisa_kev=0)
+    assert kev_counts(status, sources) == (2, f"CISA 2, EU {unread}")
+    status.update(any_watched=0, cisa_watched=0, cisa_kev=5, eu_kev=5)
+    assert kev_counts(status, sources) == (0, "CISA 0, EU 0")
+
+
+def test_delivery_table_includes_report_notices(watch):
+    *_, client = watch
+    login(client, "reader")
+    text = client.get("/watch").text
+    assert "Alert and report notice delivery" in text and ">Waiting</th>" in text
+    assert "Home and Alerts exclude report notices." in text
+
+
+def test_watch_off_hides_unavailable_jobs(watch, monkeypatch):
+    from cvebeacon import scheduling
+    from test_dashboard_operations import fake_scheduler
+
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    config, *_ = watch
+    app = dashboard.create_app(replace(config, watch=replace(config.watch, enabled=False)))
+    app.extensions["dashboard_schedule_runner"] = fake_scheduler({})[0]
+    client = app.test_client()
+    login(client)
+    jobs = client.get("/operations/").text
+    assert "Scan inventory" in jobs and "Run scan and watch together" not in jobs
+    assert "<th>What it does</th>" not in jobs and "Check the inventory for known flaws." in jobs
+    assert "Deliver pending alerts" not in client.get("/watch").text
+    job = app.extensions["dashboard_jobs"].store.create("watch-refresh", "admin", ["watch", "refresh"])
+    form = client.get("/operations/channels/hook/test")
+    assert form.status_code == 200 and "Send a test message" not in form.text
+    result = client.get(f"/operations/jobs/{job.id}")
+    assert result.status_code == 200 and "Deliver now" not in result.text
+    for path in ("/watch/cve/CVE-2026-0001", "/watch/cve/CVE-2026-9999", "/watch/cves?q=CVE-2026-9999"):
+        text = client.get(path).text
+        assert "Source presence" in text
+        assert "Fetch or refresh" not in text and "Deliver now" not in text
     app.extensions["dashboard_jobs"].shutdown()

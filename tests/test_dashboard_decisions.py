@@ -20,9 +20,11 @@ import pytest
 from cvebeacon import backup, cli, dashboard, dashboard_setup, tech_report
 from cvebeacon.models import Applicability as A, HealthStatus, utc_now
 from cvebeacon.notifications import alert_items, render_text
+from cvebeacon.private_storage import private_directory
 from cvebeacon.reporting import write_json, write_xlsx
 from cvebeacon.state import StateStore
 from cvebeacon.stix import export_stix
+from cvebeacon.web_assets import client_key
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard import dump, post, result, setup
@@ -607,7 +609,7 @@ def test_exact_work_list_totals_and_coverage(ready):
     dismiss(client)
     home = client.get("/").text
     assert _summary_values(home)["Affected findings"] == "2"
-    assert 'href="/findings?work=open"' in home and "1 dismissed finding" in home
+    assert 'href="/findings?work=open&amp;current=yes"' in home and "1 dismissed finding" in home
     query = "work=open&current=yes&client=Example&exact_asset=a&exact_advisory=" + CVE
     page = client.get("/findings?" + query).text
     assert "1 dismissed hidden" in page and "0 matching findings" in page
@@ -804,6 +806,8 @@ def test_home_dismissal_count_and_link_follow_current_exposures(ready):
     assert _summary_values(home)["Affected findings"] == "1"
     link = re.search(r'href="([^"]+)">1 dismissed finding</a>', home)
     assert link and "1 matching finding" in client.get(unescape(link[1])).text
+    open_link = re.search(r'href="([^"]+)">Open work</a>', home)
+    assert open_link and "current=yes" in open_link[1] and "work=open" in open_link[1]
     assert "2 matching findings" in client.get("/findings?work=dismissed").text
     store.record_scan([value, other])
     assert "2 dismissed findings" in client.get("/").text
@@ -1850,14 +1854,19 @@ def test_invalid_identifiers(ready, field, value):
     assert "1 dismissed" not in client.get("/").text
 
 
-def test_exposure_links_clear_only_work(ready):
+def test_exposure_counts_clear_work_but_list_switches_keep_it(ready):
     _, _, _, client = ready
     dismiss(client)
     page = client.get("/findings?work=open&q=widget").text
     for target in ("applicability=affected", "applicability=needs_review", "applicability=coverage_unknown",
                    "applicability=not_affected", "cisa=yes"):
         link, = [unescape(h) for h in re.findall(r'href="([^"]+)"', page) if target in h]
-        assert "work=" not in link and "q=widget" in link
+        assert "q=widget" in link
+        if target == "applicability=affected":
+            assert "work=" not in link
+            assert CVE in client.get(link).text
+        else:
+            assert "work=open" in link
 
 
 @pytest.mark.parametrize("case", ["not requested", "future", "two assets"])
@@ -2580,3 +2589,26 @@ def test_partial_source_failure_cannot_conclude_not_affected(ready):
     store.record_scan([replace(partial, findings=(replace(partial.findings[0], applicability=A.NOT_AFFECTED),))])
     store.record_scan([observation()])
     assert active(client)
+
+
+def test_dismissal_reason_for_unreadable_inventory(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    config.inventory.path.unlink()
+    text = client.get("/findings?work=open").text
+    assert "Could not verify the asset in the current inventory." in text
+    assert "Asset identity changed or removed" not in text
+    inventory(config)
+    assert active(client)
+
+
+def test_changed_asset_keeps_its_reason_while_another_inventory_is_unreadable(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    private_directory(config.inventory_directory, owner_only=True)
+    (config.inventory_directory / f"{client_key('Other')}.json").write_bytes(b"not json")
+    assert active(client)
+    inventory(config, version="2")
+    text = client.get("/findings?work=open").text
+    assert "Asset identity changed or removed from inventory." in text
+    assert "Could not verify the asset" not in text

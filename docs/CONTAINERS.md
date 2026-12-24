@@ -63,9 +63,12 @@ sources disabled. Scan exit code 4 means incomplete/review/unknown coverage.
 SQLite needs local storage with correct locking. Use one scheduled scanner per
 state directory and prevent overlapping manual/scheduled writers. A local
 dashboard may share state under normal core transactions; do not scale replicas
-across hosts or put WAL state on an arbitrary network share. Stop processes and
-back up state before upgrades. Roll back with the matching image and database
-backup, not an in-place database downgrade.
+across hosts or put WAL state on an arbitrary network share. Follow [upgrading](UPGRADING.md) and its [Docker steps](UPGRADING.md#docker).
+Preserve the deployed image and matching recovery set. Stop host schedules and
+drain jobs before backup. The example mounts config and secrets read-only.
+If a backup restore must replace them, use a stopped installation and a one-off
+restore container with private, writable directories at the original paths.
+Restore the read-only mounts before resuming service.
 
 ## External scheduling
 
@@ -87,16 +90,30 @@ Allow a shutdown grace period before forced kill.
 
 [The Compose reference](../deploy/container/compose.yml) has explicit `scan`,
 `watch`, `run` and `dashboard` profiles. Prepare private `state`, `reports`,
-`inventory` directories beside it with the ownership above and the sample
-configuration. Build once and invoke scans from your scheduler:
+`secrets` and `inventory` directories beside it, owned by `65532:65532`.
+Supply `deploy/container/inventory/inventory.json` or change the path and
+format as in the [Docker walkthrough](DEPLOY.md#prepare-the-runtime-directory).
+Copy the sample only on a fresh install. Build from the checkout as shown.
+The relative build context `../..` changes if you move `compose.yml`. Use a
+prebuilt image with the deployed copy. Validate before scanning.
 
 ```console
-cp deploy/container/cvebeacon.example.toml deploy/container/cvebeacon.toml
+sudo install -o 65532 -g 65532 -m 0644 deploy/container/cvebeacon.example.toml deploy/container/cvebeacon.toml
+# For CSV, edit the path and format in the copy now.
 docker compose -f deploy/container/compose.yml --profile scan build
+docker compose -f deploy/container/compose.yml --profile scan run --rm scan --config /config/cvebeacon.toml inventory validate
 docker compose -f deploy/container/compose.yml --profile scan run --rm scan
 ```
 
-Generate a hash interactively with `cvebeacon dashboard hash-password`, then
+Before starting the dashboard, create the first administrator on the shared
+state mount. Enter a password of at least 12 characters twice.
+
+```console
+docker compose -f deploy/container/compose.yml --profile dashboard run --rm dashboard --config /config/cvebeacon.toml users add admin --admin
+```
+
+Alternatively, for a shared password with no accounts, generate a hash with
+`docker run --rm -it cvebeacon:local dashboard hash-password`, then
 inject `CVEBEACON_DASHBOARD_PASSWORD_HASH` through a trusted runtime environment
 or secret manager. The sample forwards it by name, keeping its value out of YAML
 and command arguments. Core does not implement a `_FILE` convention: mounting a
@@ -112,7 +129,7 @@ docker compose -f deploy/container/compose.yml --profile dashboard up -d dashboa
 
 The application binds `0.0.0.0` inside its network namespace for bridge forwarding;
 the host publishes only `127.0.0.1:8787`. Core requires authentication for that
-internal wildcard bind; absent/invalid hashes fail startup. The sample never
+internal wildcard bind. Without accounts it needs a valid hash. The sample never
 enables the unauthenticated-remote override.
 
 Remote password sessions require browser-facing HTTPS through a trusted reverse

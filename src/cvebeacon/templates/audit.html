@@ -62,8 +62,7 @@
 {% else %}
 {% call callout('danger', 'The log does not match its stored checksum') %}<p>Record check failed at row {{ broken }}. Rows may have been edited or damaged outside the normal recording process. Treat the log as untrustworthy and investigate before relying on it.</p>{% endcall %}
 {% endif %}
-{% call table_wrap('Account audit entries') %}
-<table><thead><tr><th>Time</th><th>What happened</th><th>Account</th><th>Actor</th></tr></thead><tbody>
+{% call table_wrap('Account audit entries') %}<thead><tr><th>Time</th><th>What happened</th><th>Account</th><th>Actor</th></tr></thead><tbody>
 {% for entry in entries %}{% set parts = entry.action.split(':', 1) %}{% set label = action_labels.get(parts[0]) %}
 <tr><td>{{ watch_stamp(entry.at) }}</td><td>{% if label %}{{ label }}
 {% if parts[0] == 'client_deleted' and parts|length > 1 %}
@@ -71,7 +70,7 @@
 <details class="disclosure"><summary>Details</summary><code class="muted">{{ parts[1] }}</code></details>
 {% elif parts|length > 1 %} <span class="muted">{{ parts[1] }}</span>{% endif %}{% else %}Other recorded action <details class="disclosure"><summary>Technical details</summary><code class="muted">{{ entry.action }}</code></details>{% endif %}</td><td>{{ entry.username }}</td><td>{{ entry.actor or '' }}</td></tr>
 {% else %}<tr><td colspan="4">No audit entries recorded yet. Entries appear when accounts are created, changed or used.</td></tr>{% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 <p class="muted">Actions are recorded by CVEBeacon itself: the dashboard, the command-line tool and background jobs. An empty Actor means the action was not attributed to a signed-in administrator, such as a sign-in attempt or a command-line command. The short note after the action gives the affected job, version, setting or record. Changes made directly in the account data files are not recorded, and the record check can only cover the rows that are here.</p>
 {% endblock %}

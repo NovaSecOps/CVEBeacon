@@ -3,7 +3,7 @@
 <div class="group-body">
 {% if group['items'] %}
 <div class="table-wrap" role="region" aria-label="{{ group['title'] }} changes" tabindex="0">
-<table class="table-dense web-sync-table" role="table"><thead role="rowgroup"><tr role="row"><th id="sync-{{ group['kind'] }}-product" class="web-sync-product-cell" scope="col" role="columnheader">Product</th><th id="sync-{{ group['kind'] }}-site" class="web-sync-site-cell" scope="col" role="columnheader">Site</th><th id="sync-{{ group['kind'] }}-change" class="web-sync-change-cell" scope="col" role="columnheader">Change</th>{% if can_add %}<th id="sync-{{ group['kind'] }}-actions" class="web-sync-actions-cell" scope="col" role="columnheader">Actions</th>{% endif %}</tr></thead>
+<table class="table-dense web-sync-table" role="table" aria-label="{{ group['title'] }} changes"><thead role="rowgroup"><tr role="row"><th id="sync-{{ group['kind'] }}-product" class="web-sync-product-cell" scope="col" role="columnheader">Product</th><th id="sync-{{ group['kind'] }}-site" class="web-sync-site-cell" scope="col" role="columnheader">Site</th><th id="sync-{{ group['kind'] }}-change" class="web-sync-change-cell" scope="col" role="columnheader">Change</th>{% if can_add %}<th id="sync-{{ group['kind'] }}-actions" class="web-sync-actions-cell" scope="col" role="columnheader">Actions</th>{% endif %}</tr></thead>
 <tbody role="rowgroup">
 {% for identity, change in group['items'] %}
 <tr role="row">
@@ -26,15 +26,15 @@
 <input type="hidden" name="asset_id" value="{{ identity }}"><input type="hidden" name="sync_token" value="{{ change.token }}">
 {% if change.kind == 'add' %}
 <input type="hidden" name="pick" value="{{ identity }}">
-<button type="submit" class="btn btn-secondary btn-small" formaction="{{ url_for('web.inventory_preview') }}" name="action" value="sync-add">Add</button>
-<button type="submit" class="btn btn-secondary btn-small" name="action" value="ignore">Ignore</button>
+<button type="submit" class="btn btn-secondary btn-small" formaction="{{ url_for('web.inventory_preview') }}" aria-label="Add {{ change.product }} on {{ change.site }}" name="action" value="sync-add">Add</button>
+<button type="submit" aria-label="Ignore {{ change.product }} on {{ change.site }}" class="btn btn-secondary btn-small" name="action" value="ignore">Ignore</button>
 {% elif change.kind == 'update' %}
-<button type="submit" class="btn btn-secondary btn-small" name="action" value="update">Update</button>
-<button type="submit" class="btn btn-secondary btn-small" name="action" value="keep-version">Keep</button>
+<button type="submit" aria-label="Update {{ change.product }} on {{ change.site }}" class="btn btn-secondary btn-small" name="action" value="update">Update</button>
+<button type="submit" aria-label="Keep {{ change.product }} on {{ change.site }}" class="btn btn-secondary btn-small" name="action" value="keep-version">Keep</button>
 {% else %}
-{% if change.can_remove %}<button type="submit" class="btn btn-danger btn-small" name="action" value="remove">Remove</button>{% endif %}
-{% if change.kept %}<button type="submit" class="btn btn-secondary btn-small" name="action" value="reconsider">Undo keep</button>
-{% else %}<button type="submit" class="btn btn-secondary btn-small" name="action" value="keep-removal">Keep</button>{% endif %}
+{% if change.can_remove %}<button type="submit" aria-label="Remove {{ change.product }} on {{ change.site }}" class="btn btn-danger btn-small" name="action" value="remove">Remove</button>{% endif %}
+{% if change.kept %}<button type="submit" aria-label="Undo keep {{ change.product }} on {{ change.site }}" class="btn btn-secondary btn-small" name="action" value="reconsider">Undo keep</button>
+{% else %}<button type="submit" aria-label="Keep {{ change.product }} on {{ change.site }}" class="btn btn-secondary btn-small" name="action" value="keep-removal">Keep</button>{% endif %}
 {% endif %}
 </form></td>
 {% endif %}

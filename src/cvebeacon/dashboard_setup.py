@@ -25,6 +25,7 @@ from .errors import CVEBeaconError
 from .locking import OperationLock
 from .managed_inventory import has_managed_inventory
 from .watch.reported import format_timestamp
+from .watch.sync import last_sync_was_baseline
 
 STALE_SYNC_DAYS = 3
 STALE_BACKUP_DAYS = 7
@@ -105,6 +106,7 @@ class Setup:
     open: bool
     sync_at: str | None = None
     sync_failures: tuple[str, ...] | None = None
+    sync_updated: tuple[str, ...] = ()
     timer: dict | None = None
 
     @classmethod
@@ -208,8 +210,8 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
             "sources", SOURCES_TITLE, "unknown", WATCH_UNREADABLE,
             _link(viewer, "view", "watch.overview", "Open Watch overview", None),
         )
-    initial_pending = bool(meta.get("initial_mode") and not meta.get("initial_sync_completed_at"))
-    if initial_pending:
+    completion = "initialized_at" if meta.get("initial_mode") == "baseline" else "initial_sync_completed_at"
+    if meta.get("initial_mode") and not meta.get(completion):
         return _step(
             "sources", "Finish the first Watch download", "todo",
             "The first sync has not finished. Run it again if it stopped.",
@@ -251,9 +253,23 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
             f"The last sync started {age.days} days ago. Data may be out of date.",
             _link(viewer, "view", "watch.overview", "See sync details", None),
         )
+    if last_sync_was_baseline(meta):
+        return _step(
+            "sources", SOURCES_TITLE, "todo",
+            "Starting point set. Run Watch again to check for changes.",
+            _link(viewer, "run", "operations.index", "Open Operations",
+                  "Ask someone who may run jobs to run Watch again."),
+        )
+    pending = [name for name in sources if not meta.get(f"sync_{name}_at")]
+    if pending:
+        return _step(
+            "sources", SOURCES_TITLE, "todo", f"Not synced yet: {', '.join(pending)}.",
+            _link(viewer, "view", "watch.overview", "See sync details", None),
+        )
     return _step(
         "sources", SOURCES_TITLE, "done",
-        f"Watching {len(sources)} sources. Last sync {format_timestamp(last_sync_at)}.",
+        f"Watching {len(sources)} {'source' if len(sources) == 1 else 'sources'}. "
+        f"Last sync {format_timestamp(last_sync_at)}.",
     )
 
 
@@ -333,7 +349,7 @@ def _channel_step(config: AppConfig, jobs, viewer: Viewer) -> Step:
         f'Channel "{name}" is set up, but there is no recent test on record.',
         _link(viewer, "test_channel", "operations.channel_test_form", "Send a test",
               "Ask someone who may send tests.",
-              values={"name": name}, fallback="operations.index"),
+              values={"name": name}, fallback="operations.index") if config.watch.enabled else (None, None, None),
     )
 
 
@@ -342,6 +358,8 @@ def _rule_step(config: AppConfig, viewer: Viewer) -> Step:
     sending = [rule for rule in config.watch.rules
                if rule.enabled and channels.intersection(rule.channels)]
     if sending:
+        if not config.watch.enabled:
+            return _step("rule", RULE_TITLE, "done", "Rule configured. Watch is off.")
         count = len(sending)
         detail = ("1 rule sends alerts to an enabled channel." if count == 1
                   else f"{count} rules send alerts to an enabled channel.")
@@ -391,7 +409,9 @@ def _schedule_step(state: str, viewer: Viewer) -> Step:
     if state in {"scan", "watch"}:
         return _step(
             "schedule", SCHEDULE_TITLE, "done",
-            "A schedule is installed for this configuration. Open Schedule for the times.",
+            "A schedule is installed for this configuration. " + (
+                "Open Schedule for the times." if viewer.can("manage_schedule")
+                else "Ask an administrator for the times."),
         )
     if state == "none":
         return _step(
@@ -541,6 +561,9 @@ def _timer_status(config: AppConfig):
         timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
                      next_run=format_timestamp(upcoming.isoformat()),
                      overdue=format_timestamp((start or due).isoformat()) if overdue else None)
+    except scheduling.ScheduleClockError:
+        timer.update(clock_error=True, next_run="Unknown",
+                     start=format_timestamp(saved.last_start.isoformat()) if saved.last_start else "Never")
     except (CVEBeaconError, OSError, ValueError, OverflowError):
         timer.update(start="Unknown", next_run="Unknown")
     return timer
@@ -618,6 +641,12 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     )
     sync_at = (meta or {}).get("last_sync_at")
     failures = (meta or {}).get("last_sync_failures")
+    updated = tuple(
+        name for name in config.watch.sources
+        if sync_at and meta.get(f"sync_{name}_success_at") == sync_at
+        and not meta.get(f"sync_{name}_error")
+    )
     return replace(Setup.from_steps(steps), timer=timer,
                    sync_at=sync_at if _age(sync_at, now) is not None else None,
+                   sync_updated=updated,
                    sync_failures=_failure_names(failures) if failures is not None else None)

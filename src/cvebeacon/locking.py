@@ -16,6 +16,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import socket
 import stat
 import uuid
@@ -219,17 +220,45 @@ def describe_holder(value: bytes | str | None) -> Holder | None:
 
 
 def _dead_local_pid(record: dict) -> bool:
-    if os.name == "nt" or record.get("host") != _host_name():
+    host = _host_name()
+    if not host or host == "unknown" or record.get("host") != host:
         return False
     pid = record.get("pid")
-    if not isinstance(pid, int) or not 0 < pid <= 2**31 - 1:
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
         return False
     try:
+        if os.name == "nt":  # os.kill(pid, 0) would terminate a Windows process.
+            import _winapi
+            try:
+                handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            except OSError as exc:
+                return exc.winerror == 87  # ERROR_INVALID_PARAMETER: no such PID
+            try:
+                return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     except OSError:
         pass
+    return False
+
+
+def _local_storage(path: Path, device: int) -> bool:
+    """A matching host name alone cannot identify a writer on shared storage."""
+    if os.name == "nt":
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(path.resolve().anchor) in (2, 3, 6)
+    if getattr(os, "ST_LOCAL", 0):
+        return bool(os.statvfs(path).f_flag & os.ST_LOCAL)
+    number = f"{os.major(device)}:{os.minor(device)}".encode()
+    with open("/proc/self/mountinfo", "rb") as mounts:
+        for line in mounts:
+            if line.split()[2] == number:
+                return line.split(b" - ", 1)[1].split()[0] in {
+                    b"ext2", b"ext3", b"ext4", b"xfs", b"btrfs", b"tmpfs", b"overlay", b"zfs",
+                }
     return False
 
 
@@ -345,6 +374,32 @@ class RunLock:
         self._owner_lock(descriptor, unlock=True)
         return False
 
+    def _remove_stale_owners(self, lock: os.stat_result) -> None:
+        """Only under the exclusive run lock, before publishing our own record."""
+        paths = list(self.path.parent.glob(LOCK_NAME + ".owner.*.json"))
+        if not paths or not _local_storage(self.path, lock.st_dev):
+            return
+        for path in paths:
+            token = path.name.split(".")[-2]
+            if not re.fullmatch("[0-9a-f]{32}", token) or path.name != owner_record_path(self.path, token).name:
+                continue
+            try:
+                fd = private_file(path, share_delete=True)
+                try:
+                    self._owner_lock(fd)
+                    details = os.fstat(fd)
+                    if details.st_size > _METADATA_LIMIT:
+                        continue
+                    record = json.loads(os.read(fd, _METADATA_LIMIT))
+                    if (isinstance(record, dict) and record.get("owner_token") == token
+                            and record.get("lock_device") == lock.st_dev
+                            and record.get("lock_inode") == lock.st_ino and _dead_local_pid(record)):
+                        self._unlink_owned(path, (details.st_dev, details.st_ino))
+                finally:
+                    os.close(fd)
+            except (OSError, CVEBeaconError, ValueError, RecursionError):
+                continue
+
     def _close_owner(self) -> None:
         if self._owner_descriptor is not None:
             descriptor = self._owner_descriptor
@@ -445,6 +500,11 @@ class RunLock:
                 token = uuid.uuid4().hex
                 self._owner_path = owner_record_path(self.path, token)
                 details = os.fstat(descriptor)
+                if self.path.name == LOCK_NAME and not getattr(self, "_probing", False):
+                    try:
+                        self._remove_stale_owners(details)
+                    except (OSError, IndexError):
+                        pass  # Unknown storage or unreadable directory. Leave the records alone.
                 metadata.update(owner_token=token, lock_device=details.st_dev, lock_inode=details.st_ino)
                 # Invalidate the old reference first. Reveal this acquisition
                 # only after its private record and live lease are ready.

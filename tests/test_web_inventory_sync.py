@@ -18,7 +18,7 @@ from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
 from cvebeacon.managed_inventory import client_key, versions
 from cvebeacon.models import Asset
-from cvebeacon.private_storage import private_file
+from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, read_bytes, web_asset_id
 
 from test_dashboard_accounts import PASSWORD, csrf, login
@@ -260,6 +260,8 @@ def test_off_changes_serves_settings_only_and_overview_keeps_manual_decisions(bl
     assert 'name="asset_id"' not in changes
     landing = overview(client)
     assert "Turn on inventory sync" in landing
+    assert "Review 1 missing product" in landing and 'href="#missing-products"' in landing
+    assert 'id="missing-products"' in landing and "No outstanding work" not in landing
     assert 'href="/web-assets/changes?client=Acme#sync-settings"' in landing
     assert "Not detected since" in landing
     assert 'name="action" value="remove"' in landing
@@ -299,6 +301,7 @@ def test_off_overview_keeps_decisions_and_bookmark_without_sites(blank):
     assert 'id="inventory-sync"' in landing
     assert 'href="/web-assets/changes?client=Acme" data-inventory-sync-link' in landing
     assert "Missing products" in landing
+    assert "Review 1 missing product" in landing
     assert "Not detected since" in landing
     assert 'name="action" value="keep-removal"' in landing
 
@@ -1190,7 +1193,7 @@ def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_ow
     state = sync._empty_state("Acme")
     state["run"] = f"{1:032x}"
     old_path = config.inventory_directory / f"{client_key(legacy_label)}.web-sync"
-    old_path.parent.mkdir(mode=0o700, exist_ok=True)
+    private_directory(old_path.parent, owner_only=True)
     web_assets.replace_bytes(old_path, sync._encoded(state))
     for number, label in [(1, "Acme"), (2, legacy_label), (2, "Acme"), (3, legacy_label)]:
         complete(config, number, client=label)
@@ -2948,10 +2951,10 @@ def test_maintenance_config_owner_and_mode_policy(blank, monkeypatch, caplog, ow
     if accepted:
         assert managed_rows(config) == [row("sample", "1")]
         assert len(auto_events(users)) == 1 and not users.verify_audit()
-        assert web_sync_maintenance.WARNING not in caplog.text
+        assert "Web inventory maintenance" not in caplog.text
     else:
         assert not inventory.exists() and not auto_events(users)
-        assert web_sync_maintenance.WARNING in caplog.text
+        assert f"{config.config_path.name} must belong to the dashboard account or root" in caplog.text
 
 
 def test_serve_shuts_down_jobs_when_maintenance_shutdown_fails(blank, monkeypatch):

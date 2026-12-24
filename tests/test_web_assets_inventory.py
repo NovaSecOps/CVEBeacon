@@ -497,7 +497,14 @@ def test_unreadable_managed_inventory_warns_and_page_still_renders(blank):
     (config.inventory_directory / f"{client_key('Acme')}.json").write_bytes(b"not json")
     text = page(client)
     assert "could not be read" in text
-    assert "Ready to add" in products_card(text)
+    assert "nginx" in products_card(text) and "Ready to add" not in text
+    overview = client.get("/web-assets?client=Acme").text
+    assert "Inventory sync unavailable" in overview and "Managed inventory coverage is unavailable." not in overview
+    assert "ready to add" not in overview and "Add 2 products" not in overview
+    steps = overview.split("Next steps", 1)[1]
+    assert "No outstanding work" not in steps and "products to review" not in steps
+    changes = client.get("/web-assets/changes?client=Acme").text
+    assert "Save sync settings" in changes and "You need permission" not in changes
 
 
 def test_inventory_status_filter_values(blank):
@@ -570,11 +577,18 @@ def test_add_all_ready_ignores_filters_and_skips_the_rest(blank):
     assert sorted(asset.asset_id for asset in managed_rows(config)) == ["w-lodash-m", "w-nginx-m"]
 
 
-def test_all_sites_contribute_to_counts_actions_and_findings(blank):
+def test_all_sites_contribute_to_counts_actions_and_findings(blank, monkeypatch):
+    from datetime import datetime
     from test_tech_report import export, scan_result
     from test_web_assets_reported import mark
-    from test_web_inventory_sync import complete, page as changes, post, product
+    from test_web_inventory_sync import NOW, complete, page as changes, post, product
 
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(hour=2).astimezone(tz)  # One hour after detection.
+
+    monkeypatch.setattr(dashboard_web, "datetime", Clock)
     config, _, _, client = blank
     sites = {("https", f"h{h:02d}.example", 443, "/"): True for h in range(15)}
     web_assets.save_allowlist(paths(config, "Acme")[0],
@@ -1446,3 +1460,27 @@ def test_web_link_uses_primary_advisory_when_a_cve_alias_exists(saved_web):
     StateStore(config.database_path).record_scan([QueryResult(asset, (finding,), ())])
     link = html.unescape(re.search(r'href="([^"]+)">1 CVE</a>', row(page(client), "WordPress"))[1])
     assert "GHSA-2345-6789-cfgh" in client.get(link).text
+
+
+def test_snapshot_advice_requires_inventory_settings_access(blank):
+    _, _, app, admin = blank
+    seed(blank)
+    assert ">Inventory settings</a>" in page(admin)
+    reader = app.test_client()
+    login(reader, "webonly")
+    text = page(reader)
+    assert ">Inventory settings</a>" not in text
+    assert "Ask an administrator to change snapshot settings." in text
+
+
+@pytest.mark.parametrize("view", ["site", "category", "tech"])
+def test_products_with_unreadable_inventory(blank, view):
+    config, _, _, client = blank
+    seed(blank)
+    write_managed(config, [])
+    web_assets.replace_bytes(config.inventory_directory / f"{client_key('Acme')}.json", b"invalid")
+    text = client.get("/web-assets/products", query_string={"client": "Acme", "view": view}).text
+    assert "Managed inventory coverage is unavailable." in text
+    for claim in ("Ready to add", "Not monitored", "Add all", "Add selected", "not covered by CVE scans"):
+        assert claim not in text
+    assert "Mark selected as reported" in text or view == "tech"

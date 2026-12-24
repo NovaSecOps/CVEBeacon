@@ -81,6 +81,9 @@ follows the configuration:
 then `watch run` when `[watch].enabled` is true, in that order in one process.
 It is one cron line or one Windows task action, never shell chaining.
 
+To hear about new KEV entries sooner, use `schedule install --command both --every 2`.
+This scans your inventory and updates Watch every two hours, making more requests to outside sources.
+
 `run` reports the most severe result of its parts:
 
 - `2` when either part failed;
@@ -143,10 +146,13 @@ Use **Operations → Schedule** to select an interval from 2 to 24 hours or fixe
 local times. Saving requires review and is recorded in the account audit
 trail. The service account owns both the cadence and the admission history in
 `schedule.json`. Checks skip when the recorded start is in the future and
-report an error when history is more than five minutes ahead. An account that
-can edit the file also has
-authority to start monitoring directly. Systemd unit changes require an
-administrator.
+report an error when history is more than five minutes ahead. In that case,
+`run --if-due` exits with code 2 and leaves the schedule unchanged. **Home**
+warns while the clock is behind by more than five minutes. Check the server
+time and clock synchronisation. The timer checks again at the next tick.
+
+An account that can edit the file also has authority to start monitoring
+directly. Systemd unit changes require an administrator.
 
 The root-only commands are idempotent:
 
@@ -167,8 +173,9 @@ the change.
 ## Pause and resume
 
 Use **Schedule → Pause** before maintenance. Choose **Resume** when you are
-ready. You can also use the command line with the same configuration and
-account that own the schedule.
+ready. For cron and Windows, use the same account, configuration and program
+path as the installed schedule. If the schedule shows **Unknown**, check
+`schedule status` before trying to pause or resume it.
 
 ```console
 cvebeacon --config CONFIG schedule pause
@@ -324,7 +331,17 @@ cvebeacon schedule remove
 ```
 
 `schedule status` shows the installed times or interval and the commands, each
-listed once. Removal requires confirmation unless `--yes` is used. It never
+listed once. If a cron block or Windows task uses a different configuration
+or program path, `schedule status` and `schedule install` name it. Links to the
+same launcher count as the same program. A different Python interpreter
+can trigger a warning even in the same directory. Separate virtual environments
+can also share a system Python and still run different copies of CVEBeacon.
+Check the path before confirming replacement. With `--yes`, installation prints the
+warning and replaces the schedule without asking. A preview for another
+platform cannot check the schedule on that platform. If the scheduler cannot
+be read, you can still preview the plan. Installation stops.
+
+Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between
 `# BEGIN CVEBEACON MANAGED` and `# END CVEBEACON MANAGED` is replaced or
 removed; unrelated crontab entries are preserved byte for byte, including

@@ -48,6 +48,27 @@
     }
 
     document.addEventListener("DOMContentLoaded", function () {
+        function focusTarget(target) {
+            if (!target || !target.getClientRects().length) return;
+            if (target.tabIndex < 0) target.tabIndex = -1;
+            target.focus({preventScroll: true});
+        }
+        function jump() {
+            focusTarget(document.querySelector("main :target"));
+        }
+        window.addEventListener("hashchange", jump);
+        // A form without an action can keep the skip link's fragment on submission.
+        window.addEventListener("pageshow", function (event) {
+            if (event.persisted || document.querySelector("[autofocus]")) return;
+            var submitted = document.querySelector("main[data-submitted]");
+            var feedback = submitted && submitted.querySelector("[aria-invalid=true], .callout-danger");
+            if (feedback) {
+                focusTarget(feedback);
+                feedback.scrollIntoView({block: "center"});
+            } else if (location.hash) jump();
+            else if (submitted) focusTarget(submitted.querySelector("h1"));
+        });
+
         var themeButton = document.querySelector(".theme-toggle");
         if (themeButton) {
             syncToggle(themeButton);

@@ -90,7 +90,7 @@
 <input type="hidden" name="manual_page" value="{{ manual_page }}"><input type="hidden" name="handover_token" value="{{ handover_token }}">
 {% set eligible = manual_items|rejectattr(2)|list %}
 {% if eligible %}<label><input type="checkbox" name="all_manual"> Select all on this page ({{ eligible|length }} eligible)</label>{% endif %}
-<div class="table-wrap"><table class="table-dense web-sync-table" role="table"><thead role="rowgroup"><tr role="row">
+<div class="table-wrap" tabindex="0" role="region" aria-label="Manually managed rows"><table class="table-dense web-sync-table" role="table" aria-label="Manually managed rows"><thead role="rowgroup"><tr role="row">
 {% for heading in ('Select', 'Client', 'Site', 'Product', 'Version') %}<th scope="col" role="columnheader">{{ heading }}</th>{% endfor %}
 </tr></thead><tbody role="rowgroup">
 {% for key, row, issue in manual_items %}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -199,7 +200,10 @@ def test_version_option_prints_version_without_config_state_or_logging(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_version_option_real_entry_point_without_config(tmp_path):
+def test_version_option_real_entry_point_without_config(tmp_path, monkeypatch):
+    # Keep the same import paths when the child starts in an empty directory.
+    if paths := os.environ.get("PYTHONPATH"):
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(os.path.abspath(p) for p in paths.split(os.pathsep)))
     result = subprocess.run(
         [sys.executable, "-m", "cvebeacon", "--version"],
         cwd=tmp_path,

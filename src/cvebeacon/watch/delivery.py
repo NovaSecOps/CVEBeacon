@@ -122,6 +122,10 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def delivery_label(status: str) -> str:
+    return {"pending": "Waiting", "ambiguous": "Unsure"}.get(status, status)
+
+
 def format_channel_line(summary: ChannelSummary) -> str:
     messages = f"{summary.messages} message{'' if summary.messages == 1 else 's'}"
     events = f"{summary.events} event{'' if summary.events == 1 else 's'}"
@@ -130,7 +134,7 @@ def format_channel_line(summary: ChannelSummary) -> str:
         line += f"; {summary.failed} failed"
     ambiguous = summary.ambiguous_total or summary.ambiguous
     if ambiguous:
-        line += f"; {ambiguous} ambiguous"
+        line += f"; {ambiguous} Unsure"
     if summary.given_up:
         line += (
             f"; {summary.given_up} given up "
@@ -147,8 +151,8 @@ def format_recipient_results(results: Sequence[RecipientResult]) -> str:
     from collections import Counter
 
     counts = Counter(result.status for result in results)
-    total = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {result.status}"
+    total = ", ".join(f"{count} {delivery_label(status)}" for status, count in sorted(counts.items()))
+    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {delivery_label(result.status)}"
                         for result in results[:10])
     omitted = f", +{len(results) - 10} more" if len(results) > 10 else ""
     return f"; recipients: {total} [{details}{omitted}]"
@@ -912,6 +916,13 @@ def deliver_pending(
     deadline = started + max(1.0, budget_seconds)
     names = rule_display_names(config.watch.rules)
     metadata = store.metadata()
+    # An earlier sync or manual evaluation may already have queued the first digest.
+    hold_initial = (
+        metadata.get("initial_mode", config.watch.initial) in ("backfill", "full")
+        and "initial_evaluated_at" not in metadata
+        and (bool(metadata.get("sync_nvd_error"))
+             or ("initial_mode" in metadata and "initialized_at" not in metadata))
+    )
     since = (
         metadata.get("initial_window_start")
         or metadata.get("initialized_at")
@@ -1029,7 +1040,7 @@ def deliver_pending(
                 pace = True
             return delivered, sent, failure, expired, pace
 
-        if selected_events is None and monotonic() < deadline:
+        if selected_events is None and not hold_initial and monotonic() < deadline:
             if channel.type == "webhook":
                 # Initial events are JSON documents of at most 1,000 rows.
                 while (

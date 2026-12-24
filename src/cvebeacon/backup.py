@@ -95,6 +95,7 @@ class Backup:
     restore_preview: str | None = None
     state_path: Path | None = None
     has_managed_files: bool = False
+    state_size: int | None = None
 
     @property
     def size_label(self) -> str:
@@ -624,6 +625,7 @@ def _write_manifest(destination: Path, manifest: dict) -> None:
 
 
 def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
+    states = [row for row in manifest["databases"] if row.get("role") == "state"]
     section = manifest.get("managed")
     managed_status = "not included"
     managed_reason = None
@@ -650,7 +652,8 @@ def _backup(identifier: str, path: Path, manifest: dict) -> Backup:
         excluded=excluded,
         schema_versions={key: value for key, value in (manifest.get("schema_versions") or {}).items()
                          if type(value) is int},
-        state_path=next((Path(row["path"]) for row in manifest["databases"] if row.get("role") == "state"), None),
+        state_path=Path(states[0]["path"]) if states else None,
+        state_size=states[0]["size"] if len(states) == 1 and states[0]["exists"] else None,
         has_managed_files=bool(section and section.get("files")),
     )
 
@@ -1708,6 +1711,109 @@ def _preview(config, manifest, include_managed, *, dashboard):
     else:
         text += " Managed files will be skipped. Automatic changes wait for a new detection."
     return text
+
+
+def _volume(path):
+    while True:
+        try:
+            return path.stat().st_dev, shutil.disk_usage(path).free
+        except FileNotFoundError:
+            if path == path.parent:
+                return None, None
+            path = path.parent
+        except OSError:
+            return None, None
+
+
+def _space_label(size):
+    if size is None:
+        return "Unavailable"
+    if 0 < size < 1_000_000:
+        return "under 1 MB"
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
+def _growth(backups, path, schema, size, free):
+    now = datetime.now(timezone.utc)
+    samples = []
+    for item in backups:
+        if not item.valid or item.state_path != path:
+            continue
+        stamp = datetime.fromisoformat(item.created_at)
+        if stamp.tzinfo and timedelta() <= now - stamp <= timedelta(days=30):
+            samples.append((stamp, item))
+    # A safety copy or a break in the history rules out all earlier samples.
+    first = last = None
+    for stamp, item in sorted(samples, key=lambda pair: pair[0]):
+        if (item.created_by == "pre-restore" or not item.state_size
+                or item.schema_versions.get("state") != schema):
+            first = last = None
+            continue
+        if last is None or item.state_size < last:
+            first, prior = stamp, item.state_size
+        latest, last = stamp, item.state_size
+    if not first or latest - first < timedelta(days=7):
+        return "Growth estimates start after two backups at least seven days apart within 30 days.", None
+    if size < last or size == prior:
+        return "No estimate yet. Scan history has shrunk or stayed the same.", None
+    elapsed = now - first
+    interval = elapsed // timedelta(microseconds=1)
+    growth = (size - prior) * (timedelta(days=30) // timedelta(microseconds=1))
+    rate = _space_label(growth / interval)
+    estimate = f"Estimated growth over the last {elapsed.days} days is {rate} per month."
+    if free is None:
+        return estimate + " Free space is unavailable.", None
+    months = free * interval // growth
+    if months:
+        estimate += f" That leaves about {months} month{'s' if months != 1 else ''} for history alone."
+    return estimate, months
+
+
+def space_forecast(config: AppConfig, *, backups=None) -> dict:
+    """Estimate history growth from manifest summaries without opening a writer."""
+    path = config.database_path
+    device, free = _volume(path)
+    try:
+        target, available = _volume(backup_root(config))
+    except (CVEBeaconError, OSError):
+        target = available = None
+    result = {}
+    if device is not None and device == target:
+        free = available = min(free, available)
+    else:
+        result["backup_free"] = _space_label(available)
+    result["free"] = _space_label(free)
+    try:
+        wal = Path(str(path) + "-wal").stat().st_size
+    except FileNotFoundError:
+        wal = 0
+    except OSError:
+        wal = None
+    result["wal"] = _space_label(wal)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            (schema,), = db.execute("SELECT version FROM schema_info LIMIT 2")
+            size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+    except (sqlite3.Error, OSError, ValueError):
+        return dict(result, history="Unavailable", estimate="No estimate yet. Scan history is unavailable.")
+    result["history"] = _space_label(size)
+    try:
+        if backups is None:
+            backups = list_backups(config, page=True)
+        result["estimate"], months = _growth(backups, path.resolve(), schema, size, free)
+    except (CVEBeaconError, OSError):
+        result["estimate"], months = "No estimate yet. Backup records are unavailable.", None
+    if available is not None and available < size:
+        result["warning"] = "The next full backup cannot fit on the backup disk. Free up space first."
+        if size >= 1_000_000 and result["history"] != _space_label(available):
+            result["warning"] = (f"The next full backup needs at least {result['history']}, "
+                                 f"but only {_space_label(available)} is free. Free up space first.")
+        if months == 0:
+            result["estimate"] += " Less than a month remains for history alone."
+    elif months == 0:
+        result["warning"] = "At this rate, scan history has less than a month of space left. Free up space soon."
+    return result
 
 
 def summary(config: AppConfig, *, backups=None) -> dict:

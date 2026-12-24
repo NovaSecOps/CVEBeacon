@@ -11,8 +11,8 @@ path = "inventory.csv"</pre>
 {% endcall %}
 {% endmacro %}
 
-{% macro scan_warning(data, show_failure=true) %}
-{% if data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
+{% macro scan_warning(data, show_failure=true, show_stale=true) %}
+{% if show_stale and data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
 {% if data.unfinished %}The scan may be running or interrupted. {% elif show_failure and data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}
 {% endmacro %}
 
@@ -78,8 +78,7 @@ path = "inventory.csv"</pre>
 {% macro asset_identity(asset) %}{% if asset.vendor %}{{ asset.vendor }}{% endif %}{% if asset.vendor and asset.product %} · {% endif %}{% if asset.product %}{{ asset.product }}{% endif %}{% if asset.version %}{% if asset.vendor or asset.product %} · {% endif %}Version {{ asset.version }}{% elif is_commit_only(asset) or request.endpoint == 'asset' %}{% if asset.vendor or asset.product %} · {% endif %}Version unknown{% else %}{% if asset.vendor or asset.product %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% endmacro %}
 
 {% macro finding_table(rows, vulncheck_on=false, table_id='findings', show_row_identity=false) %}
-{% call table_wrap('Findings and their evidence') %}
-<table class="table-dense finding-table" role="table">
+{% call table_wrap('Findings and their evidence for ' ~ rows[0].finding.asset.asset_id if rows and not show_row_identity else 'Findings and their evidence', 'table-dense finding-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
 <th id="{{ table_id }}-advisory" class="finding-advisory-cell" scope="col" role="columnheader">Advisory</th>
 <th id="{{ table_id }}-applies" class="finding-applies-cell" scope="col" role="columnheader">Does it apply?</th>
@@ -106,7 +105,7 @@ path = "inventory.csv"</pre>
 </tr>
 <tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed"><details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, uncertain=uncertain) }}</details></td></tr>
 {% else %}<tr role="row"><td role="cell" colspan="5">No matching observations. This is not proof of complete vulnerability coverage.</td></tr>{% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 {% endmacro %}
 
@@ -138,8 +137,7 @@ path = "inventory.csv"</pre>
 {% endmacro %}
 
 {% macro health_summary_table(rows) %}
-{% call table_wrap('Source observations') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Source observations', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader">Source</th><th role="columnheader">Last check result</th><th role="columnheader">Assets</th><th role="columnheader">Oldest check</th><th role="columnheader">Newest check</th></tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}<tr role="row">
@@ -149,13 +147,12 @@ path = "inventory.csv"</pre>
 <td role="cell" data-label="Oldest check">{{ watch_stamp(row.oldest) if row.oldest else 'Not recorded' }}</td>
 <td role="cell" data-label="Newest check">{{ watch_stamp(row.newest) if row.newest else 'Not recorded' }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="5">No source observations recorded. Availability is unknown.</td></tr>{% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 {% endmacro %}
 
 {% macro health_table(rows, stack=false) %}
-{% call table_wrap('Source observations') %}
-<table{% if stack %} class="asset-table"{% endif %} role="table">
+{% call table_wrap('Source observations', 'asset-table' if stack else none, stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader">Asset</th><th role="columnheader">Source</th><th role="columnheader">Last check result</th><th role="columnheader">Freshness</th><th role="columnheader">Checked / source timestamp</th><th role="columnheader">Detail</th></tr></thead>
 <tbody role="rowgroup">
 {% for row in rows %}{% set variant = {'ok': 'success', 'degraded': 'warning', 'failed': 'danger', 'disabled': 'neutral'}.get(row.status, 'neutral') %}{% set status_label = {'ok': 'OK', 'degraded': 'Degraded', 'failed': 'Failed', 'disabled': 'Disabled'}.get(row.status, row.status | capitalize) %}{% set freshness = {'stale': 'Stale', 'cached observation': 'From an earlier check', 'query observation': 'Checked for this view'}.get(row.freshness, 'Not known') %}<tr role="row">
@@ -166,6 +163,6 @@ path = "inventory.csv"</pre>
 <td role="cell" data-label="Checked / source timestamp">{{ watch_stamp(row.checked_at) if row.checked_at else 'Not recorded' }}<br><span class="muted">{{ watch_stamp(row.freshness_at) if row.freshness_at else 'Source timestamp unavailable' }}</span></td>
 <td role="cell" data-label="Detail">{{ row.message }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="6">No source observations recorded. Availability is unknown.</td></tr>{% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 {% endmacro %}

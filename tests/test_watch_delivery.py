@@ -1537,7 +1537,7 @@ def test_watch_status_shows_delivery_counts(tmp_path):
 
     output = watch_status(config.watch)
     assert (
-        "channel hook: pending 0, failed 0 (0 given up), ambiguous 0, "
+        "channel hook: Waiting 0, failed 0 (0 given up), Unsure 0, "
         "sending 0, last success "
     ) in output
 
@@ -1650,7 +1650,7 @@ def test_cli_watch_run_exits_three_on_an_ambiguous_delivery(tmp_path, monkeypatc
     monkeypatch.setattr(cli, "HttpClient", lambda http_config: mock_client(handler))
     assert cli.main(["--config", str(config.config_path), "watch", "run"]) == 3
     output = capsys.readouterr().out
-    assert "1 ambiguous" in output
+    assert "1 Unsure" in output
 
 
 def test_cli_watch_run_sends_initial_digest(tmp_path, monkeypatch, capsys):
@@ -2175,6 +2175,8 @@ channels = ["alpha", "beta"]
     from cvebeacon.watch.delivery import format_channel_line
 
     assert "ambiguous" not in format_channel_line(by_name["beta"])
+    assert "Unsure" not in format_channel_line(by_name["beta"])
+    assert "1 Unsure" in format_channel_line(by_name["alpha"])
 
 
 def test_pacing_sleeps_once_between_messages(tmp_path):
