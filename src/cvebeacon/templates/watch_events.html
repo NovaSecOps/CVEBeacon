@@ -7,7 +7,7 @@
 {%- endmacro %}
 {% block content %}
 {{ page_header('Alerts', 'Open a CVE for recent channel details and reporting history.') }}
-<p class="help">Alerts exclude report and unreport notices. First seen is when this instance stored the CVE. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
+<p class="help">Alerts exclude report and unreport notices. The first scan finding can predate the Watch record. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
 
 {% if error %}{% call callout('danger', 'Check the filters') %}{{ error }}{% endcall %}{% endif %}
 <details class="disclosure"{% if error %} open{% endif %}>
@@ -57,7 +57,7 @@
 {% call table_wrap('Matching alerts') %}
 <table class="table-dense review-table alert-table" role="table">
 <thead role="rowgroup"><tr role="row">
-{% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First seen'] %}
+{% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First stored in Watch'] %}
 <th role="columnheader" scope="col">{{ label }}</th>
 {% endfor %}
 </tr></thead>
@@ -79,7 +79,7 @@
   <td role="cell" data-label="Type of alert">{{ event_kind(row.kind) }}</td>
   <td role="cell" data-label="From the first check">{{ 'Yes' if row.initial else 'No' }}</td>
   <td role="cell" data-label="Published">{{ day(row.published) }}</td>
-  <td role="cell" data-label="First seen">{{ day(row.first_seen) }}</td>
+  <td role="cell" data-label="First stored in Watch">{{ day(row.first_seen) }}</td>
 </tr>{% endfor %}</tbody>
 </table>
 {% endcall %}

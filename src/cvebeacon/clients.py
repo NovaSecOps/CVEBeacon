@@ -768,19 +768,29 @@ def unassigned_impacts_for(
     )
 
 
-def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):
-    """Read bounded findings from the latest complete scan, including unassigned assets."""
-    limit = max(1, min(int(limit), 100))
+def cve_scan(path: str | Path, identifier: str, *, limit: int = 100):
+    """Keep the scan time, newer attempt and both lists on one snapshot."""
     def read(db):
         scan = _latest_successful_scan(db)
+        attempt = db.execute("""
+            SELECT status, stamp FROM (
+                SELECT status, coalesce(completed_at,started_at) AS stamp FROM scan_attempts
+                UNION ALL SELECT status, completed_at FROM runs
+            ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
         if scan is None:
-            return ()
+            return scan, attempt, (), ()
+        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier}).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
             "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
             "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
-            (scan.run_id, identifier, limit),
+            (scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
-        return tuple(dict(row) for row in rows)
-    return _read(path, read, ())
+        return scan, attempt, impacts, tuple(dict(row) for row in rows)
+    return _read(path, read, (None, None, (), ()))
+
+
+def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):
+    """Read bounded findings from the latest complete scan, including unassigned assets."""
+    return cve_scan(path, identifier, limit=limit)[3]

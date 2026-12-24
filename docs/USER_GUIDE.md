@@ -219,6 +219,8 @@ Use the browser's Print command to print or save as PDF.
 For a finished month, open a client in **Client progress** and choose
 **Download Excel**. The **Summary** fits on one printed page. **Advisories**
 shows up to 100 entries per group and three asset examples per status.
+Each example includes the product and installed version when recorded,
+as on the page and in print. Earlier-only findings show the earlier software.
 **Incomplete checks** appears only for clients with gaps and lists up to
 100 assets. The counts include every result. The first seen date follows
 the asset. The saved CVSS score and KEV status stay with the advisory
@@ -245,12 +247,14 @@ sharing that file alone. Nothing is sent automatically.
 
 `cvebeacon-clients-YYYY-MM.zip` contains one workbook per named client in
 either scan, even with no findings. Check the list against your clients.
-Exit `0` means the ZIP was written, even when **Clients to check** lists
-names. Check those workbooks for a comparison starting within the month,
-a client in only one scan, incomplete checks, **Not compared** entries or
-shortened lists. Ordinary findings needing review do not put a client on
-this list. Exit `4` means there were too few successful scans or no named
-clients, so no ZIP was written. Exit `2` means the command failed.
+Exit `0` means the ZIP was written. Check every workbook for findings before
+you send it. **Reports with incomplete comparisons or shortened lists** flags
+a comparison starting within the month, a client in only one scan,
+incomplete checks, **Not compared** entries or
+shortened advisory or asset lists. **None** says nothing about exposure.
+When the current inventory can be read, the command also names clients
+in the ZIP who are no longer in that inventory. Exit `4` means there were too
+few successful scans or no named clients, so no ZIP was written. Exit `2` means the command failed.
 See [monthly scheduling](SCHEDULING.md#monthly-client-reports).
 
 ### Inventory and clients
@@ -269,8 +273,10 @@ of assets without a conclusive result alongside each client's findings.
 It includes unknown coverage and coverage needing review, even when there
 are no findings.
 
-Select a client to see findings, saved assets and version history. The summary
-links each count to its list and shows the last inventory change, last
+Select a client to see findings, saved assets and version history.
+**Last successful scan** opens just that scan's findings. **Include older
+findings** also shows retained results. Both links count findings per asset.
+The summary links each count to its list and shows the last inventory change, last
 successful scan and schedule. **More actions** includes Web assets and the
 technology report. **Update inventory** opens automatically for a first upload
 or after an upload error. Contact details and notes appear below it. The
