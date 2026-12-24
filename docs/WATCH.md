@@ -73,20 +73,24 @@ Otherwise configure Watch or an inventory.
 
 | Exit | What to do |
 | --- | --- |
-| `0` | The command completed. Check `watch status` for older ambiguous or given-up deliveries. |
+| `0` | The command completed. Check `watch status` for **Unsure** or given-up deliveries. |
 | `1` | Confirmation refused or cancelled. A cancelled full sync makes no source requests. |
-| `2` | Check the error. An NVD feed failure still gives `2` on `watch sync`, `watch run` and `run`, even when other sources updated. |
-| `3` | Delivery failed, became ambiguous or recovered a stale claim on this run. On `watch run` this takes priority over source errors. |
+| `2` | Check the error. An NVD feed failure gives `2` even when other sources updated. See `3` if delivery also failed. |
+| `3` | Delivery failed, became ambiguous or recovered a stale claim on this run. On `watch run` this takes priority over source errors. A separate scan error still gives `2` on combined `run`. |
 | `4` | An optional sync source failed, or `watch refresh` had a source failure, including NVD. Check the named source and retry. Earlier data and completed work remain. |
 
-Once the first NVD download finishes, an NVD outage leaves other sources running.
+After a baseline or a completed NVD import, an NVD outage leaves other sources running.
 Watch keeps completed windows and the last NVD success time. The next sync resumes
 from the saved cursor. Single CVE lookups wait without using a retry.
 
 `watch sync` leaves changes queued for evaluation. `watch run` and the Watch part
 of `run` check those changes against stored NVD data and try new and pending alerts.
-If the first NVD download fails, Watch stops the sync and leaves initialization open.
-During an NVD outage, the first backfill or full history digest waits for NVD to recover.
+If the first backfill or full NVD import fails, Watch stops the sync and leaves initialization open.
+If that download stops partway through, even
+`watch notify` holds the first digest until the NVD download finishes.
+During an NVD outage, that digest waits for NVD to recover. If the clock moves
+back and leaves no time window to retry, check the system clock and run Watch
+again. The error stays until Watch can retry the download.
 
 Earlier ambiguous or given-up rows alone do not cause exit `3`. Check the destination
 before retrying. Combined `run` returns the first applicable code in order `2`, `3`, `4`, `1`, `0`.
@@ -98,10 +102,11 @@ with a note. Newer, ambiguous or incompatible layouts fail. Fix failed checks be
 
 `watch status` shows an empty in-memory view if the database is missing. It shows path, schema, cursors,
 EPSS date and rows, EUVD items, catalog entries, active SSVC, pending lookups and report counts.
-Each enabled source shows its result for the last sync. `no request` means the source
-needed no download. `not checked` means the sync has no result for that source.
+Each enabled source shows its result for the last sync. `OK` means the check succeeded.
+`failed` means the check had an error. `no request` means Watch made no request to that source. `not checked` means the sync has no result for that source.
 **Stored CVEs** includes unmatched CVEs. **Stored CVEs in KEV** counts known matches.
-Missing evidence with a list off or unsynced is **Unknown**. Positive NVD CISA evidence still counts.
+A successful sync with an empty list counts as zero matches. Missing evidence
+with a list off or unsynced is **Unknown**. Positive NVD CISA evidence still counts.
 
 Sync counts every HTTP attempt including retries in `request(s)`.
 For NVD, EUVD and KEV, `record(s)` counts CVEs, items or catalog entries read.

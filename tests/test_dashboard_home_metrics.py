@@ -1002,6 +1002,29 @@ def test_home_watch_only_sync_and_failure_are_safe(tmp_path, fixed_home_clock):
     assert "/private/time" not in client.get("/").text
 
 
+def test_baseline_checklist_follows_the_next_sync(tmp_path, fixed_home_clock):
+    import httpx
+    from watch_support import mock_client, nvd_page, write_config
+    from cvebeacon.watch.sync import sync_watch
+
+    config = write_config(tmp_path, inventory=False)
+    now = datetime.fromisoformat("2026-02-02T09:05:00+00:00")
+    app = dashboard.create_app(config)
+    try:
+        client = app.test_client()
+        with mock_client(lambda _: httpx.Response(200, json=nvd_page([]))) as http:
+            assert sync_watch(config, http, clock=lambda: now).baseline
+            assert "Starting point set" in client.get("/").text
+            assert not sync_watch(config, http, clock=lambda: now + timedelta(hours=1)).failures
+        home = client.get("/").text
+        assert 'setup-done" id="setup-sources"' in home and "Finish the first Watch download" not in home
+        with mock_client(lambda _: httpx.Response(503)) as http:
+            assert sync_watch(config, http, clock=lambda: now + timedelta(hours=2)).failures == ("nvd",)
+        assert "The last sync failed for: nvd" in client.get("/").text
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+
+
 def test_watch_pages_distinguish_source_results_during_nvd_outage(tmp_path, fixed_home_clock):
     import httpx
     from watch_support import mock_client, write_config
@@ -1029,6 +1052,7 @@ def test_watch_pages_distinguish_source_results_during_nvd_outage(tmp_path, fixe
         assert "These sources did not finish: nvd,eu_kev." in overview
         assert "nvd: HTTP 503" in overview and "eu_kev: HTTP 500" in overview
         assert ">OK</span>" in overview.split("<td>cisa_kev</td>")[1].split("</tr>")[0]
+        assert "CISA 0, EU Unknown (not synced yet)" in overview
     finally:
         app.extensions["dashboard_jobs"].shutdown()
 
