@@ -6,6 +6,6 @@
 {% if lockout %}{% call callout('warning', 'These changes affect access or session settings') %}<p>Check that you can sign in to the destination account store and that the cookie settings match how you reach the dashboard. Saving ends all sessions, including yours.</p>{% endcall %}{% endif %}
 <form method="post" class="stack"{% if confirm_action %} action="{{ confirm_action }}"{% endif %}><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="confirm"><input type="hidden" name="preview" value="{{ preview }}">
 {% if lockout %}<div class="field field-check"><input id="confirm-lockout" type="checkbox" name="lockout" value="yes" required><label for="confirm-lockout">I confirm the access changes and can log in again.</label></div>{% endif %}
-<p class="muted">Saving removes comments and original formatting, keeps a backup, and reloads the dashboard. {% if lockout %}These changes end all sessions; log in again.{% else %}Sessions stay signed in. Saved settings take effect on the next run; restart other running commands to use them.{% endif %}</p>
+<p class="muted">Saving changes removes comments and original formatting, keeps a backup, and reloads the dashboard. {% if lockout %}These changes end all sessions; log in again.{% else %}Sessions stay signed in. Saved settings take effect on the next run; restart other running commands to use them.{% endif %}</p>
 <div class="form-actions">{{ button("Confirm and save") }}{{ link_button('Back without saving', back_url, kind='secondary') }}</div></form>
 {% endcall %}

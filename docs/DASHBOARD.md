@@ -26,9 +26,12 @@ and recorded activity. It does not save or dismiss checklist state. The list
 opens when a step is unfinished or needs attention and otherwise starts
 collapsed.
 
-The steps cover getting watch data, setting up and testing an alert channel,
-choosing an alert rule, adding an inventory, installing a schedule, and making
-a backup. The inventory step is Done when a configured file exists, an enabled
+With a configured inventory file, web snapshots, or managed inventory enabled
+explicitly or already in use, start by adding an inventory. Then download Watch
+data, set up and test an alert channel, choose a rule, set a schedule and make
+a backup. With Watch alone, the inventory step comes after the rule.
+
+The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
@@ -162,7 +165,7 @@ asset page.
 - **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. On a zero card, **Show these** changes the selection to that category. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
 - **Coverage** lists current assets with unresolved coverage. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
-- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
+- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. On a phone, each asset's labelled values appear together in one block. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
@@ -428,7 +431,8 @@ or a usable release.
 
 Accounts with `view` and `run` can choose **Check** beside an unmonitored
 product. In **By technology**, expand **Sites** to choose the right site.
-It opens **Manual query** with the saved software details and any version you
+On a phone, open the technology to see its sites. Scroll inside a long list
+to see more sites. **Check** opens **Manual query** with the saved software details and any version you
 typed beside the product. Review them and choose **Query sources** to start the
 check. The client and hostname stay local. If you choose **Add to inventory** from the result, the form includes
 the client and uses the hostname as **System ID**. Preview the row before saving.
@@ -1624,7 +1628,12 @@ Requests are bounded by the dashboard's
 split larger edits into smaller saves where possible. Pending previews hold
 full documents, so a session's pending count is also a memory bound.
 
-Saving removes hand-written **comments and formatting**. Before replacement,
+If you confirm unchanged settings or restore identical settings, the dashboard
+says **Nothing changed**. It keeps the original file, including comments and
+formatting. It makes no backup and records no save in the audit log. Replacing
+a secret or applying a pending change to session access still counts as a change.
+
+Saving changes removes hand-written **comments and formatting**. Before replacement,
 the original bytes are kept in an owner-only sibling directory named
 `.CONFIG_FILENAME.backups`. The last ten timestamped backups are retained.
 The new configuration is written atomically with `os.replace`, preserving the
@@ -1859,6 +1868,11 @@ Choose a client if needed. Preview the row before saving.
 Findings can be filtered by category, system, ecosystem, PURL, advisory ID and CVE alias. Asset and evidence details show supplied identities, aliases and fixed boundaries. Fixed boundaries require review of the branch and source range before choosing an upgrade. Reports include separate Identities and Advisory Details sheets to keep Findings compact. Authentication and CSRF protection apply equally to all query modes.
 
 ## CVE explorer and refresh
+
+Enter a complete CVE ID in the header to open its stored record directly.
+Letter case and surrounding spaces do not matter. If the ID is missing, the
+explorer says so. Other searches show the matching records. Header searches
+use only stored data. Searching inside the explorer always shows the list.
 
 Open **CVEs** (`/watch/cves`) to browse stored watch records, including CVE
 List-only entries. Search by CVE ID, description keyword or alias. Results show
