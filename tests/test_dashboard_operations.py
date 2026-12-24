@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import html
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -936,6 +937,45 @@ def test_full_history_requires_confirmation_before_the_yes_flag(tmp_path):
     assert full_history_confirmation_required(replace(config, watch=replace(config.watch, initial="baseline"))) is False
 
 
+@pytest.mark.parametrize("journal", ["wal", "delete"])
+def test_full_history_reads_committed_settings_during_sync(ops, journal):
+    config, _, _, client = ops
+    login(client, "runner")
+    path = config.watch.database
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute(f"PRAGMA journal_mode={journal}")
+        writer.execute("CREATE TABLE watch_meta(key TEXT PRIMARY KEY,value TEXT)")
+        writer.execute("INSERT INTO watch_meta VALUES ('initial_mode','full')")
+        writer.commit()
+        assert full_history_confirmation_required(config)
+        writer.execute("INSERT INTO watch_meta VALUES ('initialized_at','2026-01-01')")
+        writer.commit()
+        writer.execute("DELETE FROM watch_meta")
+        sidecar = Path(str(path) + ("-wal" if journal == "wal" else "-journal"))
+        before = path.read_bytes(), sidecar.read_bytes()
+        page = client.get("/operations/").text
+        assert "Full history is on" not in page and 'value="full-history"' not in page
+        assert not full_history_confirmation_required(config)
+        assert "--yes" not in build_command(config, "watch-sync")
+        assert (path.read_bytes(), sidecar.read_bytes()) == before
+
+
+def test_full_history_unreadable_state_still_needs_confirmation(ops):
+    config, _, _, client = ops
+    login(client, "runner")
+    with closing(sqlite3.connect(config.watch.database)) as writer:
+        writer.execute("CREATE TABLE watch_meta(key TEXT PRIMARY KEY,value TEXT)")
+        writer.execute("BEGIN EXCLUSIVE")
+        assert full_history_confirmation_required(config)
+        page = client.get("/operations/").text
+        assert "Watch settings could not be checked" in page and "Full history is on" not in page
+        assert page.count('value="full-history"') == 3
+        response = submit(client, "/operations/run", operation="watch-sync")
+        assert response.status_code == 409 and "Full history is on" not in response.text
+        with pytest.raises(ConfigurationError, match="confirmation"):
+            build_command(config, "watch-sync")
+
+
 def test_full_history_route_has_a_confirmation_step(tmp_path):
     config = make_config(tmp_path, initial="full")
     users = new_accounts(config)
@@ -1443,6 +1483,48 @@ def test_dashboard_uses_cron_when_timer_is_off_and_disabled(ops, monkeypatch, co
     assert scheduling.status(run=cron).startswith("Paused")
     assert "Schedule is paused" in client.get("/").text
     assert not timer.actions
+
+
+def test_schedule_explains_edited_cron_only_for_matching_config(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    state = {}
+    runner, calls = fake_scheduler(state)
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    for path in (config.config_path, config.config_path.with_name("other.toml")):
+        command = f"monitor --config {shlex.quote(str(path))} run"
+        state["text"] = f"{scheduling.CRON_BEGIN}\n@daily {command}\n{scheduling.CRON_END}\n"
+        page = client.get("/operations/schedule").text
+        assert ">Pause</button>" not in page
+        if path == config.config_path:
+            with pytest.raises(scheduling.SchedulingError, match="changed by hand") as error:
+                scheduling.set_paused(config, True, run=runner)
+            assert str(error.value) in page
+            assert ">Installed<" not in page
+        else:
+            assert "changed by hand" not in page
+    assert all(args != ["crontab", "-"] for args, _ in calls)
+
+
+@pytest.mark.parametrize("policy,active", [(True, False), (False, False), (True, True)])
+def test_schedule_warns_before_installing_cron_under_update_policy(ops, monkeypatch, policy, active):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dashboard_ops, "_update_timer_units",
+                        lambda: (policy, dashboard_ops.REFERENCE_UPDATE_UNITS if policy else None))
+    timer = FakeSystemd(config.config_path)
+    if not active:
+        timer.fields.update(ActiveState="inactive", UnitFileState="disabled")
+    cron, _ = fake_scheduler({})
+    app.extensions["dashboard_schedule_runner"] = lambda args, **kw: (
+        cron if args[0] == "crontab" else timer)(args, **kw)
+    login(client, "scheduler")
+    page = client.get("/operations/schedule").text
+    warning = "The updater cannot install updates while this cron schedule exists, even when paused."
+    assert (warning in page) == (policy and not active)
+    if policy and not active:
+        assert page.index(warning) < page.index(">Install schedule</button>")
 
 
 def test_pause_is_not_offered_while_the_timer_is_off(ops, monkeypatch):

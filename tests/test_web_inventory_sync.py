@@ -260,6 +260,8 @@ def test_off_changes_serves_settings_only_and_overview_keeps_manual_decisions(bl
     assert 'name="asset_id"' not in changes
     landing = overview(client)
     assert "Turn on inventory sync" in landing
+    assert "Review 1 missing product" in landing and 'href="#missing-products"' in landing
+    assert 'id="missing-products"' in landing and "No outstanding work" not in landing
     assert 'href="/web-assets/changes?client=Acme#sync-settings"' in landing
     assert "Not detected since" in landing
     assert 'name="action" value="remove"' in landing
@@ -299,6 +301,7 @@ def test_off_overview_keeps_decisions_and_bookmark_without_sites(blank):
     assert 'id="inventory-sync"' in landing
     assert 'href="/web-assets/changes?client=Acme" data-inventory-sync-link' in landing
     assert "Missing products" in landing
+    assert "Review 1 missing product" in landing
     assert "Not detected since" in landing
     assert 'name="action" value="keep-removal"' in landing
 

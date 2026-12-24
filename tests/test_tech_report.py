@@ -2362,3 +2362,20 @@ def test_detection_counts_keep_export_fields(seeded):
     assert book["Technologies"]["A6"].value == "Detections"
     assert book["Technologies"]["B6"].value == 6
     assert book["By site"]["C7"].value == "Technology rows"
+
+
+def test_report_distinguishes_hidden_detections(seeded):
+    assert "Before hiding detections with no CVEs" in page(seeded, show_empty="0").text
+    assert "Before hiding detections" not in page(seeded).text
+
+
+@pytest.mark.parametrize("printable", ["0", "1"])
+def test_report_with_unreadable_managed_inventory(seeded, printable):
+    config, _ = seeded
+    path = config.inventory_directory / f"{managed_client_key(CLIENT)}.json"
+    web_assets.replace_bytes(path, b"invalid")
+    text = page(seeded, print=printable, status="ready").text
+    assert "Managed inventory coverage is unavailable." in text and "=nginx" in text
+    for claim in ("Not monitored ·", " not monitored", "Ready to add", "not covered by CVE scans",
+                  "add technologies to inventory"):
+        assert claim not in text

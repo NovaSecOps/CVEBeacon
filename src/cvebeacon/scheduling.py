@@ -1334,6 +1334,14 @@ def _argv_scan_action(parts: list[str], config_path: Path) -> str:
     return "unknown"
 
 
+def edited_cron_hint(summary: str, config_path: Path) -> str | None:
+    if (CRON_BEGIN in summary and shlex.join(["--config", str(config_path)]) + " " in summary
+            and installed_scan_state(summary, config_path) == "unknown"):
+        return ("The managed cron block was changed by hand. "
+                "Restore the original lines with crontab -e, or replace the block with schedule install.")
+    return None
+
+
 def set_paused(config, paused: bool, *, timer=False, system="auto", run=subprocess.run, dry_run=False) -> bool:
     """Return whether the requested state differs. Keep the original schedule in place."""
     windows = _host_system(system) == "windows"
@@ -1352,11 +1360,8 @@ def set_paused(config, paused: bool, *, timer=False, system="auto", run=subproce
         summary, match = _cron_status(text)
     state = installed_scan_state(summary, config.config_path, windows=windows)
     if state in {"none", "unknown"}:
-        if not windows and match and shlex.join(["--config", str(config.config_path)]) + " " in match.group():
-            raise SchedulingError(
-                "The managed cron block was changed by hand. "
-                "Restore the original lines with crontab -e, or replace the block with schedule install."
-            )
+        if not windows and (hint := edited_cron_hint(summary, config.config_path)):
+            raise SchedulingError(hint)
         raise SchedulingError("no matching schedule for this configuration")
     if (state == "paused") == paused:
         return False

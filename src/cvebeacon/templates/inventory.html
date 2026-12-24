@@ -77,7 +77,7 @@
     <td class="num">{{ item.count }}</td><td>{{ saved(item.last_saved) }}</td></tr>
   {% endfor %}
   {% if configured %}<tr><th scope="row">Set in the configuration file</th><td class="num">{{ configured.count if configured.readable else 'Could not read' }}</td><td>{{ saved(configured.last_saved) }}</td></tr>{% endif %}
-  <tr><th scope="row">Web asset results · <a href="{{ url_for('web.index') }}">Web assets</a></th><td class="num">{{ web_count }}</td><td>{{ saved(web_saved) }}</td></tr>
+  <tr><th scope="row">{% if web_snapshots %}Web asset results{% else %}Saved web results · automatic inclusion off{% endif %} · <a href="{{ url_for('web.index') }}">Web assets</a></th><td class="num">{{ web_count }}</td><td>{{ saved(web_saved) }}</td></tr>
   </tbody>
 </table>
 {% endcall %}

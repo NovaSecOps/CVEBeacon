@@ -582,7 +582,7 @@ def test_watch_commands_never_load_the_inventory(tmp_path, monkeypatch, capsys):
     )
     assert cli.main(["--config", str(config.config_path), "watch", "sync"]) == 0
     assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
-    assert "rows: 1" in capsys.readouterr().out
+    assert "Stored CVEs: 1" in capsys.readouterr().out
     assert not (config.config_path.parent / "state.db").exists()
 
 
@@ -635,10 +635,10 @@ def test_watch_status_reports_cursors_rows_and_signals(tmp_path, capsys):
     assert f"nvd cursor: {NOW.isoformat()}" in output
     assert "euvd cursor: 2026-11-03" in output
     assert "epss score date: 2026-11-03" in output
-    assert "rows: 1" in output
+    assert "Stored CVEs: 1" in output
     assert "euvd items: 0" in output
     assert "KEV catalog entries: CISA 2, EU 0" in output
-    assert "watched CVEs in KEV: 1 (CISA 1, EU 0)" in output
+    assert "Stored CVEs in KEV: 1 (CISA 1, EU Unknown (list off))" in output
     assert "with active SSVC: 1" in output
     assert "with EPSS: 1" in output
     assert "lookups pending/backing off: 0" in output
@@ -3457,3 +3457,7 @@ channels = ["soc-email"]
     assert [(event.cve_id, event.kind, event.initial) for event in events] == [
         ("CVE-2026-0001", "match", True)
     ]
+
+
+def test_run_help_only_promises_enabled_watch():
+    assert "Watch if enabled" in " ".join(cli._parser().format_help().split())

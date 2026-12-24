@@ -47,8 +47,11 @@ someone who can enable managed inventories or configure a shared file. If the
 check cannot read its state, the step
 says it could not be checked. A **Done** badge means only that the condition
 for that step is recorded. It does not mean CVEBeacon found every flaw. For
-example, the watch step needs a recent sync without recorded failures, and the
-rule step needs an enabled rule assigned to an enabled channel.
+example, Watch needs a recent sync without failures and a result for each
+selected source. A newly selected source says **Not synced yet** until its
+first sync. The rule step checks for an enabled rule and channel. When Watch
+is off, the rule stays configured but sends no alerts.
+If you cannot open Schedule, ask an administrator for the run times.
 
 The channel step uses the latest recorded test for each enabled channel. A
 successful test means the destination service accepted the message; open the
@@ -203,14 +206,14 @@ its result.
   For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. Older alerts may be outside that list.
   **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. Partial results cover only the channels shown. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
   Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
-- **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. On a zero card, **Show these** changes the selection to that category. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
-- **Coverage** lists current assets with unresolved coverage. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
+- **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. A zero applies to the current filters. **Switch to Needs review**, for example, replaces the current applicability filter. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
+- **Coverage** lists current assets with no conclusive scan result, including assets awaiting their first scan. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. On a phone, each asset's labelled values appear together in one block. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. **Answered** with **Product not identified** means NVD responded but could not identify a unique product. Check the product name or supply a product mapping. Opening this page does not contact the sources.
-- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage. If only an optional source fails, the job succeeds with an optional source warning. Check the job log for the source name.
+- **Operations** runs scans, Watch tasks, retries and channel tests. Turning Watch off hides the combined job, Watch jobs, channel tests and CVE refresh and delivery actions. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage. If only an optional source fails, the job succeeds with an optional source warning. Check the job log for the source name.
 - **Backups:** view the retained backup count and the time and age of the last backup. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
 ### Check when a finding was observed
@@ -241,7 +244,7 @@ include dismissed findings. Open an exposure count to see all matching findings,
 then select **Open work** to hide dismissals. Alerts, reports, exports, STIX
 and command line results also include dismissed findings.
 Home counts dismissals for the current inventory covered by the latest scan.
-Its link opens that same selection. On Findings, clear the current inventory
+The **Dismissed** and **Open work** links on Home keep that inventory filter. On Findings, clear the current inventory
 filter to include historical dismissals.
 
 On Findings or an asset page, choose **Dismiss**. Pick a reason, explain it
@@ -284,6 +287,8 @@ the same details for current findings. Older reasons stay as recorded. The same 
 consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
+If CVEBeacon cannot read the inventory to verify the asset, the finding stays
+open until it can verify the dismissal again.
 The finding appears open while the asset or its product mapping differs.
 It also appears open once the stored observation is more than eight days
 old. If a scan keeps the previous observation during an outage, its age
@@ -345,13 +350,22 @@ Operations observes existing lock files without creating storage. Missing locks 
 
 **History.** The last 200 terminal jobs are kept in `dashboard-jobs.db` inside the private `dashboard-jobs/` directory beside the state database, with the job logs in the same directory. Active jobs and logs are never pruned. At most 20 jobs may be queued or running; further submissions receive a conflict response. The directory is created 0700 on POSIX or with a protected owner-only ACL on Windows, and an existing directory that is accessible to other accounts is refused. The database and log files are created owner-only, without following links. Existing linked or non-regular log files are refused. Every job start, cancellation request and outcome is appended to the chained account audit trail with its job identifier and operation. Failed outcome appends stay pending and are retried independently, and their rows and logs remain retained. Transient storage or audit failures are logged and retried with a delay capped at five seconds; later jobs can still run once storage recovers. A dashboard restart marks jobs that were still queued or running as failed, because the tracking process no longer exists.
 
-**Full history.** When `[watch] initial = "full"` would make the next sync download the complete history, the UI requires an explicit confirmation before it passes the CLI's `--yes`. The confirmation is separate from the normal run form and is shown with the expected scale of the download. Viewing this warning uses a read-only metadata snapshot and never initializes or migrates watch storage; a database needing recovery or containing a write-ahead log requires confirmation conservatively.
+**Full history.** Operations asks for confirmation before a first Watch sync
+that would download the full history. It reads the last saved settings without
+changing the database or waiting for a running sync. If the settings cannot be
+checked, Operations says so and still asks for confirmation. Confirm only if
+you are ready for a download that could take hours. On phones, each start
+button appears below its task description.
 
 ## Client web technology detection
 
 **Web assets** is its own section in the sidebar. **Overview** summarises the
 client's sites, detected products, latest detection, inventory changes and next
-actions. **Sites** holds the saved list, add and change forms and bulk import.
+actions. In **Next steps**, choose **Review products** to see only products
+that need review. The list also points to expired or soon-to-expire site
+authorisations, incomplete or old detection results and missing products
+that still need a decision when sync is off.
+**Sites** holds the saved list, add and change forms and bulk import.
 **Detection** holds the plan and run controls, the latest run summary with its
 notes, the entries to review and the last detection job. **Products** holds the
 product summary, filters with active chips, the By site, By technology and By
@@ -450,7 +464,12 @@ inventory row still counts as monitored and shows its findings.
 
 **Monitored** means that the client's managed inventory or an enabled web
 snapshot has a matching entry. A scan may still be due. Products and the
-Technology report use enabled sources and share these matching rules.
+Technology report use enabled sources. If the managed inventory cannot be
+read, Web assets hides monitoring totals and add actions. Check the inventory
+warning before deciding which products need monitoring. Changing automatic
+snapshot inclusion in **Inventory settings** requires `edit_inventory`.
+
+Products and the Technology report share these matching rules.
 
 - **Site.** For a managed entry, enter the site's hostname in **System ID**, or
   leave it blank to cover all sites of this client. A web snapshot entry belongs
@@ -909,7 +928,9 @@ without the selected date appear only in **All time**. Invalid windows reset to
 the last 30 days by publication date.
 
 Clear **Show detections with no CVEs in the window** to hide checked rows
-with no matches and ordinary unmonitored rows. The report keeps rows marked
+with no matches and ordinary unmonitored rows. The warning counts uncovered
+detections before this step. The summary counts only the detections shown.
+The report keeps rows marked
 **Version change pending**, **Awaiting scan**, **Coverage unknown** or
 **Unavailable**.
 
@@ -971,6 +992,10 @@ accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
 
+If a manual edit prevents pausing or resuming, **Schedule** explains how to
+restore or replace the cron block. With an administrator update policy, remove
+the block before installing updates. Pausing it still blocks updates.
+
 The **Updates** page shows the installed version, any available version and
 the last check. When an administrator checks for updates, the page says
 `Version <version> is available.` or `Checked just now. You have the latest
@@ -1002,9 +1027,15 @@ change scan or delivery state.
   If you enter a product and leave the name blank, the editor asks for a name.
   The page also shows the database path and schema, NVD, EUVD and CVE List cursors
   (including EUVD page progress and the CVE List initial mode/start), the last
-  sync per source with request counts, EPSS score date, watched/KEV/SSVC counts,
-  per-channel pending, sending, failed and ambiguous deliveries, the
-  reported-to-clients count, and initial-mode state.
+  sync per source with request counts, EPSS score date, SSVC counts, the
+  reported-to-clients count and initial mode.
+  **Stored CVEs** counts every CVE in Watch. A rule can match now without
+  an earlier alert. **Stored CVEs in KEV** counts known matches from enabled
+  sources. A disabled list shows **Unknown** unless NVD supplies positive
+  CISA evidence. Missing CISA details stay unknown when membership is unknown.
+  **Alert and report notice delivery** includes both kinds of messages.
+  **Waiting** means queued. Home and Alerts exclude report notices.
+  CVE details show each delivery's state and update time.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.
 - **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
@@ -1185,7 +1216,8 @@ inventories appear under their client name. The **No client** row opens its own
 inventory page with the download, restore and remove actions. The configured
 file remains read-only here and is managed through its configuration settings.
 Web asset results are listed as a source and are included in scans when
-`web_snapshots` is enabled. **Saved** shows the last save or file modification
+`web_snapshots` is enabled. **Saved web results · automatic inclusion off**
+means these rows do not add assets to scans automatically. **Saved** shows the last save or file modification
 time when available. **Browse assets** opens the searchable inventory.
 
 Choose **Add inventory** to upload a CSV, Excel (.xlsx), JSON or YAML file up

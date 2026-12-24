@@ -56,7 +56,7 @@
 {% if not accounts %}{% call callout('warning', 'Operations need a user account') %}<p>Open the <a href="{{ url_for('bootstrap') }}">setup page</a> to create the first administrator.</p>
 {% call explain('Command-line option') %}<p>From a command line, an administrator can also create the first account with <code>cvebeacon users add NAME --admin</code>.</p>{% endcall %}
 {% endcall %}{% endif %}
-{% if full_history %}{% call callout('warning', 'Full history is on') %}<p>The first watch sync can download years of public records and take hours. It starts only from the confirmed button in Run a job.</p>{% endcall %}{% endif %}
+{% if full_history is not false %}{% call callout('warning', 'Full history is on' if full_history else 'Watch settings could not be checked') %}<p>The first Watch sync can download years of public records and take hours. Confirm only if you are ready for a full download.</p>{% endcall %}{% endif %}
 
 {% call callout('info', 'How jobs work') %}<p>Each task runs as a separate program, not inside this dashboard. Tasks that change the same data take turns: a manual task can wait in the queue for up to six hours from submission behind a scheduled or command-line task. Channel tests run separately, one at a time. Every task records its start and outcome in the account audit trail.</p>{% endcall %}
 
@@ -70,12 +70,15 @@
   'run': 'Scan the inventory, then run watch.',
 } %}
 {% call card('Run a job', 'Choose one action. The job starts in the background and you can follow it below.') %}
-{% call table_wrap('Tasks available to run') %}<table>
-<thead><tr><th>Task</th><th>What it does</th><th>Start it</th></tr></thead>
-<tbody>
-{% for operation, label in operation_labels.items() %}{% if operation in ['scan', 'run'] or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr><td>{{ label }}</td><td class="muted">{{ operation_help.get(operation, '') }}</td><td>
+{% call table_wrap('Tasks available to run') %}<table class="asset-table" role="table">
+<thead role="rowgroup"><tr role="row"><th role="columnheader">Task</th><th role="columnheader">What it does</th><th role="columnheader">Start it</th></tr></thead>
+<tbody role="rowgroup">
+{% for operation, label in operation_labels.items() %}{% if operation == 'scan' or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr role="row">
+<td role="cell" data-label="Task">{{ label }}</td>
+<td role="cell" data-label="What it does" class="muted">{{ operation_help.get(operation, '') }}</td>
+<td role="cell" data-label="Start it">
 {% if not available %}<span class="muted">Unavailable: no inventory is configured.</span>
-{% elif 'run' in permissions %}{% if full_history and operation in ['watch-sync', 'watch-run', 'run'] %}
+{% elif 'run' in permissions %}{% if full_history is not false and operation in ['watch-sync', 'watch-run', 'run'] %}
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="confirm" value="full-history">{{ button('Confirm full-history ' ~ (label | lower)) }}</form>
 {% else %}
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">{{ button(label, kind='secondary') }}</form>

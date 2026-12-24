@@ -13,6 +13,7 @@
 {% if not client %}
 {{ client_chooser() }}
 {% elif document %}
+{% if managed_warning and not sync_warning %}{% call callout('warning') %}<p>{{ managed_warning }}</p>{% endcall %}{% endif %}
 {% if sync_warning %}{% call callout('warning', 'Inventory sync unavailable') %}<p>{{ sync_warning }}</p>{% endcall %}{% endif %}
 {% if sync_notice %}{% call callout('success') %}<p>{{ sync_notice }}</p>{% endcall %}{% endif %}
 {% if not document.assets %}
@@ -34,7 +35,7 @@
 {% call stat_grid() %}
 {{ stat(site_count, 'Sites', site_help, href=url_for('web.sites', client=client)) }}
 {{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version', href=url_for('web.products', client=client)) }}
-{{ stat(chips['monitored'], 'Monitored', chips['ready'] ~ ' ready to add, ' ~ chips['review'] ~ ' to review', href=url_for('web.products', client=client, inv='monitored')) }}
+{% if not managed_warning %}{{ stat(chips['monitored'], 'Monitored', chips['ready'] ~ ' ready to add, ' ~ chips['review'] ~ ' to review', href=url_for('web.products', client=client, inv='monitored')) }}{% endif %}
 {{ stat(last_run_short or 'Not run yet', 'Last detection', last_run_help, tone=run_tone or none, href=url_for('web.detection', client=client)) }}
 {% if show_changes and not sync_warning %}{{ stat(sync_total, 'Open changes', change_counts['add'] ~ ' new, ' ~ change_counts['update'] ~ ' updated, ' ~ change_counts['remove'] ~ ' missing', href=url_for('web.changes', client=client)) }}{% endif %}
 {% endcall %}
@@ -45,7 +46,7 @@
 </div>
 
 {% if sync_settings and sync_settings.mode == 'off' and managed_enabled and sync_changes %}
-{% call card('Missing products', 'Detection has not seen these products in two complete scans. They stay in the inventory and are still checked for CVEs.') %}
+{% call card('Missing products', 'Detection has not seen these products in two complete scans. They stay in the inventory and are still checked for CVEs.', id='missing-products') %}
 {% if not sync_view.evidence %}
 <p>{{ sync_waiting }} <a href="{{ url_for('web.detection', client=client) }}">Open Detection</a>.</p>
 {% elif not sync_view.evidence.complete %}

@@ -251,6 +251,12 @@ def _sources_step(config: AppConfig, meta, now: datetime, viewer: Viewer) -> Ste
             f"The last sync started {age.days} days ago. Data may be out of date.",
             _link(viewer, "view", "watch.overview", "See sync details", None),
         )
+    pending = [name for name in sources if not meta.get(f"sync_{name}_at")]
+    if pending:
+        return _step(
+            "sources", SOURCES_TITLE, "todo", f"Not synced yet: {', '.join(pending)}.",
+            _link(viewer, "view", "watch.overview", "See sync details", None),
+        )
     return _step(
         "sources", SOURCES_TITLE, "done",
         f"Watching {len(sources)} sources. Last sync {format_timestamp(last_sync_at)}.",
@@ -333,7 +339,7 @@ def _channel_step(config: AppConfig, jobs, viewer: Viewer) -> Step:
         f'Channel "{name}" is set up, but there is no recent test on record.',
         _link(viewer, "test_channel", "operations.channel_test_form", "Send a test",
               "Ask someone who may send tests.",
-              values={"name": name}, fallback="operations.index"),
+              values={"name": name}, fallback="operations.index") if config.watch.enabled else (None, None, None),
     )
 
 
@@ -342,6 +348,8 @@ def _rule_step(config: AppConfig, viewer: Viewer) -> Step:
     sending = [rule for rule in config.watch.rules
                if rule.enabled and channels.intersection(rule.channels)]
     if sending:
+        if not config.watch.enabled:
+            return _step("rule", RULE_TITLE, "done", "Rule configured. Watch is off.")
         count = len(sending)
         detail = ("1 rule sends alerts to an enabled channel." if count == 1
                   else f"{count} rules send alerts to an enabled channel.")
@@ -391,7 +399,9 @@ def _schedule_step(state: str, viewer: Viewer) -> Step:
     if state in {"scan", "watch"}:
         return _step(
             "schedule", SCHEDULE_TITLE, "done",
-            "A schedule is installed for this configuration. Open Schedule for the times.",
+            "A schedule is installed for this configuration. " + (
+                "Open Schedule for the times." if viewer.can("manage_schedule")
+                else "Ask an administrator for the times."),
         )
     if state == "none":
         return _step(
