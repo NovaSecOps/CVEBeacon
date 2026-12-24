@@ -214,6 +214,45 @@ Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
 Use the browser's Print command to print or save as PDF.
 
+### Monthly client workbooks
+
+For a finished month, open a client in **Client progress** and choose
+**Download Excel**. The **Summary** fits on one printed page. **Advisories**
+shows up to 100 entries per group and three asset examples per status.
+**Incomplete checks** appears only for clients with gaps and lists up to
+100 assets. The counts include every result. The first seen date follows
+the asset. The saved CVSS score and KEV status stay with the advisory
+when you assign an asset, rename a client or move the asset. Incomplete
+checks belong to the client that had the asset at the time of the scan.
+
+To prepare all clients at once, run
+
+```console
+cvebeacon --config CONFIG client-reports --output-dir DIR
+```
+
+The command reads saved scans for the last finished month in UTC. Add
+`--month 2024-12` to choose another finished month. Choose a writable folder
+outside the inventory and backups. Relative paths start in the current
+working directory. CVEBeacon creates missing folders and leaves existing
+folder permissions unchanged. It writes a private file and prints its
+full path. If a share cannot keep files private, use a local folder.
+The command never replaces an existing ZIP. Choose a different folder to rerun.
+
+**The unencrypted ZIP contains data for all clients.** Keep it and the
+command output private. Check the client name inside each workbook before
+sharing that file alone. Nothing is sent automatically.
+
+`cvebeacon-clients-YYYY-MM.zip` contains one workbook per named client in
+either scan, even with no findings. Check the list against your clients.
+Exit `0` means the ZIP was written, even when **Clients to check** lists
+names. Check those workbooks for a comparison starting within the month,
+a client in only one scan, incomplete checks, **Not compared** entries or
+shortened lists. Ordinary findings needing review do not put a client on
+this list. Exit `4` means there were too few successful scans or no named
+clients, so no ZIP was written. Exit `2` means the command failed.
+See [monthly scheduling](SCHEDULING.md#monthly-client-reports).
+
 ### Inventory and clients
 
 Open **Clients** to see results from the last successful scan. Each advisory

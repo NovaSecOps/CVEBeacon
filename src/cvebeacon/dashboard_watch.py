@@ -557,7 +557,7 @@ def events():
 @bp.get("/clients/progress")
 @requires("view")
 def client_progress():
-    from .client_progress import client_progress as compare
+    from .client_progress import client_progress as compare, count
     from .dashboard_inventory import current_client_counts
 
     config, _ = _state()
@@ -574,7 +574,10 @@ def client_progress():
             abort(400)
     oldest = _text(request.args, "oldest")
     printing = _text(request.args, "print")
+    excel = _text(request.args, "excel")
     client = _text(request.args, "client", required="client" in request.args, limit=120)
+    if excel and (excel != "yes" or not client or not month or month == current_month or printing):
+        abort(400)
     if (days not in {"7", "30", "90"} or printing not in {"", "yes"} or oldest not in {"", "yes"}
             or len({"days", "date", "oldest", "month"}.intersection(request.args)) > 1
             or (day and day.isoformat() != request.args["date"])):
@@ -588,11 +591,17 @@ def client_progress():
                      cvedb=config.cvedb_active(), vulncheck=vulncheck)
     if client and report == {}:
         abort(404)
+    if excel:
+        from .client_reports import workbook
+        if not report or not report["clients"]:
+            abort(503 if report is None else 404)
+        name, data = workbook(report, report["clients"][0])
+        return send_file(BytesIO(data), as_attachment=True, download_name=name)
     if month:
         selection = {"month": month.isoformat()[:7]}
     else:
         selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
-    return render_template("client_progress.html", report=report, selection=selection,
+    return render_template("client_progress.html", report=report, selection=selection, count=count,
                            month_name=f"{month:%B %Y}" if month else "", in_progress=in_progress,
                            last_month=(current_month - timedelta(days=1)).isoformat()[:7],
                            current_counts=current_client_counts(config) if report and not month else None,

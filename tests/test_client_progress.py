@@ -808,7 +808,7 @@ def expected(client, old, new, past, latest):
 
     before, prior, confirmed = counts(old)
     after, current, affected = counts(new)
-    partial = {a for a in before | after if any(a in scan and scan[a][2] == "epss" for scan in (old, new))}
+    partial = {a for scan, owned in ((old, before), (new, after)) for a in owned if scan[a][2] == "epss"}
     groups = {"New": set(), "Still found": set(), "No longer found": set(), "Not compared": set()}
     for n in prior | current:
         uncertain = any(n in scan[a][3] for scan, owned in [(old, before), (new, after)] for a in owned & partial)

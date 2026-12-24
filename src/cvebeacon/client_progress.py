@@ -26,6 +26,24 @@ from .web_inventory import WEB_ASSET_ID
 PAGE_SIZE = 50
 LISTS = {"cisa_kev": "CISA", "eu_kev": "EU", "vulncheck": "VulnCheck"}
 CORE = {"nvd", "euvd", "cve_list", "osv"}
+TERMS = (
+    "An advisory is a published security problem, usually a CVE. Each counts once per client. Assets without a client are excluded.",
+    "If any asset is affected, the advisory counts as affected. Each asset with a finding needing review still counts once under Assets needing review.",
+    "CVSS rates severity from 0 to 10.",
+    "New includes only comparable advisories absent from the earlier scan. Those needing review count too. An advisory that returns keeps its first seen date.",
+    "No longer found is not proof of a repair. An asset may have moved or been removed by hand. Products included automatically from a web detection go under Not compared if they disappear.",
+    "Inconclusive assets have missing or unknown coverage, or coverage needing review. No results covers empty searches with complete checks in that scan.",
+    "Assets with incomplete checks count once across both scans for a missing source, version or scan detail. A dash means no comparison.",
+    "Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.",
+)
+
+
+def count(side, index):
+    if not side:
+        return "—"
+    if index != 1 or not side[3]:
+        return side[index]
+    return "not recorded" if side[3] == side[0] else f"{side[1]} ({side[3]} not recorded)"
 
 
 @dataclass(slots=True)
@@ -489,9 +507,13 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
                     if title == "No longer found":
                         shown = [f"{asset} · {_reason(asset, old, new)}" for asset in shown]
                     groups_by_status.append((label, len(assets), shown))
+            warnings = [missing] if missing else []
+            if excluded:
+                warnings.append("An optional source is hidden. The two scans cannot be compared.")
+            if ambiguous:
+                warnings.append("Advisory identifiers overlap. The match is uncertain.")
             rows.append(dict(finding=finding, earlier=not current, groups=groups_by_status,
-                             previous=prior if current else None,
-                             ambiguous=ambiguous, missing=missing, excluded=excluded))
+                             previous=prior if current else None, warnings=warnings))
         if items:
             sections.append(dict(title=title, total=len(items), rows=rows))
     return dict(name=new.names.get(key) or old.names[key], sections=sections,
@@ -548,7 +570,7 @@ def _attempt_status(db):
 def client_progress(path: Path, *, day: date | None = None, days: int = 30, month: date | None = None,
                     current_month: bool = False,
                     oldest: bool = False, client: str = "", page: int = 1,
-                    printable: bool = False, cvedb: bool = False, vulncheck: bool = False):
+                    printable: bool = False, cvedb: bool = False, vulncheck: bool = False, write_client=None):
     """Return bounded display rows and full counts from the selected scans."""
     def read(db: sqlite3.Connection):
         if month:
@@ -600,25 +622,32 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
                 return {}
         keys = set(selected)
         gaps = defaultdict(dict)
-        for asset in old.assets.keys() | new.assets.keys():
-            a, b = old.assets.get(asset), new.assets.get(asset)
-            if (a and a.gap) or (b and b.gap):
-                message = " · ".join(f"{label} scan — {item.gap}" for label, item in
-                                     (("Earlier", a), ("Later" if month else "Latest", b)) if item and item.gap)
-                for item in (a, b):
-                    if item and item.client in keys:
-                        gaps[item.client][asset] = message
+        for label, side in (("Earlier", old), ("Later" if month else "Latest", new)):
+            for asset, item in side.assets.items():
+                if item.gap and item.client in keys:
+                    prior = gaps[item.client].get(asset)
+                    gaps[item.client][asset] = (prior + " · " if prior else "") + f"{label} scan — {item.gap}"
         single = bool(client) or len(names) == 1
-        limit = MAX_CLIENT_FINDINGS if single else 20 if printable else 0
+        limit = MAX_CLIENT_FINDINGS if single or write_client else 20 if printable else 0
         exclusions = _package_exclusions(db, old, new)
-        rows = [_compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions, bool(month)) for key in selected]
+        enabled = [name for source, name in LISTS.items() if source in lists]
+        prefix = ", ".join(enabled[:-1]) + " or " if len(enabled) > 1 else ""
+        label = prefix + enabled[-1] + " KEV" if enabled else "KEV lists"
+        report = dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
+                      lists=enabled, list_label=label, terms=TERMS, total=len(names), **status)
+        rows = []
+        for key in selected:
+            row = _compare(db, key, old, new, gaps[key], limit, cvedb, lists, exclusions, bool(month))
+            if write_client:
+                write_client(report, row)
+            else:
+                rows.append(row)
+        if write_client:
+            return report
         totals = None if single else _totals(rows)
         if not printable and not single:
             rows = rows[start:start + PAGE_SIZE]
-        return dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
-                    lists=[name for source, name in LISTS.items() if source in lists],
-                    oldest=first[1] if first else None, total=len(names),
-                    **status,
+        return dict(**report, oldest=first[1] if first else None,
                     more=start + PAGE_SIZE < len(names), single=single, totals=totals, clients=rows)
 
     return _read(path, read, None if Path(path).exists() else {})

@@ -157,6 +157,75 @@ original unit configuration. It restarts a previously active timer and keeps
 an inactive timer stopped. If a switch is interrupted, repeat the command to
 recover the previous unit configuration before retrying the change.
 
+## Monthly client reports
+
+Use one separate schedule for [client workbooks](USER_GUIDE.md#monthly-client-workbooks).
+Run it on day 1 after midnight UTC, away from scans. The examples use
+05:30 UTC. Adjust local times for the time zone and daylight saving.
+Use absolute paths and an account that can read the configuration and
+scan history and write private files in the output directory. Keep logs private.
+**The ZIP contains data for all clients.** Check the exit code and the
+list of clients to review. A repeat run leaves the existing ZIP in place.
+
+### Cron
+
+On a host where cron uses UTC, add this line to the service account's
+crontab outside the CVEBeacon schedule block.
+
+```cron
+30 5 1 * * /opt/cvebeacon/current/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml client-reports --output-dir /var/lib/cvebeacon/monthly
+```
+
+Check the command output. Exit `0` means the ZIP was written, even if
+**Clients to check** lists names. Exit `4` means there was nothing to
+compare and no ZIP. Exit `2` means an error.
+
+### Systemd timer
+
+Save these files in `/etc/systemd/system/`. Set `User` to the service account.
+
+`cvebeacon-monthly.service`
+
+```ini
+[Service]
+Type=oneshot
+User=cvebeacon
+ExecStart=/opt/cvebeacon/current/.venv/bin/cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml client-reports --output-dir /var/lib/cvebeacon/monthly
+```
+
+`cvebeacon-monthly.timer`
+
+```ini
+[Timer]
+OnCalendar=*-*-01 05:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Run `sudo systemctl daemon-reload` and
+`sudo systemctl enable --now cvebeacon-monthly.timer`.
+Check `journalctl -u cvebeacon-monthly.service` for the file path and
+**Clients to check**. A written ZIP returns `0`. Systemd flags both
+`4` (nothing to compare, no ZIP) and `2` (error) as failed runs.
+
+### Windows Task Scheduler
+
+Choose **Create Task** and select the service account. Add a **Monthly**
+trigger for day **1** of every month at a local time after midnight UTC.
+Choose **Start a program**. Set **Program/script** to the full path of
+`cvebeacon.exe` and put the following in **Add arguments**.
+
+```text
+--config "C:\CVEBeacon\config.toml" client-reports --output-dir "C:\CVEBeacon\monthly"
+```
+
+Choose **Run whether user is logged on or not** for unattended runs.
+Check **Last Run Result** and the output folder each month. A result of
+`0x0` means the ZIP was written, `0x4` means there was nothing to compare
+and no ZIP, and `0x2` from CVEBeacon means an error.
+
 ## Single-flight lock
 
 `scan` locks the inventory state storage beside `[state] database`. `run` locks

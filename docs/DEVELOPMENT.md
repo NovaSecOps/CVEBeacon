@@ -119,7 +119,7 @@ conflict. Container entrypoints translate SIGTERM into bounded cleanup and exit
 | 1 | Core | Operation cancelled by the user, a required confirmation was refused, or a backup was saved without its managed data |
 | 2 | Core, Automation | Validation or operational failure |
 | 3 | Core | Notification delivery failure (takes precedence over 4) |
-| 4 | Core, Automation | Uncertain coverage or degraded sources |
+| 4 | Core, Automation | Uncertain coverage or degraded sources. For `client-reports`, nothing to compare and no ZIP written. |
 | 5 | Automation | Completed with degraded optional operations |
 | 75 | Automation; dashboard-supervised Core child | Nonblocking resource-lock conflict; the dashboard requeues child contention within its original deadline |
 | 143 | Container entrypoint | SIGTERM handled and cleanup completed |

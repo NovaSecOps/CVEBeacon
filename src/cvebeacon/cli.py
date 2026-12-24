@@ -85,6 +85,9 @@ def _parser() -> argparse.ArgumentParser:
     restore_client.add_argument("archive")
     history = commands.add_parser("history", help="show material finding history")
     history.add_argument("--asset-id"); history.add_argument("--cve-id", "--advisory-id", dest="cve_id"); history.add_argument("--limit", type=int, default=100)
+    reports = commands.add_parser("client-reports", help="write a ZIP of monthly client workbooks")
+    reports.add_argument("--output-dir", required=True, type=Path)
+    reports.add_argument("--month", metavar="YYYY-MM", help="finished month (default: last month in UTC)")
     export = commands.add_parser("export", help="run a current query and write a report without committing state")
     export.add_argument("--format", choices=("xlsx", "json"), default="xlsx",
                         help="report format for a fresh query, including dismissed findings")
@@ -1511,7 +1514,7 @@ def run(args: argparse.Namespace) -> int:
         args.command == "export"
         and getattr(args, "export_command", None) == "stix"
     )
-    state_only = stix_export or args.command == "query" or (
+    state_only = stix_export or args.command in {"query", "client-reports"} or (
         args.command == "backup" and args.backup_command in {"restore", "list"}
     ) or (
         args.command == "inventory"
@@ -1536,6 +1539,9 @@ def run(args: argparse.Namespace) -> int:
             raise ConfigurationError("inventory.path is required")
     if stix_export:
         return _run_stix_export(args, config)
+    if args.command == "client-reports":
+        from .client_reports import write_reports
+        return write_reports(config, args.output_dir, args.month, datetime.now(timezone.utc).date())
     if args.command == "run":
         # Decide which stores this invocation uses before selecting its locks.
         # A first upload during a watch-only run joins the next invocation.

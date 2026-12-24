@@ -1027,6 +1027,14 @@ successful scan for the month and warns if the latest attempt failed or is still
 Finished months exclude later scans and warnings about the latest attempt.
 Monthly reports omit today's inventory labels and links to current Findings.
 
+For a finished month, open a client and choose **Download Excel**. This
+uses the same `view` permission, counts and limits as **Print this client**.
+The workbook contains only that client's results. Assigning an asset or
+changing its client label keeps the asset's first seen date and the
+advisory's saved CVSS and KEV history. Each incomplete check appears
+only for the client that had the asset at the time of the scan.
+For all clients, use the [monthly command](USER_GUIDE.md#monthly-client-workbooks).
+
 A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
 required sources answered. The dashboard job then succeeds with code `4`.
