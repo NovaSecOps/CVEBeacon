@@ -1086,6 +1086,11 @@ EXPANDED_BOUNDS = finish_script("""
       word.setEnd(badge.firstChild, "Reported".length);
       if (word.getClientRects().length > 1) overflow.push(badge.textContent);
     }
+    for (const rule of document.querySelectorAll('.alert-table td[data-label="Rule"]')) {
+      const word = document.createRange();
+      word.selectNodeContents(rule);
+      if (word.getClientRects().length > 1) overflow.push(rule.textContent);
+    }
   }
   finish({page:root.scrollWidth - root.clientWidth, overflow});
 """)
@@ -1130,6 +1135,7 @@ def test_long_names_and_expanded_scores_fit(tmp_path, monkeypatch, path):
     StateStore(config.database_path).record_scan([finding_result("a", name, "Widget", "CVE-2026-0001")])
     with store.transaction() as db:
         db.execute("UPDATE watch_delivery SET status='failed', channel=?", ("m" * 64,))
+        db.execute("UPDATE watch_event SET rule='critical'")
     if path == "/watch/clients":
         path += "/" + key
     page, url = render_page(tmp_path, client, {"client": "", "name": name}, EXPANDED_BOUNDS,

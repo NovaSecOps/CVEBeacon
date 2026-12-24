@@ -261,7 +261,7 @@ def _scan_since(config: AppConfig, job):
     """A combined job can fail after its scan has stored findings."""
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
-    client = _scan_client(request.args) if job.operation == "scan" and job.status == "succeeded" else None
+    client = _scan_client(request.args) if job.operation == "scan" else None
     scan = latest_recorded_scan(config.database_path, client)
     try:
         if scan:

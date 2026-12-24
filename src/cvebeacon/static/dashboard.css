@@ -1014,9 +1014,9 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 .alert-table th, .alert-table td { padding-inline: var(--space-2); }
 .alert-table th { padding-inline: 5px; }
-.alert-table th:nth-child(2) { width: 6%; }
 .alert-table th:nth-child(3) { width: 15%; }
 .alert-table th:nth-child(6) { width: 12%; }
+.alert-table th:nth-child(8) { width: 6%; }
 .alert-table details { margin: 0; }
 .review-table .badge, .finding-table .badge { white-space: normal; max-width: 100%; }
 .alert-table summary { cursor: pointer; min-height: 44px; }

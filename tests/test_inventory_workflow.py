@@ -55,7 +55,7 @@ def start_scan(browser, form):
     return response.location
 
 
-def finish_scan(config, store, path, *, empty=False, failed=False):
+def finish_scan(config, store, path, *, empty=False, failed=False, undelivered=False):
     job = int(urlsplit(path).path.rsplit("/", 1)[1])
     assert store.mark_running(job)
     results = []
@@ -63,6 +63,7 @@ def finish_scan(config, store, path, *, empty=False, failed=False):
         finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
         results.append(QueryResult(asset, () if empty else (finding,), ()))
     StateStore(config.database_path).record_scan(results, inventory_incomplete=failed)
+    failed = failed or undelivered
     store.finish(job, "failed" if failed else "succeeded", exit_code=2 if failed else 0)
 
 
@@ -146,6 +147,10 @@ def test_failed_cancelled_and_empty_client_scans(import_scans):
     assert "Client progress" not in page
     link = result_link(page, "Results for " + NAME)
     assert "No findings match these filters" in browser.get(link).text
+    undelivered = start_scan(browser, form)
+    finish_scan(config, store, undelivered, undelivered=True)
+    page = browser.get(undelivered).text
+    assert "Failed" in page and result_link(page, "Results for " + NAME)
 
 
 @pytest.mark.parametrize("destination", ["general", "client", "unassigned"])
