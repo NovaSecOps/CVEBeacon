@@ -516,6 +516,9 @@ XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Id
 Each sheet records its row and column counts for read-only readers, including
 `inventory inspect`. Row counts include the header.
 
+JSON reports write one asset at a time to a temporary file. The finished
+report replaces the previous file only after all assets have been written.
+
 A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
 If the score was already unknown, this alone does not trigger a new alert.
 Zero is a valid score. JSON reports use `null` for unknown scores. XLSX leaves

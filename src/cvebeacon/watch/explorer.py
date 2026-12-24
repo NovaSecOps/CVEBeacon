@@ -323,17 +323,24 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
                     # Reuse the exact SQLite tokenizer and prefix semantics on
                     # one candidate at a time. No historical text copy, index
                     # backfill or persistent write is needed for legacy NVD.
-                    ascii_terms = re.findall(r"[A-Za-z0-9]+", " ".join(tokens)) if all(token.isascii() for token in tokens) else ()
+                    ascii_terms = re.findall(r"[a-z0-9]+", " ".join(tokens).lower()) if all(token.isascii() for token in tokens) else ()
+                    prefix = query.lower() if query.isascii() and query.isalnum() else None
                     last_text, last_result = None, 0
                     def matches(text, expression):
                         nonlocal last_text, last_result
                         if text == last_text:
                             return last_result
-                        # This rejection is safe only when both sides are
-                        # ASCII. Unicode/diacritic behavior belongs to FTS5.
+                        # Only shortcut plain ASCII prefixes at certain token
+                        # boundaries. Leave punctuation and Unicode to FTS5.
                         if ascii_terms and text.isascii():
                             folded = text.lower()
-                            if any(term.lower() not in folded for term in ascii_terms):
+                            if prefix:
+                                start = folded.find(prefix)
+                                if start < 0:
+                                    return 0
+                                if start == 0 or folded[start - 1] in " \n":
+                                    return 1
+                            elif any(term not in folded for term in ascii_terms):
                                 return 0
                         matcher.execute("INSERT INTO candidate(candidate) VALUES ('delete-all')")
                         matcher.execute("INSERT INTO candidate VALUES (?)", (text,))
