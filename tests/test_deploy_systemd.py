@@ -66,29 +66,40 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
     assert "sudo pgrep -u cvebeacon -af '[c]vebeacon'" in manual
     assert "grep -F '/opt/cvebeacon'" in manual
     assert "grep -vE '(^| )serve( |$)'" in manual
+    assert "systemctl list-jobs --no-legend cvebeacon.service" in manual
     assert "systemctl is-active cvebeacon.service" in manual
     assert "must print nothing" in manual
     assert "Change `/opt/cvebeacon` and the `-u` service account" in manual
+    assert manual.index("YAML file") < manual.index("schedule status") < manual.index("schedule remove --yes")
     disable_scheduler = manual.index("schedule remove --yes")
     disable_timer = manual.index("stop the systemd timer")
+    going_back = upgrading.split("### Going back to 0.4.0", 1)[1].split("\n## ", 1)[0]
+    assert (going_back.index("`*.web-sync` copies") < going_back.index("doctor`")
+            < going_back.index("restored Auto settings") < going_back.index("Restore the schedule last"))
     wait_for_processes = manual.index("sudo pgrep -u cvebeacon")
     stop_dashboard = manual.index(
         "Stop the dashboard and other data writers"
     )
     backup = manual.index("SQLite's online backup")
     install_packages = manual.index("pip --isolated install")
+    packages_fit = manual.index("python -m pip check")
     migrate = manual.index("cvebeacon --config CONFIG migrate")
-    restart = manual.index("restart the dashboard and re-enable")
-    check = manual.index("Check `doctor`")
+    full_check = manual.index("run the new `cvebeacon --config CONFIG doctor`")
+    restart = manual.index("Select the new installation and restart the dashboard")
+    version = manual.index("Verify the version at")
+    schedule = manual.index("then re-enable scheduling")
     assert (
         disable_scheduler
         < wait_for_processes
         < stop_dashboard
         < backup
         < install_packages
+        < packages_fit
         < migrate
+        < full_check
         < restart
-        < check
+        < version
+        < schedule
     )
     assert disable_timer < wait_for_processes
 
