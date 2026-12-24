@@ -1,5 +1,4 @@
 .progress-paper { display: none; }
-.progress-filter .form-actions { margin-inline-start: auto; }
 .progress-times, .progress-heading {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5);
 }
@@ -30,7 +29,6 @@
 }
 .progress-list .badge { white-space: normal; }
 @media screen and (max-width: 760px) {
-  .progress-filter .form-actions { margin-inline-start: 0; }
   .progress-filter .btn { padding-inline: var(--space-3); }
   .progress-list li { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
 }
