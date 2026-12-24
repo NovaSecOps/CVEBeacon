@@ -174,6 +174,7 @@ Pause and resume ask for confirmation. Use `--yes` to skip the prompt or
 unchanged. A run in progress continues. You can still start a scan by hand.
 Status keeps showing the times and commands. Installing a replacement makes it
 active. You can also remove a paused cron block or Windows task.
+The native updater refuses a paused cron block too, so remove it before an update.
 
 Cron skips missed times. Windows keeps the task and its missed-start policy.
 With dashboard timer control, checks continue every 15 minutes. After you
@@ -185,6 +186,10 @@ For a direct systemd timer, ask an administrator to run
 `sudo systemctl stop cvebeacon.timer` and later
 `sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start
 again after a restart.
+
+To use cron instead of the timer, first run
+`sudo systemctl disable --now cvebeacon.timer`. The `schedule` commands then
+use the cron block.
 
 **Going back to 0.5.0.** Cron entries stay commented and the Windows task
 stays disabled, although 0.5.0 does not label them paused.
