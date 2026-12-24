@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import stat
 import uuid
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -351,16 +352,36 @@ def _newer_epss(old: dict, new: dict, item: dict) -> bool:
     if not new["cve_id"] or old["cve_id"] != new["cve_id"] or item["role"] != "predictive_enrichment":
         return False
     # The EPSS adapter validates dates and Finding.to_dict writes ISO calendar dates.
-    prior, stamp = old.get("epss_date"), new["epss_date"]
-    if not stamp or (prior is not None and (not isinstance(prior, str) or stamp <= prior)):
+    prior, stamp = old.get("epss_date"), new.get("epss_date")
+    if not isinstance(stamp, str) or not stamp:
         return False
-    score = score_or_none(new["epss_score"], 1)
-    percentile = score_or_none(new["epss_percentile"], 1)
+    if prior is not None and (not isinstance(prior, str) or stamp <= prior):
+        return False
+    score = score_or_none(new.get("epss_score"), 1)
+    percentile = score_or_none(new.get("epss_percentile"), 1)
     details = item["details"]
     return (score is not None and percentile is not None
             and details.get("cve_id", new["cve_id"]) == new["cve_id"]
             and details.get("score_date") == stamp
             and details.get("score") == score and details.get("percentile") == percentile)
+
+
+def _keep_newer_epss(previous: dict, current: dict, asset: Asset) -> str | None:
+    """Keep the freshest verified score but preserve the scan's own answer for export."""
+    old, new = previous["vulnerability"], current["vulnerability"]
+    if (not new["epss_date"] or asset.identity_path not in {"product", "cpe"}
+            or new["epss_date"] == old.get("epss_date")):
+        return None
+    for item in previous["evidence"]:
+        if item["source"] == "epss" and _newer_epss(new, old, item):
+            if Asset(**previous["asset"]).target_key != asset.target_key:
+                return None
+            answer = _stored_json(current)
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                new[key] = old[key]
+            current["evidence"] = [e for e in current["evidence"] if e["source"] != "epss"] + [item]
+            return answer
+    return None
 
 
 def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
@@ -925,6 +946,9 @@ class StateStore:
                             payload_dict["evidence"] = [
                                 item for item in payload_dict["evidence"] if item["source"] not in failed_lists
                             ] + [item for item in old["evidence"] if item["source"] in failed_lists]
+                        scan_answer = None
+                        if old and not retain and health.get("epss") == HealthStatus.OK:
+                            scan_answer = _keep_newer_epss(old, payload_dict, finding.asset)
                         fingerprint = _payload_fingerprint(payload_dict)
                         # A confirmed rise can match a previous, non-authoritative hint.
                         changed = retain
@@ -964,7 +988,7 @@ class StateStore:
                         )
                         if not retain:
                             scan_finding_detail_rows.append((
-                                run_id, finding.asset.asset_id, primary, first_seen, completed, payload,
+                                run_id, finding.asset.asset_id, primary, first_seen, completed, scan_answer or payload,
                             ))
                         if event_type:
                             cursor = db.execute(
@@ -1011,7 +1035,12 @@ class StateStore:
 
     def recover_scan_attempts(self) -> str | None:
         """Under the exclusive scan lock, close abandoned attempts and read the latest scan time."""
-        if not self.path.is_file():
+        try:
+            details = self.path.stat()
+        except OSError:
+            return None
+        # Another name for this database can have a different directory lock.
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
             return None
         with self.transaction() as db:
             if [r[0] for r in db.execute("SELECT version FROM schema_info")] != [SCHEMA_VERSION]:

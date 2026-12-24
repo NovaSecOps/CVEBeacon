@@ -86,7 +86,11 @@ from the saved cursor. Single CVE lookups wait without using a retry.
 `watch sync` leaves changes queued for evaluation. `watch run` and the Watch part
 of `run` check those changes against stored NVD data and try new and pending alerts.
 If the first NVD download fails, Watch stops the sync and leaves initialization open.
-During an NVD outage, the first backfill or full history digest waits for NVD to recover.
+If the first backfill or full history download stops partway through, even
+`watch notify` holds the first digest until the NVD download finishes.
+During an NVD outage, that digest waits for NVD to recover. If the clock moves
+back and leaves no time window to retry, check the system clock and run Watch
+again. The error stays until Watch can retry the download.
 
 Earlier ambiguous or given-up rows alone do not cause exit `3`. Check the destination
 before retrying. Combined `run` returns the first applicable code in order `2`, `3`, `4`, `1`, `0`.
@@ -101,7 +105,8 @@ EPSS date and rows, EUVD items, catalog entries, active SSVC, pending lookups an
 Each enabled source shows its result for the last sync. `no request` means the source
 needed no download. `not checked` means the sync has no result for that source.
 **Stored CVEs** includes unmatched CVEs. **Stored CVEs in KEV** counts known matches.
-Missing evidence with a list off or unsynced is **Unknown**. Positive NVD CISA evidence still counts.
+A successful sync with an empty list counts as zero matches. Missing evidence
+with a list off or unsynced is **Unknown**. Positive NVD CISA evidence still counts.
 
 Sync counts every HTTP attempt including retries in `request(s)`.
 For NVD, EUVD and KEV, `record(s)` counts CVEs, items or catalog entries read.

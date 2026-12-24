@@ -331,8 +331,11 @@ cvebeacon schedule remove
 
 `schedule status` shows the installed times or interval and the commands, each
 listed once. If a cron block or Windows task uses a different configuration
-or program path, `schedule status` and `schedule install` name it. Check the
-path before confirming replacement. With `--yes`, installation prints the
+or program path, `schedule status` and `schedule install` name it. Links to the
+same launcher count as the same program. A different Python interpreter
+can trigger a warning even in the same directory. Separate virtual environments
+can also share a system Python and still run different copies of CVEBeacon.
+Check the path before confirming replacement. With `--yes`, installation prints the
 warning and replaces the schedule without asking. A preview for another
 platform cannot check the schedule on that platform. If the scheduler cannot
 be read, you can still preview the plan. Installation stops.

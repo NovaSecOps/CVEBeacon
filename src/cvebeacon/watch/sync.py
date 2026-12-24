@@ -428,6 +428,13 @@ def sync_watch(
         touched.update(identifiers)
     nvd_before = http.requests
     pending_windows = list(reversed(feeds.nvd_windows(nvd_start, nvd_end)))
+    if not pending_windows and (initial_run or metadata.get("sync_nvd_error")):
+        # A clock correction can leave no window to retry. It cannot prove recovery.
+        error = SourceError("nvd", "no window to retry yet. Check the system clock.")
+        nvd_error = str(error)
+        if initial_run:
+            _record_sync_status(store, (SourceSummary("nvd", error=nvd_error), *summaries), now)
+            raise error
     first_commit = True
     while pending_windows:
         window_start, window_end = pending_windows.pop()
@@ -472,17 +479,6 @@ def sync_watch(
         nvd_new += counts.new
         nvd_changed += counts.changed
         touched.update(counts.touched_ids)
-
-    if initial_run and first_commit:
-        meta = {
-            "nvd_cursor": nvd_end.isoformat(),
-            "initial_mode": mode,
-            "initial_window_start": initial_window_start.isoformat(),
-            "initialized_at": initialized_at,
-        }
-        if "euvd" in watch.sources and "euvd_cursor" not in metadata:
-            meta["euvd_cursor"] = intended_euvd_start.isoformat()
-        store.set_metadata(meta)
 
     nvd_requests = http.requests - nvd_before
 
@@ -1002,7 +998,8 @@ def kev_counts(status, sources):
         matches = status[f"{name}_watched"]
         if f"{name}_kev" not in sources:
             return f"{matches or 'Unknown'} (list off)"
-        return matches if matches or status[f"{name}_kev"] else "Unknown (not synced yet)"
+        synced = status.get("meta", {}).get(f"sync_{name}_kev_success_at")
+        return matches if matches or status[f"{name}_kev"] or synced else "Unknown (not synced yet)"
 
     lists = f"CISA {count('cisa')}, EU {count('eu')}"
     return status["any_watched"] or ("Unknown" if "Unknown" in lists else 0), lists
