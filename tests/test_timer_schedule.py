@@ -963,7 +963,7 @@ def test_windows_task_with_umlauts(tmp_path, monkeypatch, encoding):
     xml = scheduling._windows_xml(plan, now=datetime(2026, 11, 26)).decode("utf-16")
 
     def query(args, **kwargs):
-        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/HRESULT", "/XML"]
         return subprocess.CompletedProcess(args, 0, xml.encode(encoding))
 
     summary = scheduling.status(run=query)
@@ -984,7 +984,7 @@ def test_pause_windows_changes_task_only(tmp_path, monkeypatch, reply):
 
     def runner(args, **kw):
         nonlocal xml
-        if args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]:
+        if args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/HRESULT", "/XML"]:
             return subprocess.CompletedProcess(args, 0, xml.encode("utf-16"))
         assert args[:-1] == ["schtasks", "/Change", "/TN", scheduling.WINDOWS_TASK]
         changes.append(args[-1])
@@ -1015,12 +1015,54 @@ def test_pause_missing_windows_task_never_changes_it(tmp_path, monkeypatch, deta
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
 
     def missing(args, **kw):
-        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/HRESULT", "/XML"]
         return subprocess.CompletedProcess(args, 1, b"", detail.encode("utf-8"))
 
     assert scheduling.status(run=missing) == "not installed"
     with pytest.raises(SchedulingError, match="no matching schedule"):
         scheduling.set_paused(write_config(tmp_path), True, run=missing)
+
+
+@pytest.mark.parametrize("detail", [
+    "ERRO: O sistema não conseguiu localizar o ficheiro especificado.",
+    "ERREUR : Le fichier spécifié est introuvable.",
+    "ERROR: El sistema no puede encontrar el archivo especificado.",
+    "ERRORE: Impossibile trovare il file specificato.",
+    "",
+])
+def test_first_windows_install_in_any_language(tmp_path, monkeypatch, detail):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    config = write_config(tmp_path, inventory=False)
+    created = []
+
+    def missing(args, **kw):
+        text = detail if kw.get("text") else detail.encode("utf-8")
+        if args[1] == "/Create":
+            created.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        assert args[1] in {"/Query", "/Delete"} and "/HRESULT" in args
+        return subprocess.CompletedProcess(args, 0x80070002, text[:0], text)
+
+    monkeypatch.setattr(cli, "status", lambda **kw: scheduling.status(run=missing))
+    monkeypatch.setattr(cli, "install", lambda plan: scheduling.install(plan, run=missing))
+    assert cli.status() == "not installed"
+    assert not scheduling.remove(run=missing)
+    args = ["--config", str(config.config_path), "schedule", "install", "--times", "07:00", "--command", "watch"]
+    assert cli.main([*args, "--yes"]) == 0 and len(created) == 1
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert cli.main(args) == 0 and len(created) == 2
+
+
+def test_windows_access_error_is_not_a_missing_task(monkeypatch):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+
+    def denied(args, **kw):
+        text = "ERRO: Acesso negado."
+        return subprocess.CompletedProcess(args, 0x80070005, "", text if kw.get("text") else text.encode())
+
+    for check in (scheduling.status, scheduling.remove):
+        with pytest.raises(SchedulingError, match="Acesso negado"):
+            check(run=denied)
 
 
 def test_pause_timer_install_replaces_schedule_without_cron(tmp_path, monkeypatch):
