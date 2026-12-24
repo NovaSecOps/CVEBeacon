@@ -1633,16 +1633,76 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 error = str(exc)
         return render_template("roles.html", roles=users.roles(), capabilities=sorted(PERMISSIONS), error=error), 400 if error else 200
 
-    @app.template_filter("removal_summary")
-    def removal_summary(detail):
+    @app.template_filter("audit_summary")
+    def audit_summary(detail, action):
+        from .dashboard_jobs import OPERATION_LABELS
+
+        def count(n, noun):
+            if type(n) is not int or n < 0:
+                raise ValueError
+            return f"{n} {noun}{'' if n == 1 else 's'}"
+
         try:
+            if action in {"client_restore_started", "role_delete", "update_request", "cve_refresh_requested",
+                          "finding_dismissed", "finding_reopened", "backup_download", "backup_download_requested"}:
+                return detail
+            if action == "audit_export":
+                return detail.upper().replace(":", " · ")
+            if action.startswith("job_"):
+                job, operation = detail.split(":")
+                return f"#{int(job)} · {OPERATION_LABELS[operation]}"
+            if action == "role_save":
+                role, permissions = detail.split(":")
+                return role + " · " + count(len(permissions.split(",")) if permissions else 0, "permission")
+            if action == "user_edit":
+                return detail.replace(":", " · ")
+            if action == "config_save":
+                section, lines, secrets = detail.split(":")
+                name = {"http": "Network requests", "system": "Storage", "notifications": "Scan-report notifications"}
+                return " · ".join((name.get(section, section.replace("-", " ").capitalize()),
+                                   count(int(lines.removeprefix("changed_lines=")), "line") + " changed",
+                                   count(int(secrets.removeprefix("secrets=")), "secret") + " written"))
+            if action == "backup_prune":
+                return count(int(detail.removeprefix("removed=")), "backup")
+            if action.startswith("backup_"):
+                backup, *flags = detail.split(":")
+                labels = {"secrets": "Includes secrets", "omit-managed": "Managed data omitted",
+                          "compress-state": "Compressed scan history"}
+                return " · ".join(["New backup" if backup == "new" else backup, *(labels[f] for f in flags)])
             data = json.loads(detail)
-            name, count = data["client"], data["files"]
-            if isinstance(name, str) and type(count) is int and count >= 0:
-                return f"{name} · {count} file{'s' if count != 1 else ''}"
-        except (ValueError, KeyError, TypeError, RecursionError):
-            pass
-        return ""
+            if not isinstance(data, dict) or not isinstance(data.get("client", ""), str):
+                return ""
+            if action.startswith(("timer_schedule_", "schedule_")):
+                parts = [data.get("command", "").capitalize()]
+                parts.append(data["times"].replace(",", ", ") if data.get("times")
+                             else "Every " + count(data["every"], "hour"))
+            elif action.startswith("shodan_exposure_run"):
+                parts = ["Complete" if data["status"] == "ok" else data["status"].capitalize(), count(data["hosts"], "host")]
+                if action == "shodan_exposure_run":
+                    parts.extend((count(data["results"], "result"), count(data["errors"], "error")))
+            else:
+                parts = [data["client"] or "Unassigned"]
+                if action in {"client_deleted", "client_restored"}:
+                    parts.append(count(data["files"], "file"))
+                elif action in {"inventory_saved", "inventory_removed"}:
+                    parts.append(count(data["row_count"], "row"))
+                elif action == "web_inventory_sync_mode":
+                    parts.extend((data["mode"].capitalize(), "Automatic removal " + data["auto_remove"]))
+                elif action == "web_inventory_sync_handover":
+                    if not isinstance(data["asset_ids"], list):
+                        return ""
+                    parts.append(count(len(data["asset_ids"]), "asset"))
+                elif action.startswith("web_inventory_sync_"):
+                    parts.append(data["asset_id"])
+                elif action == "web_asset_import" or action.startswith("web_report_"):
+                    parts.append(count(data["count"], "site" if action == "web_asset_import" else "product"))
+                elif action.startswith("web_asset_"):
+                    parts.append(data["host"])
+            summary = " · ".join(filter(None, parts))
+            summary.encode("utf-8")  # JSON can decode an isolated surrogate from damaged text.
+            return summary
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return ""
 
     @app.route("/audit", methods=["GET", "POST"])
     @requires("view_audit")

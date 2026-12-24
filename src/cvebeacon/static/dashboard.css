@@ -1016,10 +1016,12 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 }
 .sync-settings-form .field-grid > .field { flex: 1 1 12rem; max-width: 18rem; }
 
-.alert-table th, .alert-table td { padding-inline: var(--space-2); }
-.alert-table th { padding-inline: 5px; }
-.alert-table th:nth-child(3) { width: 15%; }
-.alert-table th:nth-child(6) { width: 12%; }
+.alert-table th, .alert-table td { padding-inline: 5px; }
+.alert-table { table-layout: auto; }
+.alert-table td { min-width: 0; }
+.alert-table th:is(:nth-child(2), :nth-child(4), :nth-child(7)) { width: 11%; }
+.alert-table th:nth-child(3) { width: 12%; }
+.alert-table th:nth-child(6) { width: 10%; }
 .alert-table th:nth-child(8) { width: 6%; }
 .alert-table th[scope="rowgroup"] { color: var(--text); padding: var(--space-3); }
 .alert-table details { margin: 0; }
@@ -1281,6 +1283,9 @@ form.explorer-filters { display: grid; grid-template-columns: minmax(0, 1fr); ma
 .explorer-options input[type="checkbox"] { min-height: 0; margin: 0; }
 .cvss-score-list { min-width: 10rem; padding-inline-start: var(--space-4); text-align: start; }
 .config-index .card-head { margin: 0; }
+.config-index .card > div:has(> .badge) { display: flex; flex-wrap: wrap; align-items: end; column-gap: var(--space-2); }
+.config-index .badge { margin-bottom: var(--space-2); }
+.config-index .help { flex-basis: 100%; }
 .config-index .card > div > a {
   display: inline-flex; align-items: center; min-height: 44px; font-weight: 600;
 }
@@ -1300,3 +1305,7 @@ main:has(.configuration-form, .config-index, .channel-setup) :focus { scroll-mar
 .configuration-form .field { margin-block: var(--space-3); }
 .configuration-form fieldset, .configuration-form textarea { min-width: 0; max-width: 100%; }
 .cve-summary { align-items: start; overflow-wrap: anywhere; }
+@media (min-width: 641px) {
+  .alert-table td:is(:first-child, :nth-child(5), :nth-last-child(-n+2)) { width: 1%; white-space: nowrap; }
+  .cve-summary dl { grid-template-columns: 35% minmax(0, 1fr); }
+}

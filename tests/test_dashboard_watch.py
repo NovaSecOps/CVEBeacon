@@ -686,6 +686,35 @@ def test_alert_days_follow_the_visible_rows_in_utc(watch, monkeypatch):
     assert not re.findall(days, client.get(path + "&page=3").text)
 
 
+def test_alert_time_keeps_full_utc_stamp_for_accessibility(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET created_at='2026-11-04T00:15:00+01:00'")
+    page = client.get("/watch/events").text
+    cell = page.split('data-label="Time">', 1)[1].split("</td>", 1)[0]
+    assert 'title="2026-11-03 23:15 UTC"' in cell
+    assert 'class="visually-hidden">2026-11-03 23:15 UTC</span>' in cell
+    assert 'aria-hidden="true">23:15 UTC</span>' in cell
+
+
+@pytest.mark.parametrize("stored,display", [
+    ("2026-11-01T00:00:00.000", "2026-11-01"),
+    ("2026-11-01", "2026-11-01"),
+    ("2026-11-01T14:30:25", "2026-11-01 14:30"),
+    ("2026-11-01T00:00:00Z", "2026-11-01 00:00 UTC"),
+    ("2026-11-01T01:00:00+02:00", "2026-10-31 23:00 UTC"),
+])
+def test_summary_dates_keep_source_precision_and_zone(watch, stored, display):
+    config, _, store, _, client = watch
+    store.upsert_nvd([record(published=stored, last_modified=stored)], catalogs=config.watch.sources)
+    login(client, "reader")
+    summary = client.get("/watch/cve/CVE-2026-0001").text.split('class="card-grid cve-summary"')[1].split("</dl>")[0]
+    for label, raw, shown in (("Published", stored, display), ("Last modified", stored, display),
+                              ("First stored in Watch", NOW.isoformat(), "2026-11-03 12:00 UTC")):
+        assert f'<dt>{label}</dt><dd title="{raw}">{shown}</dd>' in summary
+
+
 @pytest.mark.parametrize("account", ["reader", "admin"])
 def test_cve_section_links_match_visible_cards(watch, account):
     client = watch[-1]

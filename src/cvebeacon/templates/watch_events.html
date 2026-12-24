@@ -75,7 +75,7 @@
     {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
   </td>
   <td role="cell" data-label="Reported for all clients">{% set item = marks.get(row.cve_id) %}{% if item %}{{ badge('Reported by ' ~ watch_identity(item.by, item.username), 'info') }}{% else %}<span class="muted">not reported</span>{% endif %}</td>
-  <td role="cell" data-label="Time">{{ timestamp }}</td>
+  <td role="cell" data-label="Time"><span class="visually-hidden">{{ timestamp }}</span><span title="{{ timestamp }}" aria-hidden="true">{{ timestamp[11:] if timestamp.endswith(' UTC') else timestamp }}</span></td>
   <td role="cell" data-label="CVSS scores">{% if row.cvss_scores %}
     {% set highest = row.cvss_scores|max(attribute='score') %}
     <details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}<span class="visually-hidden"> · All scores for {{ row.cve_id }}</span></summary>

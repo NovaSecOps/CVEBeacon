@@ -29,9 +29,9 @@
 </p>
 <dl>
   <dt>Status</dt><dd>{{ view.status | capitalize }}</dd>
-  <dt>Published</dt><dd>{{ day(view.published) }}{% if view.published %} <span class="muted">({{ view.published }})</span>{% endif %}</dd>
-  <dt>First stored in Watch</dt><dd>{{ day(view.first_seen) }}{% if view.first_seen %} <span class="muted">({{ view.first_seen }})</span>{% endif %}</dd>
-  <dt>Last modified</dt><dd>{{ day(view.last_modified) }}{% if view.last_modified %} <span class="muted">({{ view.last_modified }})</span>{% endif %}</dd>
+  {% for label, raw in [('Published', view.published), ('First stored in Watch', view.first_seen), ('Last modified', view.last_modified)] %}
+  <dt>{{ label }}</dt><dd{% if raw %} title="{{ raw }}"{% endif %}>{{ source_stamp(raw) }}</dd>
+  {% endfor %}
   <dt>Source identifier</dt><dd>{{ value(view.source_identifier) }}</dd>
   <dt>Exploitation</dt><dd>{{ exploitation(view) }}<span class="help">“None” means a source reported no known exploitation; “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
   <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ value(view.epss) }}{% if view.epss is not none %} · percentile {{ value(view.epss_percentile) }} · score date {{ value(view.epss_date) }}{% endif %}</dd>

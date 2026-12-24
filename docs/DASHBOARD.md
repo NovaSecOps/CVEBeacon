@@ -1105,7 +1105,9 @@ change scan or delivery state.
 - **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
   **Channel**, **Delivery state** and **Queued delivery**. The client filter
   matches CVEs for that client in the latest successful scan. Results are
-  grouped by the day the alert was raised in UTC, newest first. Each page
+  grouped by the day the alert was raised in UTC, newest first. The Time
+  column shows the time in UTC. Hover over it for the full date and time.
+  Screen readers announce both. Each page
   holds up to 50 alerts. A day can continue on the next page. Client choices are capped at
   1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
@@ -1122,7 +1124,10 @@ change scan or delivery state.
   the identifiers on that page. Advisory identifiers without a CVE have no CVE
   link. Client names stay local.
 - **CVE detail:** use the links at the top to jump to findings, sources,
-  scores, events or reporting history. The stored view includes all versioned CVSS scores, EPSS, CISA and EU KEV
+  scores, events or reporting history. In Summary, hover over a date to see
+  the stored value. Times with a time zone are shown in UTC. If the source
+  gives no zone, the time stays as supplied and midnight shows as a date.
+  The stored view includes all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication date, **First stored in Watch**, the time and matching clients
   of the last successful inventory scan, any newer failed or running attempt,
@@ -1541,6 +1546,9 @@ rows; protect database files and backups as described in the watch guide.
 ### Export account activity
 
 **Audit** shows the newest entries first. Open it with an administrator account or a role with `view_audit`.
+**What happened** summarizes each action. Open **Details** for the original
+text, or **Technical details** for an unrecognized action. Exports keep the
+stored action text.
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
 [check the records independently](USER_GUIDE.md#export-the-account-audit).

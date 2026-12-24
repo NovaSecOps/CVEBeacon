@@ -428,6 +428,33 @@ def test_filter_controls_share_top_and_bottom_edges(tmp_path, web):
     assert len(set(map(tuple, layout["edges"]))) == 1
 
 
+def test_alert_dates_and_identifiers_stay_together_with_long_names(tmp_path):
+    from test_dashboard_watch import login, seeded
+
+    _, _, store, _, client = seeded(tmp_path)
+    login(client, "reader")
+    channel = "support-" + "operations" * 10
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET rule=? WHERE rule='all'", ("platform-" + "x" * 54,))
+        db.execute("UPDATE watch_delivery SET channel=?", (channel,))
+    url = render_page(tmp_path, client, {"client": "", "channel": channel}, "", path="/watch/events")
+    layout = frame_report(tmp_path, url, """
+        const table = doc.querySelector('.alert-table');
+        const cells = table.querySelectorAll('tbody td:first-child a, tbody td:nth-last-child(-n+2)');
+        const lines = Array.from(cells, cell => {
+            const range = doc.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length;
+        });
+        table.querySelectorAll('details').forEach(item => item.open = true);
+        const wrap = table.closest('.table-wrap');
+        finish({width, lines, channel: doc.querySelector('.filter-chips').innerText,
+                fits: wrap.scrollWidth <= wrap.clientWidth && doc.documentElement.scrollWidth <= width});
+    """, width=1280)
+    assert channel in layout["channel"] and layout["fits"]
+    assert len(layout["lines"]) >= 3 and set(layout["lines"]) == {1}
+
+
 def test_asset_source_observations_stack_only_on_phone(tmp_path, setup):
     _, store, client = setup
     store.record_scan([scan_result()])
