@@ -1644,11 +1644,23 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             pass
         return ""
 
-    @app.get("/audit")
+    @app.route("/audit", methods=["GET", "POST"])
     @requires("view_audit")
     def audit():
         account_required()
-        return render_template("audit.html", entries=users.audit_entries(), broken=users.verify_audit())
+        if request.method == "POST":
+            from .audit_export import export_audit
+            start, end, kind = (_text(request.form, key) for key in ("from", "to", "format"))
+            try:
+                payload = export_audit(users, start, end, kind, actor=g.user.username)
+            except ConfigurationError as exc:
+                return render_template("error.html", code=400, message=str(exc)), 400
+            return send_file(payload, as_attachment=True, download_name=f"audit-{start}-{end}.{kind}",
+                             mimetype="text/csv" if kind == "csv" else "application/json")
+        page = _page_number(request.args)
+        entries = users.audit_entries(newest=101, offset=(page - 1) * 100)
+        return render_template("audit.html", entries=entries[:100], broken=users.verify_audit(),
+                               page=page, more=len(entries) > 100)
 
     @app.route("/account", methods=["GET", "POST"])
     @requires("self")

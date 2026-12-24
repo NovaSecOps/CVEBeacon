@@ -1520,7 +1520,7 @@ logout, even if its role has no permissions.
 | `manage_schedule` | View, install, edit, pause, resume and remove the native schedule, including the Windows logged-out password prompt |
 | `manage_secrets` | Change any credential-bearing channel, add/change/remove environment references, and stage file-secret contents; `*_file` paths are administrator-only |
 | `manage_users` | Manage non-admin accounts and role assignments within the acting permissions; administrators can manage all accounts |
-| `view_audit` | View account activity and hash-chain verification status, export the full reported audit trail and, with `view`, read private dismissal explanations |
+| `view_audit` | View and export account activity, check its chain, export the full reported audit trail and, with `view`, read private dismissal explanations |
 
 Only administrators may change a filesystem path setting: the state database, watch database, output directory, inventory path, or any `*_file` reference. They are also the only accounts that may change the whole `[dashboard]` sign-in and session section, because it controls access for everyone. Delegated editors see those controls read-only, and the server rejects changes at preview and again inside the write transaction. Administrators remain subject to the protected-path checks.
 
@@ -1529,6 +1529,14 @@ Role changes and administrative account actions are recorded in the existing
 chained user audit trail. Verification detects changes within that trail, not
 direct edits to `cb_user`, `cb_role` or `cb_user_role`, or removal of its final
 rows; protect database files and backups as described in the watch guide.
+
+### Export account activity
+
+**Audit** shows the newest entries first. Open it with an administrator account or a role with `view_audit`.
+Choose the first and last UTC dates and select **Export audit**. Both days
+are included across all pages. Use CSV for a spreadsheet or JSON to
+[check the records independently](USER_GUIDE.md#export-the-account-audit).
+Each download is recorded. Keep the file private and save a copy elsewhere.
 
 ### Account sessions
 

@@ -262,6 +262,11 @@ def _parser() -> argparse.ArgumentParser:
     users_unlock.add_argument("--admin-user", help="administrator username for authenticated mode")
     users_sub.add_parser("list", help="list users without password material")
     users_sub.add_parser("verify", help="verify the user-admin audit chain")
+    audit = users_sub.add_parser("export", help="export account activity for whole UTC days")
+    audit.add_argument("--from", dest="start", required=True, help="first UTC day (YYYY-MM-DD)")
+    audit.add_argument("--to", required=True, help="last UTC day (YYYY-MM-DD), inclusive")
+    audit.add_argument("--format", required=True, choices=("csv", "json"))
+    audit.add_argument("--output", required=True, type=Path, help="new private file")
     return parser
 
 
@@ -401,6 +406,16 @@ def _run_users(args, config: AppConfig) -> int:
                     )
                 )
             )
+        return 0
+    if command == "export":
+        from .audit_export import export_audit
+        try:
+            export_audit(store, args.start, args.to, args.format, path=args.output)
+        except FileExistsError:
+            raise CVEBeaconError("The audit file already exists. Choose a new name.") from None
+        except (OSError, sqlite3.Error):
+            raise CVEBeaconError("Cannot export the audit. Check the database and output directory.") from None
+        print(f"Audit saved to {args.output}. Keep it private.")
         return 0
     if command == "verify":
         broken = store.verify_audit()

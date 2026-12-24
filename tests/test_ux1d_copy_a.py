@@ -685,6 +685,36 @@ def test_release_notes_include_the_070_operator_notes():
     assert "{{" not in rendered
 
 
+def test_direct_upgrade_with_the_026_release_list_limit():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    older = guide.split("## Upgrading from 0.2.x to 0.3.0", 1)[1].split("\n## ", 1)[0]
+    assert "release response exceeds the size limit" in older
+    assert f"update apply --version {__version__}" in older
+    assert "#manual-upgrades" in older
+
+
+def test_legacy_updater_rollback_explains_how_to_recover_a_verified_copy():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    older = guide.split("## Upgrading from 0.2.x to 0.3.0", 1)[1].split("\n## ", 1)[0]
+    warning = older.split("Keep the [backup]", 1)[1].split("\n\n", 1)[0]
+    assert "0.2.6" in warning and "0.2.9" in warning
+    assert "backup file checksum differs" in warning
+    assert "backup verify BACKUP_ID" in warning
+    assert "migrate-failed" in older
+
+
+def test_return_to_02x_restores_the_backup_and_managed_files_before_doctor():
+    guide = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    assert "0.2.x and 0.3.0 have no top-level `--version`" in guide
+    steps = guide.split("## Return to the previous release", 1)[1].split("\n## ", 1)[0]
+    assert "#going-back-to-02x" in steps
+    older = guide.split("### Going back to 0.2.x", 1)[1].split("\n## ", 1)[0]
+    assert older.index("backup verify BACKUP_ID") < older.index("backup restore BACKUP_ID")
+    for folder in ("inventories/", "web-assets/", "web-inventory/"):
+        assert older.index("backup restore BACKUP_ID") < older.index(folder) < older.index("doctor")
+    assert "users list" in older and "watch status" in older
+
+
 def test_general_upgrade_steps_name_the_packaged_release():
     text = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
     steps = text.split("## Native updater", 1)[1].split("\n## Upgrading from ", 1)[0]
