@@ -221,11 +221,16 @@ for one JSON report per scan (about 8 MiB with five assets) and for backups.
   least 2 GB RAM and 2 GB free disk; full history can exceed the measured 0.7 GB
   as EUVD completes (estimate). Scheduled runs afterwards are light and fit the
   2 GB class once the initial load, including the EUVD catch-up, is complete.
-- If the small device will be the long-term host, run the first load on the
-  larger machine and copy the finished watch database with SQLite's online
-  backup while no CVEBeacon process is running (the
-  [deployment guide](docs/DEPLOY.md#upgrade) has the command), using the same
-  CVEBeacon version on both.
+- With the default sources, even a short backfill can need several GiB for the
+  full CVE List archive. Check [disk requirements](docs/SOURCES.md#cve-list-watch-feed)
+  before relying on the figures above.
+- To move a fresh first load to a smaller host, use the same CVEBeacon version
+  on both. Get the database path from `watch status`, then stop writers on both
+  hosts. In a new private directory run `umask 077` and
+  `sqlite3 -readonly /path/to/cvebeacon-watch.db ".backup watch-copy.db"`
+  with the actual source path. Transfer the copy securely to the configured Watch
+  path on the empty host. For an existing installation, keep the matching accounts,
+  inventory and other state together. See [backup and restore](docs/BACKUP.md).
 
 An NVD API key is optional. It raises the NVD pacing limit from 5 to 50 requests
 per 30 seconds and shortens NVD-heavy first loads. EUVD is paced at one request

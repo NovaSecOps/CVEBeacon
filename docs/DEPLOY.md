@@ -51,7 +51,9 @@ sudo -u cvebeacon /opt/cvebeacon/.venv/bin/cvebeacon setup \
 
 The wizard writes the configuration and any `secrets/` files beside it (`0700`
 directory, `0600` files on POSIX), and relative paths resolve there; leave the
-schedule question for later. The dashboard works with Watch alone. For scans
+schedule question for later. Choose `file` for scheduled channel secrets. If you
+choose `env`, supply the variable separately to each service, cron job and test.
+The dashboard works with Watch alone. For scans
 too, choose `both` and supply an inventory. The wizard sets the watch database
 path beside the configuration.
 
@@ -204,8 +206,9 @@ Use the line for the scheduler you installed; see [exit codes](DEVELOPMENT.md#ex
 
 Use [upgrading](UPGRADING.md) for manual signed-wheel upgrades, backups, rollback
 and adoption of the administrator-owned versioned layout. The original
-single-venv install above must be reviewed and made administrator-owned before
-using the privileged updater. New reference systemd units in `deploy/systemd/`
+single-venv install above allows service-account writes. Before using the privileged
+updater, [rebuild from verified wheels in a fresh administrator-owned tree](UPGRADING.md#adopt-an-existing-single-venv-install).
+Changing ownership alone cannot establish trust. New reference systemd units in `deploy/systemd/`
 call `/opt/cvebeacon/current/.venv/bin/cvebeacon`; the service account must never
 be able to modify the installed code.
 
@@ -218,10 +221,16 @@ database and the configuration with owner-only permissions:
 cb backup create
 ```
 
-For a one-off account database copy:
+For a one-off account database copy, check the source path first. The account
+database is beside the Watch database. This example uses the wizard layout and
+refuses to replace an earlier copy. Use a new private destination for each backup.
+
 ```console
-sudo -u cvebeacon sh -c 'umask 077; install -m 600 /dev/null /var/lib/cvebeacon/users-backup.db; sqlite3 /var/lib/cvebeacon/cvebeacon-users.db ".backup /var/lib/cvebeacon/users-backup.db"'
-sudo -u cvebeacon chmod 600 /var/lib/cvebeacon/users-backup.db
+sudo -u cvebeacon sh -c 'umask 077
+cd /var/lib/cvebeacon &&
+test ! -e users-backup.db &&
+install -m 600 /dev/null users-backup.db &&
+sqlite3 -readonly cvebeacon-users.db ".backup users-backup.db"'
 ```
 
 ### Windows data-directory ACLs
@@ -305,8 +314,9 @@ For the sample webhook, create `/srv/cvebeacon/cvebeacon.env` with mode
 `0600`. Set `CVEBEACON_HOOK_URL` and `CVEBEACON_HOOK_SECRET`, one
 `NAME=value` per line. If your receiver needs no secret header, remove both
 `header_name` and `header_value_env` from the configuration. Only the
-`watch` and `run` services load this file. Dashboard tests need credentials
-available to that service too.
+`watch` and `run` services load this file. For dashboard tests and deliveries,
+supply the same channel credentials to `dashboard` too. Use protected files as
+below or add the required variables to that service.
 
 Secret file paths are relative to `/config`, so
 `secrets/...` is `/config/secrets/...`. Install each prepared file directly,
@@ -362,6 +372,12 @@ Use the same state mount for the dashboard and the command line.
 Create the administrator before starting the dashboard. Test the webhook
 and check the destination for the test message.
 
+Choose the [initial mode](WATCH.md#initial-modes) before the last command.
+For full history set `initial = "full"` under `[watch]` **before the first run**.
+Replace the last command with
+`dc --profile watch run --rm watch --config /config/cvebeacon.toml watch run --yes`.
+This confirms the import and can send alerts. `--yes` alone keeps the configured mode.
+
 ```console
 dc --profile watch run --rm watch --config /config/cvebeacon.toml users add admin --admin
 dc --profile watch run --rm watch --config /config/cvebeacon.toml watch notify test soc-webhook
@@ -369,8 +385,7 @@ dc --profile watch run --rm watch
 ```
 
 The last command runs `watch run`. The default baseline stores no history
-and sends no alerts. Check for source errors. For a full first sync, use
-`dc --profile watch run --rm watch --config /config/cvebeacon.toml watch run --yes`.
+and sends no alerts. Check for source errors.
 
 To add a viewer, back up and start the dashboard, run the following.
 
@@ -431,24 +446,13 @@ Docker access is root-equivalent; restrict the account that runs the schedule.
 
 ### Upgrade
 
-Stop the dashboard and scheduler and wait for running jobs to finish. With
-cron, disable the entry instead of stopping the timer. Run only the pull
-command for the owner of your checkout.
-
-```console
-dc --profile dashboard stop dashboard
-sudo systemctl stop cvebeacon-container.timer
-sudo cp -a /srv/cvebeacon/state /srv/cvebeacon/state-backup-$(date +%F-%H%M)
-sudo git -C /opt/cvebeacon pull --ff-only                 # root-owned checkout
-sudo -u cvebeacon git -C /opt/cvebeacon pull --ff-only    # checkout from A
-sudo docker build --target core --tag cvebeacon:local /opt/cvebeacon
-sudo cp /opt/cvebeacon/deploy/container/compose.yml /srv/cvebeacon/compose.yml
-sudo systemctl start cvebeacon-container.timer
-```
-
-Restart the dashboard with `dc --profile dashboard up -d dashboard` if used.
-With cron, enable the entry again instead of starting the timer.
-The next run uses the rebuilt image; never build from `/srv/cvebeacon/compose.yml`.
+Follow [upgrading](UPGRADING.md) from your installed version and use the
+[Docker steps](UPGRADING.md#docker) for backup, image selection and rollback.
+Substitute `dc` for `docker compose` in this layout. Disable the host cron entry
+or stop `cvebeacon-container.timer` and wait for the service to finish.
+Keep the deployed Compose file and its mounts. Never build from the copy in
+`/srv/cvebeacon`. Start the dashboard and check its version and health before
+resuming the schedule. Omit dashboard steps if unused.
 
 ### Check the result
 
@@ -545,7 +549,12 @@ Use `--command both` in the schedule below.
 
 ### Schedule it
 
-From an elevated administrator shell, register the task as the service account:
+In the service account's own shell, register the task for that same account.
+Never run the service-writable environment above as administrator. If policy
+requires an administrator, use Task Scheduler to create **CVEBeacon Monitor**
+with the account and triggers below. Run the same executable with
+`--config C:\CVEBeacon\data\cvebeacon.toml watch run` (or `run` for both)
+at least privilege. Leave **Run with highest privileges** off.
 
 ```powershell
 function cb { & C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe --config C:\CVEBeacon\data\cvebeacon.toml @args }
@@ -579,31 +588,13 @@ another account), so the task uses the stored service-account password.
 
 ### Upgrade
 
-Run the first command as the administrator who registered the task, and wait for
-a running job to finish:
-
-```powershell
-schtasks /Change /TN "CVEBeacon Monitor" /DISABLE
-```
-
-Run the backup, pull and pip commands as the service account that owns
-`C:\CVEBeacon\app`; do not run Git maintenance for that checkout as an
-administrator:
-
-```powershell
-$Backup = "C:\CVEBeacon\data\backup-$(Get-Date -Format yyyyMMdd-HHmm)"
-New-Item -ItemType Directory $Backup | Out-Null; Copy-Item C:\CVEBeacon\data\cvebeacon-watch.db* $Backup
-git -C C:\CVEBeacon\app pull --ff-only
-C:\CVEBeacon\app\.venv\Scripts\python.exe -m pip install C:\CVEBeacon\app
-```
-
-Then re-enable the task as the administrator:
-
-```powershell
-schtasks /Change /TN "CVEBeacon Monitor" /ENABLE
-```
-
-`watch status` always reports the database path; copy `-wal` and `-shm` only while the task is disabled.
+Follow [upgrading](UPGRADING.md) from your installed version and use the
+[Windows steps](UPGRADING.md#windows) for both the executable and Python.
+Have the task owner or administrator save and disable **CVEBeacon Monitor**.
+Wait for running jobs to finish and stop the dashboard before backup.
+Use the service account for data commands. Keep the old environment intact
+and the verified backup outside `C:\CVEBeacon\data`. Check the release and the
+disabled task's new action before restoring its previous enabled state.
 
 ### Docker Desktop or WSL 2 on Windows
 

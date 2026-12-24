@@ -36,7 +36,9 @@ cvebeacon --config cvebeacon.toml watch sync
 cvebeacon --config cvebeacon.toml watch status
 ```
 
-`rules check` prints readable conditions even with Watch off. Other Watch commands
+`rules check` prints readable conditions even with Watch off, provided the config
+loads. With Watch off, configure inventory or explicitly set `managed = true`
+under `[inventory]`. Other Watch commands
 need `enabled = true`. A test sends a labelled message outside the delivery queue.
 A first baseline sync normally stores no CVEs.
 
@@ -69,13 +71,15 @@ Otherwise configure Watch or an inventory.
 
 | Exit | What to do |
 | --- | --- |
-| `0` | Sync completed. Check results even if no rule matched. |
+| `0` | The command completed. Check `watch status` for older ambiguous or given-up deliveries. |
 | `1` | Confirmation refused or cancelled. A cancelled full sync makes no source requests. |
 | `2` | Check the error. An NVD feed failure stops sync. Committed windows remain. |
-| `3` | Check failed or ambiguous deliveries. On `watch run` this takes priority over source errors. |
-| `4` | An optional source failed. Check the named source and retry. Earlier data and completed work remain. |
+| `3` | Delivery failed, became ambiguous or recovered a stale claim on this run. On `watch run` this takes priority over source errors. |
+| `4` | An optional sync source failed, or `watch refresh` had a source failure, including NVD. Check the named source and retry. Earlier data and completed work remain. |
 
 A failed source does not prevent `watch run` from trying pending deliveries.
+Earlier ambiguous or given-up rows alone do not cause exit `3`. Check the destination
+before retrying. Combined `run` returns the first applicable code in order `2`, `3`, `4`, `1`, `0`.
 A cursor records saved progress. The next sync resumes there.
 Without inventory, `doctor` skips inventory checks and checks config, watch and state data directories,
 Watch database, channels, sources and native schedule. A schema this release migrates automatically is reported as `ok`
@@ -117,9 +121,10 @@ unknown channels fail validation. See [old CVEs](#old-cves) for `old_cves`.
 
 **After adding a rule**, consider existing matches before the next `watch run`.
 Run `cvebeacon --config cvebeacon.toml watch evaluate --all` to check all stored CVEs.
-Confirm or use `cvebeacon watch evaluate --all --yes`. New matches go to the
-[initial digest](#first-run-and-initial). Otherwise an older CVE can first alert
-individually when a source changes it. Evaluation alone sends nothing.
+Confirm or add `--yes`. New `match` events go to the [initial digest](#first-run-and-initial).
+A rule that omits `match` or ignores a [backlog](#old-cves) CVE records the match
+silently. If you skip evaluation, an older CVE can first alert individually on a
+later source change. Evaluation alone sends nothing.
 
 ### Conditions
 
@@ -213,8 +218,11 @@ the next change to a CVE can reveal an escalation.
 
 ### Old CVEs
 
-A first match is backlog if publication predates `initial_window_start` (fallback `initialized_at`)
-and neither catalog has a `date_added` on or after that date. A valid EUVD `exploitedSince`
+The cutoff is `initialized_at` for baseline and `initial_window_start` for history.
+If one is missing, Watch uses the other. CVEs marked for initial CVE List evaluation
+use that feed's own start date (1999-01-01 for full history).
+A first match is backlog if publication predates the cutoff and neither catalog
+has a `date_added` on or after it. A valid EUVD `exploitedSince`
 on or after that date also exempts the CVE when EUVD is enabled. An invalid date cannot.
 EPSS or SSVC changes alone do not exempt it.
 
@@ -246,7 +254,8 @@ details sent. Client labels and asset counts never go to public vulnerability so
 For private delivery use your own SMTP, ntfy, Gotify or Matrix server.
 
 Use `*_env` to name a secret's environment variable or `*_file` to name its file.
-Supply at least one for required credentials. Files must be at most 16 KiB with no
+Supply at least one for required credentials. If both are set, a nonblank environment
+value wins. Watch still checks the configured file. Files must be at most 16 KiB with no
 group or other access on POSIX. Surrounding whitespace is stripped.
 Never paste secrets into configuration.
 
@@ -436,7 +445,8 @@ Automatic attempts stop at ten, or three for authentication failures such as SMT
 and Graph 401/403. Capped rows stay failed.
 
 - `cvebeacon watch notify --channel NAME` limits delivery to one channel.
-  `--retry-failed` resets failed attempts and overrides backoff. `--retry-ambiguous` includes uncertain outcomes. A failed retry can still be ambiguous.
+  `--retry-failed` resets failed attempts and overrides backoff. `--retry-ambiguous` includes uncertain outcomes.
+  If that retry fails, the row stays ambiguous and automatic retries stay off.
 - Allow ten messages per channel per run and 60 seconds for delivery overall.
   Work that cannot start stays queued without counting an attempt. A channel failure
   does not cancel the others. The budget bounds HTTP body reads. Slow headers or
@@ -451,6 +461,8 @@ and Graph 401/403. Capped rows stay failed.
 A mark applies to **all clients**. It records what you reported without confirming receipt.
 The latest entry sets the state. Earlier reports and withdrawals remain.
 Review [notice recipients](#reported-notification) before marking a CVE.
+Choose one `report` example. Use `unreport` only to withdraw a mark.
+These commands can send notices. The two `reported` commands only list records.
 
 ```console
 cvebeacon --config cvebeacon.toml watch report CVE-2026-1234
@@ -645,7 +657,8 @@ impact, report marks, description, rules and links. Digests show per-rule counts
 and a CVE table with severity, EPSS, KEV, exploitation and dates.
 
 Messages split at line boundaries into numbered parts where needed.
-Chat reserves 300 units for formatting. Watch shortens lists to fit.
+For chat, subtract 300 from the limit below for formatting, in the same bytes
+or characters as the channel limit. Watch shortens lists to fit.
 A fixed summary that cannot fit fails delivery.
 
 | Channel | Limit |
@@ -796,17 +809,21 @@ reads them and `acknowledge` removes completed work. The combined view is derive
 | `"backfill"` | Read recent changes for `backfill_days` (1–120, default 7) from NVD and enabled EUVD. |
 | `"full"` | Start both histories at 1999-01-01. Read [cost](#cost) before confirming. |
 
+With `cve_list` enabled, even a short backfill downloads a full archive.
+Allow space for the [archive and provider storage](SOURCES.md#cve-list-watch-feed).
+Initial events can still produce a digest when you run delivery.
 Full mode prints window and request estimates, minimum pacing time and EPSS frequency.
 Confirm interactively or run `cvebeacon watch sync --yes` once before scheduling.
 Without a terminal or `--yes` the first full run prints instructions and cancels.
 A saved NVD cursor lets an interrupted import resume without another prompt.
 
-`initial_window_start` sets the backlog date. `initialized_at` marks completion of the
-initial NVD windows only. For history imports, `initial_sync_completed_at` requires
-a successful sync of enabled sources apart from independent CVE List.
-`initial_evaluated_at` closes initialization after evaluation in a clean run.
-`watch evaluate --all` can close it and clear evaluated work once the sync marker exists.
-Otherwise it reports initialization still open and keeps the queue.
+`initialized_at` marks completion of the initial NVD windows. See the [backlog cutoff](#old-cves).
+For history imports, `initial_sync_completed_at` requires a successful sync of enabled
+sources apart from independent CVE List. `initial_evaluated_at` closes initialization.
+During an open backfill or full import, `watch evaluate --all` clears evaluated
+work from `watch_touched` and closes initialization only once the sync marker exists.
+Before then it reports initialization still open and keeps that queue. It always
+clears the separate `watch_initial_cve` marks for evaluated CVEs.
 Older databases lacking the marker need a successful `watch sync` then evaluation,
 or one clean `watch run`.
 
@@ -910,9 +927,12 @@ both for initial delivery. Adding `cve_list` after initialization starts a separ
 baseline regardless of the older mode. Its failure degrades coverage without blocking
 the other sources' initialization or resetting EUVD progress.
 
-To restart **only** this provider, choose one command. Both download a full archive.
-Without `--yes` confirm first. `watch run` accepts the same option and can deliver alerts.
-Use `--cve-list-initial baseline` to restart without history.
+To **resume**, run `watch sync` without `--cve-list-initial`. An explicit mode
+resets saved CVE List progress. `--cve-list-initial baseline` jumps to the latest
+boundary without importing the gap. It needs no confirmation.
+To reimport history with `cve_list` enabled, choose one command below. Both
+download a full archive and ask for confirmation unless you pass `--yes`.
+Other enabled sources still sync. `watch run` accepts the same option and can deliver alerts.
 
 ```console
 cvebeacon watch sync --cve-list-initial backfill --yes

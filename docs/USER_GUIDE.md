@@ -32,9 +32,9 @@ Relative inventory, database, and output paths resolve from the configuration fi
 ### Set up from the dashboard
 
 After creating the administrator, run `cvebeacon serve` and sign in at
-`http://127.0.0.1:8787`. On **Home**, open **Getting started**. With an
-inventory configured, the inventory step comes first. With Watch alone,
-it comes after the rule. See the [checklist](DASHBOARD.md#home-setup-checklist)
+`http://127.0.0.1:8787`. On **Home**, open **Getting started**. Inventory comes first if
+configured, already present or explicitly enabled with `[inventory] managed = true`
+(as in the wizard). Otherwise it comes after the rule. Upload is optional for Watch. See the [checklist](DASHBOARD.md#home-setup-checklist)
 for what **Done** means and [guided setup](SETUP.md#dashboard-setup)
 to add an alert channel.
 
@@ -750,8 +750,8 @@ Ensure the scheduled account can read the inventory/configuration, write state/r
 
 ## 14. Standalone use and upgrades
 
-The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Back up the SQLite file before a version upgrade. Run `doctor`, an inventory validation, and a dry-run schedule proposal after replacement. Reinstall the native schedule if the executable path changed.
+The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Follow [upgrading](UPGRADING.md) for your version. Stop jobs, verify a complete backup and keep any extra files before switching executables. Validate inventory if used and preview the new schedule before enabling it.
 
 The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception. Authenticated operators can start scans, watch runs, evaluations, deliveries and channel tests as single-flight background jobs with bounded logs and audited history, and can install or remove the native schedule where the host setup is safe. See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
 
-State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. Back up the database while the scanner and dashboard are stopped before upgrading; to roll back to an older application, restore that matching backup. Historical scans do not acquire invented coverage or attempt metadata.
+State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.
