@@ -1735,10 +1735,10 @@ class Updater:
                 raise UpdateError("the configured dashboard must be running before applying an update")
             self.failure_step = "probe"
             self.native.probe(old.name)
+            self._check_space(old, artifacts=artifacts, wheels=wheels)
             # A rollback repeats this check, so refuse while the dashboard still runs.
             self.failure_step = "precheck"
             self.native.command(old, "doctor")
-            self._check_space(old, artifacts=artifacts, wheels=wheels)
             self.failure_step = "quiesce"
             self._begin(old.name, release.version, active)
             self.native.stop(p.units)
