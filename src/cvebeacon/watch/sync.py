@@ -417,7 +417,7 @@ def sync_watch(
         )
 
     api_key = config.nvd_api_key()
-    nvd_before = http.requests
+    nvd_error: str | None = None
     nvd_records = nvd_new = nvd_changed = 0
     lookup_failures = 0
     touched: set[str] = set(policy_touched)
@@ -440,13 +440,16 @@ def sync_watch(
                 interval=interval,
             )
         except SourceError as exc:
-            # NVD stops the sync before the normal status update. Keep completed windows.
+            # Keep completed windows. Only the first NVD import must stop here.
+            nvd_error = str(exc)
             failed = SourceSummary(
                 "nvd", http.requests - nvd_before, nvd_records, nvd_new, nvd_changed,
-                error=str(exc),
+                error=nvd_error,
             )
             _record_sync_status(store, (failed, *summaries), now)
-            raise
+            if initial_run:
+                raise
+            break
         if feed.split:
             middle = window_start + (window_end - window_start) / 2
             pending_windows.append((middle, window_end))
@@ -878,7 +881,9 @@ def sync_watch(
         include_euvd="euvd" in watch.sources,
     )
     lookup_before = http.requests
-    for row in store.due_lookups(now=now, limit=LOOKUP_LIMIT):
+    # Keep new triggers queued without spending attempts during an outage.
+    lookups = () if nvd_error else store.due_lookups(now=now, limit=LOOKUP_LIMIT)
+    for row in lookups:
         try:
             result = feeds.fetch_nvd_cve(
                 http, row.cve_id, api_key=api_key, interval=interval
@@ -904,6 +909,7 @@ def sync_watch(
             nvd_new,
             nvd_changed,
             lookup_failures=lookup_failures,
+            error=nvd_error,
         ),
     )
 
@@ -1036,6 +1042,15 @@ def watch_status(watch: WatchConfig) -> str:
         f"lookups pending/backing off: {status['lookups']}",
         f"reported to clients: {status['reported']}",
     ]
+    for source in watch.sources:
+        prefix = f"sync_{source}"
+        if not meta.get("last_sync_at") or meta.get(f"{prefix}_at") != meta["last_sync_at"]:
+            result = "not checked"
+        elif meta.get(f"{prefix}_error"):
+            result = "failed"
+        else:
+            result = "OK" if meta.get(f"{prefix}_requests") != "0" else "no request"
+        lines.append(f"{source}: {result}")
     for row in store.delivery_status(channel.name for channel in watch.channels):
         lines.append(
             f"channel {row.channel}: pending {row.pending}, "

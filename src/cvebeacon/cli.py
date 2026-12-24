@@ -840,19 +840,22 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_sync_report(report)
             _print_evaluation(result)
             return 4 if report.failures else 0
-        if args.watch_command == "sync":
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
-            if report.cancelled:
-                print("cancelled")
-                return 1
-            _print_sync_report(report)
-            return 4 if report.failures else 0
         try:
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
+            report = sync_watch(
+                config, http, assume_yes=args.yes,
+                cve_list_initial=getattr(args, "cve_list_initial", None),
+            )
             if report.cancelled:
                 print("cancelled")
                 return 1
             _print_sync_report(report)
+            code = 4 if report.failures else 0
+            for summary in report.summaries:
+                if summary.source == "nvd" and summary.error:
+                    print(f"error: {summary.error}", file=sys.stderr)
+                    code = 2
+            if args.watch_command == "sync":
+                return code
             result = store.evaluate_touched(
                 config.watch.rules,
                 catalogs=config.watch.sources,
@@ -862,15 +865,13 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_evaluation(result)
         except SourceError as exc:
             # A failed source must not hold back alerts that are already queued.
+            if args.watch_command == "sync":
+                raise
             print(f"error: {exc}", file=sys.stderr)
-            delivery = deliver_pending(config, store, http)
-            _print_delivery(delivery)
-            return 3 if delivery.failed else 2
+            code = 2
         delivery = deliver_pending(config, store, http)
     _print_delivery(delivery)
-    if delivery.failed:
-        return 3
-    return 4 if report.failures else 0
+    return 3 if delivery.failed else code
 
 
 def _print_notice_hint(states) -> None:

@@ -102,9 +102,13 @@ the dashboard. A scan can save a full result before a later step fails.
 Follow the link to **Sources** for incomplete coverage or **Operations**
 to check jobs and run the scan again.
 
-**Last Watch sync** shows when the last recorded sync started and which
-sources failed. If NVD stops the sync, the next run resumes from the last
-saved window. **Last delivery failure** shows the newest unresolved scan
+**Last Watch sync** shows when the last recorded sync started. If a source fails,
+Home names the sources that failed and those that updated. **Check sources** opens
+the results for each source. After the first NVD download, other sources keep
+updating during an NVD outage. Watch can still alert on stored CVEs.
+The next sync resumes NVD from the last saved window.
+
+**Last delivery failure** shows the newest unresolved scan
 or Watch alert failure on an enabled channel. Removed or disabled channels
 still count in the delivery totals below. A successful retry clears the failure.
 

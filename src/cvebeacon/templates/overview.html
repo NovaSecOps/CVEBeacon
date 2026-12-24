@@ -49,7 +49,9 @@
 {% endif %}
 {% if setup.sync_at %}
 <div class="home-run"><strong>Last Watch sync</strong> {{ 'Result unknown' if setup.sync_failures is none else 'Failed' if setup.sync_failures else 'Finished' }} · {{ watch_stamp(setup.sync_at) }}
-{% if setup.sync_failures %} · Could not update {{ setup.sync_failures|join(', ')|replace('_', ' ')|upper }}. <a href="{{ url_for('watch.overview') }}">Check sources</a>{% endif %}</div>
+{% if setup.sync_failures %} · Could not update {{ setup.sync_failures|join(', ')|replace('_', ' ')|upper }}.
+{% if setup.sync_updated %}Updated {{ setup.sync_updated|join(', ')|replace('_', ' ')|upper }}.{% endif %}
+<a href="{{ url_for('watch.overview') }}">Check sources</a>{% endif %}</div>
 {% endif %}
 {% if home.failure %}
 {% set stamp, kind, state = home.failure %}
