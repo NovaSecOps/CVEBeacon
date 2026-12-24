@@ -4,7 +4,7 @@
 {% block head %}<script src="{{ url_for('static', filename='web-assets.js') }}" defer></script>{% endblock %}
 {% block content %}
 {{ page_header('Findings', 'One finding per asset and advisory.') }}
-{% for message in get_flashed_messages(category_filter=['decision']) %}{% call callout('success') %}{{ message }}{% endcall %}{% endfor %}
+{% for message in get_flashed_messages(category_filter=['decision']) %}{% call callout('success', focus=true) %}{{ message }}{% endcall %}{% endfor %}
 {{ status(data) }}
 {% call explain('How to read this page') %}
 <p>Each row is one finding: a known vulnerability checked against one item in your inventory. <strong>Affected</strong> means the recorded assessment says it applies. <strong>Needs review</strong> means a person should decide. <strong>Coverage unknown</strong> means the scan could not check that item, so its status is not known. <strong>Not affected</strong> means the recorded assessment found no match.</p>

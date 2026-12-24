@@ -18,7 +18,6 @@
 {% if rows %}
 {% call card('Current reports', 'Newest report marks first. Open a CVE for its full record and history.') %}
 {% call table_wrap('CVEs currently reported to clients') %}
-<table>
 <thead><tr><th scope="col">CVE</th><th scope="col">Reported by</th><th scope="col">How the name was recorded</th><th scope="col">Reported at</th><th scope="col">Note</th></tr></thead>
 <tbody>{% for row in rows %}<tr>
   <td><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
@@ -27,7 +26,6 @@
   <td>{{ stamp(row.at) }}</td>
   <td>{{ value(row.note, '') }}</td>
 </tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% endcall %}
 {{ pagination(page, url_for('watch.reported', page=page - 1) if has_previous else none,

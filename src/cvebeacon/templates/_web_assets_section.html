@@ -23,7 +23,7 @@
 <div class="client-switcher-panel">
 <form method="get" action="{{ url_for(section.endpoint) }}">
 <div class="field"><label for="web-client-switch">Client name</label><input id="web-client-switch" name="client" value="{{ client }}" list="inventory-client-names" required maxlength="256"><datalist id="inventory-client-names">{% for name in inventory_clients %}<option value="{{ name }}">{% endfor %}</datalist></div>
-<div class="form-actions"><button class="btn btn-small" type="submit">Open</button></div>
+<div class="form-actions"><button class="btn btn-small" type="submit" aria-label="Open selected client">Open</button></div>
 </form>
 {% if clients %}
 <p class="help">Saved clients</p>

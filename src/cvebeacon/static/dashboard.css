@@ -204,7 +204,9 @@ hr { border: 0; border-top: 1px solid var(--border); margin: var(--space-5) 0; }
 
 /* Visible keyboard focus everywhere. */
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-main:focus { outline: none; }
+main:focus-visible { outline-offset: -3px; }
+main :focus-visible { scroll-margin-block: 9rem 1rem; }
+main:has(:focus-visible) .filter-panel:not(:focus-within) { position: static; }
 
 /* ------------------------------------------------------------- 3. App shell */
 
@@ -239,7 +241,7 @@ main:focus { outline: none; }
 .global-search { position: relative; flex: 1 1 auto; max-width: 440px; margin: 0; display: block; }
 .global-search input {
   width: 100%; padding: 8px 12px 8px 36px;
-  background: var(--surface-2); border-color: transparent;
+  background: var(--surface-2); border-color: var(--text-muted);
 }
 .global-search input:focus { background: var(--surface); }
 /* Hidden for pointer users; Tab reveals the button at the end of the field. */
@@ -380,19 +382,19 @@ label:has(> input[type="checkbox"], > input[type="radio"]) { display: block; }
 label .optional { font-weight: 400; color: var(--text-muted); }
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--surface);
-  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  border: 1px solid var(--text-muted); border-radius: var(--radius-sm);
   padding: 9px 12px; min-height: 40px; max-width: 100%;
 }
 input[type="checkbox"], input[type="radio"] { min-height: 0; width: 1.1rem; height: 1.1rem; padding: 0; accent-color: var(--accent); }
 input::placeholder { color: var(--text-muted); opacity: 1; }
 textarea { min-height: 96px; }
 input:focus, select:focus, textarea:focus { outline: 3px solid var(--focus); outline-offset: 1px; }
-input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger); }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--danger-text); }
 .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .field > label { display: block; }
 .field-check { flex-direction: row; align-items: center; gap: var(--space-2); }
 .field-check label { font-weight: 500; display: inline; }
-.help { margin: 0; font-size: .86rem; color: var(--text-muted); font-weight: 400; }
+.help { margin: 0; overflow-wrap: anywhere; font-size: .86rem; color: var(--text-muted); font-weight: 400; }
 .field-error { margin: 0; font-size: .88rem; color: var(--danger-text); font-weight: 600; }
 .error-summary ul { margin: var(--space-1) 0 0; padding-left: 1.25rem; }
 .error-summary a { font-weight: 700; }
@@ -1092,7 +1094,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 .break { overflow-wrap: anywhere; }
 .nowrap { white-space: nowrap; }
 .stack-sm > * + * { margin-top: var(--space-2); }
-.visually-hidden {
+.visually-hidden:where(:not(a:focus)) {
   position: absolute !important; width: 1px; height: 1px; min-height: 0; margin: -1px; padding: 0;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
@@ -1134,6 +1136,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 @media (max-width: 640px) {
   h1 { font-size: 1.45rem; }
+  .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .inventory-versions li, .client-row { grid-template-columns: minmax(0, 1fr); justify-items: start; }
   .client-summary .client-dates { grid-template-columns: 40% minmax(0, 1fr); }
   .client-summary dl:first-child { grid-template-columns: 1fr 1fr; }
@@ -1228,6 +1231,12 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .setup-row { grid-template-columns: 1fr; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .icon.chevron { transition: none !important; }
+}
+@media (max-height: 28rem) {
+  .topbar { position: static; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .btn, button, .sidebar a, .stat { transition: background-color .12s ease, border-color .12s ease; }
 }

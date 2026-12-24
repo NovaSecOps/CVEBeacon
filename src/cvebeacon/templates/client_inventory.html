@@ -31,7 +31,7 @@
 
 {% if error %}{% call callout('danger', 'Inventory action could not be completed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if warning %}{% call callout('warning', 'Inventory needs attention') %}<p>{{ warning }}</p>{% endcall %}{% endif %}
-{% if notice %}{% call callout('success') %}<p>{{ notice }}</p>{% endcall %}{% endif %}
+{% if notice %}{% call callout('success', focus=true) %}<p>{{ notice }}</p>{% endcall %}{% endif %}
 {% if not enabled %}
 {% call callout('warning', 'Uploads are unavailable') %}<p>Ask an administrator to check inventory settings.</p>{% endcall %}
 {% endif %}
@@ -42,12 +42,12 @@
 <div class="card client-summary">
 <dl>
   {% if not is_unassigned %}
-  <div><dt>Affected advisories</dt><dd>{% if summary %}<a href="#affected">{{ summary.affected }}</a>{% else %}—{% endif %}</dd></div>
-  <div><dt>Advisories needing review</dt><dd>{% if summary %}<a href="#needs-review">{{ summary.needs_review }}</a>{% else %}—{% endif %}</dd></div>
+  <div><dt>Affected advisories</dt><dd>{% if summary %}<a aria-label="{{ summary.affected }} affected advisories" href="#affected">{{ summary.affected }}</a>{% else %}—{% endif %}</dd></div>
+  <div><dt>Advisories needing review</dt><dd>{% if summary %}<a aria-label="{{ summary.needs_review }} advisories needing review" href="#needs-review">{{ summary.needs_review }}</a>{% else %}—{% endif %}</dd></div>
   <div><dt>Assets needing review</dt><dd>{{ review_assets(summary) if summary else '—' }}</dd></div>
   {% endif %}
   <div><dt>Assets{% if count is not none %}<span class="visually-hidden"> in the uploaded inventory</span>{% endif %}</dt>
-    <dd>{% if count is not none %}<a href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
+    <dd>{% if count is not none %}<a aria-label="{{ count }} saved assets" href="{{ url_for('client_inventory.unassigned_detail', rows_page=1) if is_unassigned else url_for('client_inventory.detail', key=key, name=profile.name, rows_page=1) }}#saved-inventory">{{ count }}</a>{% elif summary %}{{ current_assets(profile.name, current_count) }}{% else %}—{% endif %}</dd></div>
 </dl>
 <dl class="client-dates">
   <dt>Last inventory change</dt><dd>{% if restored %}Restored {% endif %}{% if last_saved %}<time>{{ stamp(last_saved) }}</time>{% else %}{{ stamp(last_saved) }}{% endif %}{% if upload %} by {{ upload[0] }}{% endif %}</dd>
@@ -100,13 +100,11 @@
 <details{% if rows_open %} open{% endif %}>
 <summary>Show assets · rows {{ row_start }}–{{ row_end }} of {{ count }}</summary>
 <div>
-{% call table_wrap('Saved assets') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Saved assets', 'table-dense review-table', stacked=true) %}
   <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset ID</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Client</th></tr></thead>
   <tbody role="rowgroup">{% for asset in assets %}
   <tr role="row"><th role="rowheader" data-label="Asset ID" scope="row" class="break">{{ asset.asset_id }}</th><td role="cell" data-label="Vendor">{{ asset.vendor }}</td><td role="cell" data-label="Product">{{ asset.product }}</td><td role="cell" data-label="Version">{{ asset.version }}</td><td role="cell" data-label="Client">{{ asset.client or 'No client' }}</td></tr>
   {% else %}<tr role="row"><td role="cell" colspan="5">No rows are saved in this inventory.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% if row_pages > 1 %}{{ pagination(row_page, row_previous ~ '#saved-inventory' if row_previous else none, row_next ~ '#saved-inventory' if row_next else none, noun='saved assets') }}{% endif %}
 </div>

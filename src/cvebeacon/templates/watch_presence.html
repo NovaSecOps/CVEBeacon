@@ -2,8 +2,7 @@
 {% from 'watch_macros.html' import day, presence_label %}
 {% call card('Source presence', 'Which sources hold a record for this CVE, and when each was last checked.') %}
 {{ help('Present means the source has a stored record. Absent means the source has been synced but has no record; a very new CVE can be absent until the next sync. Not synced yet means the source has not been checked yet, so coverage is unknown. Present, but the latest check found it absent means the source still holds a stored record, but its latest check did not find this CVE.') }}
-{% call table_wrap('Source presence and last check') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Source presence and last check', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Source</th><th role="columnheader" scope="col">Presence</th><th role="columnheader" scope="col">Source updated</th><th role="columnheader" scope="col">Last checked or synced</th></tr></thead>
 <tbody role="rowgroup">{% for item in presence %}<tr role="row">
   <td role="cell" data-label="Source">{{ item.source }}</td>
@@ -11,7 +10,6 @@
   <td role="cell" data-label="Source updated">{{ day(item.updated) if item.updated else 'Not available' }}</td>
   <td role="cell" data-label="Last checked or synced">{% if item.checked %}{{ watch_stamp(item.checked) }}{% else %}Never{% endif %}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="4">No source presence information is stored.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {{ help('Failed or unstarted syncs leave coverage uncertain.') }}
 <p class="help">{{ term('Coverage', 'whether a source has been checked') }} is not the same as proof that a CVE does not affect you.</p>

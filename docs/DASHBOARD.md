@@ -18,6 +18,17 @@ The dashboard is optional. Scheduled scans and watches remain separate short-liv
 
 With no configured file or dashboard inventory, `web_snapshots` disabled (the default), and watch mode enabled, the dashboard starts in watch-only mode. Inventory, Watch, Clients, Operations with watch jobs, accounts, audit and the native schedule remain available. The Inventory page shows an empty-state notice and the configured sources; Operations explains that inventory scan and combined run jobs are unavailable.
 
+## Keyboard and screen readers
+
+Press Tab, then Enter on **Skip to main content** to go past the navigation.
+On a small screen, open **Menu** with Enter. Escape closes it and returns
+focus to the button. Use Enter or Space to open and close a section.
+
+When a table is wider than the screen, Tab to its outline and use the left
+and right arrow keys to scroll. Screen readers announce the table name.
+After you submit a form, look for the focus outline on the error message,
+the field to correct or the next heading.
+
 ## Home setup checklist
 
 Home links the next unfinished step to **Getting started** at the bottom of the page.

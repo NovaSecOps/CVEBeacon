@@ -83,7 +83,6 @@
 <h3 class="break">{{ group.host }}</h3>
 {% if group.addresses %}
 {% call table_wrap('Shodan InternetDB results for ' ~ group.host) %}
-<table>
   <thead><tr><th scope="col">Public IP address</th><th scope="col">Status</th><th scope="col">Open ports</th><th scope="col">CPEs</th><th scope="col">Tags</th><th scope="col">CVE IDs</th><th scope="col">Shodan hostnames</th></tr></thead>
   <tbody>
   {% for entry in group.addresses %}
@@ -109,7 +108,6 @@
   </tr>
   {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 {% else %}
 <p class="muted">No public unicast address was resolved for this host.</p>

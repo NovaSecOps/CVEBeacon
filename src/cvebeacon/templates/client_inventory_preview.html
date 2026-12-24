@@ -44,12 +44,10 @@
 {% if preview.sample %}
 <h3>First rows in your file</h3>
 {% call table_wrap('First rows in your file') %}
-<table>
   <thead><tr><th scope="col" class="num">Row</th>{% for header in preview.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
   <tbody>{% for number, cells in preview.sample %}
     <tr><th scope="row" class="num">{{ number }}</th>{% for cell in cells %}<td>{{ cell }}</td>{% endfor %}</tr>
   {% endfor %}</tbody>
-</table>
 {% endcall %}
 {% endif %}
 
@@ -88,13 +86,11 @@
   {% if preview.missing_columns %}<p>Rows that need a missing column are not listed here. They are checked after you match it.</p>{% endif %}
   {% if preview.validation %}
   {% call table_wrap('Inventory row validation') %}
-  <table>
     <thead><tr><th scope="col" class="num">Row</th><th scope="col">Status</th><th scope="col">Details</th></tr></thead>
     <tbody>
     {% for number, status, message in preview.validation %}
     <tr><th scope="row" class="num">{{ number }}</th><td>{{ badge(status, {'OK': 'success', 'Warning': 'warning', 'Error': 'danger'}.get(status, 'neutral')) }}</td><td>{{ message }}</td></tr>
     {% endfor %}</tbody>
-  </table>
   {% endcall %}
   {% elif not preview.missing_columns %}
   {{ empty_state('No rows to review', 'No rows were found. Add at least one asset to the file and upload it again.') }}

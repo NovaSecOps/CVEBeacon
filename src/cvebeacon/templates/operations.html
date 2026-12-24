@@ -70,7 +70,7 @@
   'run': 'Scan the inventory, then run watch.',
 } %}
 {% call card('Run a job', 'Choose one action. The job starts in the background and you can follow it below.') %}
-{% call table_wrap('Tasks available to run') %}<table class="asset-table" role="table">
+{% call table_wrap('Tasks available to run', 'asset-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader">Task</th><th role="columnheader">What it does</th><th role="columnheader">Start it</th></tr></thead>
 <tbody role="rowgroup">
 {% for operation, label in operation_labels.items() %}{% if operation == 'scan' or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr role="row">
@@ -84,7 +84,7 @@
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">{{ button(label, kind='secondary') }}</form>
 {% endif %}{% else %}<span class="muted">Requires the run permission.</span>{% endif %}
 </td></tr>{% endif %}{% endfor %}
-</tbody></table>{% endcall %}
+</tbody>{% endcall %}
 {% endcall %}
 
 {% if watch_enabled %}
@@ -116,15 +116,15 @@
 {% if active %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
-{% call table_wrap('Jobs in progress') %}<table>
+{% call table_wrap('Jobs in progress') %}
 <thead><tr><th>Job ID</th><th>Task</th><th>Status</th><th>Started by</th></tr></thead>
 <tbody>{% for job in active %}<tr>
-<td class="num"><a href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
+<td class="num"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
 <td>{{ job.label }}</td>
 <td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
 <td>{{ job.started_by }}</td>
 </tr>{% endfor %}</tbody>
-</table>{% endcall %}
+{% endcall %}
 {% elif active is not none and not external_runs %}
 <p>No job is queued or running.</p>
 {% endif %}

@@ -39,8 +39,8 @@
 {% macro no_version_badge() %}<span class="badge badge-warning">No version<span class="visually-hidden">: may be affected; confirm the version to be sure.</span></span>{% endmacro %}
 
 {#- Callout. kind: info, success, warning or danger. Optional bold title; body is the call block. -#}
-{% macro callout(kind='info', title=none) %}
-<div class="callout callout-{{ kind }}" role="{{ 'alert' if kind in ['danger', 'warning'] else 'status' }}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-{{ {'info': 'info', 'success': 'check', 'warning': 'alert', 'danger': 'x'}[kind] }}"/></svg><div class="callout-body">{% if title %}<p class="callout-title">{{ title }}</p>{% endif %}{{ caller() }}</div></div>
+{% macro callout(kind='info', title=none, focus=false) %}
+<div class="callout callout-{{ kind }}"{% if focus %} tabindex="-1" autofocus{% endif %} role="{{ 'alert' if kind in ['danger', 'warning'] else 'status' }}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-{{ {'info': 'info', 'success': 'check', 'warning': 'alert', 'danger': 'x'}[kind] }}"/></svg><div class="callout-body">{% if title %}<p class="callout-title">{{ title }}</p>{% endif %}{{ caller() }}</div></div>
 {% endmacro %}
 
 {#- Empty state: what is missing, why, and the one thing to do next. -#}
@@ -58,8 +58,14 @@
 <dl>{% for item in items %}<dt>{{ item[0] }}{% if item[2] %}<span class="help">{{ item[2] }}</span>{% endif %}</dt><dd>{{ item[1] }}</dd>{% endfor %}</dl>
 {% endmacro %}
 
-{#- Scrollable table wrapper. label names the table for screen readers. Body is the call block. -#}
-{% macro table_wrap(label) %}<div class="table-wrap" role="region" aria-label="{{ label }}" tabindex="0">{{ caller() }}</div>{% endmacro %}
+{#- A named scrolling region and table. Stacked layouts keep their table role. -#}
+{% macro table_wrap(label, classes=none, stacked=false, caption=none) %}
+<div class="table-wrap" role="region" aria-label="{{ label }}" tabindex="0">
+<table{% if classes %} class="{{ classes }}"{% endif %}{% if stacked %} role="table"{% endif %}>
+<caption{% if not caption %} class="visually-hidden"{% endif %}>{{ caption or label }}</caption>
+{{ caller() }}
+</table></div>
+{% endmacro %}
 
 {#- Jargon with an inline plain-language meaning: CPE, PURL, EPSS, KEV ... -#}
 {% macro term(word, meaning) %}<span class="term">{{ word }}</span> <span class="term-help">({{ meaning }})</span>{% endmacro %}
@@ -68,7 +74,7 @@
 {% macro help(text) %}<p class="help">{{ text }}</p>{% endmacro %}
 
 {#- Buttons. kind: primary, secondary, danger. confirm adds a data-confirm prompt (needs script, optional). -#}
-{% macro button(label, kind='primary', confirm=none, type='submit', name=none, value=none, disabled=false, formaction=none) %}<button type="{{ type }}"{% if formaction %} formaction="{{ formaction }}"{% endif %} class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}{% if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if disabled %} disabled{% endif %}>{{ label }}</button>{% endmacro %}
+{% macro button(label, kind='primary', confirm=none, type='submit', name=none, value=none, disabled=false, formaction=none, context=none) %}<button type="{{ type }}"{% if context %} aria-label="{{ label }} {{ context }}"{% endif %}{% if formaction %} formaction="{{ formaction }}"{% endif %} class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}{% if name %} name="{{ name }}" value="{{ value }}"{% endif %}{% if disabled %} disabled{% endif %}>{{ label }}</button>{% endmacro %}
 
 {% macro link_button(label, url, kind='primary') %}<a class="btn{% if kind != 'primary' %} btn-{{ kind }}{% endif %}" href="{{ url }}">{{ label }}</a>{% endmacro %}
 
@@ -82,9 +88,10 @@
 {% endmacro %}
 
 {#- Form field: label, control, help text and an error. -#}
-{% macro field(label, name, type='text', value=none, help=none, error=none, required=false, autocomplete=none, minlength=none, maxlength=none, placeholder=none, optional=false) %}
+{% macro field(label, name, type='text', value=none, help=none, error=none, required=false, autocomplete=none, minlength=none, maxlength=none, placeholder=none, optional=false, error_id=none) %}
+{% if error %}{% set error_id = 'f-' ~ name ~ '-error' %}{% endif %}
 <div class="field"><label for="f-{{ name }}">{{ label }}{% if optional %} <span class="optional">(optional)</span>{% endif %}</label>
-<input id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if value is not none %} value="{{ value }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if minlength %} minlength="{{ minlength }}"{% endif %}{% if maxlength %} maxlength="{{ maxlength }}"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if help or error %} aria-describedby="{% if help %}f-{{ name }}-help{% endif %}{% if help and error %} {% endif %}{% if error %}f-{{ name }}-error{% endif %}"{% endif %}{% if error %} aria-invalid="true"{% endif %}>
+<input id="f-{{ name }}" name="{{ name }}" type="{{ type }}"{% if value is not none %} value="{{ value }}"{% endif %}{% if required %} required{% endif %}{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}{% if minlength %} minlength="{{ minlength }}"{% endif %}{% if maxlength %} maxlength="{{ maxlength }}"{% endif %}{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if help or error_id %} aria-describedby="{% if help %}f-{{ name }}-help{% endif %}{% if help and error_id %} {% endif %}{{ error_id or '' }}"{% endif %}{% if error_id %} aria-invalid="true"{% endif %}>
 {% if help %}<p class="help" id="f-{{ name }}-help">{{ help }}</p>{% endif %}{% if error %}<p class="field-error" id="f-{{ name }}-error">{{ error }}</p>{% endif %}</div>
 {% endmacro %}
 
@@ -153,5 +160,5 @@
     state: todo, attention or done. Colours reinforce the text badge. -#}
 {% macro task_list(items) %}
 {% set states = {'todo': ('To do', 'neutral'), 'attention': ('Needs review', 'warning'), 'done': ('Done', 'success')} %}
-<ol class="task-list">{% for task in items %}{% set state = states.get(task.state, states['todo']) %}<li class="task-item task-{{ task.state | default('todo') }}"><span class="task-state">{{ badge(state[0], state[1]) }}</span><div class="task-body"><p class="task-title">{{ task.title }}</p>{% if task.detail %}<p class="task-detail">{{ task.detail }}</p>{% endif %}</div>{% if task.url %}<a class="btn btn-secondary btn-small" href="{{ task.url }}">{{ task.action_label | default('Open') }}</a>{% endif %}</li>{% endfor %}</ol>
+<ol class="task-list">{% for task in items %}{% set state = states.get(task.state, states['todo']) %}<li class="task-item task-{{ task.state | default('todo') }}"><span class="task-state">{{ badge(state[0], state[1]) }}</span><div class="task-body"><p class="task-title">{{ task.title }}</p>{% if task.detail %}<p class="task-detail">{{ task.detail }}</p>{% endif %}</div>{% if task.url %}<a class="btn btn-secondary btn-small" href="{{ task.url }}"{% if not task.action_label %} aria-label="Open {{ task.title }}"{% endif %}>{{ task.action_label | default('Open') }}</a>{% endif %}</li>{% endfor %}</ol>
 {% endmacro %}

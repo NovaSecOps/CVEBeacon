@@ -34,15 +34,14 @@
 <p class="muted">You need permission to manage inventories to change sync settings for this client.</p>
 {% endif %}
 {% call explain('What the modes mean') %}
-{% call table_wrap('Inventory sync modes') %}
-<table class="table-dense"><thead><tr><th scope="col">Setting</th><th scope="col">What it does</th></tr></thead>
+{% call table_wrap('Inventory sync modes', 'table-dense') %}<thead><tr><th scope="col">Setting</th><th scope="col">What it does</th></tr></thead>
 <tbody>
 <tr><th scope="row">Off</th><td>Rescans flag missing products. Additions and version updates are manual.</td></tr>
 <tr><th scope="row">Review</th><td>Detection proposes additions, version updates and removals. Each change waits for a person.</td></tr>
 <tr><th scope="row">Auto</th><td>After a complete detection, Auto can add products. It can update or remove only rows it added or that you handed over to it.</td></tr>
 <tr><th scope="row">Automatic removal off</th><td>Missing products stay in the inventory until someone clicks <strong>Remove</strong>.</td></tr>
 <tr><th scope="row">Automatic removal on</th><td>In Auto mode, the grace period starts when a second consecutive complete detection misses the product at its site.</td></tr>
-</tbody></table>
+</tbody>
 {% endcall %}
 {% endcall %}
 {% else %}
