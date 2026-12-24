@@ -65,6 +65,7 @@
 {% endcall %}
 {% endif %}
 <h2>Retained backups</h2>
+{% call callout('info', 'Recovering on a new server') %}<p>Keep a verified backup folder off this server. Save schedules, environment settings and any omitted keys separately. You cannot restore a download directly. For a copied folder or an unpacked download, follow <strong>Moving to a new server</strong> in the backup guide and use <code>backup import</code>. Extra databases require the original folder and paths.</p>{% endcall %}
 {% if backups %}
 <p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Choose Restore to review the scope or skip managed files. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
 {% call table_wrap('Retained backups', 'backups compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Backup</th><th scope="col" role="columnheader">Actions</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Managed data</th><th scope="col" role="columnheader">Databases</th><th scope="col" role="columnheader">Passwords and keys</th><th scope="col" role="columnheader">State</th></tr></thead><tbody role="rowgroup">
@@ -95,9 +96,8 @@
 {% endcall %}
 {% if not pending %}<p class="muted">Readable is not proof it can be restored. Use Verify.</p>{% endif %}
 {% else %}
-{{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
+{{ empty_state('No backups in this folder', 'Check the backup directory in Configuration or create a backup above.') }}
 {% endif %}
-<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive.</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}
