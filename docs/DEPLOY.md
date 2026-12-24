@@ -1,8 +1,10 @@
 # Deployment
 
-One Linux VM or one Windows host, installed from a source checkout or with
-Docker. Details are in the [setup guide](SETUP.md), [watch mode](WATCH.md), and
-[scheduling](SCHEDULING.md).
+For a first scan on your own computer, use the [quick start](../README.md#quick-start).
+For a service, choose [Linux](#a-linux-vm-native-install), [Docker](#b-docker)
+or [Windows](#c-windows-native). The examples below start with Watch.
+In the [setup wizard](SETUP.md#setup-wizard), choose `watch`, keep
+`baseline` and name the channel `alerts`. Docker uses its own example file.
 
 For HTTPS, see the [reverse-proxy guide](HTTPS.md). For creating, verifying,
 retaining and restoring local backups, see [backup and restore](BACKUP.md).
@@ -49,10 +51,9 @@ sudo -u cvebeacon /opt/cvebeacon/.venv/bin/cvebeacon setup \
 
 The wizard writes the configuration and any `secrets/` files beside it (`0700`
 directory, `0600` files on POSIX), and relative paths resolve there; leave the
-schedule question for later. Watch-only deployments keep
-`[watch] enabled = true`; `scan` and dashboard pages then need
-`[inventory] path`, and a combined install uses `run`. The wizard writes the
-watch database beside the configuration.
+schedule question for later. The dashboard works with Watch alone. For scans
+too, choose `both` and supply an inventory. The wizard sets the watch database
+path beside the configuration.
 
 Load the command once as a function (a variable would not split in zsh):
 
@@ -62,27 +63,20 @@ cb() { sudo -u cvebeacon /opt/cvebeacon/.venv/bin/cvebeacon --config /var/lib/cv
 
 ### First day
 
-Set `initial` and, for `backfill`, `backfill_days` (the wizard offers both).
-Then run:
+Create the dashboard administrator before starting the service. Enter a
+password of at least 12 characters twice. Expect `added admin`. Test the
+channel and check that the message arrived before scheduling runs. Replace
+`alerts` if you chose a different name.
 
 ```console
+cb users add admin --admin
+cb watch notify test alerts
 cb watch run
 ```
 
-That syncs the initial window, evaluates it, closes initialization and sends
-the initial summary (add `--yes` for a `full` first sync). A baseline run stores
-a silent baseline and sends nothing. To inspect downloads first, run
-`cb watch sync`, then `cb watch run`; sync alone leaves initialization open.
-
-One initial summary is sent per channel; generic webhooks split it into
-documents of at most 1,000 events (see [delivery](WATCH.md#delivery)). With
-`[watch] enabled = true`, `watch status` shows the database path, cursors,
-counts and pending deliveries, and creates an empty database when none exists.
-Check a channel:
-
-```console
-cb watch notify test soc-email
-```
+A baseline sends no alerts. Run `cb watch status` to check the database path,
+source progress and pending deliveries. See [initial modes](WATCH.md#initial-modes)
+for backfill and full history.
 
 ### Schedule it
 
@@ -153,7 +147,9 @@ any of those paths is under a home directory, adjust or remove
 `ProtectHome=yes`.
 
 ```console
-sudo install -m 0644 deploy/systemd/cvebeacon-dashboard.service /etc/systemd/system/
+sudo install -m 0644 /opt/cvebeacon/deploy/systemd/cvebeacon-dashboard.service /etc/systemd/system/
+# For the single-venv install above, edit both executable paths now.
+sudoedit /etc/systemd/system/cvebeacon-dashboard.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now cvebeacon-dashboard.service
 ```
@@ -230,8 +226,9 @@ sudo -u cvebeacon chmod 600 /var/lib/cvebeacon/users-backup.db
 
 ### Windows data-directory ACLs
 
-The native Windows deployment keeps the configuration, state, watch database,
-account file and backups under `%PROGRAMDATA%\CVEBeacon`. Grant only the account
+Section C uses `C:\CVEBeacon\data`. If you use `%PROGRAMDATA%\CVEBeacon`
+instead, substitute that path throughout and apply these permissions before
+setup. Grant only the account
 that runs CVEBeacon and local administrators; remove inherited access from
 ordinary users.
 
@@ -257,43 +254,61 @@ the POSIX `0600` mode. See also
 ### Prerequisites
 
 Requires Docker Engine with Compose 2.24 or newer (`docker compose version`);
-`cvebeacon.env` uses the long `env_file` form. Use `/opt/cvebeacon` from A, or
-clone one as root on a Docker-only host:
+`cvebeacon.env` uses the long `env_file` form. Skip the clone if you already have the
+checkout from A. Build the image in either case.
 
 ```console
 sudo git clone https://github.com/NovaSecOps/CVEBeacon.git /opt/cvebeacon
 sudo docker build --target core --tag cvebeacon:local /opt/cvebeacon
 ```
 
-The image is built locally; no image is published. Build only from the
-checkout. The copied file below keeps `build.context: ../..`, which points at
-`/` after the copy; it only runs the prebuilt `cvebeacon:local` image. Rebuild
-from the checkout after every upgrade.
+Build only from the checkout. In the copy below, `build.context: ../..`
+points at `/`. Use that copy only to run the prebuilt `cvebeacon:local` image.
 
 ### Prepare the runtime directory
 
 ```console
 sudo install -d -m 0700 -o 65532 -g 65532 /srv/cvebeacon/state /srv/cvebeacon/reports /srv/cvebeacon/secrets
-sudo install -d -m 0755 /srv/cvebeacon/inventory
+sudo install -d -m 0700 -o 65532 -g 65532 /srv/cvebeacon/inventory
 sudo cp /opt/cvebeacon/deploy/container/compose.yml /srv/cvebeacon/compose.yml
 sudo install -o 65532 -g 65532 -m 0644 /opt/cvebeacon/deploy/container/cvebeacon.example.toml /srv/cvebeacon/cvebeacon.toml
 ```
 
-`watch` does not read the inventory, so a watch-only deployment may leave
-`/srv/cvebeacon/inventory` empty. `run` and `scan` need a real `inventory.json`
-there (validate with `cvebeacon inventory validate`; see [setup](SETUP.md)).
-The example writes state and the watch database to `/state`, and keeps
-`[watch]` and its sample channel disabled: enable both and set the webhook URL
-environment variable or use `url_file`. Leave `[watch] database` unset. Do not
-reuse a native wizard configuration, which sets that path beside the read-only
-`/config`.
+Load this function in the shell where you will run Compose commands.
+
+```console
+dc() { sudo docker compose -f /srv/cvebeacon/compose.yml "$@"; }
+```
+
+Edit `/srv/cvebeacon/cvebeacon.toml` on the host. For Watch alone, remove
+the `[inventory]` section. Set `enabled = true` in both `[watch]` and
+`[watch.channels.soc-webhook]`. Leave `[watch] database` unset so the
+database goes to `/state`. The native wizard writes it beside the
+configuration, which is read-only here.
+
+For scans, keep `[inventory]`. To use the [quick start CSV](../README.md#scan-your-inventory),
+change **both** `path` to `"/inventory/inventory.csv"` and `format` to `"csv"`.
+From the folder containing your CSV, install it and validate it.
+
+```console
+sudo install -m 0600 -o 65532 -g 65532 inventory.csv /srv/cvebeacon/inventory/inventory.csv
+dc --profile scan run --rm scan --config /config/cvebeacon.toml inventory validate
+```
+
+Check the asset count. Run `dc --profile scan run --rm scan` to write JSON under
+`/srv/cvebeacon/reports`. If it cannot read the file, check the mount,
+owner and format. The `scan` profile does not load `cvebeacon.env`.
 
 ### Secrets
 
-Prefer an untracked `/srv/cvebeacon/cvebeacon.env`, mode `0600`, with the
-`*_env` names the configuration uses (for example `NVD_API_KEY`,
-`CVEBEACON_HOOK_URL` and `CVEBEACON_HOOK_SECRET`). The `watch` and `run` services
-load it when present; a missing file is fine. Secret file paths are relative to `/config`, so
+For the sample webhook, create `/srv/cvebeacon/cvebeacon.env` with mode
+`0600`. Set `CVEBEACON_HOOK_URL` and `CVEBEACON_HOOK_SECRET`, one
+`NAME=value` per line. If your receiver needs no secret header, remove both
+`header_name` and `header_value_env` from the configuration. Only the
+`watch` and `run` services load this file. Dashboard tests need credentials
+available to that service too.
+
+Secret file paths are relative to `/config`, so
 `secrets/...` is `/config/secrets/...`. Install each prepared file directly,
 mode `0600` owned by `65532:65532`:
 
@@ -323,7 +338,7 @@ root-owned readable file cannot be inspected by the editor.
 To enable editing, give only the dashboard service a writable configuration
 **directory** (not a single-file mount, because atomic replacement needs
 directory write access). For example, keep the file at
-`/srv/cvebeacon/config/cvebeacon.toml`, owned by `65532:65532`, and use:
+`/srv/cvebeacon/config/cvebeacon.toml`, owned by `65532:65532`, and replace the single-file mount as shown below.
 
 ```yaml
   dashboard:
@@ -332,40 +347,41 @@ directory write access). For example, keep the file at
       - ./config:/config:rw
 ```
 
-Mount the same directory read-only in the watch, report and scheduled services.
+Mount the same directory read-only in the `watch`, `scan` and `run` services.
 The dashboard still needs its normal writable `/state` and `/reports` mounts.
 The configuration directory, its `.CONFIG_FILENAME.backups` directory and any
 dashboard-managed secret files must be writable by the service account; keep
 them owner-only and outside the checkout. After a save the dashboard reloads
 its own configuration, but other services keep their old configuration until
-restarted. Restart the watch and report services after changing settings they
-consume. See the [dashboard guide](DASHBOARD.md#configuration-editor) for the
+restarted. Start a new container for each scan or Watch run. See the [dashboard guide](DASHBOARD.md#configuration-editor) for the
 validation, backup and permission behavior.
-
-Load the command once in your shell, again as a function:
-
-```console
-dc() { sudo docker compose -f /srv/cvebeacon/compose.yml "$@"; }
-```
 
 ### First day
 
-Set `initial` and, for `backfill`, `backfill_days` in
-`/srv/cvebeacon/cvebeacon.toml`, then:
+Use the same state mount for the dashboard and the command line.
+Create the administrator before starting the dashboard. Test the webhook
+and check the destination for the test message.
 
 ```console
+dc --profile watch run --rm watch --config /config/cvebeacon.toml users add admin --admin
+dc --profile watch run --rm watch --config /config/cvebeacon.toml watch notify test soc-webhook
 dc --profile watch run --rm watch
 ```
 
-The service command is `--config /config/cvebeacon.toml watch run`, so this
-syncs, evaluates the initial window, closes initialization and sends the initial
-summary. For a `full` first sync, override with:
+The last command runs `watch run`. The default baseline stores no history
+and sends no alerts. Check for source errors. For a full first sync, use
 `dc --profile watch run --rm watch --config /config/cvebeacon.toml watch run --yes`.
-Test one channel:
+
+To add a viewer, back up and start the dashboard, run the following.
 
 ```console
-dc --profile watch run --rm watch --config /config/cvebeacon.toml watch notify test soc-webhook
+dc --profile watch run --rm watch --config /config/cvebeacon.toml users add reader
+dc --profile watch run --rm watch --config /config/cvebeacon.toml backup create
+dc --profile dashboard up -d dashboard
 ```
+
+Sign in on the host at `http://127.0.0.1:8787`. Check the backup in
+**Backups**. Keep separate copies of the inventory, environment file and secrets.
 
 ### Schedule it
 
@@ -415,10 +431,12 @@ Docker access is root-equivalent; restrict the account that runs the schedule.
 
 ### Upgrade
 
-Stop the scheduler and wait for a running container to finish, then back up
-state and rebuild from the checkout:
+Stop the dashboard and scheduler and wait for running jobs to finish. With
+cron, disable the entry instead of stopping the timer. Run only the pull
+command for the owner of your checkout.
 
 ```console
+dc --profile dashboard stop dashboard
 sudo systemctl stop cvebeacon-container.timer
 sudo cp -a /srv/cvebeacon/state /srv/cvebeacon/state-backup-$(date +%F-%H%M)
 sudo git -C /opt/cvebeacon pull --ff-only                 # root-owned checkout
@@ -428,7 +446,8 @@ sudo cp /opt/cvebeacon/deploy/container/compose.yml /srv/cvebeacon/compose.yml
 sudo systemctl start cvebeacon-container.timer
 ```
 
-Use the cron line instead of the timer commands when cron runs the schedule.
+Restart the dashboard with `dc --profile dashboard up -d dashboard` if used.
+With cron, enable the entry again instead of starting the timer.
 The next run uses the rebuilt image; never build from `/srv/cvebeacon/compose.yml`.
 
 ### Check the result
@@ -477,19 +496,22 @@ non-English Windows, use localized names or equivalent SIDs.
 
 ### Install
 
-Sign in as the service account, or run `runas /user:CVEHOST\svc-cvebeacon powershell`:
+Sign in as the service account, or run `runas /user:CVEHOST\svc-cvebeacon powershell`.
+Check that `python --version` shows 3.11 or newer in that shell. For scans
+as well as Watch, save the [CSV](../README.md#scan-your-inventory) in
+`C:\CVEBeacon\data` first and choose `both` during setup.
 
 ```powershell
 git clone https://github.com/NovaSecOps/CVEBeacon.git C:\CVEBeacon\app
-py -3.12 -m venv C:\CVEBeacon\app\.venv
+python -m venv C:\CVEBeacon\app\.venv
 C:\CVEBeacon\app\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
 C:\CVEBeacon\app\.venv\Scripts\python.exe -m pip install C:\CVEBeacon\app
 C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe setup --config C:\CVEBeacon\data\cvebeacon.toml
 ```
 
 The wizard writes `data\cvebeacon.toml` and secret files under `data\secrets`,
-and prints an NTFS reminder; the POSIX mode check does not apply. Leave the
-schedule question for later. Load `cb` in this shell; a new shell needs it again:
+and prints an NTFS reminder when writing secrets. Decline the schedule
+installation for now. Load `cb` in this shell; a new shell needs it again:
 
 ```powershell
 function cb { & C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe --config C:\CVEBeacon\data\cvebeacon.toml @args }
@@ -502,9 +524,24 @@ that account); a logged-out task's environment is not reliable for credentials.
 
 ### First day
 
-Same as A: set `initial` and, for `backfill`, `backfill_days`, then `cb watch run`.
-A baseline stores silently; `cb watch status` shows the database path, cursors,
-counts and pending deliveries, and `cb watch notify test soc-email` checks a channel.
+Still as the service account, run these commands. Enter a different password
+twice for each user. Substitute your channel name if you changed `alerts`.
+
+```powershell
+cb users add admin --admin
+cb watch notify test alerts
+cb watch run
+cb watch status
+cb users add reader
+cb backup create
+```
+
+Check that the test arrived. The baseline sends no alerts. Look for the
+watch database under `C:\CVEBeacon\data` and a backup ID after `created`.
+Run `cb serve` to sign in locally at `http://127.0.0.1:8787`.
+
+If you chose `both`, run `cb inventory validate` before `cb scan --report xlsx`.
+Use `--command both` in the schedule below.
 
 ### Schedule it
 
@@ -512,14 +549,13 @@ From an elevated administrator shell, register the task as the service account:
 
 ```powershell
 function cb { & C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe --config C:\CVEBeacon\data\cvebeacon.toml @args }
-cb schedule install --times '07:00,19:00' --command watch --run-logged-out --account CVEHOST\svc-cvebeacon --yes
+cb schedule install --times '07:00,19:00' --command watch --run-logged-out --account CVEHOST\svc-cvebeacon
 cb schedule status
 ```
 
-The command prompts for the service account password; Windows stores it in its
-own credential store and CVEBeacon does not. The plan must show
-`Runs as: CVEHOST\svc-cvebeacon (stored password, while logged off)` before
-`--yes`. Changing the service account password later requires re-running this
+Check for `Runs as: CVEHOST\svc-cvebeacon (stored password, while logged off)`
+before confirming. Enter the Windows service account password twice.
+Windows stores it in its credential store. Changing the service account password later requires re-running this
 install. For automation, `--password-stdin` requires `--yes` and an explicit
 `--times` or `--every`, and reads one UTF-8 line from stdin instead of prompting.
 

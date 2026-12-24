@@ -452,9 +452,9 @@ def events():
     options = dict(states=states, kinds=EVENT_KINDS, rule_names=[rule.name for rule in config.watch.rules],
                    filters=filters, clients_incomplete=clients_incomplete)
 
-    def invalid(message):
+    def invalid(message, field=None):
         return render_template("watch_events.html", **options, client_names=available_clients,
-                               error=message), 400
+                               error=message, error_field=field), 400
 
     if filters["kind"] and filters["kind"] not in EVENT_KINDS:
         return invalid("Choose a type of alert from the list.")
@@ -467,19 +467,19 @@ def events():
     try:
         since = _filter_date(filters["since"])
     except ValueError:
-        return invalid("From date must be a valid date in YYYY-MM-DD format.")
+        return invalid("From date must be a valid date in YYYY-MM-DD format.", "since")
     try:
         until = _filter_date(filters["until"])
     except ValueError:
-        return invalid("To date must be a valid date in YYYY-MM-DD format.")
+        return invalid("To date must be a valid date in YYYY-MM-DD format.", "until")
     if since is not None and until is not None and since > until:
-        return invalid("From date must be on or before To date.")
+        return invalid("From date must be on or before To date.", "since")
     cve = None
     if filters["cve"]:
         try:
             cve = normalize_cve_id(filters["cve"])
         except ConfigurationError:
-            return invalid("Enter a CVE ID such as CVE-2026-1234.")
+            return invalid("Enter a CVE ID such as CVE-2026-1234.", "cve")
     client_cves_filter: tuple[str, ...] | None = None
     results_incomplete = False
     if filters["client"]:

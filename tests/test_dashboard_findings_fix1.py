@@ -299,5 +299,5 @@ def test_unknown_coverage_before_first_scan(setup):
     config, _, client = setup
     write_inventory(config, ["a,Acme,Widget,1,", "b,Beta,Server,2,"])
     text = client.get("/findings").text
-    assert "These assets have no conclusive scan result yet." in text
-    assert "The latest scan could not fully check" not in text
+    # Also true for assets that earlier scans checked fully.
+    assert "The latest scan could not fully check them, or they have not been scanned yet." in text

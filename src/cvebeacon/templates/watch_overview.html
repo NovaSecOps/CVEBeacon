@@ -37,7 +37,6 @@
 {% call card('Last sync by source', 'What each data source returned on its last run.') %}
 {% if last_sync_at %}<p class="muted">Last sync started {{ last_sync_at }}.</p>{% else %}<p class="muted">No sync summary has been recorded yet.</p>{% endif %}
 {% call table_wrap('Last sync by source') %}
-<table>
 <thead><tr><th scope="col">Source</th><th scope="col">Last sync</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Records</th><th scope="col" class="num">New</th><th scope="col" class="num">Changed</th><th scope="col">Result</th></tr></thead>
 <tbody>{% for row in sources %}<tr>
   <td>{{ row.source }}</td>
@@ -48,14 +47,12 @@
   <td class="num">{{ value(row.changed) }}</td>
   <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
 </tr>{% else %}<tr><td colspan="7">No sources are configured.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 <p class="help">Requests and records count the last attempt. A failed or unstarted sync leaves coverage for that source uncertain.</p>
 {% endcall %}
 
 {% call card('Alert and report notice delivery', 'Home and Alerts exclude report notices.') %}
 {% call table_wrap('Channel delivery health') %}
-<table>
 <thead><tr><th scope="col">Channel</th><th scope="col" class="num">Waiting</th><th scope="col" class="num">Sending</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Gave up</th><th scope="col" class="num">Unsure</th><th scope="col">Last success</th></tr></thead>
 <tbody>{% for row in deliveries %}<tr>
   <td>{{ row.channel }}</td>
@@ -66,7 +63,6 @@
   <td class="num">{{ row.ambiguous }}</td>
   <td>{{ stamp(row.last_success) }}</td>
 </tr>{% else %}<tr><td colspan="7">No channels are configured and no deliveries are recorded.</td></tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 <p class="help">Waiting means queued but not sent yet. Gave up is counted inside Failed. Unsure means the service may or may not have received the alert. Check the destination before sending again.</p>
 {% endcall %}

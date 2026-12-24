@@ -31,7 +31,7 @@
 <div class="section-block" id="inventory-sync">
 <a class="visually-hidden" href="{{ url_for('web.changes', client=client) }}" data-inventory-sync-link>Open inventory changes</a>
 {% if document.assets %}
-{% set site_help = (site_summary.soon ~ ' expires within 30 days') if site_summary.soon == 1 else ((site_summary.soon ~ ' expire within 30 days') if site_summary.soon else ((site_summary.expired ~ ' expired') if site_summary.expired == 1 else ((site_summary.expired ~ ' expired') if site_summary.expired else 'No expiries within 30 days'))) %}
+{% set site_help = [site_summary.expired ~ ' expired' if site_summary.expired, site_summary.soon ~ (' expires' if site_summary.soon == 1 else ' expire') ~ ' within 30 days' if site_summary.soon] | select | join(', ') or 'No expiries within 30 days' %}
 {% call stat_grid() %}
 {{ stat(site_count, 'Sites', site_help, href=url_for('web.sites', client=client)) }}
 {{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version', href=url_for('web.products', client=client)) }}

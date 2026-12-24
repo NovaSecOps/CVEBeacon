@@ -982,17 +982,15 @@ def euvd_progress(metadata: Mapping[str, str]) -> str:
 
 
 def kev_counts(status, sources):
-    """Keep positive NVD evidence when the CISA list is off."""
+    """Keep positive NVD evidence when the CISA list is off. An unread list is unknown, not zero."""
     def count(name):
         matches = status[f"{name}_watched"]
         if f"{name}_kev" not in sources:
             return f"{matches or 'Unknown'} (list off)"
-        return matches
+        return matches if matches or status[f"{name}_kev"] else "Unknown (not synced yet)"
 
-    total = status["any_watched"]
-    if not total and not {"cisa_kev", "eu_kev"}.issubset(sources):
-        total = "Unknown"
-    return total, f"CISA {count('cisa')}, EU {count('eu')}"
+    lists = f"CISA {count('cisa')}, EU {count('eu')}"
+    return status["any_watched"] or ("Unknown" if "Unknown" in lists else 0), lists
 
 
 def watch_status(watch: WatchConfig) -> str:

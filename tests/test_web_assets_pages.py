@@ -965,6 +965,16 @@ def test_overview_site_authorisation_needs_attention(dated_overview, expires):
     assert "No outstanding work" not in steps
 
 
+def test_overview_card_names_expired_and_expiring_sites(dated_overview):
+    config, client = dated_overview
+    dates = {"a.invalid": "2026-11-25", "b.invalid": "2026-12-01", "c.invalid": "2026-12-02"}
+    for expected in ("1 expired, 2 expire within 30 days", "2 expire within 30 days", "1 expires within 30 days"):
+        web_assets.save_allowlist(paths(config, "Acme")[0], {"client": "Acme", "assets": [
+            {"hostname": name, "expires_at": day + "T12:00:00Z"} for name, day in dates.items()]})
+        assert f">{expected}<" in client.get("/web-assets?client=Acme").text
+        dates.pop(min(dates))
+
+
 @pytest.mark.parametrize("changes", [{"status": "failed"}, {"status": "partial"},
                                      {"status": "no-usable-versions"}, {"started_at": "2026-11-01T12:00:00Z"}])
 def test_overview_detection_warning_needs_attention(dated_overview, changes):

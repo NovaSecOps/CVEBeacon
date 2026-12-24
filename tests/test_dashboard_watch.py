@@ -1457,6 +1457,21 @@ def test_disabled_catalog_keeps_nvd_evidence(watch):
     assert 'stat-value">Unknown</span><span class="stat-label">Stored CVEs in KEV' in text
 
 
+def test_unread_catalog_is_unknown_not_zero():
+    from cvebeacon.watch.sync import kev_counts
+
+    sources = ("nvd", "cisa_kev", "eu_kev")
+    status = dict(any_watched=0, cisa_watched=0, eu_watched=0, cisa_kev=0, eu_kev=0)
+    unread = "Unknown (not synced yet)"
+    assert kev_counts(status, sources) == ("Unknown", f"CISA {unread}, EU {unread}")
+    status.update(any_watched=2, cisa_watched=2, cisa_kev=5)
+    assert kev_counts(status, sources) == (2, f"CISA 2, EU {unread}")
+    status.update(cisa_kev=0)
+    assert kev_counts(status, sources) == (2, f"CISA 2, EU {unread}")
+    status.update(any_watched=0, cisa_watched=0, cisa_kev=5, eu_kev=5)
+    assert kev_counts(status, sources) == (0, "CISA 0, EU 0")
+
+
 def test_delivery_table_includes_report_notices(watch):
     *_, client = watch
     login(client, "reader")

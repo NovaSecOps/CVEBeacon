@@ -2951,10 +2951,10 @@ def test_maintenance_config_owner_and_mode_policy(blank, monkeypatch, caplog, ow
     if accepted:
         assert managed_rows(config) == [row("sample", "1")]
         assert len(auto_events(users)) == 1 and not users.verify_audit()
-        assert web_sync_maintenance.WARNING not in caplog.text
+        assert "Web inventory maintenance" not in caplog.text
     else:
         assert not inventory.exists() and not auto_events(users)
-        assert web_sync_maintenance.WARNING in caplog.text
+        assert f"{config.config_path.name} must belong to the dashboard account or root" in caplog.text
 
 
 def test_serve_shuts_down_jobs_when_maintenance_shutdown_fails(blank, monkeypatch):

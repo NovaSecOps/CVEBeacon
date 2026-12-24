@@ -23,6 +23,7 @@ from cvebeacon.notifications import alert_items, render_text
 from cvebeacon.reporting import write_json, write_xlsx
 from cvebeacon.state import StateStore
 from cvebeacon.stix import export_stix
+from cvebeacon.web_assets import client_key
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard import dump, post, result, setup
@@ -2593,3 +2594,15 @@ def test_dismissal_reason_for_unreadable_inventory(ready):
     assert "Asset identity changed or removed" not in text
     inventory(config)
     assert active(client)
+
+
+def test_changed_asset_keeps_its_reason_while_another_inventory_is_unreadable(ready):
+    config, _, _, client = ready
+    dismiss(client)
+    config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
+    (config.inventory_directory / f"{client_key('Other')}.json").write_bytes(b"not json")
+    assert active(client)
+    inventory(config, version="2")
+    text = client.get("/findings?work=open").text
+    assert "Asset identity changed or removed from inventory." in text
+    assert "Could not verify the asset" not in text

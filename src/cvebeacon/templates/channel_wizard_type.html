@@ -24,7 +24,7 @@
     {% endfor %}
     {% for item in advanced %}
     <div class="field">
-      <p><strong>{{ item.title }}</strong> {{ item.text }}. <a href="{{ url_for('config_editor.channels', new_type=item.kind) }}">Open the full form</a>.</p>
+      <p><strong>{{ item.title }}</strong> {{ item.text }}. <a aria-label="Open the full form for {{ item.title }}" href="{{ url_for('config_editor.channels', new_type=item.kind) }}">Open the full form</a>.</p>
     </div>
     {% endfor %}
   </fieldset>

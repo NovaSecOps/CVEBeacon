@@ -162,8 +162,7 @@ Dismissed findings are included.</p>
 {% if report.earlier and report.totals.one_scan %}
 <p>{{ report.totals.one_scan }} client{{ '' if report.totals.one_scan == 1 else 's' }} in only one scan. The All clients row does not compare the same clients.</p>
 {% endif %}
-{% call table_wrap('Advisories by client, earlier to ' ~ end_label|lower) %}
-<table class="table-dense review-table progress-table" role="table">
+{% call table_wrap('Advisories by client, earlier to ' ~ end_label|lower, 'table-dense review-table progress-table', stacked=true) %}
   <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Client</th>{% for label in labels %}<th scope="col" role="columnheader" class="num">{{ label }}</th>{% endfor %}</tr></thead>
   <tbody role="rowgroup">
   {% for row in report.clients + [report.totals] %}
@@ -179,7 +178,6 @@ Dismissed findings are included.</p>
     </tr>
   {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 {{ notes() }}
 </div>

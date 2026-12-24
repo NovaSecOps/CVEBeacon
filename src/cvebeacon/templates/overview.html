@@ -116,8 +116,7 @@
 {% if data.deliveries %}
 <h3 id="recent-deliveries">Recent scan deliveries</h3>
 <p class="help">Totals count individual findings. A recent row can group several findings.</p>
-{% call table_wrap('Recent notification deliveries') %}
-<table class="table-dense review-table" role="table">
+{% call table_wrap('Recent notification deliveries', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">{% for label in ['Updated','Asset / advisory','Channel','State','Attempts'] %}<th role="columnheader" scope="col">{{ label }}</th>{% endfor %}</tr></thead>
 <tbody role="rowgroup">{% for row in data.deliveries %}<tr role="row">
 <td role="cell" data-label="Updated">{{ watch_stamp(row.updated_at) }}</td>
@@ -125,7 +124,7 @@
 <td role="cell" data-label="Channel">{{ row.channel }}</td>
 <td role="cell" data-label="State">{{ delivery_label(row.state) }}</td>
 <td role="cell" data-label="Attempts">{{ row.attempts }}</td>
-</tr>{% endfor %}</tbody></table>
+</tr>{% endfor %}</tbody>
 {% endcall %}
 {% endif %}
 {% endcall %}
