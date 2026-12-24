@@ -23,8 +23,9 @@ def test_web_companion_requires_core_with_shared_helpers():
     assert "0.4.0" not in core.specifier
     assert "0.5.0" not in core.specifier
     assert "0.6.0" not in core.specifier
-    assert "0.7.0" in core.specifier
-    assert "0.8.0" not in core.specifier
+    assert "0.7.0" not in core.specifier
+    assert "0.8.0" in core.specifier
+    assert "0.9.0" not in core.specifier
 
 
 def test_web_companion_reads_run_id_from_child_environment(monkeypatch):

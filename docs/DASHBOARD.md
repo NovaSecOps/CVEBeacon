@@ -27,7 +27,7 @@ focus to the button. Use Enter or Space to open and close a section.
 On phones, wide lists such as **CVE explorer**, **History** and **Audit**
 show labelled fields together for each entry. Read down the page to see
 all the fields. This also works in **By technology** on the technology report.
-When a table is wider than the screen, Tab to its outline and use the left
+For tables that still extend beyond the screen, Tab to the outline and use the left
 and right arrow keys to scroll. Screen readers announce the table name.
 After you submit a form, look for the focus outline on the error message,
 the field to correct or the next heading.
@@ -1015,8 +1015,8 @@ as PDF** to keep a copy for the client.
 
 Choose **Pause** to keep the times and commands during maintenance. A run in
 progress continues and you can still start a scan by hand. **Resume** or saving
-a new schedule turns automatic runs back on. Operations and the client inventory
-page also show when the schedule is paused. See [Pause and resume](SCHEDULING.md#pause-and-resume)
+a new schedule clears the pause. Check for other active schedules before
+maintenance. See [Pause and resume](SCHEDULING.md#pause-and-resume)
 for missed runs and administrator commands.
 
 The **Schedule** page requires `manage_schedule`. The Linux dashboard checks
@@ -1545,9 +1545,10 @@ rows; protect database files and backups as described in the watch guide.
 
 ### Export account activity
 
-**Audit** shows the newest entries first. Open it with an administrator account or a role with `view_audit`.
-**What happened** summarizes each action. Open **Details** for the original
-text, or **Technical details** for an unrecognized action. Exports keep the
+**Audit** shows the newest entries first, up to 100 per page.
+Open it with an administrator account or a role with `view_audit`.
+**What happened** summarizes each action. When an action has extra details,
+open **Details** to read them. For an unrecognized action, open **Technical details**. Exports keep the
 stored action text.
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
@@ -1638,10 +1639,16 @@ private `dashboard-jobs/` directory beside the state database; the directory and
 its files are owner-only. Every account that can write the state directory is
 trusted with the databases and SQLite sidecar files in it; keep it writable only
 by trusted accounts. Before an
-upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Always copy by hand the configured inventory file from `[inventory].path`,
-`web-inventory/`, `web-assets/`, `web-fingerprints/`, any Web allowlist CA bundle, and custom snapshot files, wherever they are stored, including inside the managed folders. Backups made by a version with format 2 already include the managed folders. Check that a backup shows managed data `included`; format 2 alone does not prove it. Schema
-upgrades preserve existing observations and delivery records; an older
-application requires its corresponding pre-upgrade backups. Keep the inventory directory and its
+upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory.
+Always copy by hand the configured inventory file from `[inventory].path`,
+`web-fingerprints/`, any Web allowlist CA bundle, and custom snapshot files,
+wherever they are stored, including inside the managed folders.
+Formats 2 and 3 can include the managed folders. Check that a backup shows managed data `included`.
+Otherwise copy `inventories/`, `web-inventory/` and `web-assets/` by hand.
+Also copy all three if a configured input sits inside one of them.
+See [what to back up](UPGRADING.md#back-up).
+Follow the [return steps](UPGRADING.md#return-to-the-previous-release) for your version.
+Keep the inventory directory and its
 retained versions with the matching account database backup, preserving
 owner-only permissions.
 

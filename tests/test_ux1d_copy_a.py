@@ -571,19 +571,15 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "Keep the inventory directory and its retained versions with the matching "
         "account database backup"
     ) in dashboard
-    assert (
-        "Backups made by a version with format 2 already include the managed "
-        "folders"
-    ) in dashboard
+    assert "Formats 2 and 3 can include the managed folders" in dashboard
     assert (
         "Always copy by hand the configured inventory file from `[inventory].path`, "
-        "`web-inventory/`, `web-assets/`, `web-fingerprints/`, any Web allowlist CA "
+        "`web-fingerprints/`, any Web allowlist CA "
         "bundle, and custom snapshot files, wherever they are stored, including inside "
         "the managed folders."
     ) in dashboard
-    assert (
-        "Check that a backup shows managed data `included`; format 2 alone does not prove it."
-    ) in dashboard
+    assert "Check that a backup shows managed data `included`" in dashboard
+    assert "Otherwise copy `inventories/`, `web-inventory/` and `web-assets/` by hand" in dashboard
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
         "0.2.9 never creates that file. 0.3.0 reads it as the No client inventory",
@@ -633,19 +629,32 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_070_operator_notes():
+def test_release_notes_include_the_080_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.7.0" in notes
+    assert "## What's new in 0.8.0" in notes
+    backup = (root / "docs/BACKUP.md").read_text(encoding="utf-8")
+    assert "CVEBeacon 0.8.0 or later" in backup.split("## What a backup contains")[0]
     for fact in (
-        "NVD", "KEV", "EUVD", "EPSS", "keyboard", "screen reader", "first scan",
-        "`watch status`", "`--yes`", "docs/UPGRADING.md#upgrading-from-06x-to-070",
+        "`backup import`", "docs/BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss",
+        "phone", "desktop", "Audit", "CSV", "JSON", "docs/USER_GUIDE.md#export-the-account-audit",
+        "`--compress-state`", "uncompressed backup", "undo", "cron", "systemd", "Windows",
+        "docs/UPGRADING.md#upgrading-from-07x-to-080", "docs/UPGRADING.md#upgrading-from-06x-to-070",
         "docs/UPGRADING.md#upgrading-from-05x-to-060",
         "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-04x-to-050",
         "docs/UPGRADING.md#upgrading-from-03x-to-040", "docs/UPGRADING.md#upgrading-from-02x-to-030",
     ):
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    assert "| 0.7.x |" in upgrading.split("## Native updater")[0]
+    latest = " ".join(upgrading.split("## Upgrading from 0.7.x to 0.8.0")[1]
+                      .split("## Upgrading from 0.6.x to 0.7.0")[0].split())
+    for fact in (
+        ">=0.8.0,<0.9", "`backup list`", "`backup import`", "`schedule status`", "cron",
+        "systemd", "Windows", "Audit", "`users export`", "UTC", "Going back to 0.7.0",
+        "uncompressed backup", "`--compress-state`", "format 3", "`schedule.json`", "`*.web-sync`",
+    ):
+        assert fact in latest
     assert "| 0.6.x |" in upgrading.split("## Native updater")[0]
     current = " ".join(upgrading.split("## Upgrading from 0.6.x to 0.7.0")[1]
                        .split("## Upgrading from 0.5.x to 0.6.0")[0].split())

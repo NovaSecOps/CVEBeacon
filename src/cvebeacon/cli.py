@@ -114,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
         "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
     backup_create.add_argument("--compress-state", action="store_true",
-                               help="compress scan history for this backup (requires a version newer than 0.7.0)")
+                               help="compress scan history for this backup (requires CVEBeacon 0.8.0 or later)")
     backup_create.add_argument(
         "--no-managed", action="store_true",
         help="Leave out managed inventories, Web assets data and archived clients; "
