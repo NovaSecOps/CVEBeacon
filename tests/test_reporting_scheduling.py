@@ -1,17 +1,74 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 import pytest
 from openpyxl import load_workbook
 
-from cvebeacon.errors import SchedulingError
+from cvebeacon.errors import ReportingError, SchedulingError
 from cvebeacon.models import Applicability, Asset, Evidence, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability, utc_now
+from cvebeacon.optional_sources import filter_result_payload
 from cvebeacon.reporting import write_json, write_xlsx
 from cvebeacon.scheduling import CRON_BEGIN, CRON_END, SchedulePlan, _windows_args, _without_managed_block, describe, install, make_plan, remove, status
+
+
+@pytest.mark.parametrize("vulncheck", [False, True])
+@pytest.mark.parametrize("cvedb", [False, True])
+def test_json_matches_indented_array_bytes(tmp_path, vulncheck, cvedb):
+    flags = dict(vulncheck=vulncheck, cvedb=cvedb)
+    asset = Asset("a1", product='Café\n"東京"\u2028')
+    vuln = Vulnerability("CVE-2026-1234", vulncheck_kev=True, shodan_cvedb_kev=False)
+    sources = ("nvd", "vulncheck", "shodan_cvedb")
+    stamp = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    evidence = tuple(Evidence(name, "test", "line\nbreak", retrieved_at=stamp) for name in sources)
+    health = tuple(SourceHealth(name, HealthStatus.OK, stamp, "ok") for name in sources)
+    finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "match", evidence)
+    results = [QueryResult(asset, (finding,), health), QueryResult(Asset("a2"), (), ())]
+    for count in range(3):
+        values = [filter_result_payload(item.to_dict(), **flags) for item in results[:count]]
+        expected = json.dumps(values, indent=2, ensure_ascii=False).replace("\n", os.linesep)
+        path = write_json(iter(results[:count]), tmp_path / "report.json", **flags)
+        assert path.read_bytes() == expected.encode("utf-8")
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, ValueError, OSError])
+def test_json_writes_before_next_result_and_cleans_up(tmp_path, monkeypatch, failure):
+    destination = tmp_path / "report.json"
+    destination.write_bytes(b"old")
+    original = tempfile.NamedTemporaryFile
+    written = []
+
+    def temporary(*args, **kwargs):
+        handle = original(*args, **kwargs)
+        write = handle.write
+
+        def capture(text):
+            if failure is OSError and "second" in text:
+                raise OSError("disk full")
+            written.append(text)
+            return write(text)
+
+        handle.write = capture
+        return handle
+
+    def results():
+        yield QueryResult(Asset("first"), (), ())
+        assert "first" in "".join(written)
+        if failure is not OSError:
+            raise failure("input failed")
+        yield QueryResult(Asset("second"), (), ())
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", temporary)
+    with pytest.raises(ReportingError if failure is OSError else failure):
+        write_json(results(), destination)
+    assert destination.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [destination]
 
 
 def test_xlsx_has_practical_sheets(tmp_path):

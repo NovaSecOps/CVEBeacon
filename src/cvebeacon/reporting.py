@@ -65,22 +65,36 @@ def _visible(result: dict, *, vulncheck: bool, cvedb: bool) -> dict:
 
 def write_json(results: Iterable[QueryResult], path: str | Path, *,
                vulncheck: bool = False, cvedb: bool = False) -> Path:
-    values = [
-        _visible(item.to_dict(), vulncheck=vulncheck, cvedb=cvedb)
-        for item in results
-    ]
     destination = Path(path)
     temporary = None
+    reading = False
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=destination.parent, suffix=".json", delete=False) as handle:
             temporary = Path(handle.name)
-            json.dump(values, handle, indent=2, ensure_ascii=False)
+            handle.write("[")
+            separator = ""
+            reading = True
+            for item in results:
+                value = _visible(item.to_dict(), vulncheck=vulncheck, cvedb=cvedb)
+                reading = False
+                handle.write(separator + "\n  ")
+                handle.write(json.dumps(value, indent=2, ensure_ascii=False).replace("\n", "\n  "))
+                del value
+                separator = ","
+                reading = True
+            reading = False
+            handle.write("\n]" if separator else "]")
         os.replace(temporary, destination)
+        temporary = None
     except (OSError, TypeError, ValueError) as exc:
+        if reading:
+            # Iteration and conversion errors belong to the caller.
+            raise
+        raise ReportingError(f"cannot write JSON report {destination}: {exc}") from exc
+    finally:
         if temporary:
             temporary.unlink(missing_ok=True)
-        raise ReportingError(f"cannot write JSON report {destination}: {exc}") from exc
     return destination
 
 
