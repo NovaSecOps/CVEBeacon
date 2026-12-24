@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import shlex
 import sqlite3
 from pathlib import Path
 
@@ -425,11 +424,8 @@ def test_operations_shows_a_plain_schedule_summary(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
     config = make_config(tmp_path, inventory=False)
     app = dashboard.create_app(config)
-    installed = (
-        scheduling.CRON_BEGIN
-        + f"\n0 */4 * * * cvebeacon --config {shlex.quote(str(config.config_path))} watch run\n"
-        + scheduling.CRON_END
-    )
+    plan = scheduling.make_plan(config.config_path, 4, command="watch")
+    installed = "\n".join([scheduling.CRON_BEGIN, *scheduling._cron_lines(plan), scheduling.CRON_END])
     app.extensions["dashboard_schedule_runner"] = fake_scheduler(installed)
     client = app.test_client()
     try:

@@ -33,6 +33,7 @@ CRON_END = "# END CVEBEACON MANAGED"
 CRON_SEPARATOR = "# CVEBEACON SEPARATOR ADDED"
 CRON_PAUSED = "# CVEBEACON PAUSED "
 SCHEDULE_COMMANDS = ("scan", "watch", "both")
+UNKNOWN_TARGET = "an unrecognized command"
 TASK_NAMESPACE = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 TIME_PATTERN = re.compile(r"(\d{2}):(\d{2})")
 MAX_TIMES = 12
@@ -80,6 +81,7 @@ class SchedulePlan:
     run_logged_out: bool = False
     user_id: str = ""
     account_note: str = ""
+    expected_cron: str | None = None
 
     def _command(self, action: str) -> list[str]:
         prefix = (
@@ -629,6 +631,17 @@ def _current_windows_account(resolve_extended=None, resolve_user=None) -> tuple[
     )
 
 
+def _schedule_program(system: str) -> tuple[Path, bool]:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve(), False
+    launcher = Path(sys.argv[0]).resolve()
+    if system == "windows" and not launcher.exists() and launcher.with_suffix(".exe").exists():
+        launcher = launcher.with_suffix(".exe")
+    if launcher.suffix.casefold() in {".exe", ""} and launcher.stem.casefold() == "cvebeacon":
+        return launcher, False
+    return Path(sys.executable), True
+
+
 def make_plan(
     config_path: str | Path,
     every_hours: int | None = None,
@@ -663,16 +676,8 @@ def make_plan(
         raise SchedulingError("Linux cron intervals must divide 24: choose 2, 3, 4, 6, 8, 12, or 24 hours")
     if executable:
         target, module_mode = Path(executable).resolve(), False
-    elif getattr(sys, "frozen", False):
-        target, module_mode = Path(sys.executable).resolve(), False
     else:
-        launcher = Path(sys.argv[0]).resolve()
-        if requested == "windows" and not launcher.exists() and launcher.with_suffix(".exe").exists():
-            launcher = launcher.with_suffix(".exe")
-        if launcher.suffix.casefold() in {".exe", ""} and launcher.stem.casefold() == "cvebeacon":
-            target, module_mode = launcher, False
-        else:
-            target, module_mode = Path(sys.executable), True
+        target, module_mode = _schedule_program(requested)
     config_target = Path(config_path).expanduser().resolve()
     if any(character in str(value) for value in (config_target, target) for character in "\r\n"):
         raise SchedulingError("schedule paths cannot contain line breaks")
@@ -896,7 +901,7 @@ def _describe_windows_xml(
     for action in root.iter(_tag("Exec")):
         command = action.findtext(_tag("Command")) or ""
         arguments = action.findtext(_tag("Arguments")) or ""
-        line = (command + " " + arguments).strip()
+        line = (subprocess.list2cmdline([command.strip('"')]) + " " + arguments).strip()
         if line not in commands:
             commands.append(line)
     if not commands:
@@ -1195,6 +1200,8 @@ def install(
             )
     else:
         existing = _read_crontab(run)
+        if plan.expected_cron is not None and _cron_status(existing)[0] != plan.expected_cron:
+            raise SchedulingError("The schedule changed. Review it and try again.")
         clean = _without_managed_block(existing)
         separator = "\n" if clean and not clean.endswith("\n") else ""
         marker = f"{CRON_SEPARATOR}\n" if separator else ""
@@ -1293,37 +1300,49 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
 
 def installed_scan_state(summary: str, config_path: Path, *, windows: bool = False) -> str:
     """Classify the recognized native actions for this configuration only."""
+    return native_schedule(summary, config_path, windows=windows)[0]
+
+
+def native_schedule(summary: str, config_path: Path, *, windows: bool) -> tuple[str, str | None]:
+    """Keep the replacement description (including paths) out of shared summaries."""
     if summary == "not installed":
-        return "none"
+        return "none", None
     _, marker, commands = summary.partition("Commands:\n")
     if not marker:
-        return "unknown"
+        return "unknown", UNKNOWN_TARGET if summary else None
+    program, module = _schedule_program("windows" if windows else "linux")
+    path_type = PureWindowsPath if windows else PurePosixPath
     known = set()
+    differences = []
     for line in commands.splitlines():
         if not line.startswith("  "):
             break
         try:
             parts = shlex.split(line, posix=not windows)
-        except ValueError:
-            return "unknown"
-        known.add(_argv_scan_action(parts, config_path))
-    if "unknown" in known:
-        return "unknown"
-    if known and summary.startswith("Paused\n"):
-        return "paused"
-    return "scan" if "scan" in known else "watch" if "watch" in known else "unknown"
+            option = parts.index("--config")
+            path = Path(parts[option + 1].strip('"'))
+            if not path.is_absolute() or path.resolve() != config_path.resolve():
+                differences.append(f"a different configuration ({path})")
+            executable, launch = parts[0].strip('"'), parts[1:option]
+            same = (path_type(executable), launch) == (path_type(str(program)), ["-m", "cvebeacon"] if module else [])
+            # One environment starts through its launcher or with `python -m cvebeacon`.
+            if launch == ["-m", "cvebeacon"] or (not launch and path_type(executable).stem.casefold() == "cvebeacon"):
+                same = same or path_type(str(Path(executable).parent.resolve())) == path_type(str(program.parent.resolve()))
+            if not same:
+                differences.append(f"a different program path ({executable})")
+            known.add(_scan_action(tuple(parts[option + 2:])))
+        except (ValueError, IndexError, OSError):
+            known.add("unknown")
+    if differences:
+        return "unknown", " and ".join(dict.fromkeys(differences))
+    if not known or "unknown" in known:
+        return "unknown", UNKNOWN_TARGET
+    if summary.startswith("Paused\n"):
+        return "paused", None
+    return ("scan" if "scan" in known else "watch"), None
 
 
-def _argv_scan_action(parts: list[str], config_path: Path) -> str:
-    """Classify a command using the same config and action rules as schedule status."""
-    try:
-        option = parts.index("--config")
-        path = Path(parts[option + 1].strip('"'))
-        if not path.is_absolute() or path.resolve() != config_path.resolve():
-            return "unknown"
-        tail = tuple(parts[option + 2:])
-    except (ValueError, IndexError, OSError):
-        return "unknown"
+def _scan_action(tail: tuple[str, ...]) -> str:
     if tail in {
         ("scan",), ("run",), ("run", "--yes"),
         ("run", "--if-due"), ("run", "--yes", "--if-due"),
@@ -1336,7 +1355,7 @@ def _argv_scan_action(parts: list[str], config_path: Path) -> str:
 
 def edited_cron_hint(summary: str, config_path: Path) -> str | None:
     if (CRON_BEGIN in summary and shlex.join(["--config", str(config_path)]) + " " in summary
-            and installed_scan_state(summary, config_path) == "unknown"):
+            and native_schedule(summary, config_path, windows=False)[1] == UNKNOWN_TARGET):
         return ("The managed cron block was changed by hand. "
                 "Restore the original lines with crontab -e, or replace the block with schedule install.")
     return None

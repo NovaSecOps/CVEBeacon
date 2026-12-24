@@ -599,7 +599,9 @@ in the severity breakdown. Asset coverage warnings alone do not hide zeros.
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,
 including retained results. In **Findings**, totals cover every page matching
-your filters. On a zero count, **Switch to Needs review** changes the filter.
+your filters. On a zero count, **Switch to CISA KEV** replaces the
+applicability filter. Switching to **Needs review** or another applicability
+list clears the CISA KEV filter. Both keep your work list and other filters.
 Coverage links count assets without a conclusive result, including new assets
 that have yet to be scanned.
 

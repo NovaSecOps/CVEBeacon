@@ -1324,7 +1324,7 @@ def create_web_blueprint(config):
                         "title": f"{chips['review']} product{'' if chips['review'] == 1 else 's'} to review",
                         "url": url_for("web.products", client=client, inv="review"),
                         "action_label": "Review products"})
-                if chips["ready"]:
+                if chips["ready"] and config.managed_inventory:
                     next_steps.append({
                         "state": "todo",
                         "title": f"Add {chips['ready']} product{'' if chips['ready'] == 1 else 's'} to inventory",

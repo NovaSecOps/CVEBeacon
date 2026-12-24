@@ -40,7 +40,9 @@ cvebeacon --config cvebeacon.toml watch status
 loads. With Watch off, configure inventory or explicitly set `managed = true`
 under `[inventory]`. Other Watch commands
 need `enabled = true`. A test sends a labelled message outside the delivery queue.
-A first baseline sync normally stores no CVEs.
+A first baseline sync normally stores no CVEs. **Starting point set** means
+later runs will look for changes. Zero requests means Watch did not contact
+that source. CVE List can still check its metadata.
 
 ## Daily use
 
@@ -451,9 +453,12 @@ and Graph 401/403. Capped rows stay failed.
   Work that cannot start stays queued without counting an attempt. A channel failure
   does not cancel the others. The budget bounds HTTP body reads. Slow headers or
   SMTP operations within individual timeouts can still extend a run.
-- `watch status` lists pending, failed (including given up), ambiguous, sending and
-  last success per channel. `watch run` prints per-channel counts such as
-  `soc (smtp): 1 message, 4 events sent`, failures, ambiguous results and
+- `watch status` uses the dashboard's words **Waiting** for `pending` and **Unsure**
+  for `ambiguous`. **Waiting** means queued. **Unsure** means the
+  message may have arrived. Check the destination before retrying.
+  Each channel also lists failed (including given up), sending and last success.
+  `watch run` prints per-channel counts such as
+  `soc (smtp): 1 message, 4 events sent`, failures, **Unsure** results and
   `N given up (run cvebeacon watch notify --retry-failed)` where applicable.
 
 ## Reported to clients

@@ -327,7 +327,14 @@ cvebeacon schedule remove
 ```
 
 `schedule status` shows the installed times or interval and the commands, each
-listed once. Removal requires confirmation unless `--yes` is used. It never
+listed once. If a cron block or Windows task uses a different configuration
+or program path, `schedule status` and `schedule install` name it. Check the
+path before confirming replacement. With `--yes`, installation prints the
+warning and replaces the schedule without asking. A preview for another
+platform cannot check the schedule on that platform. If the scheduler cannot
+be read, you can still preview the plan. Installation stops.
+
+Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between
 `# BEGIN CVEBEACON MANAGED` and `# END CVEBEACON MANAGED` is replaced or
 removed; unrelated crontab entries are preserved byte for byte, including

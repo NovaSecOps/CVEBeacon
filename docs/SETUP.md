@@ -52,8 +52,8 @@ This sends another message. A terminal test does not update it.
 cvebeacon watch run
 ```
 
-The first run sets a starting point. Expect `baseline mode stores no history`
-and no alerts. Later runs check for changes. If a source fails, check
+Expect `Starting point set` and no alerts on the first baseline run.
+Later runs check for changes. If a source fails, check
 `cvebeacon watch status` and [network access](NETWORK_REQUIREMENTS.md),
 then repeat `cvebeacon watch run`.
 

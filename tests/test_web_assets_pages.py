@@ -2,13 +2,14 @@
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from cvebeacon import dashboard_web, web_assets
+from cvebeacon import dashboard, dashboard_web, web_assets
 from cvebeacon.models import Asset, QueryResult
 from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.state import StateStore
@@ -938,6 +939,18 @@ def dated_overview(web, monkeypatch):
     assert save(client).status_code == 303
     seed_detection(config, run=RUN)
     return config, client
+
+
+def test_overview_skips_add_step_without_managed_inventory(dated_overview):
+    config, client = dated_overview
+    seed_products(config, [sync_product("sample", "1")])
+    url = "/web-assets?client=Acme"
+    assert "Add 1 product to inventory" in client.get(url).text
+    client = dashboard.create_app(replace(config, managed_inventory=False)).test_client()
+    login(client, "admin")
+    page = client.get(url).text
+    assert "1 ready to add" in page
+    assert "Add 1 product to inventory" not in page.split("Next steps", 1)[1]
 
 
 def test_overview_links_to_products_needing_review(dated_overview):

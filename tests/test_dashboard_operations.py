@@ -1485,6 +1485,133 @@ def test_dashboard_uses_cron_when_timer_is_off_and_disabled(ops, monkeypatch, co
     assert not timer.actions
 
 
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("other_config", [True, False])
+def test_schedule_names_other_target_before_replacement(ops, monkeypatch, system, other_config):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: system)
+    state = {}
+    runner, calls = fake_scheduler(state)
+    app.extensions["dashboard_schedule_runner"] = runner
+    path = config.config_path
+    other = path.with_name("other site.toml") if other_config else path.parent / "other bin" / "monitor.exe"
+    plan = scheduling.make_plan(other if other_config else path, 4,
+                                executable=None if other_config else other)
+
+    def seed(plan):
+        if system == "Windows":
+            state["windows"] = scheduling._windows_xml(plan, now=datetime(2026, 11, 26))
+        else:
+            scheduling.install(plan, run=runner)
+        calls.clear()
+
+    seed(plan)
+    reason = "different configuration" if other_config else "different program path"
+    url = "/operations/schedule"
+    login(client, "viewer")
+    assert client.get(url).status_code == 403
+    for route in ("/", "/operations/"):
+        page = client.get(route).text
+        assert str(other) not in page and "Scheduled automatically" not in page
+        assert "A schedule is installed for this configuration" not in page
+    login(client, "scheduler")
+    page = client.get(url).text
+    assert reason in page and ">Installed<" not in page and ">Pause</button>" not in page
+    confirm = re.search(r'name="replace" value="([^"]+)"[^>]*required.*?</label>', page, re.S)
+    assert confirm and str(other) in html.unescape(confirm[0])
+    form = dict(mode="interval", every="6", command="watch")
+    assert submit(client, url + "/install", **form).status_code == 409
+    assert not any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
+    seed(replace(plan, config_path=path.with_name("changed.toml")))
+    assert submit(client, url + "/install", replace=confirm[1], **form).status_code == 409
+    assert not any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
+    seed(plan)
+    assert submit(client, url + "/install", replace=confirm[1], **form).status_code == 303
+    assert any(args == ["crontab", "-"] or "/Create" in args for args, _ in calls)
+
+
+def test_schedule_accepts_both_ways_to_start_one_environment(tmp_path, monkeypatch):
+    config, folder = tmp_path / "cvebeacon.toml", tmp_path / "venv" / "bin"
+    monkeypatch.setattr(sys, "executable", str(folder / "python"))
+    started = {"launcher": folder / "cvebeacon", "module": tmp_path / "cvebeacon" / "__main__.py"}
+    commands = {"launcher": f"{folder / 'cvebeacon'}", "module": f"{folder / 'python'} -m cvebeacon"}
+    old = f"{tmp_path / 'old' / 'bin' / 'cvebeacon'}"
+    for argv in started.values():
+        monkeypatch.setattr(sys, "argv", [str(argv)])
+        for command in (*commands.values(), old):
+            summary = f"Commands:\n  {command} --config {config} run --yes"
+            state, other = scheduling.native_schedule(summary, config, windows=os.name == "nt")
+            assert (state, bool(other)) == (("unknown", True) if command == old else ("scan", False))
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("other_config", [True, False])
+def test_cli_schedule_names_other_target_before_replacement(tmp_path, monkeypatch, capsys, system, other_config):
+    config = make_config(tmp_path)
+    monkeypatch.setattr(scheduling.platform, "system", lambda: system)
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
+    other = tmp_path / ("other site.toml" if other_config else "other program.exe")
+    plan = scheduling.make_plan(other if other_config else config.config_path, 4,
+                                executable=None if other_config else other)
+    state = {}
+    runner, _ = fake_scheduler(state)
+    if system == "Windows":
+        state["windows"] = scheduling._windows_xml(plan, now=datetime(2026, 11, 26))
+    else:
+        scheduling.install(plan, run=runner)
+    monkeypatch.setattr(cli, "status", lambda **kw: scheduling.status(run=runner))
+    installed, prompts = [], []
+    monkeypatch.setattr(cli, "install", lambda plan, **kw: installed.append(plan))
+    monkeypatch.setattr("builtins.input", lambda question: prompts.append(question) or "no")
+    args = ["--config", str(config.config_path), "schedule"]
+    assert cli.main([*args, "status"]) == 0
+    reason = "different configuration" if other_config else "different program path"
+    assert reason in capsys.readouterr().out
+    assert cli.main([*args, "install", "--every", "6", "--dry-run"]) == 0
+    assert reason in capsys.readouterr().out and not installed and not prompts
+    assert cli.main([*args, "install", "--every", "6"]) == 1
+    assert not installed and str(other) in prompts[-1] and "Replace" in prompts[-1]
+    capsys.readouterr()
+    assert cli.main([*args, "install", "--every", "6", "--yes"]) == 0
+    assert str(other) in capsys.readouterr().out and len(installed) == 1
+
+
+def test_cli_can_preview_but_not_replace_an_unreadable_schedule(tmp_path, monkeypatch, capsys):
+    config = make_config(tmp_path)
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
+    monkeypatch.setattr(cli, "install", lambda *a, **kw: pytest.fail("unexpected installation"))
+
+    def unreadable(**kw):
+        raise scheduling.SchedulingError("cannot read user crontab")
+
+    monkeypatch.setattr(cli, "status", unreadable)
+    args = ["--config", str(config.config_path), "schedule", "install", "--every", "6"]
+    assert cli.main([*args, "--dry-run"]) == 0
+    assert "could not be checked" in capsys.readouterr().out
+    assert cli.main([*args, "--yes"]) == 2
+
+
+def test_cli_rechecks_cron_after_confirmation(tmp_path, monkeypatch, capsys):
+    config = make_config(tmp_path)
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
+    state = {}
+    runner, calls = fake_scheduler(state)
+    monkeypatch.setattr(cli, "status", lambda **kw: scheduling.status(run=runner))
+    monkeypatch.setattr(cli, "install", lambda plan: scheduling.install(plan, run=runner))
+
+    def confirm(prompt):
+        scheduling.install(scheduling.make_plan(tmp_path / "other.toml", 4), run=runner)
+        calls.clear()
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main(["--config", str(config.config_path), "schedule", "install", "--every", "6"]) == 2
+    assert "schedule changed" in capsys.readouterr().err
+    assert all(args != ["crontab", "-"] for args, _ in calls)
+
+
 def test_schedule_explains_edited_cron_only_for_matching_config(ops, monkeypatch):
     config, _, app, client = ops
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")

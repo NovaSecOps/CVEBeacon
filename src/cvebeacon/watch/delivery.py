@@ -122,6 +122,10 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def delivery_label(status: str) -> str:
+    return {"pending": "Waiting", "ambiguous": "Unsure"}.get(status, status)
+
+
 def format_channel_line(summary: ChannelSummary) -> str:
     messages = f"{summary.messages} message{'' if summary.messages == 1 else 's'}"
     events = f"{summary.events} event{'' if summary.events == 1 else 's'}"
@@ -130,7 +134,7 @@ def format_channel_line(summary: ChannelSummary) -> str:
         line += f"; {summary.failed} failed"
     ambiguous = summary.ambiguous_total or summary.ambiguous
     if ambiguous:
-        line += f"; {ambiguous} ambiguous"
+        line += f"; {ambiguous} Unsure"
     if summary.given_up:
         line += (
             f"; {summary.given_up} given up "
@@ -147,8 +151,8 @@ def format_recipient_results(results: Sequence[RecipientResult]) -> str:
     from collections import Counter
 
     counts = Counter(result.status for result in results)
-    total = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
-    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {result.status}"
+    total = ", ".join(f"{count} {delivery_label(status)}" for status, count in sorted(counts.items()))
+    details = ", ".join(f"destination {result.destination_index + 1} part {result.part_index + 1}: {delivery_label(result.status)}"
                         for result in results[:10])
     omitted = f", +{len(results) - 10} more" if len(results) > 10 else ""
     return f"; recipients: {total} [{details}{omitted}]"
