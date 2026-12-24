@@ -72,6 +72,23 @@ def problems(html):
                 yield f"missing error for {name}"
 
 
+def test_phone_rows_keep_their_column_names(ops):
+    config, _, _, client = ops
+    StateStore(config.database_path).record_scan([result()])
+    WatchStore(config.watch.database).upsert_nvd([record()], catalogs=config.watch.sources)
+    login(client)
+    for path in ("/audit", "/users", "/history", "/sources", "/watch", "/watch/cves"):
+        tables = Page(client.get(path).text).root.findall(".//main//table")
+        assert tables, path
+        for table in tables:
+            headers = [text(cell) for cell in table.findall("./thead/tr/th")]
+            assert table.get("role") == "table" and headers, path
+            for row in table.findall("./tbody/tr"):
+                if len(row) == 1 and row[0].get("colspan"):
+                    continue
+                assert [cell.get("data-label") for cell in row] == headers, path
+
+
 def test_dashboard_page_accessibility(ops, tmp_path):
     config, users, app, client = ops
     config.config_path.chmod(0o600)

@@ -351,6 +351,10 @@ Ask an administrator to inspect invalid archives.
 
 ### Restoring a backup
 
+For a new server, different paths or an unpacked dashboard download,
+[import the backup first](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+Use the command line with the dashboard stopped to restore accounts and job history.
+
 On **Backups**, check the date, included keys and list of clients that will
 become inactive, then type the backup identifier to confirm. Restore reopens
 all dismissed findings. Scan again before dismissing. Like
@@ -773,8 +777,9 @@ installation's schedule.
 
 Fixed times use `--times 07:00,19:00`. Choose `--command scan|watch|both` or
 keep the configured mode. Windows accepts 2 through 24 whole hours. Linux cron
-accepts 2, 3, 4, 6, 8, 12 or 24. Inspect and remove with `schedule status` and
-`schedule remove`. See [scheduling](SCHEDULING.md) for ownership and manual installation.
+accepts 2, 3, 4, 6, 8, 12 or 24. Check `schedule status` for duplicate runs.
+`schedule remove` removes the managed cron block or Windows task. A systemd
+timer runs independently. See [scheduling](SCHEDULING.md) for ownership and manual installation.
 
 Ensure the scheduled account can read the inventory/configuration, write state/reports, reach source endpoints, and obtain notification environment variables.
 

@@ -1557,6 +1557,7 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
 
     download = _submit(client, "/backups/download", backup_id=created.id)
     assert download.status_code == 200
+    assert "Download prepared" in client.get("/audit").text
     assert download.data[:2] == b"\x1f\x8b"
 
     with closing(sqlite3.connect(config.database_path)) as db, db:

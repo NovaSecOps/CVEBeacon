@@ -1,6 +1,8 @@
 # Native scheduling
 
-CVEBeacon supports a single narrowly owned native schedule: the exact Windows task name `CVEBeacon Monitor`, one marked block in the current Linux user’s crontab, or a root-owned systemd timer with dashboard schedule control.
+On Windows, CVEBeacon manages the task named `CVEBeacon Monitor`. On Linux,
+use one marked block in the current user's crontab or a root-owned systemd
+timer. If both are active, the same job can run twice.
 
 Install the default four-hour schedule:
 
@@ -201,8 +203,9 @@ one missed run. The service still
 sets the command. Change its times with **Schedule** or `schedule install`.
 Removing a cron block leaves the systemd timer alone.
 
-On Linux, `schedule status` shows whether the matching timer is on and
-whether it starts at boot. It also shows an active managed cron schedule
+On Linux, if the matching timer is off and disabled at boot, `schedule status`
+shows cron alone. Otherwise it shows the timer state and whether it starts
+at boot. It also shows an active managed cron schedule
 for the same program and configuration under the current account. A stopped
 or paused timer does not stop cron. A service using `--if-due` follows a
 saved pause even with a custom timer interval. If the saved schedule is
@@ -338,9 +341,9 @@ cvebeacon schedule status
 cvebeacon schedule remove
 ```
 
-`schedule status` shows the installed times or interval and the commands, each
-listed once. If a cron block or Windows task uses a different configuration
-or program path, `schedule status` and `schedule install` name it. Links to the
+`schedule status` shows the installed times or interval and the commands.
+When CVEBeacon manages cron or a Windows task, `schedule status` and
+`schedule install` warn about a different configuration or program path. Links to the
 same launcher count as the same program. A different Python interpreter
 can trigger a warning even in the same directory. Separate virtual environments
 can also share a system Python and still run different copies of CVEBeacon.

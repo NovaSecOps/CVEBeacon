@@ -37,33 +37,33 @@
 {% call card('Last sync by source', 'What each data source returned on its last run.') %}
 {% if last_sync_at %}<p class="muted">Last sync started {{ last_sync_at }}.</p>{% else %}<p class="muted">No sync summary has been recorded yet.</p>{% endif %}
 {% if baseline_message %}<p>{{ baseline_message }}</p>{% endif %}
-{% call table_wrap('Last sync by source') %}
-<thead><tr><th scope="col">Source</th><th scope="col">Last sync</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Records</th><th scope="col" class="num">New</th><th scope="col" class="num">Changed</th><th scope="col">Result</th></tr></thead>
-<tbody>{% for row in sources %}<tr>
-  <td>{{ row.source }}</td>
-  <td>{{ stamp(row.at) }}</td>
-  <td class="num">{{ value(row.requests) }}</td>
-  <td class="num">{{ value(row.records) }}</td>
-  <td class="num">{{ value(row.new) }}</td>
-  <td class="num">{{ value(row.changed) }}</td>
-  <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif baseline_message and row.requests == '0' %}{{ badge('Starting point set', 'info') }}{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
-</tr>{% else %}<tr><td colspan="7">No sources are configured.</td></tr>{% endfor %}</tbody>
+{% call table_wrap('Last sync by source', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Source</th><th scope="col" role="columnheader">Last sync</th><th scope="col" class="num" role="columnheader">Requests</th><th scope="col" class="num" role="columnheader">Records</th><th scope="col" class="num" role="columnheader">New</th><th scope="col" class="num" role="columnheader">Changed</th><th scope="col" role="columnheader">Result</th></tr></thead>
+<tbody role="rowgroup">{% for row in sources %}<tr role="row">
+  <td role="cell" data-label="Source">{{ row.source }}</td>
+  <td role="cell" data-label="Last sync">{{ stamp(row.at) }}</td>
+  <td role="cell" class="num" data-label="Requests">{{ value(row.requests) }}</td>
+  <td role="cell" class="num" data-label="Records">{{ value(row.records) }}</td>
+  <td role="cell" class="num" data-label="New">{{ value(row.new) }}</td>
+  <td role="cell" class="num" data-label="Changed">{{ value(row.changed) }}</td>
+  <td role="cell" data-label="Result" class="wide-cell">{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif baseline_message and row.requests == '0' %}{{ badge('Starting point set', 'info') }}{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
+</tr>{% else %}<tr role="row"><td role="cell" colspan="7">No sources are configured.</td></tr>{% endfor %}</tbody>
 {% endcall %}
 <p class="help">Requests and records count the last attempt. A failed or unstarted sync leaves coverage for that source uncertain.</p>
 {% endcall %}
 
 {% call card('Alert and report notice delivery', 'Home and Alerts exclude report notices.') %}
-{% call table_wrap('Channel delivery health') %}
-<thead><tr><th scope="col">Channel</th><th scope="col" class="num">Waiting</th><th scope="col" class="num">Sending</th><th scope="col" class="num">Failed</th><th scope="col" class="num">Gave up</th><th scope="col" class="num">Unsure</th><th scope="col">Last success</th></tr></thead>
-<tbody>{% for row in deliveries %}<tr>
-  <td>{{ row.channel }}</td>
-  <td class="num">{{ row.pending }}</td>
-  <td class="num">{{ row.sending }}</td>
-  <td class="num">{{ row.failed }}</td>
-  <td class="num">{{ row.given_up }}</td>
-  <td class="num">{{ row.ambiguous }}</td>
-  <td>{{ stamp(row.last_success) }}</td>
-</tr>{% else %}<tr><td colspan="7">No channels are configured and no deliveries are recorded.</td></tr>{% endfor %}</tbody>
+{% call table_wrap('Channel delivery health', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Channel</th><th scope="col" class="num" role="columnheader">Waiting</th><th scope="col" class="num" role="columnheader">Sending</th><th scope="col" class="num" role="columnheader">Failed</th><th scope="col" class="num" role="columnheader">Gave up</th><th scope="col" class="num" role="columnheader">Unsure</th><th scope="col" role="columnheader">Last success</th></tr></thead>
+<tbody role="rowgroup">{% for row in deliveries %}<tr role="row">
+  <td role="cell" data-label="Channel">{{ row.channel }}</td>
+  <td role="cell" class="num" data-label="Waiting">{{ row.pending }}</td>
+  <td role="cell" class="num" data-label="Sending">{{ row.sending }}</td>
+  <td role="cell" class="num" data-label="Failed">{{ row.failed }}</td>
+  <td role="cell" class="num" data-label="Gave up">{{ row.given_up }}</td>
+  <td role="cell" class="num" data-label="Unsure">{{ row.ambiguous }}</td>
+  <td role="cell" data-label="Last success" class="wide-cell">{{ stamp(row.last_success) }}</td>
+</tr>{% else %}<tr role="row"><td role="cell" colspan="7">No channels are configured and no deliveries are recorded.</td></tr>{% endfor %}</tbody>
 {% endcall %}
 <p class="help">Waiting means queued but not sent yet. Gave up is counted inside Failed. Unsure means the service may or may not have received the alert. Check the destination before sending again.</p>
 {% endcall %}

@@ -68,14 +68,14 @@
 {% call callout('info', 'Recovering on a new server') %}<p>Keep a verified backup folder off this server. Save schedules, environment settings and any omitted keys separately. You cannot restore a download directly. For a copied folder or an unpacked download, follow <strong>Moving to a new server</strong> in the backup guide and use <code>backup import</code>. Extra databases require the original folder and paths.</p>{% endcall %}
 {% if backups %}
 <p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Choose Restore to review the scope or skip managed files. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
-{% call table_wrap('Retained backups', 'backups') %}<thead><tr><th>Backup</th><th>Actions</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>State</th></tr></thead><tbody>
+{% call table_wrap('Retained backups', 'backups compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Backup</th><th scope="col" role="columnheader">Actions</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Managed data</th><th scope="col" role="columnheader">Databases</th><th scope="col" role="columnheader">Passwords and keys</th><th scope="col" role="columnheader">State</th></tr></thead><tbody role="rowgroup">
 {% for backup in backups %}
-<tr>
-<td><code>{{ backup.id }}</code>
+<tr role="row">
+<td role="cell" data-label="Backup" class="wide-cell"><code>{{ backup.id }}</code>
 {% if backup.compressed %}<br><small class="nowrap">Compressed scan history</small>{% endif %}
 <details><summary>Details</summary><strong>Database versions</strong>
 {% for name, value in backup.schema_versions.items()|sort %}{{ {'state': 'Monitoring data', 'watch': 'Watch data'}.get(name, 'Other data') }} version {{ value }}{% if not loop.last %}, {% endif %}{% else %}{{ 'unknown' if backup.databases else 'no files' }}{% endfor %}</details></td>
-<td class="nowrap">
+<td role="cell" class="wide-cell nowrap" data-label="Actions">
 {% if backup.valid %}
 {% if not pending %}
 <form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary', context='backup ' ~ backup.id) }}</form>
@@ -84,12 +84,12 @@
 <a aria-label="Restore backup {{ backup.id }}" href="{{ url_for('backups.index', restore=backup.id) }}">Restore</a>
 {% endif %}
 </td>
-<td>{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
-<td>{{ backup.size_label }}</td>
-<td>{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
-<td class="num">{{ backup.databases }}</td>
-<td>{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
-<td>{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
+<td role="cell" data-label="Created">{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
+<td role="cell" data-label="Size">{{ backup.size_label }}</td>
+<td role="cell" data-label="Managed data" class="wide-cell">{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
+<td role="cell" class="wide-cell num" data-label="Databases">{{ backup.databases }}</td>
+<td role="cell" data-label="Passwords and keys">{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
+<td role="cell" data-label="State">{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>

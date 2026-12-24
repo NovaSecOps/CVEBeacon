@@ -1,8 +1,8 @@
 # Backup and restore
 
-CVEBeacon can create, verify, prune and restore local backups from the command
-line, and additionally create, verify, download, prune and restore them from
-the dashboard. Backups are administrator data: they contain monitoring history,
+You can create, list, verify, prune and restore backups from the command line
+or dashboard. Use the dashboard to download a backup and the command line
+to import one. Backups contain private administrator data, including monitoring history,
 watch state, account records, the configuration file and client data from
 managed inventories, archives and Web assets. Backups are larger when that
 managed data is present. Keep the backup directory writable only by the service
@@ -13,7 +13,7 @@ Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 ## Moving to a new server or starting again after a loss
 
 Keep the original untouched. Use only a trusted copy on the same operating system.
-Install a compatible [release](UPGRADING.md) with `backup import` (after 0.7.0).
+Install [CVEBeacon 0.8.0 or later](UPGRADING.md) for `backup import`.
 On both servers, stop the dashboard, timers, updater and all other writers.
 
 1. **Start empty.** As the service account, open a terminal in a new private folder.
@@ -291,8 +291,8 @@ complete detection, open **Changes** and confirm the matching rows under
 Use `cvebeacon backup restore ID --no-managed` or **Skip managed files** to
 keep the current managed folders active. This also lets you restore the rest
 when only the managed payload is damaged. The manifest and every file being
-restored must still verify. Version 1 backups and backups marked **Failed**
-for managed data restore the databases, configuration and included keys only.
+restored must still verify. If managed data was left out or marked **Failed**,
+restore replaces only the databases, configuration and included keys.
 
 Restore makes a `pre-restore` safety backup. It also keeps the old folders
 under `restore-kept/<safety ID>/` beside the state database. A failed managed
@@ -467,8 +467,8 @@ original outside the store so pruning cannot remove it. See
 
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery
-record of an interrupted restore. To restore a backup that keeps its data in
-another folder, use a configuration file with the original file name. Set
+record of an interrupted restore. For new paths, [import a copy first](#moving-to-a-new-server-or-starting-again-after-a-loss).
+To restore at the original paths, use a configuration file with the original file name. Set
 `[state] database` to the path named in the message and `[backup] directory` to
 the folder that holds the backup, then restore again.
 If it then refuses the managed files, restore with `--no-managed` first, set

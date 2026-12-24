@@ -24,7 +24,11 @@ Press Tab, then Enter on **Skip to main content** to go past the navigation.
 On a small screen, open **Menu** with Enter. Escape closes it and returns
 focus to the button. Use Enter or Space to open and close a section.
 
-When a table is wider than the screen, Tab to its outline and use the left
+On phones, wide lists such as **CVE explorer**, **History** and **Audit**
+show labelled fields together for each entry. Read down the page to see
+all the fields. This also works in **By technology** on the technology report.
+These lists use the same labels on paper so the last columns fit on the page.
+For tables that still extend beyond the screen, Tab to the outline and use the left
 and right arrow keys to scroll. Screen readers announce the table name.
 After you submit a form, look for the focus outline on the error message,
 the field to correct or the next heading.
@@ -1012,8 +1016,8 @@ as PDF** to keep a copy for the client.
 
 Choose **Pause** to keep the times and commands during maintenance. A run in
 progress continues and you can still start a scan by hand. **Resume** or saving
-a new schedule turns automatic runs back on. Operations and the client inventory
-page also show when the schedule is paused. See [Pause and resume](SCHEDULING.md#pause-and-resume)
+a new schedule clears the pause. Check for other active schedules before
+maintenance. See [Pause and resume](SCHEDULING.md#pause-and-resume)
 for missed runs and administrator commands.
 
 The **Schedule** page requires `manage_schedule`. The Linux dashboard checks
@@ -1102,7 +1106,11 @@ change scan or delivery state.
 - **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
   **Channel**, **Delivery state** and **Queued delivery**. The client filter
   matches CVEs for that client in the latest successful scan. Results are
-  ordered newest first and limited to 50 per page. Client choices are capped at
+  grouped by the day the alert was raised in UTC, newest first. The Time
+  column shows the time in UTC. Hover over it for the full date and time.
+  Screen readers announce both. **Date unknown** groups missing or unreadable
+  times. The Time column keeps any text that was recorded. Each page
+  holds up to 50 alerts. A day can continue on the next page. Client choices are capped at
   1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
@@ -1117,7 +1125,11 @@ change scan or delivery state.
   all findings** to expand every list on the current page. Printing includes
   the identifiers on that page. Advisory identifiers without a CVE have no CVE
   link. Client names stay local.
-- **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
+- **CVE detail:** use the links at the top to jump to findings, sources,
+  scores, events or reporting history. In Summary, hover over a date to see
+  the stored value. Times with a time zone are shown in UTC. If the source
+  gives no zone, the time stays as supplied and midnight shows as a date.
+  The stored view includes all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication date, **First stored in Watch**, the time and matching clients
   of the last successful inventory scan, any newer failed or running attempt,
@@ -1300,6 +1312,7 @@ can use any letter case. For a single new name, choose **Create client**
 or **Use No client** to enable Save. Either choice returns you to the save
 options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
+**First rows in your file** keeps the original letter case of column headings.
 The preview warns you if it ignores names in the file. Check the destination
 beside **Save inventory**. Choose **Use No client instead** to turn off the
 automatic choice. **Add these assets to the current inventory** is selected
@@ -1535,7 +1548,22 @@ rows; protect database files and backups as described in the watch guide.
 
 ### Export account activity
 
-**Audit** shows the newest entries first. Open it with an administrator account or a role with `view_audit`.
+**Audit** shows the newest entries first, up to 100 per page.
+Open it with an administrator account or a role with `view_audit`.
+**What happened** summarizes each action. When an action has extra details,
+open **Details** to read them. For an unrecognized action, open **Technical details**.
+Exports keep the stored action text.
+
+**Job queued** records when a job entered the queue. Check **Jobs** for the outcome.
+**Backup requested** lists the options chosen. Check **Backups** for the saved copy.
+**Download prepared** means the backup was ready to send. Check that the file
+arrived. **Role saved** can include saving the same permissions again.
+Resuming a schedule clears its pause. Check **Schedule** to see whether the
+timer is running. After inventory removal the count shows how many rows remain.
+The automatic removal setting applies only in Auto mode.
+Expired backup cleanup and product report withdrawal show how many backups
+or report marks were removed, which can be zero.
+
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
 [check the records independently](USER_GUIDE.md#export-the-account-audit).
@@ -1625,10 +1653,16 @@ private `dashboard-jobs/` directory beside the state database; the directory and
 its files are owner-only. Every account that can write the state directory is
 trusted with the databases and SQLite sidecar files in it; keep it writable only
 by trusted accounts. Before an
-upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory. Always copy by hand the configured inventory file from `[inventory].path`,
-`web-inventory/`, `web-assets/`, `web-fingerprints/`, any Web allowlist CA bundle, and custom snapshot files, wherever they are stored, including inside the managed folders. Backups made by a version with format 2 already include the managed folders. Check that a backup shows managed data `included`; format 2 alone does not prove it. Schema
-upgrades preserve existing observations and delivery records; an older
-application requires its corresponding pre-upgrade backups. Keep the inventory directory and its
+upgrade, stop the scanner/dashboard and back up the state databases and the private `inventories/` directory.
+Always copy by hand the configured inventory file from `[inventory].path`,
+`web-fingerprints/`, any Web allowlist CA bundle, and custom snapshot files,
+wherever they are stored, including inside the managed folders.
+Formats 2 and 3 can include the managed folders. Check that a backup shows managed data `included`.
+Otherwise copy `inventories/`, `web-inventory/` and `web-assets/` by hand.
+Also copy all three if a configured input sits inside one of them.
+See [what to back up](UPGRADING.md#back-up).
+Follow the [return steps](UPGRADING.md#return-to-the-previous-release) for your version.
+Keep the inventory directory and its
 retained versions with the matching account database backup, preserving
 owner-only permissions.
 
@@ -1638,6 +1672,10 @@ After account login, open **Configuration**. Each section requires both `view`
 and its edit permission for viewing, previewing and saving. Shared-password and
 anonymous sessions cannot use the editor. A viewer without edit permissions
 can see the section index, but cannot read configuration values.
+Each section you can edit shows a short summary of its saved settings.
+For example, **2 channels, 1 off** means one of the two channels is disabled.
+Source counts show selections, not whether a source is available. If the file
+cannot be read or validated, the summaries say **Unavailable**.
 
 The editor needs a configuration directory that the dashboard service can
 write: atomic replacement needs directory write access, not only write access

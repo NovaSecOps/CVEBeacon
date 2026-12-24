@@ -60,7 +60,14 @@
 <th role="columnheader" scope="col">{{ label }}</th>
 {% endfor %}
 </tr></thead>
-<tbody role="rowgroup">{% for row in rows %}<tr role="row">
+{% for row in rows %}
+{% set raised, time = alert_time(row.created_at) %}
+{% set timestamp = raised ~ ' ' ~ time if raised else time %}
+{% if loop.changed(raised) %}
+{% if not loop.first %}</tbody>{% endif %}
+<tbody role="rowgroup"><tr role="row"><th scope="rowgroup" role="rowheader" colspan="10">{{ raised ~ ' UTC' if raised else 'Date unknown' }}</th></tr>
+{% endif %}
+<tr role="row">
   <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
   {% set outcome = delivery[row.id] %}
@@ -69,7 +76,7 @@
     {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
   </td>
   <td role="cell" data-label="Reported for all clients">{% set item = marks.get(row.cve_id) %}{% if item %}{{ badge('Reported by ' ~ watch_identity(item.by, item.username), 'info') }}{% else %}<span class="muted">not reported</span>{% endif %}</td>
-  <td role="cell" data-label="Time">{{ stamp(row.created_at) }}</td>
+  <td role="cell" data-label="Time"><span class="visually-hidden">{{ timestamp }}</span><span title="{{ timestamp }}" aria-hidden="true">{{ time }}</span></td>
   <td role="cell" data-label="CVSS scores">{% if row.cvss_scores %}
     {% set highest = row.cvss_scores|max(attribute='score') %}
     <details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}<span class="visually-hidden"> · All scores for {{ row.cve_id }}</span></summary>
