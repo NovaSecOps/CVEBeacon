@@ -7,9 +7,12 @@
 
 {% if error %}{% call callout('danger', 'The schedule action failed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 
+{% set cron_notice = timer_status.cron_notice if timer_managed else none %}
+{% if cron_notice %}{% call callout('warning') %}<p>{{ cron_notice }} Changing the timer leaves cron unchanged. Run <code>schedule status</code> as the dashboard account to see both schedules.</p>{% endcall %}{% endif %}
 {% if can_pause %}
 {% set action = 'resume' if paused else 'pause' %}
-{% call card('Schedule is paused' if paused else 'Pause automatic runs') %}
+{% set title = 'Resume timer schedule' if paused else 'Pause timer schedule' %}
+{% call card(title if cron_notice else ('Schedule is paused' if paused else 'Pause automatic runs')) %}
 <p>Pausing keeps the times and commands. Runs in progress continue. You can still start a scan by hand.</p>
 {% if paused %}<p>Saving a new schedule also resumes automatic runs.</p>{% endif %}
 <form method="post" action="{{ url_for('operations.schedule_pause', action=action) }}">
@@ -23,7 +26,7 @@
 <p>Starts at boot: {{ timer_status.boot }}</p>
 {% if timer_control_enabled %}
 {% if paused %}<p>The timer still checks the schedule. It skips monitoring until you resume.</p>
-{% else %}<p>Next scheduled run: {{ timer_schedule_next_run }}</p>{% endif %}
+{% elif timer_status.state != 'Off' or not cron_notice %}<p>{{ 'Next timer run' if cron_notice else 'Next scheduled run' }}: {{ timer_schedule_next_run }}</p>{% endif %}
 <p>Timer tick: {{ timer_tick }}</p>
 <p>Last scheduled monitoring start: {{ timer_schedule_last_start }}</p>
 <p>Last timer check: {{ timer_status.last_run }}</p>
@@ -32,7 +35,7 @@
 {% if timer_control_matches %}<p>Ask an administrator to pause or resume this timer.</p>
 <p>Pause with <code>sudo systemctl stop cvebeacon.timer</code>.</p>
 <p>Resume with <code>sudo systemctl start cvebeacon.timer</code>.</p>{% endif %}
-<p>Next timer tick: {{ timer_status.next_run }}</p>
+{% if timer_status.state != 'Off' or not cron_notice %}<p>Next timer tick: {{ timer_status.next_run }}</p>{% endif %}
 <p>Last run: {{ timer_status.last_run }}</p>
 <p>Last result: {{ timer_status.last_result }}</p>
 {% endif %}
@@ -140,8 +143,9 @@
 {% endif %}
 
 {% if timer_managed %}
-{% call card('Remove a managed cron schedule', 'This removes only the dashboard-managed cron entry. The systemd timer will continue to run.', tone='danger') %}
-<form method="post" action="{{ url_for('operations.schedule_remove') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirm" value="remove">{{ button('Remove managed cron schedule', kind='danger', confirm='Remove the managed cron schedule? The systemd timer will continue to run.') }}</form>
+{% set effect = 'The systemd timer will continue to run.' if timer_status.state == 'On' else 'This leaves the systemd timer unchanged.' %}
+{% call card('Remove a managed cron schedule', 'This removes only the dashboard-managed cron entry. ' ~ effect, tone='danger') %}
+<form method="post" action="{{ url_for('operations.schedule_remove') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="confirm" value="remove">{{ button('Remove managed cron schedule', kind='danger', confirm='Remove the managed cron schedule? ' ~ effect) }}</form>
 {% endcall %}
 {% elif not replacement %}
 {% call card('Remove the schedule', 'Removing stops all automatic runs. You can install a schedule again later.', tone='danger') %}

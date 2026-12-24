@@ -201,6 +201,12 @@ one missed run. The service still
 sets the command. Change its times with **Schedule** or `schedule install`.
 Removing a cron block leaves the systemd timer alone.
 
+On Linux, `schedule status` shows whether the matching timer is on and
+whether it starts at boot. It also shows an active managed cron schedule
+for the same program and configuration under the current account. A stopped
+or paused timer does not stop cron. If both are active, check for duplicate
+runs before deciding which schedule to keep.
+
 For a direct systemd timer, ask an administrator to run
 `sudo systemctl stop cvebeacon.timer` and later
 `sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start
@@ -340,6 +346,11 @@ Check the path before confirming replacement. With `--yes`, installation prints 
 warning and replaces the schedule without asking. A preview for another
 platform cannot check the schedule on that platform. If the scheduler cannot
 be read, you can still preview the plan. Installation stops.
+
+On Windows, CVEBeacon reads task names, account names and paths using the
+console output code page or the Unicode format of the reply. A missing task
+is recognised in every system language. An account lookup or permission
+error means the task could not be checked.
 
 Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between

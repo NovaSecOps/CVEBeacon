@@ -37,6 +37,7 @@
 
 {% call card('Schedule', 'Whether CVEBeacon runs by itself without someone opening this dashboard.') %}
 {% set can_schedule = accounts and 'manage_schedule' in permissions %}
+{% if cron_notice %}{% call callout('warning') %}<p>{{ cron_notice }}</p>{% endcall %}{% endif %}
 {% if schedule_state == 'none' %}
 <p>{{ badge('Not scheduled', 'neutral') }}</p>
 <p>No automatic run is set up.{% if not can_schedule %} Ask an administrator to add one.{% endif %}</p>

@@ -539,11 +539,13 @@ def _timer_status(config: AppConfig):
     if not snapshot["timer_status"]:
         return None
     timer = snapshot["timer_status"].copy()
+    if timer.get("cron_notice") and (timer["state"] != "On" or snapshot.get("paused_at")):
+        return {"cron_notice": timer["cron_notice"]}
     timer["failed"] = timer["last_result"] not in {
         "Succeeded", "Finished with warnings", "Unknown", "Never", "Never run",
     }
     if not snapshot["timer_control"].get("enabled"):
-        return timer if timer.get("last_trigger") else None
+        return timer if timer.get("last_trigger") or timer.get("cron_notice") else None
     try:
         saved = scheduling.load_timer_schedule(config.database_path.parent)
         now = scheduling.local_now()

@@ -1477,7 +1477,9 @@ def _schedule_timer(args):
             )
             if scheduling.timer_leaves_schedule_to_cron(units):
                 return None
-            if not timer["enabled"] and args.schedule_command != "status":
+            if args.schedule_command == "status":
+                return dict(timer, state=units["state"], boot=units["boot"])
+            if not timer["enabled"]:
                 verb = {"resume": "start", "install": "disable --now"}.get(args.schedule_command, "stop")
                 raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
             return timer
@@ -1539,14 +1541,21 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "schedule" and args.schedule_command == "status":
         timer = _schedule_timer(args)
         if timer:
+            print(f"Systemd timer: {timer['state']}. Starts at boot: {timer['boot']}.")
+            paused = False
             if timer["enabled"]:
                 saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
                 if saved.paused_at:
+                    paused = True
                     print("Paused since", saved.paused_at.isoformat())
                 print(scheduling._calendar_words(saved))
             else:
                 print(timer["calendar_words"])
             print("Commands:\n  " + timer["command"])
+            cron, text = scheduling.timer_cron(args.config, subprocess.run)
+            if cron in {"scan", "watch"}:
+                print(scheduling.cron_notice(timer["state"], paused))
+                print(text)
         else:
             summary = status(system=args.platform, run=subprocess.run)
             _, other = scheduling.native_schedule(

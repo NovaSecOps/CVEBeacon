@@ -146,9 +146,15 @@ def _schedule_snapshot(config: AppConfig) -> dict:
         try:
             saved = scheduling.load_timer_schedule(config.database_path.parent)
         except (CVEBeaconError, OSError):
-            return snapshot
-        if saved.paused_at:
-            return dict(snapshot, summary="Paused", scan_state="paused", paused_at=saved.paused_at)
+            saved = None
+        if saved and saved.paused_at:
+            snapshot = dict(snapshot, summary="Paused", scan_state="paused", paused_at=saved.paused_at)
+    if snapshot.get("cron_state") in {"scan", "watch"}:
+        timer = snapshot["timer_status"]
+        notice = scheduling.cron_notice(timer["state"], snapshot.get("paused_at"))
+        state = "scan" if "scan" in (snapshot["scan_state"], snapshot["cron_state"]) else "watch"
+        return dict(snapshot, summary="Scheduled automatically", scan_state=state,
+                    timer_status=dict(timer, cron_notice=notice))
     return snapshot
 
 
@@ -167,6 +173,7 @@ def _scheduler_probe(config: AppConfig) -> dict:
         timer_units = None
         timer_status = None
         timer_control = None
+        cron_state = None
         if platform == "linux":
             managed, timer_units = _update_timer_units()
             update_policy = managed
@@ -186,11 +193,13 @@ def _scheduler_probe(config: AppConfig) -> dict:
             if timer_control["matches"] and scheduling.timer_leaves_schedule_to_cron(timer_status):
                 managed = False
                 timer_status = timer_control = None
+            elif timer_control["matches"]:
+                cron_state, _ = scheduling.timer_cron(config.config_path, bounded_run)
         if managed:
             if timer_status["state"] == "On":
                 scan_state = timer_status["scan_state"]
             elif timer_status["state"] == "Off":
-                scan_state = "none"
+                scan_state = "unknown" if cron_state == "unknown" else "none"
             else:
                 scan_state = "unknown"
             summary = (
@@ -216,6 +225,7 @@ def _scheduler_probe(config: AppConfig) -> dict:
             "summary": "Paused" if scan_state == "paused" else summary,
             "scan_state": scan_state,
             "timer_managed": managed,
+            "cron_state": cron_state,
             "update_policy": update_policy,
             "timer_status": timer_status,
             "timer_control": timer_control,
@@ -240,7 +250,7 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
                          if not record["dashboard"] or record["state"] != "active"]
     except CVEBeaconError:
         external_runs = [{"state": "unavailable", "dashboard": False, "elapsed": None}]
-    schedule, schedule_state = _schedule_overview(config)
+    schedule = _schedule_snapshot(config)
     channels = tuple(
         channel.name for channel in config.watch.channels if channel.enabled
     )
@@ -255,8 +265,8 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
         "active": active,
         "last_failures": last_failures,
         "external_runs": external_runs,
-        "schedule_summary": schedule,
-        "schedule_state": schedule_state,
+        "cron_notice": (schedule["timer_status"] or {}).get("cron_notice"),
+        "schedule_state": schedule["scan_state"],
         "queue_details": queue_details,
         "full_history": full_history_state(config),
         "channels": channels,
@@ -473,7 +483,7 @@ def _schedule_context(
             timer_enable_command = control_details.get("enable_command")
         except (CVEBeaconError, OSError, subprocess.SubprocessError):
             timer_enable_command = None
-    paused = snapshot.get("scan_state") == "paused"
+    paused = snapshot.get("scan_state") == "paused" or bool(snapshot.get("paused_at"))
     return {
         "error": error,
         "status_text": status_text,

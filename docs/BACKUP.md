@@ -100,9 +100,15 @@ Growth compares the original sizes of scan history. The list shows stored sizes.
   keys that exist only in that safety copy. Add these amounts on a shared disk.
 
 SQLite can log several changes to the same page. The space check counts each
-page once for the snapshot. Restore checks free space again after copying
-local files into the new folders, before replacing live files. If a check
-fails, free space on the named disk and try again. A check cannot reserve
+page once for the snapshot. Plain and compressed restores check space for
+both restore and undo. Undo removes the staged replacements before staging
+the safety copy. Restore checks again after copying local files into the new
+folders, before replacing live files.
+
+If a check fails, free space on the named disk. If the new managed folders
+would take too much room, retry with `backup restore ID --no-managed` or
+**Skip managed files**. This leaves the current folders in place. You still
+need room for the safety copy and database writes. A check cannot reserve
 space against other writers.
 
 After a forced stop, keep any restore marker and follow
