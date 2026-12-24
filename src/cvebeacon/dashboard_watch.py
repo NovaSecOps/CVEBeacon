@@ -34,15 +34,13 @@ from flask import (
 
 from .config import AppConfig
 from .clients import (
-    affected_clients,
     affected_clients_and_unassigned,
-    cve_findings,
+    cve_scan,
     client_cve_filter,
     client_name,
     client_options,
     explorer_cve_filter,
     impacts_for,
-    latest_successful_scan,
     scanned_client_keys,
     unassigned_impacts_for,
 )
@@ -271,7 +269,6 @@ def _cve_context(
         return render_template(
             "watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier),
             client=_text(request.args, "client"),
-            stored_findings=bool(cve_findings(config.database_path, identifier, limit=1)),
         ), 404 if status == 200 else status
     events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
     trail_page = _page_number("trail_page")
@@ -291,9 +288,7 @@ def _cve_context(
         per_notice=20,
     )
     mark = store.reported_marks((identifier,)).get(identifier)
-    impacts = affected_clients(
-        config.database_path, (identifier,)
-    ).get(identifier.upper(), ())
+    scan, attempt, impacts, findings = cve_scan(config.database_path, identifier)
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -306,7 +301,7 @@ def _cve_context(
         cve_id=identifier,
         presence=presence, checked={row["source"] for row in presence
                                     if row["source"] in config.watch.sources and row["state"] == "absent"},
-        scan_findings=cve_findings(config.database_path, identifier),
+        scan_findings=findings,
         provider_records=store.provider_records(identifier),
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
                        "enabled": rule.enabled} for rule in config.watch.rules],
@@ -329,7 +324,7 @@ def _cve_context(
         ],
         mark_entry=mark,
         affected_clients=impacts,
-        inventory_scan=latest_successful_scan(config.database_path),
+        inventory_scan=scan, scan_attempt=attempt,
         trail_page=trail_page,
         trail_page_size=TRAIL_PAGE_SIZE,
         trail_has_previous=trail_page > 1,

@@ -14,7 +14,9 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from .client_progress import client_progress, count
-from .errors import ReportingError, StateError
+from .errors import CVEBeaconError, ReportingError, StateError
+from .inventory import load_inventory
+from .inventory_journal import pending_exists
 from .private_storage import private_file, validate_file
 from .reporting import _safe
 from .watch.reported import format_timestamp
@@ -110,6 +112,7 @@ def workbook(report, row):
         line(summary, f"No {side} results for this client. Changes cannot be measured.")
     if row["gaps"]:
         line(summary, "Incomplete checks in either scan can lower advisory counts.")
+    line(summary, "KEV lists flaws known to be actively exploited. See the Advisories sheet for details.")
     line(summary, f"{lists} counts affected advisories listed there. Other sources can report active exploitation."
          if lists else "No KEV lists enabled.")
     line(summary, "Dismissed findings are included.")
@@ -175,8 +178,10 @@ def write_reports(config, directory, month, today):
     destination = directory / f"cvebeacon-clients-{month}.zip"
     temporary = directory / f".{secrets.token_hex(12)}.tmp"
     check = []
+    clients = []
 
     def write(report, row):
+        clients.append(row["name"])
         filename, data = workbook(report, row)
         if filename in archive.NameToInfo:
             raise ReportingError("Duplicate workbook name. No ZIP written.")
@@ -185,7 +190,9 @@ def write_reports(config, directory, month, today):
         except OSError:
             raise ReportingError(f"Cannot write the ZIP in {directory}. Check free space and write permissions.") from None
         if (report["fallback"] or not row["comparable"] or row["held"] or row["gaps"]
-                or any(s["total"] > len(s["rows"]) for s in row["sections"])):
+                or any(s["total"] > len(s["rows"]) for s in row["sections"])
+                or any(total > len(assets) for section in row["sections"] for entry in section["rows"]
+                       for _, total, assets in entry["groups"])):
             check.append(row["name"])
 
     try:
@@ -226,5 +233,19 @@ def write_reports(config, directory, month, today):
         raise ReportingError(f"Cannot save the ZIP in {directory} ({exc.strerror or exc}). "
                              "Check write and rename permissions or choose another output directory.") from None
     print(f"{month} · {report['total']} workbook{'s' if report['total'] != 1 else ''} · {destination}")
-    print("Clients to check:", ", ".join(check) or "None")
+    print("Reports with incomplete comparisons or shortened lists:", ", ".join(check) or "None")
+    try:
+        if config.managed_inventory and pending_exists(config.inventory_directory):
+            raise StateError("Inventory change pending")
+        inventory = config.effective_inventory
+        if inventory is not None:
+            assets = load_inventory(inventory, snapshot_directory=config.database_path.parent / "web-inventory",
+                                    require_all=True)
+            active = {asset.client.casefold() for asset in assets}
+            absent = [name for name in clients if name.casefold() not in active]
+            if absent:
+                print("No longer in the current inventory:", ", ".join(absent))
+    except (CVEBeaconError, OSError, ValueError, RecursionError):
+        print("Could not check the current inventory.")
+    print("Check every workbook for findings before you send it.")
     return 0

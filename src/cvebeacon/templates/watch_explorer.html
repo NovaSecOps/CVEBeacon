@@ -43,6 +43,10 @@
 {% block content %}
 {{ page_header('CVE explorer', 'Search the stored security flaws. Add filters to narrow the list, then open a CVE for its full record.') }}
 
+{% if missing %}
+{% set cve_id = missing %}
+{% include 'watch_scan_matches.html' %}
+{% endif %}
 {% set advanced_active = filters.kev or filters.source or filters.exploitation or filters.severity or filters.cvss_version or filters.cvss_provider or filters.epss_min or filters.epss_max or filters.cvss_min or filters.cvss_max or filters.since or filters.until or filters.modified_since or filters.modified_until or filters.client or filters.unassigned or filters.vendor_names or filters.product_names %}
 
 {% call card('Search and filter', 'Search by CVE ID or keyword. Use Filter to narrow the results; your choices stay in the address bar so you can bookmark them.') %}
@@ -117,10 +121,10 @@
 {% if active %}<p class="muted">Active filters: {{ active | join(' · ') }}.</p>{% endif %}
 
 {% if missing %}
-{% call card(missing, 'No stored source record matches this CVE ID yet.') %}<p>Not in our database. Check the ID for typos, or wait for the next successful sync. This is a gap in local coverage, not proof that the CVE is harmless.</p>{% endcall %}
 {% include 'watch_presence.html' %}
-{% endif %}
+{% else %}
 <p class="muted" role="status">{{ result.total }} CVEs · Page {{ page }}</p>
+{% endif %}
 {% if result.records %}
 {% call table_wrap('Matching CVEs and scores') %}
 <table>

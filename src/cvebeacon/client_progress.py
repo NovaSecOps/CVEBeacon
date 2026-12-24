@@ -55,6 +55,7 @@ class Asset:
     unidentified: bool = False
     package: tuple[str, str] | None = None
     commit: str = ""
+    product: str = ""
 
 
 @dataclass(slots=True)
@@ -149,7 +150,8 @@ def _inventory(db, run):
             else:
                 gap = gap or "Package name not recorded"
         snapshot.assets[asset] = Asset(key, version, gap, bool(coverage and answered and not found),
-                                       reason == UNIDENTIFIED_REASON, package, commit or "")
+                                       reason == UNIDENTIFIED_REASON, package, commit or "",
+                                       product if isinstance(product, str) else "")
     # A missing assignment must never look like a removed asset.
     expected, unknown = db.execute(
         "SELECT asset_count,coverage_unknown_count FROM runs WHERE run_id=?", (run.run_id,)
@@ -503,9 +505,14 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
             for status, label in (("affected", "Affected"), ("needs_review", "Needs review")):
                 assets = [asset for asset, value in finding.assets.items() if value == status]
                 if assets:
-                    shown = nsmallest(3, assets)
-                    if title == "No longer found":
-                        shown = [f"{asset} · {_reason(asset, old, new)}" for asset in shown]
+                    shown = []
+                    for asset in nsmallest(3, assets):
+                        saved = (new if current else old).assets[asset]
+                        software = f"{saved.product} {saved.version}".strip()
+                        detail = f"{asset} · {software}" if software else asset
+                        if title == "No longer found":
+                            detail += f" · {_reason(asset, old, new)}"
+                        shown.append(detail)
                     groups_by_status.append((label, len(assets), shown))
             warnings = [missing] if missing else []
             if excluded:

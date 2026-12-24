@@ -901,7 +901,7 @@ def test_random_histories_against_rendered_page(page):
                                     why = "Version changed"
                                 else:
                                     why = "Scan no longer reports it"
-                                assert f"{asset} · {why}" in item
+                                assert f"{asset} · {old[asset][1]} · {why}" in item
 
 
 def test_seconds_only_for_distinct_visible_scans_in_the_same_minute(tmp_path, monkeypatch):

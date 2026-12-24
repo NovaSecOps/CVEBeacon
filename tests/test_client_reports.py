@@ -84,7 +84,7 @@ def test_moved_asset_keeps_history_but_each_client_has_its_own_gaps(page, capsys
             assert "Version not recorded" not in text and "Assets with incomplete checks 0" in text
             assert "Version not recorded" in body(browser, client="Birch", print=printing, **period)
     assert run(path) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "Clients to check: Birch"
+    assert "Reports with incomplete comparisons or shortened lists: Birch" in capsys.readouterr().out.splitlines()
     with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
         alder, birch = (contents(archive.read(n)) for n in sorted(archive.namelist()))
         assert b"Version not recorded" not in alder and b"CVSS 9.7" in alder and b"Birch" not in alder
@@ -101,7 +101,7 @@ def test_clients_to_check_only_lists_comparison_issues(page, capsys):
     scan(store, LATE, *common, result("new", client="Joined"), result("gap", version="unknown", client="Gap"),
          result("extra", *(f"ID-{n}" for n in range(101)), client="Cut"))
     status = run(path)
-    assert capsys.readouterr().out.splitlines()[-1] == "Clients to check: Cut, Gap, Held, Joined, Left"
+    assert "Reports with incomplete comparisons or shortened lists: Cut, Gap, Held, Joined, Left" in capsys.readouterr().out.splitlines()
     assert status == 0
 
 
@@ -196,7 +196,7 @@ def test_automatic_single_client_fallback_and_asset_examples(page, capsys):
     scan(store, LATE, *(result(f"a{i}", "SHARED") for i in range(4)))
     assert "Download Excel" in body(browser, month=MONTH)
     assert run(path) == 0
-    assert "Clients to check: Alder" in capsys.readouterr().out
+    assert "Reports with incomplete comparisons or shortened lists: Alder" in capsys.readouterr().out
     with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
         filename, = archive.namelist()
         book = load_workbook(BytesIO(archive.read(filename)))
@@ -388,3 +388,52 @@ def test_unusable_output_path_explains_how_to_recover(ready, capsys):
     message = capsys.readouterr().err
     assert str(output) in message and "writable directory" in message and "ZIP already exists" not in message
     assert output.read_bytes() == b"unchanged"
+
+
+def test_batch_distinguishes_comparison_limits_from_findings(page, capsys):
+    path, _ = page
+    store = StateStore(path)
+    for stamp in (EARLY, LATE):
+        scan(store, stamp, risk(), result("b", client="Birch"))
+    with (path.parent / "config.toml").open("a", encoding="utf-8", newline="\n") as config:
+        config.write('\n[inventory]\npath = "assets.csv"\n')
+    inventory = path.parent / "assets.csv"
+    inventory.write_text("asset_id,vendor,product,version,client\none,Acme,Example,1,ALDER\n",
+                         encoding="utf-8", newline="\n")
+    for readable in (True, False):
+        if not readable:
+            inventory.unlink()
+        assert run(path, output=path.parent / str(readable)) == 0
+        output = capsys.readouterr().out
+        assert "Reports with incomplete comparisons or shortened lists: None" in output
+        assert "Check every workbook for findings before you send it." in output
+        if readable:
+            assert "No longer in the current inventory: Birch" in output and "Alder" not in output
+        else:
+            assert "Could not check the current inventory" in output and "Birch" not in output
+
+
+def test_advisories_name_software_from_the_matching_scan(page):
+    path, browser = page
+    store = StateStore(path)
+    scan(store, EARLY, result("old", "REMOVED", version="1.2"), result("box", "STILL"))
+    scan(store, LATE, result("box", "STILL", version="2.3"))
+    scan(store, "2025-01-01T01:00:00+00:00", result("box", "STILL", version="3.4"))
+    book = load_workbook(BytesIO(browser.get(URL, query_string=dict(**QUERY, excel="yes")).data))
+    for text in (str(list(book["Advisories"].values)), plain(body(browser, **QUERY)),
+                 plain(body(browser, **QUERY, print="yes"))):
+        assert "old · Example 1.2" in text and "box · Example 2.3" in text
+        assert "Example 3.4" not in text
+    summary = str(list(book["Summary"].values))
+    assert "KEV lists flaws known to be actively exploited" in summary
+    assert "See the Advisories sheet" in summary
+    assert book["Summary"].page_setup.fitToHeight == 1
+
+
+def test_shortened_asset_examples_count_as_a_shortened_list(page, capsys):
+    path, _ = page
+    store = StateStore(path)
+    for stamp in (EARLY, LATE):
+        scan(store, stamp, *(result(f"asset-{n}", "SHARED") for n in range(4)))
+    assert run(path) == 0
+    assert "Reports with incomplete comparisons or shortened lists: Alder" in capsys.readouterr().out

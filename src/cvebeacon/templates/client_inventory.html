@@ -81,8 +81,13 @@
   {% if count_for_status > items|length %}<p class="muted">{{ count_for_status - items|length }} more advisories not shown.</p>{% endif %}
 {% endfor %}
 <p class="muted">The latest successful scan covered {{ summary.assets }} asset{{ '' if summary.assets == 1 else 's' }}. Missing results are not proof that the client is unaffected.</p>
-{% if current_count %}{{ link_button('View findings for this client', url_for('findings', client=profile.name), kind='secondary') }}{% endif %}
+<div class="form-actions">
+{% set counts = finding_counts(client=profile.name) %}
+{% for title, total, target in [('Last successful scan', counts.latest, url_for('findings', scan_client=profile.name)), ('Include older findings', counts.total, url_for('findings', client=profile.name))] %}
+{{ link_button(title ~ (' · ' ~ total ~ (' finding' if total == 1 else ' findings') if counts else ''), target, kind='secondary') }}
+{% endfor %}
 {{ link_button('View alerts for this client', url_for('watch.events', client=summary.name), kind='secondary') }}
+</div>
 {% endcall %}
 {% elif not is_unassigned and not scan_status.incomplete %}
 {{ empty_state('No scan results for ' ~ profile.name, 'Run a successful inventory scan to see findings for this client.') }}

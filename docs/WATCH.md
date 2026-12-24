@@ -640,7 +640,8 @@ share one block and a `Rule: a, b` line.
 Each CVE block also shows its publication and first-seen dates as UTC dates.
 `Published` is the official NVD/CVE publication date and is shown as
 `Published unknown` when the record has none. `first seen` is when this
-CVEBeacon instance first stored the CVE.
+CVEBeacon instance first stored the CVE in Watch. The dashboard calls this
+**First stored in Watch**.
 
 Event labels:
 
@@ -1636,8 +1637,12 @@ Without FTS5, search retains the original literal LIKE substring fallback;
 queries are limited to 256 characters and results to 100 per storage request
 (50 per dashboard page). FTS search uses word prefixes; fallback search uses a
 literal substring. Sorting supports publication date, modification date, CVSS,
-EPSS and KEV. A missing ID shows “Not in our database” and the stored source
-sync times. Source absence never proves that an asset is unaffected.
+EPSS and KEV. **First stored in Watch** dates the local Watch record.
+For the first scan finding, follow the CVE page's **History** link.
+The page dates the last successful scan and shows newer failed or running attempts.
+**No Watch record** still shows any stored findings matching the exact ID
+or an alias, with client counts and a link to **Findings**. Check the source
+sync times. An empty search cannot rule out exposure.
 
 To fetch a missing CVE or refresh an existing one:
 

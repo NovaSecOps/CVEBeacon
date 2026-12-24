@@ -24,7 +24,7 @@
 <dl>
   <dt>Status</dt><dd>{{ view.status | capitalize }}</dd>
   <dt>Published</dt><dd>{{ day(view.published) }}{% if view.published %} <span class="muted">({{ view.published }})</span>{% endif %}</dd>
-  <dt>First seen</dt><dd>{{ day(view.first_seen) }}{% if view.first_seen %} <span class="muted">({{ view.first_seen }})</span>{% endif %}</dd>
+  <dt>First stored in Watch</dt><dd>{{ day(view.first_seen) }}{% if view.first_seen %} <span class="muted">({{ view.first_seen }})</span>{% endif %}</dd>
   <dt>Last modified</dt><dd>{{ day(view.last_modified) }}{% if view.last_modified %} <span class="muted">({{ view.last_modified }})</span>{% endif %}</dd>
   <dt>Source identifier</dt><dd>{{ value(view.source_identifier) }}</dd>
   <dt>Exploitation</dt><dd>{{ exploitation(view) }}<span class="help">“None” means a source reported no known exploitation; “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
@@ -38,6 +38,11 @@
 {% endcall %}
 
 {% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '') %}
+{% if inventory_scan %}<p>Last successful scan · {{ stamp(inventory_scan.completed_at) }}</p>{% endif %}
+{% if scan_attempt and scan_attempt.status in ('running', 'failed') %}
+<p class="warning">{{ 'Scan or delivery failed' if scan_attempt.status == 'failed' else 'Scan may still be running' }} · {{ stamp(scan_attempt.stamp) }}</p>
+{% endif %}
+{% if inventory_configured %}<p><a href="{{ url_for('history', cve=cve_id) }}">See when findings first appeared in History</a></p>{% endif %}
 {% if affected_clients %}
 <ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} matching asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
 {% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
@@ -55,7 +60,7 @@
 <table class="table-dense review-table" role="table">
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
-{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="4">No scan findings are stored for this CVE.</td></tr>{% endfor %}
+{% for item in scan_findings %}<tr role="row"><td role="cell" data-label="Asset">{{ item.asset_id }}</td><td role="cell" data-label="Client">{{ item.client if item.client | trim else 'No client' }}</td><td role="cell" data-label="Advisory">{{ item.advisory_id }}</td><td role="cell" data-label="Applicability">{{ applicability_badge(item.applicability) }}</td></tr>{% else %}<tr role="row"><td role="cell" colspan="4">{{ 'No findings for this CVE in the last successful scan.' if inventory_scan else 'No successful inventory scan is available.' }}</td></tr>{% endfor %}
 </tbody>
 </table>
 {% endcall %}
@@ -117,7 +122,7 @@
 {% call card('Events', 'Alerts stored for this CVE, newest first.', id='events') %}
 {% call table_wrap('Stored events and delivery outcomes') %}
 <table class="table-dense review-table" role="table">
-<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First seen</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First stored in Watch</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>
 <tbody role="rowgroup">{% for row in event_rows %}<tr role="row">
   <td role="cell" data-label="Time">{{ stamp(row.event.created_at) }}</td>
   <td role="cell" data-label="Rule">{{ row.event.rule }}</td>
@@ -125,7 +130,7 @@
   <td role="cell" data-label="First check">{{ 'Yes' if row.event.initial else 'No' }}</td>
   <td role="cell" data-label="Reasons">{{ row.event.reasons | join('; ') }}</td>
   <td role="cell" data-label="Published">{{ day(row.event.published) }}</td>
-  <td role="cell" data-label="First seen">{{ day(row.event.first_seen) }}</td>
+  <td role="cell" data-label="First stored in Watch">{{ day(row.event.first_seen) }}</td>
   <td role="cell" data-label="Deliveries">{{ deliveries(row.deliveries) }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="8">No stored events for this CVE.</td></tr>{% endfor %}</tbody>
 </table>

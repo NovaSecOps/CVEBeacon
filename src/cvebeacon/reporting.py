@@ -197,7 +197,7 @@ def _discard_worksheets(workbook) -> None:
                 ALL_TEMP_FILES.remove(writer.out)
 
 
-def write_xlsx_tables(stream, metadata, tables):
+def write_xlsx_tables(stream, metadata, tables, *, summary=()):
     """Write report tables and metadata using the same cell safety as query reports."""
     workbook = Workbook(write_only=True)
     for name, headers, rows in tables:
@@ -207,7 +207,7 @@ def write_xlsx_tables(stream, metadata, tables):
             sheet.column_dimensions[get_column_letter(column)].width = max(16, len(header) + 2)
         for label, value in metadata:
             sheet.append([_safe(label), _safe(value)])
-        sheet.append([])
+        sheet.append([_safe(value) for value in summary])
         sheet.append([_safe(header) for header in headers])
         last_row = len(metadata) + 2
         for row in rows:

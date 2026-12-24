@@ -860,9 +860,10 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
-In **By technology**, the page number includes the total number of pages
-and the number of technologies on this page. Each technology stays with
-its CVEs, so pages can have different numbers of rows.
+**Detections** counts one product on one site. The same product on four
+sites counts as four detections and one technology. In **By technology**,
+the page number includes the total pages and the number of detections on
+this page. Each detection stays with its CVEs, so page lengths can vary.
 
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
@@ -894,7 +895,7 @@ CVEBeacon first detected the finding or the CVE's modification date. Findings
 without the selected date appear only in **All time**. Invalid windows reset to
 the last 30 days by publication date.
 
-Clear **Show technologies with no CVEs in the window** to hide checked rows
+Clear **Show detections with no CVEs in the window** to hide checked rows
 with no matches and ordinary unmonitored rows. The report keeps rows marked
 **Version change pending**, **Awaiting scan**, **Coverage unknown** or
 **Unavailable**.
@@ -906,11 +907,13 @@ has no active or PoC indicator. **Unknown** means the catalog view is unavailabl
 for that CVE. KEV flags are displayed separately from exploitation.
 
 The same filters apply to XLSX, CSV and JSON downloads. XLSX includes a window
-and filter header and three sheets:
+and filter header, the total number of matching **Detections** and three sheets.
+JSON lists detections under `technologies`. In XLSX, **Technology rows**
+counts detections per site. The **Technologies** column lists distinct names.
 
-- **Technologies** keeps the per-technology row with site, technology, versions,
+- **Technologies** keeps one row per detection with site, technology, versions,
   confidence, status, CVE counts, severity, KEV, exploitation, EPSS and dates.
-- **By site** has one row per site: the site, its technologies, technology row
+- **By site** has one row per site: the site, its technologies, detection
   count, monitored count, distinct CVEs in the window, total current CVEs
   (summed across its technology rows), critical and high CVE counts, CISA KEV,
   EU KEV (and VulnCheck KEV when enabled), actively exploited and highest
@@ -920,8 +923,8 @@ and filter header and three sheets:
 
 CSV includes a status row with empty CVE fields for each exported technology
 without matching findings. JSON nests CVEs under each technology and includes
-the window and filters. The report displays up to 1,000 technologies and 200 CVEs per
-technology. **By technology** splits long tables into pages and keeps each row's
+the window and filters. The report displays up to 1,000 detections and 200 CVEs per
+detection. **By technology** splits long tables into pages and keeps each row's
 CVE details together. **Previous** and **Next** preserve the filters. Summary
 counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
 
@@ -995,7 +998,7 @@ change scan or delivery state.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
   Each row shows all available CVSS scores with versions and providers, the
-  published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
+  **Published** and **First stored in Watch** dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
 - **Clients** lists 50 scanned clients per page. Each row shows how many
   scanned assets lack a conclusive result. The first page also shows
@@ -1007,12 +1010,16 @@ change scan or delivery state.
   link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
-  publication and first-seen dates, the clients affected in the latest
-  successful inventory scan, the CVE's events with per-channel delivery
+  publication date, **First stored in Watch**, the time and matching clients
+  of the last successful inventory scan, any newer failed or running attempt,
+  the CVE's events with per-channel delivery
   state, and the report/unreport trail with its notice states. The trail is
   paginated at 50 entries per page; each event or notice shows at most 20
   channel deliveries and says explicitly when more exist. Links open NVD,
   CVE.org and EUVD. Reference links are rendered only for HTTP and HTTPS URLs.
+  **First stored in Watch** dates the Watch record. A scan may have
+  found the CVE earlier. Follow **History** to find the first recorded change
+  for that ID.
   If you open a CVE from a client and Watch has no record for it, use **View
   stored findings for all clients** to find it after an asset moves.
 - **Reported to clients:** current report marks, 100 per page. The full
@@ -1070,7 +1077,10 @@ Monthly reports omit today's inventory labels and links to current Findings.
 
 For a finished month, open a client and choose **Download Excel**. This
 uses the same `view` permission, counts and limits as **Print this client**.
-The workbook contains only that client's results. Assigning an asset or
+The workbook contains only that client's results. **Summary** explains KEV.
+**Advisories**, the page and the print view show each listed asset's product
+and installed version when recorded. Earlier-only examples use the earlier
+scan. Other examples use the later scan. Assigning an asset or
 changing its client label keeps the asset's first seen date and the
 advisory's saved CVSS and KEV history. Each incomplete check appears
 only for the client that had the asset at the time of the scan.
@@ -1209,6 +1219,11 @@ findings from the last successful scan. The filter uses the client name as
 saved in that scan. An unchanged finding shows its latest
 check. If a later partial scan or reassignment changed it, open **Check latest
 finding** before deciding.
+
+Under **Latest findings**, **Last successful scan** opens the findings for
+that client as recorded in the scan. **Include older findings** also shows
+retained findings and uses current client assignments for matching assets.
+Each link counts individual findings, so one advisory on two assets counts twice.
 
 The client summary also shows when the inventory changed, who changed it
 when known, the last successful scan and the scan schedule. **Update inventory**
@@ -1968,8 +1983,12 @@ LIKE fallback.
 The CVSS and exploitation indexes are built on the first watch write after
 upgrading. Broad filters can take longer on databases awaiting that write.
 
-An absent ID shows “Not in our database”, source sync times and, for accounts
-with `run`, a **Fetch or refresh this CVE now** action. The same action appears
+When the explorer or a CVE page says **No Watch record**, it also checks
+stored findings for that exact ID, including aliases. Any matches appear first,
+with finding and client counts and a link to **Findings**. This search includes
+older findings across all clients. An empty result cannot rule out exposure.
+Source sync times appear below. Accounts with `run` can choose
+**Fetch or refresh this CVE now**. The same action appears
 on `/watch/cve/<CVE-ID>`. It submits an audited background job under the shared
 run lock, requires CSRF protection, and refreshes only that CVE from enabled
 sources. It evaluates that CVE's rules and queues matching deliveries without
