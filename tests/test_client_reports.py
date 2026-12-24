@@ -105,8 +105,9 @@ def test_clients_to_check_only_lists_comparison_issues(page, capsys):
     assert status == 0
 
 
-def test_download_selection_permissions_and_batch_match(page, capsys):
+def test_download_selection_permissions_and_batch_match(page, capsys, monkeypatch):
     path, browser = page
+    monkeypatch.setattr("mimetypes.guess_type", lambda *args, **kwargs: (None, None))
     store = StateStore(path)
     scan(store, EARLY, risk(score=4.2), result("gone", "GONE"), result("other", "PRIVATE", client="Birch"))
     scan(store, LATE, risk(score=8.7, cisa=True), result("new", "?NEW"), shodan("hidden-asset"),
