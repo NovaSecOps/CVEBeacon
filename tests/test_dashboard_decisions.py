@@ -219,9 +219,9 @@ def test_local_and_shared_cannot_decide(setup, shared, monkeypatch):
     {"note": "  "}, {"note": "a\nb"}, {"note": "x\u2028"}, {"note": "x" * 501},
     {"note": ["x", "y"]}, {"reason": "other"}, {"end": "2027-02-31"}, {"end": 0}, {"end": 91},
 ])
-def test_invalid_input(ready, change):
-    if isinstance(change.get("end"), int):
-        change = {"end": day(change["end"])}
+def test_invalid_input(ready, scan_clock, change):
+    if isinstance(change.get("end"), int):  # A fixed clock keeps 91 days from becoming 90 at midnight.
+        change = {"end": (scan_clock.instant.date() + timedelta(days=change["end"])).isoformat()}
     assert preview(ready[-1], **change).status_code == 400
 
 

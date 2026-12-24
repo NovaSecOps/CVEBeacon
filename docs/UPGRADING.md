@@ -11,7 +11,8 @@ state; each section below states what an older release can and cannot read.
 
 ## Upgrading from 0.4.x to 0.5.0
 
-Stop scheduled jobs and standalone detectors. Wait for running and queued
+Stop scheduled jobs and standalone detectors. For a manual upgrade, save the
+schedule first as described in [step 1](#manual-upgrades). Wait for running and queued
 jobs to finish. [Check free disk space](#space-needed-for-a-native-update)
 yourself. The installed 0.4.0 updater skips that check.
 
@@ -129,13 +130,17 @@ backup puts the restored rows under manual control again.
    original backup store. As the service account, use the 0.4.0 command line to run
    `cvebeacon --config CONFIG backup verify BACKUP_ID` and
    `cvebeacon --config CONFIG backup restore BACKUP_ID`. A dashboard restore
-   keeps the live accounts and job history. Restore the matching schedules
-   and original `*.web-sync` copies before detection. The 0.4.0 reader
+   keeps the live accounts and job history. Put back the original
+   `*.web-sync` copies before detection. The 0.4.0 reader
    rejects newer sync entries. Do not strip the row digests.
-4. Run `cvebeacon --config CONFIG doctor`. Check the restored Auto settings
+4. Run `cvebeacon --config CONFIG doctor` with the service’s notification
+   environment. Check the restored Auto settings
    before running detection or restarting jobs. The older release can
    change imported rows automatically. Review the inventory and reconcile
    later edits before enabling Auto again.
+5. Restore the schedule last. For a systemd timer, put back the saved units,
+   drop-ins and `schedule.json` before starting it. A cron schedule is active
+   as soon as it is installed.
 
 ## Upgrading from 0.3.x to 0.4.0
 
@@ -543,9 +548,20 @@ else
 fi
 ```
 
-1. Disable the scheduler you actually use. Remove a managed cron schedule with
-   `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`,
-   or stop the systemd timer. Then wait for every running CVEBeacon process and
+Read the section for your installed version above before you start. If your
+inventory is a YAML file, replace aliases and merge keys with the values
+themselves. The inventory loader refuses them.
+
+1. Save the schedule you use, then turn it off:
+
+   - **Cron:** as the account that owns the schedule, save the output of
+     `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule status`. Then run
+     `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`.
+   - **Systemd:** stop the systemd timer. Copy its unit files and drop-ins, and
+     `schedule.json` beside the state database if that file exists. Backups leave
+     them out.
+
+   Then wait for every running CVEBeacon process and
    queued dashboard job to finish; do not terminate a sync or start a new job:
 
    ```console
@@ -553,12 +569,17 @@ fi
    ```
 
    The command must print nothing before you continue. Change `/opt/cvebeacon`
-   and the `-u` service account if the checkout or account differ. With a timer,
-   also confirm `systemctl is-active cvebeacon.service` reports `inactive`: a
-   start already queued by the timer can otherwise begin after this check. Stop
-   the dashboard and other data writers once work finishes.
+   and the `-u` service account if the checkout or account differ.
+
+   With the timer stopped, run `systemctl list-jobs --no-legend cvebeacon.service`
+   and then `systemctl is-active cvebeacon.service`. Continue only when the first
+   command succeeds with no jobs listed and the second reports `inactive`.
+   If a job is queued or running, let it finish and repeat both checks.
+
+   Stop the dashboard and other data writers once work finishes.
    Keep them stopped throughout the update.
-2. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
+2. Complete the checks, backup and copies in the section for your installed
+   version. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
    create --include-secrets`) for SQLite's online backup of the core state
    databases, including watch, account, monitoring, dashboard job and other
    discovered stores under the data directory, plus the configuration. If
@@ -613,16 +634,23 @@ fi
    Include `cvebeacon-extensions==VERSION` and `cvebeacon-automation==VERSION`
    when those distributions were installed before. No PyPI or git pull is part
    of the updater. Never mix unverified files into the wheel directory.
+   Then run `python -m pip check` in the new venv and stop if it reports a problem.
 5. As the service account, run the new `cvebeacon --config CONFIG migrate`
    and `cvebeacon --config CONFIG doctor --allow-watch-only --local-state`.
    They migrate and check local databases without contacting sources.
    `doctor` also validates an inventory when configured.
-6. Select the new installation, restart the dashboard and re-enable
-   scheduling only after both checks pass. Check `doctor` by running
-   `cvebeacon --config CONFIG doctor` with the service’s notification environment.
-   Verify the version at the loopback `/healthz` endpoint. If either check fails,
-   stop writers and restore all copies with their original ownership before
-   restarting the previous release.
+6. With scheduling still off, run the new `cvebeacon --config CONFIG doctor`
+   in the service’s notification environment. This full check also finds missing
+   notification settings, which the local check in step 5 skips.
+7. Select the new installation and restart the dashboard. Verify the version at
+   the loopback `/healthz` endpoint, then re-enable scheduling. For cron, use
+   the new version to install the saved times and job type. The saved entry
+   itself can still point to the old installation.
+
+If a check in steps 5 to 7 fails, leave scheduling off and stop writers. Follow
+**Going back** in the section for your installed version. If it has none, restore
+all copies with their original ownership and run the old version's `doctor`
+before restarting the previous release. Restore the schedule last.
 
 A watch-only schedule or service that invokes `watch run` continues to run watch
 jobs only after an upload. For a dashboard-managed schedule, choose **Both** on
@@ -631,9 +659,6 @@ is on or an inventory source is configured; a monitoring timer's editor changes
 timing only. Alternatively, update the managed service command to
 `cvebeacon --config CONFIG run`. The combined command runs watch jobs before the
 first upload and includes scans once an inventory is available.
-
-Expand YAML aliases and merge keys into individual values before upgrading.
-The inventory loader now requires explicit values in configured YAML files.
 
 ## Adopt an existing single-venv install
 
