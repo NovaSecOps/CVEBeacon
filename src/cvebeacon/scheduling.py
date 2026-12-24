@@ -2268,6 +2268,25 @@ def timer_leaves_schedule_to_cron(units: dict[str, str]) -> bool:
     return (units["state"], units["boot"]) == ("Off", "No")
 
 
+def timer_cron(config_path, run):
+    """Check this account's managed block without changing which schedule we edit."""
+    try:
+        text = status(system="linux", run=run)
+        return installed_scan_state(text, Path(config_path).expanduser()), text
+    except (SchedulingError, OSError, subprocess.SubprocessError):
+        return "unknown", ""
+
+
+def cron_notice(timer_state, paused):
+    if paused:
+        return "Cron is active. The timer schedule is paused."
+    if timer_state == "On":
+        return "Cron and the systemd timer are both active. Check for duplicate runs."
+    if timer_state == "Off":
+        return "Cron is active. The systemd timer is off."
+    return "Cron is active. The systemd timer status is unknown."
+
+
 def systemd_timer_status(
     timer_unit: str,
     service_unit: str,

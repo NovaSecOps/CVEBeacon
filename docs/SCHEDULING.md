@@ -201,6 +201,12 @@ one missed run. The service still
 sets the command. Change its times with **Schedule** or `schedule install`.
 Removing a cron block leaves the systemd timer alone.
 
+On Linux, `schedule status` shows whether the matching timer is on and
+whether it starts at boot. It also shows an active managed cron schedule
+for the same program and configuration under the current account. A stopped
+or paused timer does not stop cron. If both are active, check for duplicate
+runs before deciding which schedule to keep.
+
 For a direct systemd timer, ask an administrator to run
 `sudo systemctl stop cvebeacon.timer` and later
 `sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start

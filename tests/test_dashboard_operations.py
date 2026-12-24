@@ -394,7 +394,7 @@ def test_schedule_page_shows_systemd_timer_and_enable_instructions(tmp_path, mon
     assert "permission denied" not in page.text.casefold()
     assert "sudo /opt/cvebeacon/current/.venv/bin/cvebeacon" in page.text
     assert "ExecStart=" not in page.text
-    assert not any(call[0][0] == "crontab" for call in calls)
+    assert [args for args, _ in calls if args[0] == "crontab"] == [["crontab", "-l"]]
 
     denied = submit(
         client, "/operations/schedule/install", mode="interval", every="4",
@@ -402,7 +402,7 @@ def test_schedule_page_shows_systemd_timer_and_enable_instructions(tmp_path, mon
     )
     assert denied.status_code == 409
     assert "Enable dashboard schedule control" in denied.text
-    assert not any(call[0][0] == "crontab" for call in calls)
+    assert [args for args, _ in calls if args[0] == "crontab"] == [["crontab", "-l"]] * 2
 
 
 def test_standalone_timer_editor_requires_permission_csrf_and_confirmation(
@@ -427,7 +427,7 @@ def test_standalone_timer_editor_requires_permission_csrf_and_confirmation(
     assert "Last scheduled monitoring start: Never" in page.text
     assert "Last timer check: 2026-11-25 07:00" in page.text
     assert "Last result: Succeeded" not in page.text
-    assert not any(call[0][0] == "crontab" for call in calls)
+    assert [args for args, _ in calls if args[0] == "crontab"] == [["crontab", "-l"]]
     assert "This schedule is managed on the server" not in page.text
 
     denied = client.post(
@@ -507,7 +507,8 @@ def test_home_and_operations_use_the_same_active_timer_state(tmp_path, monkeypat
 
     assert "Scheduled automatically" in operations.text
     assert "A schedule is installed for this configuration" in home.text
-    assert len(calls) == count_after_operations == 5
+    assert len(calls) == count_after_operations == 6
+    assert calls[-1][0] == ["crontab", "-l"] and calls[-1][1]["timeout"] == 2
     cached = app.extensions["operations_schedule_summary"][3]
     assert cached["summary"] == "Scheduled automatically"
     assert "/opt/cvebeacon" not in repr(cached)
@@ -530,7 +531,7 @@ def test_timer_remove_control_remains_available_for_managed_cron(tmp_path, monke
     }
 
     def runner(args, **kwargs):
-        if args[:2] == ["systemctl", "show"]:
+        if args[:2] == ["systemctl", "show"] or args[0] == "busctl":
             return systemd(args, **kwargs)
         if args == ["crontab", "-l"]:
             return _Result(stdout=cron_state["text"])
@@ -1315,7 +1316,7 @@ def test_home_timer_distinguishes_idle_checks_from_monitoring(ops, monkeypatch):
     assert "Last scheduled start" in head and "2026-11-25 03:00 UTC" in head
     assert "Next scheduled run" in head and "2026-11-25 07:15 UTC" in head
     assert "Succeeded" not in head and "No scheduled" not in head
-    assert len(runner.calls) == 5
+    assert len(runner.calls) == 6 and runner.calls[-1][0] == ["crontab", "-l"]
     now = now.replace(hour=8)
     assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
     with RunLock(run_lock_path(config), command="run"):
@@ -1457,6 +1458,76 @@ def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
         scheduling.set_paused(config, True, timer=True, run=runner)
         home = client.get("/").text
         assert "Schedule is paused" in home and "No scheduled scan" not in home
+
+
+@pytest.mark.parametrize("timer_state,notice", [
+    ("inactive", "Cron is active. The systemd timer is off."),
+    ("active", "Cron and the systemd timer are both active."),
+    ("overdue", "Cron and the systemd timer are both active."),
+    ("paused", "Cron is active. The timer schedule is paused."),
+])
+def test_matching_cron_and_timer_on_all_status_views(ops, monkeypatch, capsys, timer_state, notice):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(scheduling, "local_now", lambda: datetime(2026, 11, 26, 13, tzinfo=timezone.utc))
+    timer = FakeSystemd(config.config_path, timer_state="inactive" if timer_state == "inactive" else "active",
+                        next_run="" if timer_state == "inactive" else "Thu 2026-11-26 19:00:00 UTC")
+    if timer_state == "paused":
+        timer.loaded_dropins = (True, True)
+        scheduling.set_paused(config, True, timer=True, run=timer)
+    if timer_state == "overdue":
+        timer.loaded_dropins = (True, True)
+        start = scheduling.local_now().replace(hour=1)
+        path = scheduling.save_timer_schedule(config.database_path.parent,
+                                              scheduling.build_timer_schedule(4, last_start=start))
+        os.utime(path, (start.timestamp(), start.timestamp()))
+    cron, calls = fake_scheduler({})
+    scheduling.install(scheduling.make_plan(config.config_path, times="05:30"), run=cron)
+    calls.clear()
+
+    def runner(args, **kw):
+        return (cron if args[0] == "crontab" else timer)(args, **kw)
+
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    operations = client.get("/operations/").text
+    home = client.get("/").text
+    page = client.get("/operations/schedule").text
+    monkeypatch.setattr(cli.subprocess, "run", runner)
+    assert cli.main(["--config", str(config.config_path), "schedule", "status"]) == 0
+    output = capsys.readouterr().out
+    views = {"Operations": operations, "Home": home, "Schedule": page, "CLI": output}
+    assert [name for name, text in views.items() if notice not in text] == []
+    assert "Scheduled automatically" in operations and "No automatic run" not in operations
+    assert "A schedule is installed" in home and "Nothing is scheduled" not in home
+    assert "Schedule is paused" not in home and "05:30" in output
+    assert "Starts at boot: Yes" in page and "Monitoring timer" in page
+    if timer_state == "overdue":
+        assert "No run started by the timer since" in home and "No scheduled scan" not in home
+    if timer_state == "paused":
+        assert ">Resume</button>" in page and "Schedule is paused" not in page
+    if timer_state == "inactive":
+        assert "Not scheduled" not in page and "will continue to run" not in page
+        assert "Next scheduled run" not in home
+    assert str(config.config_path) not in home + operations
+    assert not timer.actions and all(args == ["crontab", "-l"] for args, _ in calls)
+
+
+@pytest.mark.parametrize("other", ["paused", "different"])
+def test_timer_does_not_count_paused_or_unrelated_cron(ops, monkeypatch, other):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    timer = FakeSystemd(config.config_path)
+    cron, _ = fake_scheduler({})
+    path = config.config_path if other == "paused" else config.config_path.with_name("another.toml")
+    scheduling.install(scheduling.make_plan(path, times="05:30"), run=cron)
+    if other == "paused":
+        scheduling.set_paused(config, True, run=cron)
+    app.extensions["dashboard_schedule_runner"] = lambda args, **kw: (
+        cron if args[0] == "crontab" else timer)(args, **kw)
+    login(client, "scheduler")
+    for path in ("/operations/", "/", "/operations/schedule"):
+        assert "both active" not in client.get(path).text
 
 
 @pytest.mark.parametrize("controlled", [False, True])

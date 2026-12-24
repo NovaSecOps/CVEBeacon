@@ -1028,7 +1028,12 @@ change in the audit trail. It shows the next eligible timer check and lists the
 last scheduled monitoring start separately from the last timer check.
 
 When a matching timer is off and will not start at boot, the dashboard uses
-the Linux cron schedule. Without a matching timer or administrator updater
+the Linux cron schedule. If the timer is on or enabled at boot, Home,
+Operations and Schedule also report an active managed cron block for the
+same installation under the dashboard account. Check for duplicate runs
+when both are active. Pausing or changing the timer leaves cron unchanged.
+
+Without a matching timer or administrator updater
 policy, the page manages the Windows task or Linux crontab block. The form
 accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
