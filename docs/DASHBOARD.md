@@ -345,13 +345,22 @@ Operations observes existing lock files without creating storage. Missing locks 
 
 **History.** The last 200 terminal jobs are kept in `dashboard-jobs.db` inside the private `dashboard-jobs/` directory beside the state database, with the job logs in the same directory. Active jobs and logs are never pruned. At most 20 jobs may be queued or running; further submissions receive a conflict response. The directory is created 0700 on POSIX or with a protected owner-only ACL on Windows, and an existing directory that is accessible to other accounts is refused. The database and log files are created owner-only, without following links. Existing linked or non-regular log files are refused. Every job start, cancellation request and outcome is appended to the chained account audit trail with its job identifier and operation. Failed outcome appends stay pending and are retried independently, and their rows and logs remain retained. Transient storage or audit failures are logged and retried with a delay capped at five seconds; later jobs can still run once storage recovers. A dashboard restart marks jobs that were still queued or running as failed, because the tracking process no longer exists.
 
-**Full history.** When `[watch] initial = "full"` would make the next sync download the complete history, the UI requires an explicit confirmation before it passes the CLI's `--yes`. The confirmation is separate from the normal run form and is shown with the expected scale of the download. Viewing this warning uses a read-only metadata snapshot and never initializes or migrates watch storage; a database needing recovery or containing a write-ahead log requires confirmation conservatively.
+**Full history.** Operations asks for confirmation before a first Watch sync
+that would download the full history. It reads the last saved settings without
+changing the database or waiting for a running sync. If the settings cannot be
+checked, Operations says so and still asks for confirmation. Confirm only if
+you are ready for a download that could take hours. On phones, each start
+button appears below its task description.
 
 ## Client web technology detection
 
 **Web assets** is its own section in the sidebar. **Overview** summarises the
 client's sites, detected products, latest detection, inventory changes and next
-actions. **Sites** holds the saved list, add and change forms and bulk import.
+actions. In **Next steps**, choose **Review products** to see only products
+that need review. The list also points to expired or soon-to-expire site
+authorisations, incomplete or old detection results and missing products
+that still need a decision when sync is off.
+**Sites** holds the saved list, add and change forms and bulk import.
 **Detection** holds the plan and run controls, the latest run summary with its
 notes, the entries to review and the last detection job. **Products** holds the
 product summary, filters with active chips, the By site, By technology and By
@@ -970,6 +979,10 @@ policy, the page manages the Windows task or Linux crontab block. The form
 accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
+
+If a manual edit prevents pausing or resuming, **Schedule** explains how to
+restore or replace the cron block. With an administrator update policy, remove
+the block before installing updates. Pausing it still blocks updates.
 
 The **Updates** page shows the installed version, any available version and
 the last check. When an administrator checks for updates, the page says

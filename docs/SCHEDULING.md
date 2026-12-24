@@ -81,6 +81,9 @@ follows the configuration:
 then `watch run` when `[watch].enabled` is true, in that order in one process.
 It is one cron line or one Windows task action, never shell chaining.
 
+To hear about new KEV entries sooner, use `schedule install --command both --every 2`.
+This scans your inventory and updates Watch every two hours, making more requests to outside sources.
+
 `run` reports the most severe result of its parts:
 
 - `2` when either part failed;

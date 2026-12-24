@@ -30,6 +30,7 @@ from .dashboard_jobs import (
     JobManager,
     JobQueueFull,
     full_history_confirmation_required,
+    full_history_state,
 )
 from .errors import CVEBeaconError, ConfigurationError, SchedulingError
 from .identity import validate_client_name
@@ -160,12 +161,13 @@ def _scheduler_probe(config: AppConfig) -> dict:
         if cache and cache[0] is runner and cache[1] == platform and time.monotonic() < cache[2]:
             return cache[3]
         bounded_run = _bounded_schedule_runner(runner)
-        managed = False
+        managed = update_policy = False
         timer_units = None
         timer_status = None
         timer_control = None
         if platform == "linux":
             managed, timer_units = _update_timer_units()
+            update_policy = managed
             timer_control = scheduling.systemd_timer_control_status(
                 *REFERENCE_UPDATE_UNITS, config.config_path, run=bounded_run
             )
@@ -212,6 +214,7 @@ def _scheduler_probe(config: AppConfig) -> dict:
             "summary": "Paused" if scan_state == "paused" else summary,
             "scan_state": scan_state,
             "timer_managed": managed,
+            "update_policy": update_policy,
             "timer_status": timer_status,
             "timer_control": timer_control,
         }
@@ -253,7 +256,7 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
         "schedule_summary": schedule,
         "schedule_state": schedule_state,
         "queue_details": queue_details,
-        "full_history": full_history_confirmation_required(config),
+        "full_history": full_history_state(config),
         "channels": channels,
         "watch_enabled": config.watch.enabled,
         "has_inventory": config.effective_inventory is not None,
@@ -464,6 +467,9 @@ def _schedule_context(
     return {
         "error": error,
         "status_text": status_text,
+        "cron_hint": scheduling.edited_cron_hint(status_text, config.config_path)
+        if scheduling.platform.system().casefold() == "linux" else None,
+        "update_policy": snapshot.get("update_policy"),
         "paused": paused,
         # Pausing a timer that is off would leave a cron schedule running.
         "can_pause": timer_control_enabled and (paused or snapshot["timer_status"]["state"] != "Off")
@@ -653,7 +659,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             return _render_operations(
                 config,
                 error=(
-                    "Full-history initial sync needs explicit confirmation. "
+                    "This sync needs explicit confirmation. "
                     "Review the warning and use the confirmed form."
                 ),
                 status=409,

@@ -41,6 +41,8 @@
 {% call card('Current status', 'What this server currently has installed for CVEBeacon.') %}
 {% if status_error %}
 {% call callout('warning', 'Schedule status is unavailable') %}<p>{{ status_error }}</p><p>Check that this computer allows the dashboard account to manage scheduled tasks.</p>{% endcall %}
+{% elif cron_hint %}
+{% call callout('warning', 'Cannot pause or resume this schedule') %}<p>{{ cron_hint }}</p>{% endcall %}
 {% elif status_text == 'not installed' %}
 <p>{{ badge('Not installed', 'neutral') }}</p>
 <p>CVEBeacon does not run automatically yet. Install a schedule below, or ask an administrator to do it.</p>
@@ -104,6 +106,7 @@
 {% call card('Install or update') %}<p>The dashboard will not install a schedule in this setup.</p>{% endcall %}
 {% else %}
 {% call card('Install or update', 'Choose how often CVEBeacon should run and what it should do. Installing replaces any schedule the dashboard set up before.') %}
+{% if update_policy %}{% call callout('warning') %}<p>The updater cannot install updates while this cron schedule exists, even when paused.</p>{% endcall %}{% endif %}
 <form method="post" class="stack" action="{{ url_for('operations.schedule_install') }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="schedule-mode">How often</label>

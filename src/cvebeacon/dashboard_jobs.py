@@ -551,23 +551,27 @@ def channel_names(config: AppConfig) -> tuple[str, ...]:
 
 
 def full_history_confirmation_required(config: AppConfig) -> bool:
-    """Whether the next sync would start the CLI's full-history path."""
+    return full_history_state(config) is not False
+
+
+def full_history_state(config: AppConfig) -> bool | None:
+    """Whether the next sync starts full history, or None if we cannot check."""
     if not config.watch.enabled:
         return False
     database = Path(config.watch.database)
     metadata: dict[str, str] = {}
-    if database.is_file():
-        try:
-            if any(Path(str(database) + suffix).exists() for suffix in ("-wal", "-journal")):
-                return True
-            with closing(sqlite3.connect(
-                f"{database.resolve().as_uri()}?mode=ro&immutable=1", uri=True, timeout=0.1
-            )) as db:
-                metadata = dict(db.execute("SELECT key,value FROM watch_meta"))
-        except (sqlite3.Error, OSError, ValueError):
-            # A corrupt or unreadable store cannot be inspected safely; make
-            # the operator confirm rather than silently passing --yes.
-            return True
+    try:
+        if not stat.S_ISREG(database.stat().st_mode):
+            return None
+        # Let SQLite read committed WAL frames and respect locks without waiting.
+        with closing(sqlite3.connect(
+            f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=0
+        )) as db:
+            metadata = dict(db.execute("SELECT key,value FROM watch_meta"))
+    except FileNotFoundError:
+        pass  # A new store uses the configured initial mode.
+    except (sqlite3.Error, OSError, ValueError):
+        return None
     first_run = "initialized_at" not in metadata
     if not first_run:
         return False

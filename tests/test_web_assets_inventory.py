@@ -570,11 +570,18 @@ def test_add_all_ready_ignores_filters_and_skips_the_rest(blank):
     assert sorted(asset.asset_id for asset in managed_rows(config)) == ["w-lodash-m", "w-nginx-m"]
 
 
-def test_all_sites_contribute_to_counts_actions_and_findings(blank):
+def test_all_sites_contribute_to_counts_actions_and_findings(blank, monkeypatch):
+    from datetime import datetime
     from test_tech_report import export, scan_result
     from test_web_assets_reported import mark
-    from test_web_inventory_sync import complete, page as changes, post, product
+    from test_web_inventory_sync import NOW, complete, page as changes, post, product
 
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.replace(hour=2).astimezone(tz)  # One hour after detection.
+
+    monkeypatch.setattr(dashboard_web, "datetime", Clock)
     config, _, _, client = blank
     sites = {("https", f"h{h:02d}.example", 443, "/"): True for h in range(15)}
     web_assets.save_allowlist(paths(config, "Acme")[0],

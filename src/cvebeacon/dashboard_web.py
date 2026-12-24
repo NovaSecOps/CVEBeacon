@@ -1288,12 +1288,22 @@ def create_web_blueprint(config):
                     "url": url_for("web.sites", client=client, _anchor="add-asset"),
                     "action_label": "Add site"})
             else:
+                if site_summary["expired"] or site_summary["soon"]:
+                    next_steps.append({
+                        "state": "attention", "title": "Check site authorisation",
+                        "detail": f"{site_summary['expired']} expired, {site_summary['soon']} due within 30 days.",
+                        "url": url_for("web.sites", client=client), "action_label": "Open Sites"})
                 if not run:
                     next_steps.append({
                         "state": "todo", "title": "Run the first detection",
                         "detail": "Detection is manual and has not run for this client.",
                         "url": url_for("web.detection", client=client),
                         "action_label": "Run detection"})
+                elif run_tone == "warning":
+                    next_steps.append({
+                        "state": "attention", "title": "Check the last detection",
+                        "detail": run_label if run.get("status") != "success" else "The results may be out of date.",
+                        "url": url_for("web.detection", client=client), "action_label": "Open Detection"})
                 if reviews:
                     next_steps.append({
                         "state": "attention",
@@ -1301,6 +1311,12 @@ def create_web_blueprint(config):
                         "detail": "Saved results include entries that need a person to decide.",
                         "url": url_for("web.detection", client=client, _anchor="reviews"),
                         "action_label": "Review"})
+                if chips["review"]:
+                    next_steps.append({
+                        "state": "attention",
+                        "title": f"{chips['review']} product{'' if chips['review'] == 1 else 's'} to review",
+                        "url": url_for("web.products", client=client, inv="review"),
+                        "action_label": "Review products"})
                 if chips["ready"]:
                     next_steps.append({
                         "state": "todo",
@@ -1315,6 +1331,11 @@ def create_web_blueprint(config):
                         "detail": "Detection proposes additions, updates or removals in the inventory.",
                         "url": url_for("web.changes", client=client),
                         "action_label": "Open"})
+            if not show_changes and change_counts["remove"]:
+                missing = change_counts["remove"]
+                next_steps.append({
+                    "state": "attention", "title": f"Review {missing} missing product{'' if missing == 1 else 's'}",
+                    "url": "#missing-products", "action_label": "Review"})
             if not next_steps and sync_warning:
                 next_steps.append({
                     "state": "attention", "title": "Inventory sync unavailable",
@@ -1326,7 +1347,6 @@ def create_web_blueprint(config):
                     "detail": "No outstanding work for this client.",
                     "url": url_for("tech_report.index", client=client),
                     "action_label": "Open report"})
-        next_steps = next_steps[:3]
         tab_counts = section_tab_counts(
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)

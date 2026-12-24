@@ -45,7 +45,7 @@
 </div>
 
 {% if sync_settings and sync_settings.mode == 'off' and managed_enabled and sync_changes %}
-{% call card('Missing products', 'Detection has not seen these products in two complete scans. They stay in the inventory and are still checked for CVEs.') %}
+{% call card('Missing products', 'Detection has not seen these products in two complete scans. They stay in the inventory and are still checked for CVEs.', id='missing-products') %}
 {% if not sync_view.evidence %}
 <p>{{ sync_waiting }} <a href="{{ url_for('web.detection', client=client) }}">Open Detection</a>.</p>
 {% elif not sync_view.evidence.complete %}
