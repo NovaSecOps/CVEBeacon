@@ -154,11 +154,22 @@ def latest_successful_scan(path: str | Path) -> ScanInfo | None:
     return _read(path, _latest_successful_scan, None)
 
 
-def latest_recorded_scan(path: str | Path) -> sqlite3.Row | None:
+def latest_recorded_scan(path: str | Path, client: str | None = None) -> dict | None:
     """Include saved observations with incomplete coverage on the job page."""
-    return _read(path, lambda db: db.execute(
-        "SELECT completed_at, status, coverage_unknown_count FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1"
-    ).fetchone(), None)
+    def read(db):
+        scan = db.execute(
+            "SELECT run_id, completed_at, status, coverage_unknown_count FROM runs "
+            "ORDER BY completed_at DESC, rowid DESC LIMIT 1"
+        ).fetchone()
+        if not scan:
+            return None
+        if client and scan["status"] == "completed" and scan_client_name(db, scan["run_id"], client) == client:
+            earlier = db.execute("SELECT 1 FROM runs WHERE status='completed' AND run_id<>? LIMIT 1",
+                                 (scan["run_id"],)).fetchone()
+            return dict(scan, client=client, progress=bool(earlier))
+        return dict(scan)
+
+    return _read(path, read, None)
 
 
 def _requested_names(cve_ids: Iterable[str]) -> dict[str, str]:

@@ -1201,8 +1201,16 @@ Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
-should also be able to choose **Run a scan now for all clients**. When an inventory is
-readable, its detail page shows whether the installed native schedule includes
+should also be able to choose **Run a scan now for all clients**.
+
+Starting a scan from a named client's inventory page checks the whole
+inventory. The job address includes the client name. Anyone with `view`
+can open that address. If the scan succeeded, is still the latest and
+included that client, **Results for** the client opens their findings.
+**Client progress** compares the latest two successful scans when both
+exist. **View latest findings** opens results for the whole inventory.
+
+When an inventory is readable, its detail page shows whether the installed native schedule includes
 scans; the Inventory index does not. Changing the schedule requires
 `manage_schedule`. The **Both** command appears only on the **Install or
 update** form, and only when watch mode is enabled and managed inventory is on

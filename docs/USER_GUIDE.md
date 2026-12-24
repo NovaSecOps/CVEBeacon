@@ -273,8 +273,12 @@ contact is for reference and receives no automatic notifications.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now for all clients** if you have the `run` permission. Scheduled
-   scans pick up saved changes automatically. If your schedule runs only
+5. Choose **Run a scan now for all clients** if you have the `run` permission.
+   The scan checks the whole inventory. If you started it from a named
+   client's page, choose **Results for** that client when the scan succeeds.
+   Choose **View latest findings** for the whole inventory.
+
+   Scheduled scans pick up saved changes automatically. If your schedule runs only
    watch jobs, use **Operations → Schedule** and choose a schedule that includes
    scans when the **Install or update** form is shown; a monitoring timer's
    editor changes timing only. Every saved inventory is included in normal
