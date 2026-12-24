@@ -10,6 +10,66 @@ account and trusted administrators. Use one backup store per installation.
 Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 `restore-kept/`. Two installations sharing a directory have independent locks.
 
+## Moving to a new server or starting again after a loss
+
+Keep the original untouched. Only use a trusted copy. Checksums cannot prove who made it.
+On the same operating system, install a compatible [release](UPGRADING.md) with
+`backup import` (after 0.7.0). Stop timers, the dashboard, updater and all other writers.
+Skip setup, first runs and creating an administrator. Extra databases (a null `role`
+in `manifest.json`) need the original ID folder and [paths](#command-line) omitted from downloads.
+
+1. As the new service account, start in an empty private folder. Use writable copies
+   owned by that account (Linux folders 700, files 600, Windows owner-only ACLs).
+   For [Docker](CONTAINERS.md), work in `/config` in a one-off container with writable
+   folders for configuration, keys and state. Use paths inside the container.
+2. Put the copied ID folder outside the installation. For a trusted download,
+   unpack the tar or tar.gz there into an empty folder first. Check rights again.
+   Replace `COPY` with the full path to the folder containing `manifest.json`,
+   quoted if needed. Replace `BACKUP_ID` with that folder's name.
+3. Copy its `config.toml` here as `cvebeacon.toml`. Edit only this new file. Update
+   `database` under `[state]` and `[watch]`, and paths for reports, inputs and keys.
+   Set `[backup]` directory to an empty folder. Keep rule and channel names. For
+   managed inventory alone, use `managed = true` under `[inventory]`. Put back
+   [separate files](#files-to-copy-separately) outside managed folders and restore environment values.
+4. Before running any command, supply every referenced key file. In `manifest.json`,
+   match each `secrets` entry's `file` to its `references`. Copy the numbered file
+   unchanged to the new path (`watch.channels.hook.url` means the `url_file` for `hook`).
+   Recover omitted keys separately or reissue them. Stop if a required file is missing.
+
+Import checks the copy and saves it with **your edited configuration** in the new
+store. Allow room for another copy and [temporary files](#compress-scan-history).
+Run one command at a time. Stop on errors, unexpected counts or missing data.
+
+```console
+cvebeacon backup import COPY
+cvebeacon backup verify BACKUP_ID
+```
+
+Expect `imported`, then `verified` and, for managed files, `managed data included`.
+Check the date, databases and keys before answering `y`. Expect `restored` and
+`Managed files restored` if included. Skip checks for features you never used.
+
+```console
+cvebeacon backup restore BACKUP_ID
+cvebeacon doctor --allow-watch-only --local-state
+cvebeacon inventory validate
+cvebeacon users list
+cvebeacon watch rules check
+cvebeacon watch status
+cvebeacon watch events --pending
+cvebeacon doctor
+```
+
+Run the [archive check](#unfinished-inventory-changes). Expect `complete` for each archived client.
+Check for `ok`, expected assets, users, rules, stored CVEs and the
+last NVD cursor. Start the [dashboard](DEPLOY.md) privately. Sign in with a saved account.
+Check access, clients and findings. Review waiting and unsure deliveries with recipients.
+Alerts sent after the backup can repeat. Run `cvebeacon scan`, then `cvebeacon watch run`
+once if used. Check results and Watch status before retrying. Avoid a new baseline or full
+evaluation. Rebuild the [updater](UPGRADING.md#supported-updater-installations) if used.
+[Restore schedules](DEPLOY.md) last with the new account and paths. Check the time zone,
+times and pauses before enabling. Keep paused jobs off.
+
 ## What a backup contains
 
 One backup is a private directory named after its UTC creation time:
@@ -156,6 +216,18 @@ backup taken at the same point in time, keeping their owner-only permissions.
 - custom snapshot files and their manifests, wherever they are stored, including
   inside `web-inventory/` (generated client snapshots are already included when
   they have recognized names).
+- omitted keys, environment files and values, including any shared dashboard
+  password hash, and access to a saved administrator account.
+- schedule commands, units, tasks, time zone, pauses and `schedule.json` beside
+  the state database. Without this file, `run --if-due` uses 07:00 and 19:00 local time.
+- the deployed version, service and proxy settings, certificates, container mounts,
+  updater policy and trusted signing keys. Rebuild installed code from trusted releases.
+  Keep any reports, job logs and configuration editor history you need separately.
+
+Passwords and roles return to their saved values. Reapply later changes, including
+disabled accounts, before opening access. In Docker, restore read-only mounts for
+configuration and keys before restarting normal services. On Windows, check that
+the new service account owns private copies and is the only account with access.
 
 Always copy these by hand, even when they sit inside a managed folder. Verify
 checks every file recorded in the manifest, including managed data, so it does
@@ -172,7 +244,8 @@ you want to keep the stored results and last-run times, copy only its
 
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths on the original operating system. If only the managed
+names those same paths on the original operating system. For new paths,
+[import a copy first](#moving-to-a-new-server-or-starting-again-after-a-loss). If only the managed
 folders have moved, `--no-managed` skips them but does not translate database
 paths between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
@@ -230,10 +303,9 @@ Host-exposure consent is inactive after a restore that starts, including a dashb
 restore that keeps the live account database and a failed restore after the
 restore generation is written; a restore refused before it starts leaves consent
 unchanged. Review the disclosure and enable a client again
-only if you choose to. A dashboard download is a tar archive for export only.
-Restore uses the original local backup directory, which is the configured
-`[backup].directory` or the default `backups` directory beside the state
-database. Keep that directory and not only a downloaded archive.
+only if you choose to. You cannot restore a download directly. Restore uses
+the configured `[backup].directory` or the default `backups` directory beside
+the state database. Keep a verified ID folder off the server.
 
 Each SQLite file is copied with SQLite's online backup API, integrity-checked,
 and hashed. A normal file copy is not sufficient while a database is using WAL.
@@ -366,9 +438,16 @@ missing or changed. `create` prints the skipped entry count when it is not zero
 and exits 1 when the backup was saved but managed data failed. A restore reports
 when its safety copy lacks managed data and still succeeds.
 
-Create, verify, restore, prune and dashboard download take the shared run
+Create, import, verify, restore, prune and dashboard download take the shared run
 locks. Restore is refused while another run or a dashboard job is active, and
 says what to stop or wait for.
+
+`backup import` keeps the original ID and date. It checks all saved files,
+including the original configuration. The new copy uses the current configuration,
+matches databases by role (state, Watch, accounts and jobs) and checks that included
+keys match their new files. It leaves live databases alone. If the ID already
+exists, check the store and use a separate empty one. Keep the source until you
+have tested recovery. See [moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss).
 
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery
@@ -491,7 +570,10 @@ the warning to open the matching backup. Type its identifier and choose
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the
 signed-in administrator. A failed job retains its log and outcome.
-Downloads are assembled from the verified backup on request and streamed from
+Before downloading, check for extra databases and keep separate copies of
+schedules, environment settings and omitted keys. Follow
+[moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss)
+to import an unpacked download. Downloads are assembled from the verified backup on request and streamed from
 a temporary file; no archive is retained on disk. The archived manifest uses
 relative backup names instead of local filesystem paths. The configuration file
 itself is included verbatim, including any legacy inline endpoint values, so

@@ -731,7 +731,7 @@ shodan_internetdb_enabled = {str(enabled).lower()}
     config_b = write_config_for("data_b", False)
     assert shodan_internetdb.restore_generation(config_b) is None
     for managed in (True, False):
-        with pytest.raises(backup.BackupError, match="data folder"):
+        with pytest.raises(backup.BackupError, match="data folder.*backup import"):
             backup.restore(config_b, created.id, include_managed=managed)
         assert load_config(path).database_path == config_b.database_path
         assert shodan_internetdb.restore_generation(config_a) == before
@@ -1539,6 +1539,8 @@ def test_dashboard_permission_boundary_csrf_audit_and_restore(tmp_path):
                  "/backups/prune", "/backups/download"):
         assert client.post(path).status_code == 400
 
+    empty = client.get("/backups/").text
+    assert "No backups in this folder" in empty and "backup import" in empty
     response = _submit(client, "/backups/create", include_secrets="yes")
     assert response.status_code == 303
     assert _wait(app, _job_id(response)).operation == "backup-create"
@@ -1613,8 +1615,9 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     ) in visible
     assert "review the disclosure and enable a client again only if you choose" in visible
     assert "restore generation" not in visible
-    assert "downloads are for export only" in visible
-    assert "original local backup directory" in visible
+    assert visible.index("backup import") < visible.index(created.id.casefold())
+    assert "cannot restore a download directly" in visible
+    assert "extra databases" in visible and "schedule" in visible
 
     viewer_page = viewer.get("/backups/")
     assert viewer_page.status_code == 200
@@ -1624,7 +1627,7 @@ def test_backups_page_warns_about_separate_copies_and_manifest_only_verify(tmp_p
     assert second.id.casefold() not in viewer_visible
     for hidden_text in (
         "archived clients", "verify checks every file in the manifest",
-        "downloads are for export only", "host lookups stay off", "command-line restore",
+        "backup import", "host lookups stay off", "command-line restore",
     ):
         assert hidden_text not in viewer_visible
 
@@ -1650,7 +1653,8 @@ def test_backup_docs_cover_managed_data_separate_copies_and_export_scope():
     assert "failed restore after the restore generation" in lowered
     assert "only if you choose" in lowered and "enable a client again" in lowered
     assert lowered.count("verify checks every file recorded in the manifest, including managed data") == 1
-    assert "tar archive for export only" in lowered and "original local backup directory" in lowered
+    assert "cannot restore a download directly" in lowered and "backup import" in lowered
+    assert "extra databases" in lowered and "schedule.json" in lowered
     assert "`web-exposure/`" in lowered
     assert "does not need to be copied for a complete backup" in lowered
     assert "do not copy or restore `restore-generation`" in lowered

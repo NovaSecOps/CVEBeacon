@@ -718,7 +718,7 @@ def backup_path(config: AppConfig, backup_id: str) -> Path:
     root = backup_root(config)
     path = root / backup_id
     if path.is_symlink() or not path.is_dir():
-        raise BackupError("backup not found")
+        raise BackupError(f"backup not found in {root}. On a new server, use backup import with the copied ID folder.")
     if path.resolve().parent != root.resolve():
         raise BackupError("invalid backup location")
     return path
@@ -813,8 +813,15 @@ def _absolute_backup_path(value):
     return False
 
 
-def _load_manifest(source: Path, *, summary_only=False) -> dict:
+def _load_manifest(source: Path, *, summary_only=False, importing=False) -> dict:
     manifest = _read_manifest(source / BACKUP_MANIFEST)
+    archived = manifest.get("archived") is True
+    if archived and not importing:
+        raise BackupError("Move the unpacked download outside the store and use backup import with its ID folder.")
+
+    def valid_path(value, exported):
+        return (isinstance(value, str) and value == exported) if archived else _absolute_backup_path(value)
+
     version = manifest.get("version")
     if type(version) is not int or version not in (1, 2, 3) or manifest.get("id") != source.name:
         raise BackupError("invalid backup manifest version or identity")
@@ -838,16 +845,17 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
     expected: dict[str, tuple[int, str]] = {}
     schema_versions = {}
     compressed = False
-    for row in databases:
+    for index, row in enumerate(databases):
         if not isinstance(row, dict):
             raise BackupError("invalid backup database entry")
         path = row.get("path")
-        if not _absolute_backup_path(path) or path in seen_paths:
+        exported = row.get("backup") if row.get("exists") else f"absent-{index}.db"
+        if not valid_path(path, exported) or path in seen_paths:
             raise BackupError("invalid backup database path")
         seen_paths.add(path)
         if type(row.get("exists")) is not bool:
             raise BackupError("invalid backup database existence marker")
-        if version == 3 and ("role" not in row or "schema" not in row):
+        if (version == 3 or importing) and ("role" not in row or "schema" not in row):
             raise BackupError("missing backup database role or schema")
         role = row.get("role")
         if role is not None and (not isinstance(role, str) or role not in {"state", "watch", "users", "jobs"}):
@@ -886,7 +894,7 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
         raise BackupError("invalid backup configuration checksum")
     if type(config_row.get("mode")) is not int:
         raise BackupError("invalid backup configuration mode")
-    if not _absolute_backup_path(config_row.get("source")):
+    if not valid_path(config_row.get("source"), "config.toml"):
         raise BackupError("invalid backup configuration path")
     expected["config.toml"] = (config_row["size"], config_row["sha256"])
     secrets = manifest.get("secrets")
@@ -905,7 +913,7 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
                 or any(not isinstance(item, str) or not item for item in references)
                 or references[0] != row["reference"]):
             raise BackupError("invalid backup secret references")
-        if not _absolute_backup_path(row.get("path")):
+        if not valid_path(row.get("path"), name):
             raise BackupError("invalid backup secret path")
         if not _valid_size(row.get("size")) or not _valid_hash(row.get("sha256")) or type(row.get("mode")) is not int:
             raise BackupError("invalid backup secret checksum")
@@ -1071,9 +1079,9 @@ def _verify_database(path, row):
         raise BackupError(f"backup database schema differs: {row['backup']}")
 
 
-def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=None) -> tuple[Backup, dict]:
-    source = backup_path(config, backup_id)
-    manifest = _load_manifest(source)
+def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=None, import_from=None) -> tuple[Backup, dict]:
+    source = import_from or backup_path(config, backup_id)
+    manifest = _load_manifest(source, importing=import_from is not None)
     managed_section = manifest.get("managed")
     managed_names = set()
     if isinstance(managed_section, dict) and managed_section.get("status") == "included":
@@ -1218,6 +1226,55 @@ def verify(config: AppConfig, backup_id: str) -> Backup:
         raise _failure("backup verification", exc) from None
 
 
+def _import_backup(config, source, targets):
+    """Make a local copy with reviewed paths. Never write to the saved targets."""
+    if not BACKUP_ID.fullmatch(source.name):
+        raise BackupError("Choose the folder named with the backup ID. Unpack a dashboard download first.")
+    private_directory(source, owner_only=True, create=False)
+    if os.path.lexists(source / "secrets"):
+        private_directory(source / "secrets", owner_only=True, create=False)
+    saved, manifest = _verify(config, source.name, import_from=source)
+    _refuse_newer(manifest)
+    rows = manifest["databases"]
+    if len(rows) != len(targets) or {row["role"] for row in rows} != targets.keys():
+        raise BackupError("Cannot map extra or missing databases. Restore the original folder at the original paths.")
+    for row in rows:
+        row["path"] = str(targets[row["role"]])
+    keys = {frozenset(refs): path for path, refs in _secret_files(config).items()}
+    for row in manifest["secrets"]:
+        path = keys.get(frozenset(row.get("references", [row["reference"]])))
+        if not path or digest(path) != row["sha256"]:
+            raise BackupError("Match each saved key file to its references in the new configuration before import.")
+        row["path"] = str(path)
+    manifest.pop("archived", None)
+    local = _file_row("config.toml", config.config_path)
+    manifest["config"].update(local, source=str(config.config_path))
+    next(row for row in manifest["files"] if row["name"] == "config.toml").update(local)
+    manifest["total_size"] = sum(row["size"] for row in manifest["files"])
+    _validate_restore(config, config, manifest, {}, include_managed=saved.managed == "included")
+    target = backup_root(config) / saved.id
+    if os.path.lexists(target):
+        raise BackupError(f"{target} already exists. Use a separate empty backup store.")
+    _require_space((target.parent, manifest["total_size"]))
+    _private_backup_directory(target.parent, create=True)
+    _exclusive_directory(target)
+    try:
+        if manifest["secrets"]:
+            private_directory(target / "secrets", owner_only=True)
+        for row in manifest["files"]:
+            name = row["name"]
+            original = config.config_path if name == "config.toml" else source / name
+            folders._copy(original, target / name, row["sha256"])
+        if manifest["secrets"]:
+            _sync_directory(target / "secrets")
+        _write_manifest(target, manifest)
+    except BaseException:
+        shutil.rmtree(target)
+        raise
+    _sync_directory(target)
+    _sync_directory(target.parent)
+
+
 def _active_jobs(config: AppConfig) -> list[dict]:
     path = jobs_database(config)
     if not path.is_file():
@@ -1323,7 +1380,7 @@ def _check_data_folder(config, database):
     if database.parent.resolve() != config.database_path.parent.resolve():
         raise BackupError(f"This backup keeps its data in {database.parent}, but this installation uses the data folder "
                           f"{config.database_path.parent}. Set [state] database to {database} and [backup] directory "
-                          f"to {backup_root(config)}, then restore again.")
+                          f"to {backup_root(config)}, then restore again. On a new server, use backup import first.")
 
 
 def _preflight_data_folder(config, backup_id):
@@ -1389,7 +1446,7 @@ def _validate_restore(config: AppConfig, restored: AppConfig, manifest: dict,
             if target not in secrets and not legacy:
                 raise BackupError("restore target is outside the configured secret files")
         elif not (_inside(target, current_data) or target in configured):
-            raise BackupError("restore target is outside the configured state")
+            raise BackupError("restore target is outside the configured state. On a new server, use backup import first.")
         if target.exists() and not target.is_file():
             raise BackupError("restore target is not a regular file")
     if any(_inside(path, root) for path in seen for root in exposure):
@@ -2128,12 +2185,27 @@ def cli(args, config: AppConfig) -> int:
 
 def _cli(args, config: AppConfig) -> int:
     command = args.backup_command
+    if command == "import":
+        try:
+            source = args.folder.resolve()
+            targets = {role: path for path, role in _configured_databases(config)}
+            paths = [config.config_path, backup_root(config), *targets.values(), *_secret_files(config)]
+            if len(set(targets.values())) != len(targets) or any(p.resolve().is_relative_to(source) for p in paths):
+                raise BackupError("Use separate database paths and keep the copied folder outside the installation.")
+            with _locked(config, "backup-create"):
+                if warning := folders.warning(config):
+                    raise BackupError(warning)
+                _import_backup(config, args.folder.absolute(), targets)
+        except (OSError, sqlite3.Error) as exc:
+            raise _failure("backup import", exc) from None
+        print(f"imported {args.folder.name} with the current configuration. Check it with backup verify {args.folder.name}.")
+        return 0
     if command == "list":
         if warning := folders.warning(config):
             print(warning, file=sys.stderr)
         backups = list_backups(config)
         if not backups:
-            print("no backups")
+            print(f"no backups in {backup_root(config)}. On a new server, use backup import with the copied ID folder.")
             return 0
         for backup in backups:
             state = "ok" if backup.valid else "invalid: " + (backup.error or "unknown")
