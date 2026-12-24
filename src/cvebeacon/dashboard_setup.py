@@ -105,6 +105,7 @@ class Setup:
     open: bool
     sync_at: str | None = None
     sync_failures: tuple[str, ...] | None = None
+    sync_updated: tuple[str, ...] = ()
     timer: dict | None = None
 
     @classmethod
@@ -551,6 +552,9 @@ def _timer_status(config: AppConfig):
         timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
                      next_run=format_timestamp(upcoming.isoformat()),
                      overdue=format_timestamp((start or due).isoformat()) if overdue else None)
+    except scheduling.ScheduleClockError:
+        timer.update(clock_error=True, next_run="Unknown",
+                     start=format_timestamp(saved.last_start.isoformat()) if saved.last_start else "Never")
     except (CVEBeaconError, OSError, ValueError, OverflowError):
         timer.update(start="Unknown", next_run="Unknown")
     return timer
@@ -628,6 +632,12 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     )
     sync_at = (meta or {}).get("last_sync_at")
     failures = (meta or {}).get("last_sync_failures")
+    updated = tuple(
+        name for name in config.watch.sources
+        if sync_at and meta.get(f"sync_{name}_success_at") == sync_at
+        and not meta.get(f"sync_{name}_error")
+    )
     return replace(Setup.from_steps(steps), timer=timer,
                    sync_at=sync_at if _age(sync_at, now) is not None else None,
+                   sync_updated=updated,
                    sync_failures=_failure_names(failures) if failures is not None else None)

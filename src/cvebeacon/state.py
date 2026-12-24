@@ -30,8 +30,10 @@ from .optional_sources import (
 from .reconcile import CVSS_CONFLICT
 from .sources.common import cve_id, cvss_metrics
 from .watch.directories import ensure_private_directory
+from .watch.reported import format_timestamp
 
 SCHEMA_VERSION = 3
+INTERRUPTED_SCAN = "Scan interrupted. Completion time records when the interruption was detected."
 COVERAGE_WEEKS = 12
 RECENT_ROW_LIMIT = 2_000
 _RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
@@ -41,6 +43,17 @@ _RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def scan_clock_warning(completed: str | None, now: datetime) -> str | None:
+    try:
+        if completed and datetime.fromisoformat(completed) > now:
+            stamp = format_timestamp(completed, seconds=True)
+            return (f"The clock was wrong. A scan is dated {stamp}. "
+                    "Home and Findings won't show newer scans until a scan is saved at or after that time.")
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
 
 
 def _utc(value: datetime) -> datetime:
@@ -333,8 +346,25 @@ def _retain_package_names(saved: dict, other: dict) -> None:
     target["aliases"] = sorted(aliases - {None, target["cve_id"]})
 
 
+def _newer_epss(old: dict, new: dict, item: dict) -> bool:
+    """Match the dated product score to its evidence before replacing either."""
+    if not new["cve_id"] or old["cve_id"] != new["cve_id"] or item["role"] != "predictive_enrichment":
+        return False
+    # The EPSS adapter validates dates and Finding.to_dict writes ISO calendar dates.
+    prior, stamp = old.get("epss_date"), new["epss_date"]
+    if not stamp or (prior is not None and (not isinstance(prior, str) or stamp <= prior)):
+        return False
+    score = score_or_none(new["epss_score"], 1)
+    percentile = score_or_none(new["epss_percentile"], 1)
+    details = item["details"]
+    return (score is not None and percentile is not None
+            and details.get("cve_id", new["cve_id"]) == new["cve_id"]
+            and details.get("score_date") == stamp
+            and details.get("score") == score and details.get("percentile") == percentile)
+
+
 def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
-    """Keep the previous judgement and only advance confirmed risk indicators."""
+    """Refresh independent evidence and report only new listings or higher CVSS."""
     old, new = previous["vulnerability"], current["vulnerability"]
     asset = Asset(**current["asset"])
     same_target = Asset(**previous["asset"]).target_key == asset.target_key
@@ -348,9 +378,16 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
                    if (key := cve_id(name))}
     listed = set()
     fresh = []
+    refreshed_epss = False
     for item in current["evidence"]:
         source = item["source"]
         if source in OPTIONAL_SOURCES:
+            fresh.append(item)
+        elif (source == "epss" and same_target and asset.identity_path in {"product", "cpe"}
+              and health.get(source) == HealthStatus.OK and _newer_epss(old, new, item)):
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                old[key] = new[key]
+            refreshed_epss = True
             fresh.append(item)
         elif (not excluded and source in _LISTS and health.get(source) == HealthStatus.OK
               and new[source] is True and old.get(source) is not True and item["role"] == "known_exploitation"):
@@ -392,6 +429,7 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
     previous["evidence"] = [
         item for item in previous["evidence"]
         if item["source"] not in OPTIONAL_SOURCES and item["source"] not in listed
+        and not (refreshed_epss and item["source"] == "epss")
         and not (scores and item["role"] == "cvss")
     ] + fresh + scores
     return bool(listed or scores)
@@ -970,6 +1008,17 @@ class StateStore:
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"scan state transaction failed: {exc}") from exc
         return run_id, event_ids
+
+    def recover_scan_attempts(self) -> str | None:
+        """Under the exclusive scan lock, close abandoned attempts and read the latest scan time."""
+        if not self.path.is_file():
+            return None
+        with self.transaction() as db:
+            if [r[0] for r in db.execute("SELECT version FROM schema_info")] != [SCHEMA_VERSION]:
+                return None
+            db.execute("UPDATE scan_attempts SET status='failed', completed_at=?, message=? WHERE status='running'",
+                       (_timestamp(), INTERRUPTED_SCAN))
+            return db.execute("SELECT max(completed_at) FROM runs").fetchone()[0]
 
     def start_scan(self) -> str:
         self.initialize()

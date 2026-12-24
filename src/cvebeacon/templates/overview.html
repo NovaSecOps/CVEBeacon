@@ -23,10 +23,11 @@
 {% set same_minute = data.successful and attempt and data.successful.run_id != attempt.run_id
     and watch_stamp(data.successful.completed_at) == watch_stamp(attempt.started_at) %}
 {% if not inventory_configured %}{{ inventory_notice() }}{% endif %}
-{% if inventory_configured or setup.sync_at or home.failure or timer %}
-{% set warning = data.failed or data.inventory_incomplete or home.scan_error or (data.latest and data.stale)
-    or setup.sync_failures or home.failure or (timer and (timer.overdue or timer.failed)) %}
+{% if inventory_configured or setup.sync_at or home.failure or timer or clock_warning %}
+{% set warning = clock_warning or data.failed or data.inventory_incomplete or home.scan_error or (data.latest and data.stale)
+    or setup.sync_failures or home.failure or (timer and (timer.overdue or timer.failed or timer.clock_error)) %}
 {% call callout('warning' if warning else 'info') %}
+{% if clock_warning %}<div class="home-run">{{ clock_warning }}</div>{% endif %}
 {% if inventory_configured %}
 {% if home.scan_error %}
 <p>Scan data could not be checked. Inventory counts are not known.</p>
@@ -36,20 +37,23 @@
 <div class="home-run"><strong>Last successful full scan</strong> {% if data.successful %}{{ watch_stamp(data.successful.completed_at, seconds=same_minute) }} ({{ home.success_age ~ ' old' if home.success_age else 'age not known' }}){% else %}None recorded{% endif %}</div>
 {% if attempt %}
 {% set incomplete = data.latest and data.latest.status == 'failed' and data.latest.run_id == attempt.run_id %}
-<div class="home-run">{% if nav_can.view %}<a href="{{ url_for('sources' if incomplete else 'operations.index') }}">Latest attempt</a>{% else %}Latest attempt{% endif %} {{ run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at, seconds=same_minute) }}
-{% if incomplete %} · Scan coverage was incomplete.
+<div class="home-run">{% if nav_can.view %}<a href="{{ url_for('sources' if incomplete else 'operations.index') }}">Latest attempt</a>{% else %}Latest attempt{% endif %} {{ 'Interrupted' if interrupted else run_labels.get(attempt.status, 'Not known') }} · {{ watch_stamp(attempt.started_at, seconds=same_minute) }}
+{% if interrupted %} · Detected {{ watch_stamp(attempt.completed_at) }}. {{ 'Scan saved.' if attempt.run_id else 'No scan result was saved.' }}
+{% elif incomplete %} · Scan coverage was incomplete.
 {% elif attempt.status == 'failed' and not attempt.run_id %} · No scan result was saved.
 {% elif attempt.status == 'failed' %} · Scan saved. A later step failed.{% endif %}</div>
 {% endif %}
 {% if data.inventory_incomplete or data.failed or (data.latest and data.stale) %}
 <div class="home-run">{% if data.inventory_incomplete %}Inventory unavailable. An inventory source could not be read. {% for warning in data.inventory_warnings %}{{ warning }} {% endfor %}{% endif %}
-{{ scan_warning(data, show_failure=false) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</div>
+{{ scan_warning(data, show_failure=false, show_stale=not clock_warning) }}{% if data.latest and home.inventory_state == 'uncertain' %}The numbers below come from the last stored result and may be incomplete.{% else %}Current coverage is not known.{% endif %}</div>
 {% endif %}
 {% endif %}
 {% endif %}
 {% if setup.sync_at %}
 <div class="home-run"><strong>Last Watch sync</strong> {{ 'Result unknown' if setup.sync_failures is none else 'Failed' if setup.sync_failures else 'Finished' }} · {{ watch_stamp(setup.sync_at) }}
-{% if setup.sync_failures %} · Could not update {{ setup.sync_failures|join(', ')|replace('_', ' ')|upper }}. <a href="{{ url_for('watch.overview') }}">Check sources</a>{% endif %}</div>
+{% if setup.sync_failures %} · Could not update {{ setup.sync_failures|join(', ')|replace('_', ' ')|upper }}.
+{% if setup.sync_updated %}Updated {{ setup.sync_updated|join(', ')|replace('_', ' ')|upper }}.{% endif %}
+<a href="{{ url_for('watch.overview') }}">Check sources</a>{% endif %}</div>
 {% endif %}
 {% if home.failure %}
 {% set stamp, kind, state = home.failure %}
@@ -59,6 +63,7 @@
 {% if timer and timer.paused %}
 <div class="home-run"><strong>Schedule is paused</strong>{% if timer.since %} since {{ timer.since }}{% endif %} · {% if nav_can.schedule %}<a href="{{ url_for('operations.schedule') }}">Open Schedule</a>{% else %}Ask an administrator to resume it.{% endif %}</div>
 {% elif timer %}
+{% if timer.clock_error %}<div class="home-run"><strong>Scheduled runs are skipped.</strong> The server clock is more than five minutes behind the schedule history. Check the server time.</div>{% endif %}
 <div class="home-run">{% if timer.running %}<strong>A run is in progress</strong>
 {% elif timer.overdue %}<strong>No scheduled {{ 'scan' if inventory_configured else 'run' }}{{ ' recorded' if timer.start == 'Never' }} since {{ timer.overdue }}</strong>
 {% elif timer.start %}<strong>Last scheduled start</strong> {{ timer.start }}

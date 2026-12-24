@@ -595,6 +595,16 @@ timer, compare the [scheduled times and results](DASHBOARD.md#home).
 If the scan is old or the latest attempt failed or is unfinished, Home shows
 a warning and the last known counts. A zero says **Not known**, including
 in the severity breakdown. Asset coverage warnings alone do not hide zeros.
+
+If a scan stops unexpectedly, the next inventory run or timer check that
+gets the scan lock marks the attempt as interrupted. A saved result stays
+in the scan history.
+
+If the clock was wrong and a stored scan is dated in the future, **Home**,
+`scan` and `run` show the stored time in UTC. **Home** and **Findings**
+can miss newer results until another scan is saved at or after that time.
+Check the server clock and run a scan then.
+
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,
@@ -627,6 +637,8 @@ Source health is recorded per asset and source. Home summarises observations by 
 Empty independent product searches and disabled core sources leave coverage unconfirmed. KEV membership is `null` when unavailable, `false` when a healthy catalogue does not list the CVE, and `true` when listed. VulnCheck KEV is unavailable without a token; that state is `off: no token`, not a source failure. A Shodan CVEDB lookup cap or truncated discovery result is degraded health for that source only. None of these values implies absence of exploitation outside that catalogue. Reports are fresh query results; they do not contain notification delivery state. Inspect SQLite deliveries for channel acceptance details.
 
 During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
+
+When a scan keeps an earlier product assessment, a newer EPSS score for the same target and CVE still replaces the old one. This includes decreases. The score, percentile, date and evidence update together. A failed, missing or older answer leaves them unchanged. In Findings and on the asset page, open **Evidence and assessment** to see the EPSS date. It can be later than **Last observed**. EPSS alone creates no scan alert or history event.
 
 When a core source or KEV list recovers for the same target, monitoring updates the evidence silently if applicability, rejection status, score, CVSS version and positive KEV listings are unchanged. Changes to affected versions still trigger alerts during an EPSS outage or a package metadata outage when OSV is healthy.
 

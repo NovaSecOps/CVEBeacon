@@ -473,12 +473,16 @@ def _start_of_local_day(now):
     return _slot_instant(datetime.combine(now.date(), datetime_time.min), now.tzinfo)
 
 
+class ScheduleClockError(SchedulingError):
+    """Saved schedule history is ahead of the server clock."""
+
+
 def _schedule_window(schedule: TimerSchedule, now: datetime) -> datetime:
     current = _history_instant(now)
     start = _history_instant(schedule.last_start) if schedule.last_start is not None else None
     baseline = _history_instant(schedule.eligible_since) if schedule.eligible_since is not None else None
     if any(value is not None and value - current > _HISTORY_SKEW for value in (start, baseline)):
-        raise SchedulingError("schedule history is too far in the future")
+        raise ScheduleClockError("schedule history is too far in the future")
     if schedule.every_hours is not None:
         return current if start is None else start + timedelta(hours=schedule.every_hours)
     day = now.date()
