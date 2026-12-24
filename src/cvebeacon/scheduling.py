@@ -1249,6 +1249,13 @@ def _host_system(system: str) -> str:
     return resolved
 
 
+def _console_output_cp() -> int:
+    if os.name != "nt":
+        return 0
+    import ctypes
+    return ctypes.windll.kernel32.GetConsoleOutputCP()
+
+
 def _command_text(value, *, windows=False) -> str:
     if isinstance(value, bytes):
         if value.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -1258,6 +1265,9 @@ def _command_text(value, *, windows=False) -> str:
                 return value.decode("utf-16-le", errors="replace")
             if value.startswith(b"\x00"):
                 return value.decode("utf-16-be", errors="replace")
+            page = _console_output_cp()
+            if page and not value.startswith(b"\xef\xbb\xbf"):
+                return value.decode(f"cp{page}", errors="replace")
             try:
                 return value.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -1298,8 +1308,17 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
     if result.returncode == 0:
         summary = _describe_windows_xml(stdout)
         return summary or stdout.strip()
-    message = f"{stdout}\n{stderr}".casefold()
-    if any(value in message for value in ("cannot find", "not found", "does not exist", "nicht finden")):
+    message = (stderr.strip() or stdout.strip()).casefold().split(":", 1)[-1]
+    if message.strip().rstrip(".") in {
+        "not found", "task not found", "the system cannot find the file specified",
+        f'the specified task name "{WINDOWS_TASK.casefold()}" does not exist in the system',
+        "das system kann die angegebene datei nicht finden",
+        "le fichier spécifié est introuvable",
+        "le système ne peut pas trouver le fichier spécifié",
+        "o sistema não pode encontrar o arquivo especificado",
+        "o sistema não pode localizar o arquivo especificado",
+        "o sistema não conseguiu localizar o ficheiro especificado",
+    }:
         return "not installed"
     raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
 

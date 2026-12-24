@@ -955,6 +955,7 @@ def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-8", "utf-8-sig", "cp850"])
 def test_windows_task_with_umlauts(tmp_path, monkeypatch, encoding):
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_console_output_cp", lambda: 0)
     monkeypatch.setattr(scheduling, "WINDOWS_OEM", "cp850")
     site = tmp_path / "Büro München"
     site.mkdir()
@@ -969,6 +970,57 @@ def test_windows_task_with_umlauts(tmp_path, monkeypatch, encoding):
     summary = scheduling.status(run=query)
     assert "Müller" in summary and "Büro München" in summary
     assert scheduling.set_paused(config, True, run=query, dry_run=True)
+
+
+@pytest.mark.parametrize("page,encoding,name", [
+    (850, "cp850", "João"), (437, "cp437", "Ωmega"), (1252, "cp1252", "Élodie"),
+    (1252, "cp1252", "Ã©"), (65001, "utf-8", "João"), (437, "utf-16-le", "Élodie"),
+    (1252, "utf-8-sig", "Müller"), (850, "utf-16", "Ωmega"),
+])
+def test_windows_task_uses_console_page_for_account_and_paths(tmp_path, monkeypatch, page, encoding, name):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_console_output_cp", lambda: page)
+    monkeypatch.setattr(scheduling, "WINDOWS_OEM", "cp437" if page == 850 else "cp850")
+    site = tmp_path / name
+    monkeypatch.setattr(scheduling.sys, "argv", [str(site / "cvebeacon.exe")])
+    plan = scheduling.make_plan(site / "config.toml", times="08:30", run_logged_out=True, account=name)
+    xml = scheduling._windows_xml(plan, now=datetime(2026, 11, 26)).decode("utf-16")
+
+    def query(args, **kw):
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        return subprocess.CompletedProcess(args, 0, xml.encode(encoding))
+
+    summary = scheduling.status(run=query)
+    assert scheduling.native_schedule(summary, site / "config.toml", windows=True) == ("scan", None)
+    assert f"Account: {name}" in summary
+
+
+@pytest.mark.parametrize("page,detail,missing", [
+    (437, "FEHLER: Das System kann die angegebene Datei nicht finden.", True),
+    (850, "ERREUR : Le fichier spécifié est introuvable.", True),
+    (1252, "ERREUR : Le système ne peut pas trouver le fichier spécifié.", True),
+    (1252, "ERRO: O sistema não pode encontrar o arquivo especificado.", True),
+    (850, "ERRO: O sistema não pode localizar o arquivo especificado.", True),
+    (65001, "ERRO: O sistema não conseguiu localizar o ficheiro especificado.", True),
+    (1252, "ERREUR : Accès refusé.", False),
+    (850, "ERRO: Acesso negado.", False),
+    (437, "ERROR: The user account was not found.", False),
+])
+def test_windows_query_distinguishes_missing_task_from_error(monkeypatch, page, detail, missing):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_console_output_cp", lambda: page)
+    monkeypatch.setattr(scheduling, "WINDOWS_OEM", "cp437")
+
+    def query(args, **kw):
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        return subprocess.CompletedProcess(args, 1, b"", detail.encode(f"cp{page}"))
+
+    if missing:
+        assert scheduling.status(run=query) == "not installed"
+    else:
+        with pytest.raises(SchedulingError) as error:
+            scheduling.status(run=query)
+        assert detail in str(error.value)
 
 
 @pytest.mark.parametrize("reply", ["SUCCESS", "ERFOLGREICH"])
