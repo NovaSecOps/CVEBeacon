@@ -1,10 +1,13 @@
 """A completed inventory can contain inconclusive asset checks."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
+import json
 
+from openpyxl import load_workbook
 import pytest
 
-from cvebeacon import cli, dashboard, dashboard_inventory, dashboard_setup
+from cvebeacon import cli, dashboard, dashboard_inventory, dashboard_setup, state
 from cvebeacon.client_progress import client_progress
 from cvebeacon.clients import affected_clients, client_page
 from cvebeacon.config import load_config
@@ -15,7 +18,7 @@ from cvebeacon.models import Evidence, Vulnerability, utc_now
 from cvebeacon.sources.nvd import CPECandidate, NVDResult
 from cvebeacon.sources.osv import OSVResult
 from cvebeacon.state import StateStore
-from cvebeacon.stix import read_latest_successful_scan
+from cvebeacon.stix import export_stix, read_latest_successful_scan
 from cvebeacon.watch.messages import webhook_payload
 from cvebeacon.watch.statements import build_fields
 from test_client_progress import URL, plain
@@ -185,6 +188,72 @@ def test_only_completed_observations_replace_export_details(mixed, monkeypatch):
         snapshot = read_latest_successful_scan(config.database_path)
         assert snapshot.run_id == saved and len(snapshot.findings) == 1
         assert snapshot.findings[0].last_seen == snapshot.completed_at
+
+
+def test_known_product_epss_during_three_days_without_nvd(mixed, monkeypatch, tmp_path):
+    config, store, browser = mixed
+    config = replace(config, sources=replace(config.sources, epss_enabled=True))
+    inventory(config, [ROWS[0]])
+
+    def engine(cfg):
+        built = sources(cfg, problem="outage" if outage else "")
+        if outage:
+            built.euvd.search = lambda *args: []  # Only the saved target supplies this CVE.
+        built.epss.scores = lambda ids: {key: (score, percentile, today.date()) for key in ids}
+        return built
+
+    monkeypatch.setattr(cli, "QueryEngine", engine)
+    monkeypatch.setattr(cli, "_report_path", lambda cfg, kind: tmp_path / f"scan.{kind}")
+    monkeypatch.setattr(state, "_timestamp", lambda: today.isoformat())
+    for day, score, percentile in ((3, .05, .4), (4, .65, .95), (5, .2, .7), (6, 0.0, 0.0), (7, .1, .6)):
+        today = datetime(2026, 11, day, 12, tzinfo=timezone.utc)
+        stamp = today.date().isoformat()
+        outage = 4 <= day <= 6
+        assert cli._run_scan(config, report={4: "xlsx", 6: "json"}.get(day)) == (4 if outage else 0)
+        data = store.dashboard_snapshot()
+        row, = data["findings"]
+        saved = row["finding"]
+        if day == 3:
+            baseline = saved
+        assert data["assets"][0]["coverage"] == ("coverage_unknown" if outage else None)
+        assert row["last_seen"] == ("2026-11-03T12:00:00+00:00" if outage else today.isoformat())
+        assert saved["applicability"] == "affected"
+        assert len(store.history()) == 1
+        vuln = saved["vulnerability"]
+        assert (vuln["epss_score"], vuln["epss_percentile"], vuln["epss_date"]) == (score, percentile, stamp)
+        evidence, = [e for e in saved["evidence"] if e["source"] == "epss"]
+        assert evidence["source_timestamp"] == stamp
+        assert evidence["details"] == {"score": score, "percentile": percentile, "score_date": stamp}
+        if outage:
+            assert [e for e in saved["evidence"] if e["source"] != "epss"] == [
+                e for e in baseline["evidence"] if e["source"] != "epss"]
+
+        if day == 4:
+            book = load_workbook(tmp_path / "scan.xlsx")
+            headers, values = book["Findings"].values
+            fields = dict(zip(headers, values))
+            assert (fields["EPSS"], fields["EPSS Percentile"], fields["EPSS Date"]) == (score, percentile, stamp)
+            entry, = [r for r in book["Evidence"].values if r[2] == "epss"]
+            assert json.loads(entry[-1]) == evidence["details"]
+        if day == 6:
+            result, = json.loads((tmp_path / "scan.json").read_text(encoding="utf-8"))
+            assert result["coverage"] == "coverage_unknown"
+            reported, = result["findings"]
+            assert evidence in reported["evidence"]
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                assert reported["vulnerability"][key] == vuln[key]
+            for url in ("/findings", "/asset?asset_id=item-0"):
+                page = browser.get(url).text
+                assert "Retained observation" in page and "2026-11-03 12:00 UTC" in page
+                assert f"{score} · Percentile {percentile} · Date {stamp}" in page
+        if day in (6, 7):
+            path = export_stix(config.database_path, tmp_path / "stix.json", generated_at=today)
+            objects = json.loads(path.read_text(encoding="utf-8"))["objects"]
+            item, = [obj for obj in objects if obj["type"] == "vulnerability"]
+            assert item["name"] == PRODUCT and "epss" in item["x_cvebeacon_sources"]
+            assert item["modified"][:10] == ("2026-11-03" if outage else stamp)
+            assert "epss_score" not in item
+    assert store.history_event(store.history()[0]["event_id"])["finding"] == baseline
 
 
 def test_disabled_lookup_delivery_failure_and_partial_inventory(mixed, monkeypatch):
