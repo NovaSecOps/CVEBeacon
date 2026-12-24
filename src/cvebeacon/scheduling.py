@@ -1267,7 +1267,10 @@ def _command_text(value, *, windows=False) -> str:
                 return value.decode("utf-16-be", errors="replace")
             page = _console_output_cp()
             if page and not value.startswith(b"\xef\xbb\xbf"):
-                return value.decode(f"cp{page}", errors="replace")
+                try:
+                    return value.decode(f"cp{page}", errors="replace")
+                except LookupError:
+                    pass  # Python has no codec for this page.
             try:
                 return value.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -1290,13 +1293,19 @@ def _cron_status(text):
     return (f"{label}{summary}\n\nManaged cron block:\n{block}" if summary else block), match
 
 
+def _task_missing(code: int, message: str) -> bool:
+    # Windows words its reply in the system language. The code for a missing file does not change.
+    return code & 0xFFFFFFFF == 0x80070002 or code == 1 and any(
+        value in message.casefold() for value in ("cannot find", "not found", "does not exist", "nicht finden"))
+
+
 def status(*, system: str = "auto", run=subprocess.run) -> str:
     resolved = _host_system(system)
     try:
         if resolved == "linux":
             return _cron_status(_read_crontab(run))[0]
         result = run(
-            ["schtasks", "/Query", "/TN", WINDOWS_TASK, "/XML"],
+            ["schtasks", "/Query", "/TN", WINDOWS_TASK, "/HRESULT", "/XML"],
             capture_output=True,
             check=False,
             stdin=subprocess.DEVNULL,
@@ -1308,17 +1317,7 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
     if result.returncode == 0:
         summary = _describe_windows_xml(stdout)
         return summary or stdout.strip()
-    message = (stderr.strip() or stdout.strip()).casefold().split(":", 1)[-1]
-    if message.strip().rstrip(".") in {
-        "not found", "task not found", "the system cannot find the file specified",
-        f'the specified task name "{WINDOWS_TASK.casefold()}" does not exist in the system',
-        "das system kann die angegebene datei nicht finden",
-        "le fichier spécifié est introuvable",
-        "le système ne peut pas trouver le fichier spécifié",
-        "o sistema não pode encontrar o arquivo especificado",
-        "o sistema não pode localizar o arquivo especificado",
-        "o sistema não conseguiu localizar o ficheiro especificado",
-    }:
+    if _task_missing(result.returncode, f"{stdout}\n{stderr}"):
         return "not installed"
     raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
 
@@ -2395,15 +2394,14 @@ def remove(*, system: str = "auto", run=subprocess.run) -> bool:
     resolved = _host_system(system)
     if resolved == "windows":
         result = run(
-            ["schtasks", "/Delete", "/F", "/TN", WINDOWS_TASK],
+            ["schtasks", "/Delete", "/F", "/TN", WINDOWS_TASK, "/HRESULT"],
             capture_output=True,
             text=True,
             check=False,
             stdin=subprocess.DEVNULL,
         )
         if result.returncode == 0: return True
-        message = f"{result.stdout}\n{result.stderr}".casefold()
-        if any(value in message for value in ("cannot find", "not found", "does not exist")): return False
+        if _task_missing(result.returncode, f"{result.stdout}\n{result.stderr}"): return False
         raise SchedulingError(f"schedule removal failed: {result.stderr.strip()}")
     existing = _read_crontab(run)
     if CRON_BEGIN not in existing: return False

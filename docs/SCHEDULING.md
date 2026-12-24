@@ -348,9 +348,9 @@ platform cannot check the schedule on that platform. If the scheduler cannot
 be read, you can still preview the plan. Installation stops.
 
 On Windows, CVEBeacon reads task names, account names and paths using the
-console output code page or the Unicode format of the reply. It recognizes
-missing-task messages in English, German, French and Portuguese. An account
-lookup or permission error means the task could not be checked.
+console output code page or the Unicode format of the reply. A missing task
+is recognised in every system language. An account lookup or permission
+error means the task could not be checked.
 
 Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between
