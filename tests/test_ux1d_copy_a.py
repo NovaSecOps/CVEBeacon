@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from cvebeacon import dashboard, scheduling
+from cvebeacon import __version__, dashboard, scheduling
 from cvebeacon.locking import RunLock, run_lock_path
 from cvebeacon.models import (
     Applicability,
@@ -544,38 +544,28 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
         "New backups include managed inventories, Web assets data and archived "
         "clients by default"
     ) in upgrading
-    assert (
-        "Backups made by a version with format 2 already include the managed "
-        "folders"
-    ) in upgrading
-    assert (
-        "Back up first, including the inventory, Web assets and fingerprint files "
-        "and folders that a backup does not contain."
-    ) in upgrading
-    assert (
-        "A backup contains only the databases, the configuration file and, when "
-        "selected, referenced secret files; it does not contain inventory or Web "
-        "assets data."
-    ) in upgrading
-    assert (
-        "Always copy by hand the configured inventory file from `[inventory].path`, the "
-        "private `inventories/` directory beside the state database, the "
-        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
-        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
-        "directory beside the state database, any Web allowlist CA bundle, and custom "
-        "snapshot files, wherever they are stored, including inside the managed folders."
-    ) in upgrading
-    assert (
-        "Check that a backup shows managed data `included`; format 2 alone does not prove it."
-    ) in upgrading
-    assert (
-        "Also copy by hand the configured inventory file from `[inventory].path`, the "
-        "private `inventories/` directory beside the monitoring database, the "
-        "`web-inventory/` directory of saved Web snapshots, the `web-assets/` "
-        "directory of client allowlists and Web assets settings, the `web-fingerprints/` "
-        "directory beside the state database, any Web allowlist CA bundle, and custom "
-        "snapshot files, wherever they are stored, including inside the managed folders."
-    ) in upgrading
+    copies = upgrading.split("## Back up ", 1)[1].split("## Release signing key", 1)[0]
+    assert "Back up first, including the inventory, Web assets and fingerprint files and folders that a backup does not contain." in copies
+    assert "backup create --include-secrets" in copies
+    assert "backup verify BACKUP_ID" in copies
+    assert "managed data included" in copies
+    common, omitted = copies.split("**0.3.x and earlier, or managed data omitted**")
+    for item in (
+        "configured inventory (`[inventory].path`)", "`inventories/*.web-sync`",
+        "`web-fingerprints/`", "Web allowlist CA bundle",
+        "custom snapshots with manifests, even inside managed folders",
+    ):
+        assert item in common
+    extra, included = omitted.split("**Managed data included**")
+    for item in (
+        "only databases, configuration and selected secret files are in the backup",
+        "copy the whole private `inventories/` directory beside the state database",
+        "hidden files and history", "`web-inventory/` (saved Web snapshots)",
+        "`web-assets/` (client allowlists and settings)",
+    ):
+        assert item in extra
+    assert "the backup covers the managed folders" in included
+    assert "Check that a backup shows managed data `included`. Format 2 alone does not prove it." in upgrading
     assert (
         "Before an upgrade, stop the scanner/dashboard and back up the state "
         "databases and the private `inventories/` directory."
@@ -599,7 +589,7 @@ def test_upgrade_and_backup_docs_state_the_files_to_copy():
     ) in dashboard
     for sentence in (
         "`vulncheck_api_key_file` must name an existing, readable, owner-only file",
-        "0.2.9 never creates that file; 0.3.0 reads it as the No client inventory",
+        "0.2.9 never creates that file. 0.3.0 reads it as the No client inventory",
         "Keep a verified copy of the pre-upgrade backup outside the data directory",
         "the installed 0.2.9 updater can rewrite backups stored inside it during a "
         "rollback",
@@ -687,3 +677,10 @@ def test_release_notes_include_the_060_operator_notes():
                 .replace("{{DATE}}", "2026-01-01")
                 .replace("{{IMAGE_DIGEST}}", "sha256:0"))
     assert "{{" not in rendered
+
+
+def test_general_upgrade_steps_name_the_packaged_release():
+    text = (Path(__file__).resolve().parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    steps = text.split("## Native updater", 1)[1].split("\n## Upgrading from ", 1)[0]
+    named = re.findall(r'(?:--version |==|release-|"available": "|"version": "|Expect `cvebeacon |and `cvebeacon )(\d+\.\d+\.\d+)', steps)
+    assert len(named) >= 10 and set(named) == {__version__}
