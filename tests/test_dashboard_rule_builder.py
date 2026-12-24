@@ -423,6 +423,36 @@ def test_rules_render_hook_is_lazy_and_skips_an_absent_builder_module(monkeypatc
     assert dashboard_config._rule_builder_render_context("rules", {}, 1) == {}
 
 
+@pytest.mark.parametrize("rules", [[], [model_rule({"kev": "cisa"})]])
+def test_watch_product_starts_only_the_new_rule(tmp_path, rules):
+    config, _, client = write_app(tmp_path, rules)
+    before = config.config_path.read_bytes()
+    index = len(rules)
+    normal = client.get("/config/rules").text
+    assert selected_use(normal, index, "product") == ""
+    page = client.get("/config/rules?new=product")
+    assert selected_use(page.text, index, "product") == "include"
+    assert re.search(fr'id="b{index}_product_value"[^>]* autofocus', page.text)
+    if rules:
+        assert '<details class="new-rule" open>' in page.text
+        assert selected_use(page.text, 0, "product") == ""
+        assert selected_use(page.text, 0, "kev") == "include"
+    data = page_form(page.text)
+    assert not data[f"g{index}_name"] and f"b{index}_channels" not in data
+    assert "Nothing has changed" in client.post("/config/rules", data=data).text
+    data[f"b{index}_product_value"] = "Widget"
+    unnamed = client.post("/config/rules", data=data)
+    assert unnamed.status_code == 400
+    assert f'<a href="#control-g{index}_name">Enter a name for this rule.</a>' in unnamed.text
+    assert re.search(fr'<input[^>]* id="control-g{index}_name"', unnamed.text)
+    assert re.search(fr'id="b{index}_product_value"[^>]* value="Widget"', unnamed.text)
+    data[f"g{index}_name"] = "widgets"
+    data[f"b{index}_channels"] = "email"
+    preview_page = client.post("/config/rules", data=data)
+    assert preview_page.status_code == 200 and "Widget" in preview_page.text
+    assert config.config_path.read_bytes() == before
+
+
 def test_initial_builder_values_channels_and_events(tmp_path):
     rule = {
         "name": "example",

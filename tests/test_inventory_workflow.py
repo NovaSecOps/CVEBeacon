@@ -383,10 +383,10 @@ def test_unchecked_version_returns_to_product_with_typed_value(blank):
     assert "6.4.3" in preview(browser, ["w-wp"], {"w-wp": "6.4.3"}).text
 
 
-def test_saved_version_links_to_scan_only_for_runners(blank, monkeypatch):
+def test_saved_version_offers_client_scan_only_for_runners(blank, monkeypatch):
     import test_web_inventory_sync as sync
 
-    monkeypatch.setattr(dashboard_inventory, "schedule_scan_state", lambda config: "none")
+    monkeypatch.setattr(blank[2].extensions["dashboard_jobs"], "start_thread", lambda: None)
     config, _, browser = sync.setup(blank)
     write_managed(config, [sync.row("sample", "1")])
     changed = sync.product("sample", "2")
@@ -395,11 +395,15 @@ def test_saved_version_links_to_scan_only_for_runners(blank, monkeypatch):
     assert result.status_code == 303 and managed_rows(config)[0].version == "2"
     text = browser.get(result.location).text
     assert "Version saved. Run an inventory scan to check it." in text_of(text)
-    link = re.search(r'href="([^"]+#scan-inventory)"', text)
-    assert link and 'id="scan-inventory"' in browser.get(link[1]).text
+    assert 'id="scan-inventory"' not in sync.page(browser)
+    assert 'id="scan-inventory" action="/operations/run"' in text
+    form = scan_form(browser, result.location)
+    assert form["operation"] == "scan" and form["client"] == "Acme"
+    assert parse_qs(urlsplit(start_scan(browser, form)).query) == {"client": ["Acme"]}
     other = blank[2].test_client()
     web_login(other, "webonly")
-    assert "#scan-inventory" not in other.get(result.location).text
+    other_page = other.get(result.location).text
+    assert "Version saved." in other_page and "scan-inventory" not in other_page
 
 
 def test_unknown_version_instruction_is_unduplicated_in_product_and_asset(blank):

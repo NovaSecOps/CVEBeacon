@@ -19,7 +19,7 @@ from cvebeacon import dashboard_web, web_assets
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.web_assets import paths
 
-from test_dashboard import setup  # noqa: F401
+from test_dashboard import result as scan_result, setup  # noqa: F401
 from test_dashboard_accounts import accounts, csrf  # noqa: F401
 from test_dashboard_web import save, web  # noqa: F401
 
@@ -381,6 +381,57 @@ def test_selection_toolbar_does_not_cover_product_summaries(tmp_path, web):
     assert result["position"] == "static"
     assert result["scrollY"] > 0
     assert result["overlaps"] == 0
+
+
+def frame_report(tmp_path, url, script, width=390):
+    wrapper = tmp_path / "frame.html"
+    harness = finish_script("""
+      window.addEventListener('load', function () {
+        const doc = document.querySelector('iframe').contentDocument;
+        const width = doc.defaultView.innerWidth;
+    """ + script + "});")
+    wrapper.write_text(
+        f'<iframe width="{width}" height="1600" src="{html.escape(url)}"></iframe>'
+        f'<script>{harness}</script>', encoding="utf-8", newline="\n")
+    measurements = report(dump_dom(wrapper.as_uri(), width=1400, height=1800))
+    assert measurements["width"] == width
+    return measurements
+
+
+def test_long_site_filter_fits_phone(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    site = "a" * 58 + ".example.org"
+    seed(config, [product("web-a1", site, "Alpha")])
+    url = render_page(tmp_path, client, {"site": site}, "")
+    layout = frame_report(tmp_path, url, """
+        const site = doc.getElementById('f-site');
+        const rect = site.getBoundingClientRect();
+        finish({width, value: site.value, left: rect.left, right: rect.right,
+                page: doc.documentElement.scrollWidth});
+    """)
+    assert layout["value"] == site
+    assert 0 <= layout["left"] < layout["right"] <= layout["width"]
+    assert layout["page"] == layout["width"]
+
+
+def test_asset_source_observations_stack_only_on_phone(tmp_path, setup):
+    _, store, client = setup
+    store.record_scan([scan_result()])
+    url = render_page(tmp_path, client, {"asset_id": "a"}, "", path="/asset")
+    script = """
+        const region = doc.querySelector('[aria-label="Source observations"]');
+        const cells = Array.from(region.querySelectorAll('tbody td'));
+        finish({width, overflow: region.scrollWidth - region.clientWidth,
+                tops: cells.map(cell => cell.getBoundingClientRect().top),
+                labels: cells.map(cell => doc.defaultView.getComputedStyle(cell, '::before').content)});
+    """
+    desktop = frame_report(tmp_path, url, script, width=1280)
+    assert len(set(desktop["tops"])) == 1
+    phone = frame_report(tmp_path, url, script)
+    assert phone["overflow"] == 0
+    assert len(set(phone["tops"])) == 6 and phone["tops"] == sorted(phone["tops"])
+    assert phone["labels"][2:5] == ['"Last check result"', '"Freshness"', '"Checked / source timestamp"']
 
 
 def test_filter_fields_stay_on_one_row_at_1400(tmp_path, web):

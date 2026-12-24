@@ -30,6 +30,9 @@ With a configured inventory file, web snapshots, or managed inventory enabled
 explicitly or already in use, start by adding an inventory. Then download Watch
 data, set up and test an alert channel, choose a rule, set a schedule and make
 a backup. With Watch alone, the inventory step comes after the rule.
+On an empty installation, people who can manage inventory can also choose
+**Add inventory** beside the first Watch step. A scan can start as soon as
+you save the inventory.
 
 The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
@@ -185,7 +188,8 @@ web snapshots still count.
 **Source observations** groups the latest scan's source health into one row per
 source and check result, problems first, with the number of assets and the
 oldest and newest check times. Per-asset source observations are shown on the
-asset page.
+asset page. On a phone, each source's freshness and check times appear below
+its result.
 
 ## Views and investigation
 
@@ -421,6 +425,11 @@ summary entry, in the same transaction that rechecks your permission.
 The Detected products list on **Products** groups results by site by default and
 sorts each site by category and display name. **Previous** and **Next** keep
 your filters. Counts and group totals cover all matching products across pages.
+On a phone, the **Site** filter fits the screen even for long site names.
+If you can manage inventory and a removed client with the same name can be
+restored, choose **Preview** before adding products. Adding products creates
+a new inventory that blocks the restore.
+
 By site and By category show up to 500 rows per page. By category lists each
 product once under its primary category. **By technology** counts matching detections,
 distinct technologies and distinct sites across all pages. Several sites
@@ -623,7 +632,9 @@ explicitly handed over. Replacing or restoring an inventory puts all its
 rows under manual control, even if the contents are identical. Appending
 rows preserves the existing decisions for older rows. Choosing **Update**
 puts future changes under your control. Run an inventory scan to check the
-saved version. Choosing **Keep**
+saved version. With the `run` permission, choose **Run a scan now for all clients**
+on **Changes**. The job links to results for the client you updated.
+Choosing **Keep**
 for a version or a missing product puts that row under manual control until
 you hand it over again.
 
@@ -969,8 +980,10 @@ The **Watch** pages read the watch database through the same store and status
 helpers as `cvebeacon watch status`. They never contact a source and do not
 change scan or delivery state.
 
-- **Watch overview:** a link to the alert rules for accounts that can edit them,
-  where you add a product to watch, database path and schema, NVD, EUVD and CVE List cursors
+- **Watch overview:** if you can edit rules, **Watch a product** opens a new
+  rule with **Include** selected and the cursor in the product field.
+  Enter the product, name the rule, choose a channel and preview the change.
+  The page also shows the database path and schema, NVD, EUVD and CVE List cursors
   (including EUVD page progress and the CVE List initial mode/start), the last
   sync per source with request counts, EPSS score date, watched/KEV/SSVC counts,
   per-channel pending, sending, failed and ambiguous deliveries, the
