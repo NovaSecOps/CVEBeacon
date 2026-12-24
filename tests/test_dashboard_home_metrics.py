@@ -1051,7 +1051,7 @@ def test_watch_pages_distinguish_source_results_during_nvd_outage(tmp_path, fixe
         overview = client.get("/watch").text
         assert "These sources did not finish: nvd,eu_kev." in overview
         assert "nvd: HTTP 503" in overview and "eu_kev: HTTP 500" in overview
-        assert ">OK</span>" in overview.split("<td>cisa_kev</td>")[1].split("</tr>")[0]
+        assert ">OK</span>" in overview.split('<td role="cell" data-label="Source">cisa_kev</td>')[1].split("</tr>")[0]
         assert "CISA 0, EU Unknown (not synced yet)" in overview
     finally:
         app.extensions["dashboard_jobs"].shutdown()

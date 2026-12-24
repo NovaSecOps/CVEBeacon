@@ -152,42 +152,42 @@ Unavailable
 {% endmacro %}
 
 {% macro flat_table() %}
-{% call table_wrap('Technology exposure', 'tech-report-table tech-report-flat-table') %}
-  <thead>
-    <tr>
-      <th scope="col" class="tech-report-site">Site</th>
-      <th scope="col" class="tech-report-name">Technology</th>
-      <th scope="col" class="tech-report-versions">Versions</th>
-      <th scope="col" class="tech-report-confidence-col">Confidence</th>
-      <th scope="col" class="tech-report-status">Status</th>
-      <th scope="col" class="tech-report-window">CVEs in window</th>
-      <th scope="col" class="tech-report-current">Total current CVEs</th>
-      <th scope="col" class="tech-report-severity">Highest severity</th>
-      <th scope="col" class="tech-report-cvss">Max CVSS</th>
-      <th scope="col" class="tech-report-kev">KEV</th>
-      <th scope="col" class="tech-report-exploit">Exploitation</th>
-      <th scope="col" class="tech-report-epss">Max EPSS</th>
-      <th scope="col" class="tech-report-published">Newest published</th>
-      <th scope="col" class="tech-report-found">First found</th>
+{% call table_wrap('Technology exposure', 'tech-report-table tech-report-flat-table compact-table', stacked=true) %}
+  <thead role="rowgroup">
+    <tr role="row">
+      <th scope="col" class="tech-report-site" role="columnheader">Site</th>
+      <th scope="col" class="tech-report-name" role="columnheader">Technology</th>
+      <th scope="col" class="tech-report-versions" role="columnheader">Versions</th>
+      <th scope="col" class="tech-report-confidence-col" role="columnheader">Confidence</th>
+      <th scope="col" class="tech-report-status" role="columnheader">Status</th>
+      <th scope="col" class="tech-report-window" role="columnheader">CVEs in window</th>
+      <th scope="col" class="tech-report-current" role="columnheader">Total current CVEs</th>
+      <th scope="col" class="tech-report-severity" role="columnheader">Highest severity</th>
+      <th scope="col" class="tech-report-cvss" role="columnheader">Max CVSS</th>
+      <th scope="col" class="tech-report-kev" role="columnheader">KEV</th>
+      <th scope="col" class="tech-report-exploit" role="columnheader">Exploitation</th>
+      <th scope="col" class="tech-report-epss" role="columnheader">Max EPSS</th>
+      <th scope="col" class="tech-report-published" role="columnheader">Newest published</th>
+      <th scope="col" class="tech-report-found" role="columnheader">First found</th>
     </tr>
   </thead>
-  <tbody>
+  <tbody role="rowgroup">
     {% for row in flat_rows %}
-    <tr>
-      <td class="tech-report-site" data-label="Site">{{ row.site }}</td>
-      <th scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
-      <td class="tech-report-versions" data-label="Versions">{{ row.versions | join(', ') or 'Version not disclosed' }}</td>
-      <td class="tech-report-confidence-col" data-label="Confidence">{{ conf_badge(row.confidence, row.confidence | capitalize) }}</td>
-      <td class="tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
-      <td class="tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
-      <td class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</td>
-      <td class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row.severity) }}</td>
-      <td class="tech-report-cvss" data-label="Max CVSS">{{ score(row.max_cvss) }}</td>
-      <td class="tech-report-kev" data-label="KEV">{{ kev(row.cisa_kev, row.eu_kev, row.vulncheck_kev) if vulncheck_on else kev(row.cisa_kev, row.eu_kev) }}</td>
-      <td class="tech-report-exploit" data-label="Exploitation">{{ exploit(row.exploitation) }}</td>
-      <td class="tech-report-epss" data-label="Max EPSS">{{ percentage(row.max_epss) }}</td>
-      <td class="tech-report-published" data-label="Newest published">{{ day(row.newest_published) }}</td>
-      <td class="tech-report-found" data-label="First found">{{ day(row.first_found) }}</td>
+    <tr role="row">
+      <td role="cell" class="tech-report-site" data-label="Site">{{ row.site }}</td>
+      <th role="rowheader" scope="row" class="tech-report-name" data-label="Technology">{{ row.technology }}</th>
+      <td role="cell" class="tech-report-versions" data-label="Versions">{{ row.versions | join(', ') or 'Version not disclosed' }}</td>
+      <td role="cell" class="tech-report-confidence-col" data-label="Confidence">{{ conf_badge(row.confidence, row.confidence | capitalize) }}</td>
+      <td role="cell" class="wide-cell tech-report-status" data-label="Status">{{ status_badge(row) }}</td>
+      <td role="cell" class="wide-cell tech-report-window" data-label="CVEs in window">{{ cve_details(row) }}</td>
+      <td role="cell" class="tech-report-current" data-label="Total current CVEs">{{ row.current_count if row.current_count is not none else 'Awaiting scan' if row.coverage == 'awaiting_scan' else 'Unavailable' }}</td>
+      <td role="cell" class="tech-report-severity" data-label="Highest severity">{{ severity_badge(row.severity) }}</td>
+      <td role="cell" class="tech-report-cvss" data-label="Max CVSS">{{ score(row.max_cvss) }}</td>
+      <td role="cell" class="tech-report-kev" data-label="KEV">{{ kev(row.cisa_kev, row.eu_kev, row.vulncheck_kev) if vulncheck_on else kev(row.cisa_kev, row.eu_kev) }}</td>
+      <td role="cell" class="tech-report-exploit" data-label="Exploitation">{{ exploit(row.exploitation) }}</td>
+      <td role="cell" class="tech-report-epss" data-label="Max EPSS">{{ percentage(row.max_epss) }}</td>
+      <td role="cell" class="tech-report-published" data-label="Newest published">{{ day(row.newest_published) }}</td>
+      <td role="cell" class="tech-report-found" data-label="First found">{{ day(row.first_found) }}</td>
     </tr>
     {% endfor %}
   </tbody>

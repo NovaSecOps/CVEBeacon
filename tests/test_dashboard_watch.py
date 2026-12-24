@@ -668,6 +668,37 @@ def test_report_and_statement_require_csrf(watch):
     ).status_code == 400
 
 
+def test_alert_days_follow_the_visible_rows_in_utc(watch, monkeypatch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    rows = store.events()
+    with store.transaction() as db:
+        for row, stamp in zip(rows, ("2026-11-04T00:01:00+00:00", "2026-11-04T00:00:00+01:00",
+                                     "2026-11-03T22:00:00+00:00"), strict=True):
+            db.execute("UPDATE watch_event SET created_at=? WHERE id=?", (stamp, row.id))
+    path = "/watch/events?rule=all"
+    page = client.get(path).text
+    days = r'scope="rowgroup"[^>]*>([^<]+)</th>'
+    assert re.findall(days, page) == ["2026-11-04 UTC", "2026-11-03 UTC"]
+    assert re.findall(r'data-label="CVE"><a [^>]+>([^<]+)', page) == [row.cve_id for row in rows]
+    monkeypatch.setattr(dashboard_watch, "EVENT_PAGE_SIZE", 2)
+    assert re.findall(days, client.get(path + "&page=2").text) == ["2026-11-03 UTC"]
+    assert not re.findall(days, client.get(path + "&page=3").text)
+
+
+@pytest.mark.parametrize("account", ["reader", "admin"])
+def test_cve_section_links_match_visible_cards(watch, account):
+    client = watch[-1]
+    login(client, account)
+    page = client.get("/watch/cve/CVE-2026-0001").text
+    links = re.findall(r'href="#([^"]+)"', page.split('<main', 1)[1].split('<section class="card"', 1)[0])
+    assert {"findings", "sources", "scores", "events", "history", "records"} <= set(links)
+    assert ("report" in links) == (account == "admin")
+    for target in links:
+        assert page.count(f'id="{target}"') == 1
+    assert 'href="#events"' not in client.get("/watch/cve/CVE-2026-9999").text
+
+
 def test_events_filters_and_pagination(watch):
     _, _, store, _, client = watch
     rule = parse_rules(
@@ -1456,7 +1487,7 @@ def test_source_without_sync_is_not_ok(watch):
     login(client, "reader")
     text = client.get("/watch").text
     assert text.count(">OK</span>") == 2
-    assert "Not synced yet" in text.split("<td>epss</td>")[1].split("</tr>")[0]
+    assert "Not synced yet" in text.split('<td role="cell" data-label="Source">epss</td>')[1].split("</tr>")[0]
 
 
 def test_disabled_catalog_keeps_nvd_evidence(watch):

@@ -1,6 +1,6 @@
 {% from 'ui.html' import card, button, table_wrap, badge, term, help with context %}
 {% from 'watch_macros.html' import day, presence_label %}
-{% call card('Source presence', 'Which sources hold a record for this CVE, and when each was last checked.') %}
+{% call card('Source presence', 'Which sources hold a record for this CVE, and when each was last checked.', id='sources') %}
 {{ help('Present means the source has a stored record. Absent means the source has been synced but has no record; a very new CVE can be absent until the next sync. Not synced yet means the source has not been checked yet, so coverage is unknown. Present, but the latest check found it absent means the source still holds a stored record, but its latest check did not find this CVE.') }}
 {% call table_wrap('Source presence and last check', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Source</th><th role="columnheader" scope="col">Presence</th><th role="columnheader" scope="col">Source updated</th><th role="columnheader" scope="col">Last checked or synced</th></tr></thead>

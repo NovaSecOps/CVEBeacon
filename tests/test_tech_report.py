@@ -616,7 +616,7 @@ def test_links_csp_and_table_header_widths(seeded):
     assert len(classes) == 9
     assert len(re.findall(r'<table class="tech-report-table tech-report-site-table">', response.text)) == 3
     flat = page(seeded, view="tech").text
-    flat_classes = set(re.findall(r'<th scope="col" class="([^"]+)">', flat))
+    flat_classes = set(re.findall(r'<th scope="col" class="([^"]+)" role="columnheader">', flat))
     assert len(flat_classes) == 14
     css = seeded[1].get("/static/tech_report.css").text
     assert "nth-child" not in css
@@ -764,7 +764,7 @@ def test_view_switch_preserves_the_active_filters(seeded):
     assert site_query["severity"] == ["high"]
     assert site_query["conf"] == ["medium"]
     flat = page(seeded, view="tech", **query).text
-    assert '<table class="tech-report-table tech-report-flat-table">' in flat
+    assert '<table class="tech-report-table tech-report-flat-table compact-table" role="table">' in flat
     assert len(re.findall(r'<th scope="col" class="', flat)) == 14
     assert 'aria-current="page">By technology</a>' in flat
     assert "report-site-group" not in flat
@@ -811,7 +811,7 @@ def test_filter_chip_keeps_the_current_view(seeded):
     assert "site" not in query and query["severity"] == ["high"]
     followed = seeded[1].get(site_url)
     assert followed.status_code == 200
-    assert '<table class="tech-report-table tech-report-flat-table">' in followed.text
+    assert '<table class="tech-report-table tech-report-flat-table compact-table" role="table">' in followed.text
     assert '<option value="high" selected>' in followed.text
     assert "report-site-group" not in followed.text
 
@@ -2324,7 +2324,7 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
     rows = []
     totals = []
     for number in range(1, 7):
-        visible = re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text)
+        visible = re.findall(r'<th role="rowheader" scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text)
         noun = "detection" if len(visible) == 1 else "detections"
         totals.append(int(re.search(rf"Page {number} of (\d+) · {len(visible)} {noun} on this page", text)[1]))
         assert 'Showing 6 of 6 detections' not in text and '6 detections at 3 sites' in text

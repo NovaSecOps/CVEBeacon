@@ -299,7 +299,8 @@ def test_gave_up_is_counted_inside_failed(signed_in):
     assert status.failed == 1 and status.given_up == 1
     text = client.get("/watch").text
     assert "Gave up is counted inside Failed." in text
-    assert "<td class=\"num\">1</td>" in text
+    for label in ("Failed", "Gave up"):
+        assert f'<td role="cell" class="num" data-label="{label}">1</td>' in text
 
 
 def test_watch_overview_delivery_help(signed_in):
@@ -416,8 +417,8 @@ def test_jobs_and_operations_tables_say_task(signed_in):
     )
     for path in ("/operations/", "/operations/jobs"):
         text = client.get(path).text
-        assert "<th>Task</th>" in text, path
-        assert "<th>Operation</th>" not in text, path
+        assert '<th scope="col" role="columnheader">Task</th>' in text, path
+        assert ">Operation</th>" not in text, path
 
 
 def test_operations_shows_a_plain_schedule_summary(tmp_path, monkeypatch):

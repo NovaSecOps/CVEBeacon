@@ -11,6 +11,12 @@
 {% if banner %}{% call callout('success') %}{{ banner }}{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Could not update the report') %}{{ error }} Check the value and try again.{% endcall %}{% endif %}
 
+<div class="section-tabs" role="group" aria-label="On this page">
+  <a href="#clients">Clients</a><a href="#findings">Findings</a><a href="#sources">Sources</a>
+  <a href="#scores">Scores</a><a href="#exploitation">Exploitation</a><a href="#references">References</a>
+  {% if can_report %}<a href="#report">{{ 'Withdraw report' if mark_entry else 'Report' }}</a>{% endif %}
+  <a href="#rules">Rules</a><a href="#events">Events</a><a href="#history">Reporting history</a><a href="#records">Provider records</a>
+</div>
 <div class="card-grid cve-summary">
 {% call card('Summary') %}
 <p>{{ value(view.description) }}</p>
@@ -37,7 +43,7 @@
 <p>{{ report_mark(mark_entry) }}</p>
 {% endcall %}
 
-{% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '') %}
+{% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '', id='clients') %}
 {% if nav_can.view and (inventory_configured or affected_clients) %}<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a></p>{% endif %}
 {% if inventory_scan %}<p>Last successful scan · {{ stamp(inventory_scan.completed_at) }}</p>{% endif %}
 {% if scan_attempt and scan_attempt.status in ('running', 'failed') %}
@@ -56,7 +62,7 @@
 {% endcall %}
 </div>
 
-{% call card('Scan findings', 'Asset-level results from the latest successful inventory scan, up to 100 findings.') %}
+{% call card('Scan findings', 'Asset-level results from the latest successful inventory scan, up to 100 findings.', id='findings') %}
 {% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
 <tbody role="rowgroup">
@@ -68,7 +74,7 @@
 
 {% include 'watch_presence.html' %}
 
-{% call card('CVSS scores', 'Every stored score, kept with its version and provider.') %}
+{% call card('CVSS scores', 'Every stored score, kept with its version and provider.', id='scores') %}
 <p class="help">{{ term('CVSS', 'a 0-10 severity score') }} is scored by more than one provider and version. All of them are shown; none is a guarantee of risk.</p>
 {% if view.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}
 {% call table_wrap('CVSS scores by version and provider', 'table-dense review-table', stacked=true) %}
@@ -77,7 +83,7 @@
 {% endcall %}
 {% endcall %}
 
-{% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.') %}
+{% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.', id='exploitation') %}
 <p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “Not listed” means the list has no entry. This is not proof that the flaw is not exploited.</p>
 <dl>
   <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
@@ -90,12 +96,12 @@
 </dl>
 {% endcall %}
 
-{% call card('References', 'Vendor advisories and other pages stored with this CVE.') %}
+{% call card('References', 'Vendor advisories and other pages stored with this CVE.', id='references') %}
 <ul>{% for reference in view.references %}<li>{% if reference.url.startswith('http://') or reference.url.startswith('https://') %}<a href="{{ reference.url }}" rel="noreferrer noopener" class="break">{{ reference.url }}</a>{% else %}<span class="break">{{ reference.url }}</span>{% endif %}{% if reference.tags %} <span class="muted">({{ reference.tags | join(', ') }})</span>{% endif %}</li>{% else %}<li>No references are stored.</li>{% endfor %}</ul>
 {% endcall %}
 
 {% if can_report %}
-{% call card('Withdraw report' if mark_entry else 'Mark as reported', 'This mark applies to this CVE for all clients, even when Alerts is filtered by client. It does not confirm receipt.') %}
+{% call card('Withdraw report' if mark_entry else 'Mark as reported', 'This mark applies to this CVE for all clients, even when Alerts is filtered by client. It does not confirm receipt.', id='report') %}
 {% if mark_entry %}
 <form method="post" class="stack" action="{{ url_for('watch.unreport_cve', cve_id=cve_id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -113,7 +119,7 @@
 {% endcall %}
 {% endif %}
 
-{% call card('Current rule matches', 'Rules checked against this CVE right now.') %}
+{% call card('Current rule matches', 'Rules checked against this CVE right now.', id='rules') %}
 <ul>{% for item in rule_matches %}<li>{{ item.name }} · {{ 'Matches' if item.matched else 'Does not match' }}{% if not item.enabled %} · disabled{% endif %}</li>{% else %}<li>No watch rules are configured.</li>{% endfor %}</ul>
 {% endcall %}
 
@@ -133,7 +139,7 @@
 {% endcall %}
 {% endcall %}
 
-{% call card('Reporting history', 'Who reported this CVE to clients, when, and with which note.') %}
+{% call card('Reporting history', 'Who reported this CVE to clients, when, and with which note.', id='history') %}
 <p class="help">Use the reported export for the complete trail. Newest {{ trail_page_size }} entries per page.</p>
 <div class="pagination" role="group" aria-label="Pages of reporting history">
   <span>Page {{ trail_page }}</span>
@@ -153,7 +159,7 @@
 {% endcall %}
 {% endcall %}
 
-{% call card('Provider records', 'Raw source records, stored as received. Open one only when you need the exact source text.') %}
+{% call card('Provider records', 'Raw source records, stored as received. Open one only when you need the exact source text.', id='records') %}
 {% for item in provider_records %}<details class="disclosure"><summary>{{ item.source }} record</summary><pre class="break">{{ item.display }}</pre>{% if item.truncated %}<p class="muted">Payload preview truncated at 64 KiB. The complete record remains stored.</p>{% endif %}</details>{% else %}<p>No provider records are stored.</p>{% endfor %}
 {% endcall %}
 {% endblock %}

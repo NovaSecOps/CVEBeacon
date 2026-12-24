@@ -72,16 +72,16 @@
 <button type="submit">Export audit</button>
 </form>
 <p class="muted">Choose CSV for a spreadsheet or JSON to check the records. Each export covers all pages and is recorded.</p>
-{% call table_wrap('Account audit entries') %}<thead><tr><th>Time</th><th>What happened</th><th>Account</th><th>Actor</th></tr></thead><tbody>
+{% call table_wrap('Account audit entries', 'compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Time</th><th scope="col" role="columnheader">What happened</th><th scope="col" role="columnheader">Account</th><th scope="col" role="columnheader">Actor</th></tr></thead><tbody role="rowgroup">
 {% for entry in entries %}{% set parts = entry.action.split(':', 1) %}{% set label = action_labels.get(parts[0]) %}
-<tr><td>{{ watch_stamp(entry.at) }}</td><td>{% if label %}{{ label }}
+<tr role="row"><td role="cell" data-label="Time" class="wide-cell">{{ watch_stamp(entry.at) }}</td><td role="cell" data-label="What happened" class="wide-cell">{% if label %}{{ label }}
 {% if parts[0] == 'audit_export' and parts|length > 1 %}
 <span class="muted">{{ parts[1]|upper|replace(':', ' · ') }}</span>
 {% elif parts[0] == 'client_deleted' and parts|length > 1 %}
 <div>{{ parts[1]|removal_summary }}</div>
 <details class="disclosure"><summary>Details</summary><code class="muted">{{ parts[1] }}</code></details>
-{% elif parts|length > 1 %} <span class="muted">{{ parts[1] }}</span>{% endif %}{% else %}Other recorded action <details class="disclosure"><summary>Technical details</summary><code class="muted">{{ entry.action }}</code></details>{% endif %}</td><td>{{ entry.username }}</td><td>{{ entry.actor or '' }}</td></tr>
-{% else %}<tr><td colspan="4">No audit entries recorded yet. Entries appear when accounts are created, changed or used.</td></tr>{% endfor %}
+{% elif parts|length > 1 %} <span class="muted">{{ parts[1] }}</span>{% endif %}{% else %}Other recorded action <details class="disclosure"><summary>Technical details</summary><code class="muted">{{ entry.action }}</code></details>{% endif %}</td><td role="cell" data-label="Account">{{ entry.username }}</td><td role="cell" data-label="Actor">{{ entry.actor or '' }}</td></tr>
+{% else %}<tr role="row"><td role="cell" colspan="4">No audit entries recorded yet. Entries appear when accounts are created, changed or used.</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 {% if page > 1 or more %}
