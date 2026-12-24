@@ -18,7 +18,7 @@ from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
 from cvebeacon.managed_inventory import client_key, versions
 from cvebeacon.models import Asset
-from cvebeacon.private_storage import private_file
+from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, read_bytes, web_asset_id
 
 from test_dashboard_accounts import PASSWORD, csrf, login
@@ -1193,7 +1193,7 @@ def test_legacy_allowlists_have_independent_state_and_migrate_to_the_embedded_ow
     state = sync._empty_state("Acme")
     state["run"] = f"{1:032x}"
     old_path = config.inventory_directory / f"{client_key(legacy_label)}.web-sync"
-    old_path.parent.mkdir(mode=0o700, exist_ok=True)
+    private_directory(old_path.parent, owner_only=True)
     web_assets.replace_bytes(old_path, sync._encoded(state))
     for number, label in [(1, "Acme"), (2, legacy_label), (2, "Acme"), (3, legacy_label)]:
         complete(config, number, client=label)

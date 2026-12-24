@@ -20,6 +20,7 @@ import pytest
 from cvebeacon import backup, cli, dashboard, dashboard_setup, tech_report
 from cvebeacon.models import Applicability as A, HealthStatus, utc_now
 from cvebeacon.notifications import alert_items, render_text
+from cvebeacon.private_storage import private_directory
 from cvebeacon.reporting import write_json, write_xlsx
 from cvebeacon.state import StateStore
 from cvebeacon.stix import export_stix
@@ -2599,7 +2600,7 @@ def test_dismissal_reason_for_unreadable_inventory(ready):
 def test_changed_asset_keeps_its_reason_while_another_inventory_is_unreadable(ready):
     config, _, _, client = ready
     dismiss(client)
-    config.inventory_directory.mkdir(mode=0o700, exist_ok=True)
+    private_directory(config.inventory_directory, owner_only=True)
     (config.inventory_directory / f"{client_key('Other')}.json").write_bytes(b"not json")
     assert active(client)
     inventory(config, version="2")
