@@ -1032,6 +1032,9 @@ the Linux cron schedule. If the timer is on or enabled at boot, Home,
 Operations and Schedule also report an active managed cron block for the
 same installation under the dashboard account. Check for duplicate runs
 when both are active. Pausing or changing the timer leaves cron unchanged.
+If the timer schedule is paused and cron cannot be checked, the overall
+status is **Unknown**. Check cron before assuming that automatic runs have stopped.
+Resuming a saved schedule clears the pause. A stopped timer still needs to be started on the server.
 
 Without a matching timer or administrator updater
 policy, the page manages the Windows task or Linux crontab block. The form
@@ -1536,7 +1539,10 @@ rows; protect database files and backups as described in the watch guide.
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
 [check the records independently](USER_GUIDE.md#export-the-account-audit).
-Each download is recorded. Keep the file private and save a copy elsewhere.
+Each export is recorded before the download starts. Keep the file private
+and save a copy elsewhere. If the record check fails, use JSON for the
+check result. A damaged field may appear as **[unreadable]** or **Action unreadable** on the page.
+The export never substitutes that label for a stored value.
 
 ### Account sessions
 

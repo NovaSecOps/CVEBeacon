@@ -1118,6 +1118,43 @@ def test_windows_access_error_is_not_a_missing_task(monkeypatch):
             check(run=denied)
 
 
+@pytest.mark.parametrize("code,detail", [
+    (1, "ERROR: The user account was not found."),
+    (1, "ERROR: The specified service does not exist as an installed service."),
+    (0x80070534, "ERROR: The user account was not found."),
+    (0x80041315, "ERROR: The Task Scheduler service is not running."),
+    (0x80070005, "ERREUR : Accès refusé."),
+])
+def test_windows_account_and_service_errors_are_not_missing_tasks(monkeypatch, code, detail):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_console_output_cp", lambda: 0)
+    monkeypatch.setattr(scheduling, "WINDOWS_OEM", "cp850")
+
+    def failed(args, **kw):
+        assert args[1] in ("/Query", "/Delete") and "/HRESULT" in args
+        return subprocess.CompletedProcess(args, code, b"", detail.encode("cp850"))
+
+    for check in (scheduling.status, scheduling.remove):
+        with pytest.raises(SchedulingError) as error:
+            check(run=failed)
+        assert detail in str(error.value)
+
+
+@pytest.mark.parametrize("times", [None, "07:00"])
+def test_windows_creation_reads_the_same_console_page_as_status(tmp_path, monkeypatch, times):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "_console_output_cp", lambda: 850)
+    plan = scheduling.make_plan(tmp_path / "config.toml", None if times else 4, times=times)
+
+    def denied(args, **kw):
+        assert args[:2] == ["schtasks", "/Create"]
+        assert not kw.get("text")
+        return subprocess.CompletedProcess(args, 0x80070005, b"", "Accès refusé".encode("cp850"))
+
+    with pytest.raises(SchedulingError, match="Accès refusé"):
+        scheduling.install(plan, run=denied)
+
+
 def test_pause_timer_install_replaces_schedule_without_cron(tmp_path, monkeypatch):
     config = write_config(tmp_path, inventory=False)
     runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)

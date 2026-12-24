@@ -101,15 +101,20 @@ Growth compares the original sizes of scan history. The list shows stored sizes.
 
 SQLite can log several changes to the same page. The space check counts each
 page once for the snapshot. Plain and compressed restores check space for
-both restore and undo. Undo removes the staged replacements before staging
-the safety copy. Restore checks again after copying local files into the new
-folders, before replacing live files.
+both restore and undo. All staged databases need room at once, but SQLite
+normally reuses journal space between writes. An open reader can keep both
+the restore and undo writes in the write-ahead log (WAL). Close database
+readers before restoring on a small disk. Never delete a WAL by hand.
+Undo removes the staged replacements before staging the safety copy.
+Restore checks again after copying local files into the new folders, before
+replacing live files.
 
 If a check fails, free space on the named disk. If the new managed folders
 would take too much room, retry with `backup restore ID --no-managed` or
 **Skip managed files**. This leaves the current folders in place. You still
-need room for the safety copy and database writes. A check cannot reserve
-space against other writers.
+need room for the safety copy and database writes. Leave extra room for
+filesystem and journal overhead. The check cannot reserve space or predict
+new readers and writers.
 
 After a forced stop, keep any restore marker and follow
 [the recovery steps](#finishing-an-interrupted-restore).

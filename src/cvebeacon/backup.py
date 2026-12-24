@@ -973,16 +973,19 @@ def _valid_hash(value) -> bool:
 
 
 def _require_space(*costs, restoring_managed=False):
+    """Add persistent costs per disk. Only one temporary journal is in use at a time."""
     disks = {}
-    for directory, size in costs:
+    for directory, size, *journal in costs:
         device, free = _volume(directory)
         if free is None:
             raise BackupError(f"Cannot check free space in {directory}. Check the folder permissions.")
-        previous, needed = disks.get(device, (free, 0))
-        disks[device] = min(previous, free), needed + size
-        if disks[device][0] < needed + size:
+        previous, total, peak = disks.get(device, (free, 0, 0))
+        total += size
+        peak = max([peak, *journal])
+        disks[device] = min(previous, free), total, peak
+        if min(previous, free) < total + peak:
             hint = " To keep the current managed folders, retry with --no-managed." if restoring_managed else ""
-            raise BackupError(f"Not enough free space in {directory}. At least {needed + size} bytes must be free.{hint}")
+            raise BackupError(f"Not enough free space in {directory}. At least {total + peak} bytes must be free.{hint}")
 
 
 def _decode(stream, row, output):
@@ -1656,6 +1659,27 @@ def _snapshot_size(path):
         return _page_bytes(db)
 
 
+def _wal_in_use(path):
+    wal = Path(str(path) + "-wal")
+    try:
+        size = wal.stat().st_size
+    except FileNotFoundError:
+        return False
+    # Never open a pending WAL for writing before the safety copy. Closing
+    # the last writable connection could checkpoint it into the live file.
+    if size:
+        return True
+    # Read-only snapshots also leave empty WALs. Check whether another
+    # connection holds one open, without waiting or creating a database.
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0)) as db:
+            db.execute("PRAGMA locking_mode=EXCLUSIVE")
+            db.execute("PRAGMA page_count")
+    except sqlite3.Error:
+        return True
+    return False
+
+
 def _restore_space(config, manifest, section, databases, secrets, skip):
     """Allow for the safety copy, staging and SQLite writes on each disk."""
     data, store = config.database_path.parent, backup_root(config)
@@ -1678,12 +1702,20 @@ def _restore_space(config, manifest, section, databases, secrets, skip):
         if row["exists"] and row["role"] not in skip:
             path = Path(row["path"])
             size = row.get("uncompressed_size", row["size"])
-            # Undo removes the forward stages first. Budget one stage and one
-            # SQLite write, crediting any expansion already occupying the disk.
+            live = sizes.pop(path)
+            # Undo drops the forward stages first. A reader can pin the
+            # forward WAL while SQLite appends the entire undo to it.
             expanded = size if "encoding" in row else 0
-            costs.append((path.parent, 2 * max(size, sizes.pop(path)) - expanded))
+            if live and _wal_in_use(path):
+                costs.append((path.parent, max(2 * size, size + 2 * live) - expanded))
+            else:
+                # All stages and any growth persist across the sequential writes.
+                stage = max(size, live) - expanded
+                costs.append((path.parent, stage + max(0, size - live), live))
     # Undo stages every database in the safety copy, including live-only databases.
-    costs.extend((p.parent, 2 * size) for p, size in sizes.items() if size and configured.get(p) not in skip)
+    for path, size in sizes.items():
+        if size and configured.get(path) not in skip:
+            costs.append((path.parent, 2 * size) if _wal_in_use(path) else (path.parent, size, size))
     managed_size = sum(row["size"] for row in section["files"]) if section else 0
     _require_space((store, safety), (data, managed_size), *costs, restoring_managed=bool(section))
     return costs

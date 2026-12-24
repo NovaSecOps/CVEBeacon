@@ -1,19 +1,20 @@
 """Account audit downloads, including the independent check in the user guide."""
 
 import csv
+from contextlib import closing
 from datetime import datetime
 import json
-import os
 from pathlib import Path
-import stat
+import sqlite3
 import tracemalloc
 
 import pytest
 
-from cvebeacon import cli
+from cvebeacon import audit_export, cli
 from cvebeacon.errors import StateError
 from cvebeacon.watch.chain import chain_hash
 from cvebeacon.watch.users import UserStore, append_audit_row
+from test_backup_managed import assert_private
 from test_dashboard_accounts import PASSWORD, accounts, csrf, login
 from watch_support import write_config
 
@@ -51,6 +52,7 @@ def test_period_and_standalone_check(trail, tmp_path, monkeypatch):
     config, users = trail
     path = tmp_path / "audit.json"
     assert export(config, path) == 0
+    assert_private(path)
     data = json.loads(path.read_bytes())
     entries = users.audit_entries()
     assert data["verified"] and data["broken_at"] is None
@@ -103,8 +105,7 @@ def test_private_csv_literals_and_no_overwrite(trail, tmp_path):
             append_audit_row(db, "login", char + "A", STAMP, char + "B", char + "C", char + "D")
     path = tmp_path / "audit.csv"
     assert export(config, path) == 0
-    if os.name == "posix":
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert_private(path)
     with path.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 9
@@ -203,6 +204,81 @@ def test_no_guess_for_unreadable_date(trail, tmp_path):
         db.execute("UPDATE cb_user_audit SET at='unknown' WHERE id=2")
     path = tmp_path / "audit.json"
     assert export(config, path) == 2 and not path.exists()
+
+
+def test_audit_reports_why_it_cannot_select_a_period(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    with users.transaction() as db:
+        append_audit_row(db, "login", "sample", "unknown", "test", "host")
+    response = client.post("/audit", data={"csrf": csrf(client), "from": START, "to": END, "format": "json"})
+    assert response.status_code == 503 and "Content-Disposition" not in response.headers
+    assert "users verify" in response.text
+
+
+def test_unreadable_action_outside_the_period_does_not_hide_other_records(accounts, tmp_path, monkeypatch):
+    config, users, app, client = accounts
+    login(client, "admin")
+    app.extensions["dashboard_users"]._clock = lambda: datetime.fromisoformat("2025-01-03T00:00:00Z")
+    with users.transaction() as db:
+        damaged = append_audit_row(db, "login", "first", "2024-09-30T23:59:59Z", "local", "host")
+        selected = append_audit_row(db, "logout", "second", STAMP, "local", "host")
+        db.execute("UPDATE cb_user_audit SET action=CAST(X'80' AS TEXT) WHERE id=?", (damaged,))
+    page = client.get("/audit")
+    assert page.status_code == 200 and f"Record check failed at row {damaged}" in page.text
+    assert "second" in page.text and "Action unreadable" in page.text
+    with client.post("/audit", data={"csrf": csrf(client), "from": START, "to": END, "format": "json"}) as r:
+        assert r.status_code == 200
+        data = r.json
+    assert not data["verified"] and data["broken_at"] == damaged
+    assert data["rows"][-1]["id"] == selected
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 0
+    assert json.loads(path.read_bytes()) == data
+    check_guide(tmp_path, monkeypatch)
+    assert export(config, tmp_path / "bad.json", "2024-09-30") == 2
+
+
+@pytest.mark.parametrize("failure", ["record", "copy"])
+def test_failed_export_does_not_leave_an_empty_or_partial_csv(trail, tmp_path, monkeypatch, failure):
+    config, users = trail
+    path = tmp_path / "audit.csv"
+
+    def fail(*args, **kwargs):
+        if failure == "copy":
+            args[1].write(b"id,at,action")
+            raise OSError("no space")
+        raise StateError("cannot record export")
+
+    if failure == "copy":
+        monkeypatch.setattr(audit_export, "copyfileobj", fail)
+    else:
+        monkeypatch.setattr(UserStore, "record_action", fail)
+    assert export(config, path) == 2
+    assert not path.exists()
+    assert users.audit_count() == (6 if failure == "copy" else 5)
+
+
+def test_verified_snapshot_excludes_a_concurrent_append_and_keeps_long_values(trail, tmp_path, monkeypatch):
+    config, users = trail
+    with closing(sqlite3.connect(users.path)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    detail = "café" * 50_000
+    with users.transaction() as db:
+        append_audit_row(db, "long:" + detail, "reader", STAMP, "local", "host")
+    write = audit_export._write
+
+    def append_then_write(*args):
+        users.record_action("logout", username="concurrent")
+        write(*args)
+
+    monkeypatch.setattr(audit_export, "_write", append_then_write)
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 0
+    data = json.loads(path.read_bytes())
+    assert data["verified"] and data["rows"][-1]["action"] == "long:" + detail
+    assert users.audit_entries()[-2].username == "concurrent" and users.verify_audit() is None
+    check_guide(tmp_path, monkeypatch)
 
 
 def test_large_verified_export_has_bounded_memory(tmp_path):

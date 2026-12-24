@@ -526,11 +526,15 @@ def _recent_jobs():
         return None
 
 
-def _schedule_state(config: AppConfig) -> str:
+def _schedule_status(config: AppConfig):
     try:
-        return schedule_scan_state(config)
+        state = schedule_scan_state(config)
+        if state == "paused":
+            paused_at = _schedule_snapshot(config).get("paused_at")
+            return state, {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
+        return state, _timer_status(config) if state in {"scan", "watch", "unknown"} else None
     except READ_FAILURES:
-        return "unknown"
+        return "unknown", None
 
 
 def _timer_status(config: AppConfig):
@@ -541,6 +545,8 @@ def _timer_status(config: AppConfig):
     timer = snapshot["timer_status"].copy()
     if timer.get("cron_notice") and (timer["state"] != "On" or snapshot.get("paused_at")):
         return {"cron_notice": timer["cron_notice"]}
+    if timer["state"] != "On":
+        return None
     timer["failed"] = timer["last_result"] not in {
         "Succeeded", "Finished with warnings", "Unknown", "Never", "Never run",
     }
@@ -626,11 +632,7 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     """Read the real state once, then build the checklist."""
     now = now or datetime.now(timezone.utc)
     meta = _watch_metadata(config)
-    state = _schedule_state(config)
-    timer = _timer_status(config) if state in {"scan", "watch"} else None
-    if state == "paused":
-        paused_at = _schedule_snapshot(config).get("paused_at")
-        timer = {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
+    state, timer = _schedule_status(config)
     steps = build_setup(
         config,
         meta=meta,

@@ -29,7 +29,7 @@ from ..passwords import (
     validate_password,
     verify_password,
 )
-from .chain import chain_hash, decode_text, verify_chain
+from .chain import INVALID_TEXT, chain_hash, decode_text, verify_chain
 from .directories import ensure_private_directory
 from .reported import checked_text, host_name, os_account
 from .permissions import DEFAULT_ROLES, PERMISSIONS
@@ -1746,6 +1746,13 @@ class UserStore:
         """All entries in recorded order, or one page of the newest entries first."""
         self.initialize()
         with closing(self._connect()) as db:
+            if newest:
+                # Only the display may substitute a label for damaged text.
+                db.text_factory = decode_text
+                db.row_factory = lambda cursor, row: sqlite3.Row(cursor, tuple(
+                    "[unreadable]" if value is INVALID_TEXT or isinstance(value, bytes) else value
+                    for value in row
+                ))
             rows = db.execute(
                 "SELECT id,action,username,actor,at,os_account,host,chain "
                 f"FROM cb_user_audit ORDER BY id {'DESC' if newest else 'ASC'} LIMIT ? OFFSET ?",

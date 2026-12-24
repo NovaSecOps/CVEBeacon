@@ -1530,6 +1530,77 @@ def test_timer_does_not_count_paused_or_unrelated_cron(ops, monkeypatch, other):
         assert "both active" not in client.get(path).text
 
 
+@pytest.mark.parametrize("mode", ["invalid", "paused-off", "custom-pause", "unknown"])
+def test_cron_remains_visible_when_timer_cannot_run(ops, monkeypatch, capsys, mode):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    now = datetime(2026, 11, 26, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    timer = FakeSystemd(config.config_path, timer_state={
+        "invalid": "active", "paused-off": "inactive", "custom-pause": "active", "unknown": "activating",
+    }[mode])
+    timer.loaded_dropins = (mode != "custom-pause", True)
+    if mode == "invalid":
+        path = scheduling.save_timer_schedule(config.database_path.parent, scheduling.build_timer_schedule(4))
+        path.write_bytes(b"{")
+    elif mode in {"paused-off", "custom-pause"}:
+        scheduling.set_paused(config, True, timer=True, run=timer)
+    cron, calls = fake_scheduler({})
+    scheduling.install(scheduling.make_plan(config.config_path, times="05:30"), run=cron)
+    calls.clear()
+
+    def runner(args, **kw):
+        return (cron if args[0] == "crontab" else timer)(args, **kw)
+
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "viewer")
+    home, operations = client.get("/").text, client.get("/operations/").text
+    assert client.get("/operations/schedule").status_code == 403
+    assert len(calls) == 1 and calls[0][0] == ["crontab", "-l"]
+    assert all(value not in home + operations for value in ("05:30", str(config.config_path), "Open Schedule"))
+    editor = app.test_client()
+    login(editor, "scheduler")
+    page = editor.get("/operations/schedule").text
+    assert len(calls) == 2 and not timer.actions
+    monkeypatch.setattr(cli.subprocess, "run", runner)
+    code = cli.main(["--config", str(config.config_path), "schedule", "status"])
+    output = capsys.readouterr().out
+    assert code == (2 if mode == "invalid" else 0)
+    for text in (home, operations, page, output):
+        assert "Cron is active." in text and "both active" not in text
+    assert "05:30" in output and len(calls) == 3
+    if mode == "paused-off":
+        assert "still checks" not in page and "schedule is paused" in page
+        assert "resumes automatic runs" not in page and "does not start the timer" in page
+    if mode == "custom-pause":
+        assert "schedule is paused" in page and ">Resume</button>" not in page
+    if mode == "unknown":
+        assert "timer status is unknown" in home
+
+
+def test_unreadable_cron_does_not_confirm_all_runs_are_paused(ops, monkeypatch, capsys):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    now = datetime(2026, 11, 26, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    timer = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    scheduling.set_paused(config, True, timer=True, run=timer)
+
+    def runner(args, **kw):
+        if args == ["crontab", "-l"]:
+            return _Result(1, stderr="private cron error")
+        return timer(args, **kw)
+
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    home, operations, page = (client.get(path).text for path in ("/", "/operations/", "/operations/schedule"))
+    monkeypatch.setattr(cli.subprocess, "run", runner)
+    assert cli.main(["--config", str(config.config_path), "schedule", "status"]) == 0
+    for text in (home, operations, page, capsys.readouterr().out):
+        assert "Cron could not be checked" in text and "private cron error" not in text
+    assert "Schedule is paused" not in home and "Unknown" in operations and ">Resume</button>" in page
+
+
 @pytest.mark.parametrize("controlled", [False, True])
 def test_dashboard_uses_cron_when_timer_is_off_and_disabled(ops, monkeypatch, controlled):
     config, _, app, client = ops

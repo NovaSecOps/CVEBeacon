@@ -792,9 +792,16 @@ Run `cvebeacon users export --from 2024-10-01 --to 2024-12-31 --format json --ou
 Both dates include the whole UTC day. Use `--format csv --output audit.csv`
 for a spreadsheet. Choose a new file name. Keep the file private because it
 includes account names, hosts and action details. Each export is recorded
-after the snapshot. CVEBeacon records no passwords or keys here. A name that
-somebody typed at sign-in is included as it is stored. If a row or date is
-unreadable, the export stops. Run `cvebeacon users verify` to find it.
+after the snapshot, before delivery. A recorded export does not prove that
+the file arrived. The export only reads audit fields. A name that somebody
+typed at sign-in is included as stored.
+
+Use JSON if the log is damaged. It keeps readable records and reports the
+first broken link, even outside the period. CSV has no check result. An
+unreadable field outside the period does not block export unless it is needed
+to select the dates, check a link or record the export. If a date or a
+selected row is unreadable, export stops. Run `cvebeacon users verify` and
+keep a private copy of the database for investigation.
 
 Save this as `check.py` beside `audit.json` and run `python check.py` there.
 

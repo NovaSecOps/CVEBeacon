@@ -2,6 +2,7 @@
 {% from 'ui.html' import page_header, callout, table_wrap, pagination %}
 {% block title %}Account audit · CVEBeacon{% endblock %}
 {% set action_labels = {
+  '[unreadable]': 'Action unreadable',
   'finding_dismissed': 'Finding dismissed',
   'finding_reopened': 'Finding reopened',
   'audit_export': 'Audit exported',

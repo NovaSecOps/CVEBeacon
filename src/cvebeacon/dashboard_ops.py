@@ -142,19 +142,27 @@ def _bounded_schedule_runner(runner):
 
 def _schedule_snapshot(config: AppConfig) -> dict:
     snapshot = _scheduler_probe(config)
-    if (snapshot["timer_control"] or {}).get("enabled"):
+    timer = snapshot["timer_status"]
+    if not timer:
+        return snapshot
+    unreadable = False
+    if (snapshot["timer_control"] or {}).get("uses_saved_schedule"):
         try:
             saved = scheduling.load_timer_schedule(config.database_path.parent)
         except (CVEBeaconError, OSError):
             saved = None
+            unreadable = True
+            snapshot = dict(snapshot, summary="Unknown", scan_state="unknown")
         if saved and saved.paused_at:
             snapshot = dict(snapshot, summary="Paused", scan_state="paused", paused_at=saved.paused_at)
-    if snapshot.get("cron_state") in {"scan", "watch"}:
-        timer = snapshot["timer_status"]
-        notice = scheduling.cron_notice(timer["state"], snapshot.get("paused_at"))
-        state = "scan" if "scan" in (snapshot["scan_state"], snapshot["cron_state"]) else "watch"
-        return dict(snapshot, summary="Scheduled automatically", scan_state=state,
-                    timer_status=dict(timer, cron_notice=notice))
+    cron = snapshot.get("cron_state")
+    notice = scheduling.cron_notice(cron, timer["state"], snapshot.get("paused_at"), unreadable=unreadable)
+    if notice:
+        snapshot = dict(snapshot, timer_status=dict(timer, cron_notice=notice))
+        if cron == "unknown":
+            return dict(snapshot, summary="Unknown", scan_state="unknown")
+        state = "scan" if "scan" in (snapshot["scan_state"], cron) else "watch"
+        return dict(snapshot, summary="Scheduled automatically", scan_state=state)
     return snapshot
 
 
