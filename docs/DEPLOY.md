@@ -82,10 +82,11 @@ for backfill and full history.
 
 ### Schedule it
 
-The built-in command writes one managed block to the service account's crontab:
+The command writes one managed block to the service account's crontab.
+Check the paths before confirming. Decline if the existing block belongs to another installation.
 
 ```console
-cb schedule install --times 07:00,19:00 --command watch --yes
+cb schedule install --times 07:00,19:00 --command watch
 ```
 
 Use `--command both` with an inventory ([native scheduling](SCHEDULING.md)).

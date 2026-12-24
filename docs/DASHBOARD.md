@@ -113,8 +113,8 @@ Check the server clock and run a scan at or after the time shown.
 
 **Last Watch sync** shows when the last recorded sync started. If a source fails,
 Home names the sources that failed and those that updated. **Check sources** opens
-the results for each source. After the first NVD download, other sources keep
-updating during an NVD outage. Watch can still alert on stored CVEs.
+the results for each source. After a baseline or a completed NVD import,
+other sources keep updating during an NVD outage. Watch can still alert on stored CVEs.
 The next sync resumes NVD from the last saved window.
 
 **Last delivery failure** shows the newest unresolved scan
@@ -970,6 +970,9 @@ or an EUVD exploited-since date means **Active**. SSVC proof of concept means
 has no active or PoC indicator. **Unknown** means the catalog view is unavailable
 for that CVE. KEV flags are displayed separately from exploitation.
 
+If the managed inventory cannot be read, the report ignores the status filter.
+Monitoring totals are unavailable. Detections without other coverage show **Unavailable**.
+
 The same filters apply to XLSX, CSV and JSON downloads. XLSX includes a window
 and filter header, the total number of matching **Detections** and three sheets.
 JSON lists detections under `technologies`. In XLSX, **Technology rows**
@@ -1023,10 +1026,11 @@ and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
 
 If the cron block or Windows task uses another configuration or program path,
-**Schedule** shows the path. Only people with `manage_schedule` can see it.
-Check the path and tick the confirmation box before choosing **Replace schedule**.
-The old schedule will stop running. Home and Operations show **Unknown** for
-this configuration.
+Operations and the client inventory show **Unknown**. The Home checklist says
+**Could not check**. The existing job can still run.
+**Schedule** shows the path to people with `manage_schedule`.
+Only if you intend to replace that job, tick the box and choose **Replace schedule**.
+This activates the new schedule.
 
 If a manual edit prevents pausing or resuming, **Schedule** explains how to
 restore or replace the cron block. With an administrator update policy, remove
@@ -1072,7 +1076,8 @@ change scan or delivery state.
   sources. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive
   CISA evidence. Missing CISA details stay unknown when membership is unknown.
   **Alert and report notice delivery** includes both kinds of messages.
-  **Waiting** means queued. Home and Alerts exclude report notices.
+  **Waiting** means queued. For **Unsure**, check the destination before retrying.
+  Home and Alerts exclude report notices.
   CVE details show each delivery's state and update time.
   A database written before sync summaries were recorded shows the counts as not
   recorded until the next sync.

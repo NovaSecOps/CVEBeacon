@@ -173,8 +173,9 @@ the change.
 ## Pause and resume
 
 Use **Schedule → Pause** before maintenance. Choose **Resume** when you are
-ready. You can also use the command line with the same configuration and
-account that own the schedule.
+ready. For cron and Windows, use the same account, configuration and program
+path as the installed schedule. If the schedule shows **Unknown**, check
+`schedule status` before trying to pause or resume it.
 
 ```console
 cvebeacon --config CONFIG schedule pause

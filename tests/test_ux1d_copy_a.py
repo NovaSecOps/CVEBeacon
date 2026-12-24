@@ -632,34 +632,44 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_060_operator_notes():
+def test_release_notes_include_the_070_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.6.0" in notes
+    assert "## What's new in 0.7.0" in notes
     for fact in (
-        "`client-reports`", "`run --if-due`", "First stored in Watch", "Detections",
+        "NVD", "KEV", "EUVD", "EPSS", "keyboard", "screen reader", "first scan",
+        "`watch status`", "`--yes`", "docs/UPGRADING.md#upgrading-from-06x-to-070",
         "docs/UPGRADING.md#upgrading-from-05x-to-060",
         "docs/BACKUP.md", "docs/UPGRADING.md#upgrading-from-04x-to-050",
         "docs/UPGRADING.md#upgrading-from-03x-to-040", "docs/UPGRADING.md#upgrading-from-02x-to-030",
     ):
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
-    current = " ".join(upgrading.split("## Upgrading from 0.5.x to 0.6.0")[1]
-                       .split("## Upgrading from 0.4.x to 0.5.0")[0].split())
+    assert "| 0.6.x |" in upgrading.split("## Native updater")[0]
+    current = " ".join(upgrading.split("## Upgrading from 0.6.x to 0.7.0")[1]
+                       .split("## Upgrading from 0.5.x to 0.6.0")[0].split())
+    for fact in (
+        ">=0.7.0,<0.8", "`watch status`", "Waiting", "Unsure", "Stored CVEs", "no request",
+        "NVD", "`2`", "`3`", "`4`", "Unknown", "Could not check", "`--yes`", "Scan interrupted",
+        "Going back to 0.6.0", "queued first summary", "`schedule.json`", "`*.web-sync`",
+    ):
+        assert fact in current
+    previous = " ".join(upgrading.split("## Upgrading from 0.5.x to 0.6.0")[1]
+                        .split("## Upgrading from 0.4.x to 0.5.0")[0].split())
     for fact in (
         ">=0.6.0,<0.7", "`run --if-due`", "`client-reports`", "Detections", "First stored in Watch",
         "Last successful scan", "Include older findings", "Nothing changed",
         "`paused_at`", "`schedule.json`", "`cvebeacon --config CONFIG schedule resume`", "cron", "Windows",
     ):
-        assert fact in current
-    previous = " ".join(upgrading.split("## Upgrading from 0.4.x to 0.5.0")[1]
-                        .split("## Upgrading from 0.3.x to 0.4.0")[0].split())
+        assert fact in previous
+    older = " ".join(upgrading.split("## Upgrading from 0.4.x to 0.5.0")[1]
+                     .split("## Upgrading from 0.3.x to 0.4.0")[0].split())
     for fact in (
         "cvebeacon>=0.5.0,<0.6", "cvebeacon-extensions>=0.5.0,<0.6", "`dismiss_findings`",
         "`*.web-sync`", "Only administrators can dismiss", "code `4`", "`--reuse-archive ARCHIVE`",
         "after two successes", "sent again",
     ):
-        assert fact in previous
+        assert fact in older
     section = " ".join(upgrading.split("## Upgrading from 0.3.x to 0.4.0")[1]
                        .split("## Upgrading from 0.2.x to 0.3.0")[0].split())
     for fact in (

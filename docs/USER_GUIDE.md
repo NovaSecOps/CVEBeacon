@@ -625,7 +625,8 @@ See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed
 channel. Scan totals count findings, including those grouped into one row.
 Open **Alerts** to see each alert's delivery status. Mixed outcomes show
 channel counts. **Waiting** means queued and **Sending** means delivery is
-underway. A report mark records a separate action. For waiting or failed
+underway. **Unsure** means the message may have arrived. Check the destination
+before retrying. A report mark records a separate action. For waiting or failed
 deliveries, select **Recent deliveries** to open the CVE's **Events** section.
 **Latest recorded failure** shows the most recent failure time still recorded for
 the matching channels. A retry can replace that time.
@@ -756,7 +757,16 @@ cvebeacon --config /absolute/path/cvebeacon.toml schedule install --dry-run
 cvebeacon --config /absolute/path/cvebeacon.toml schedule install
 ```
 
-Without a time or interval, `schedule install` asks for the interval in hours. The preview stops after showing the plan. Installation asks for confirmation. Fixed times use `--times 07:00,19:00`; `--command scan|watch|both` selects the action and defaults to the configured mode. For automation, provide a value such as `--every 4h --yes`; Windows accepts 2 through 24 whole hours, while Linux cron accepts 2, 3, 4, 6, 8, 12, or 24. Inspect and remove with `schedule status` and `schedule remove`. See [scheduling](SCHEDULING.md) for exact ownership and safe manual native scheduling.
+Without a time or interval, `schedule install` asks for the interval in hours.
+The preview shows the plan without installing it. Check any warning about another
+configuration or program path. Installation asks before replacing that schedule.
+For automation, `--every 4h --yes` skips the question and can replace another
+installation's schedule.
+
+Fixed times use `--times 07:00,19:00`. Choose `--command scan|watch|both` or
+keep the configured mode. Windows accepts 2 through 24 whole hours. Linux cron
+accepts 2, 3, 4, 6, 8, 12 or 24. Inspect and remove with `schedule status` and
+`schedule remove`. See [scheduling](SCHEDULING.md) for ownership and manual installation.
 
 Ensure the scheduled account can read the inventory/configuration, write state/reports, reach source endpoints, and obtain notification environment variables.
 
