@@ -320,7 +320,8 @@ contact is for reference and receives no automatic notifications.
    previous versions, or remove it there.
 5. Choose **Run a scan now for all clients** if you have the `run` permission.
    The scan checks the whole inventory. If you started it from a named
-   client's page, choose **Results for** that client when the scan succeeds.
+   client's page, choose **Results for** that client while the successful
+   scan is still the latest.
    Choose **View latest findings** for the whole inventory.
 
    Scheduled scans pick up saved changes automatically. If your schedule runs only
@@ -474,6 +475,10 @@ incomplete sources separately. An optional source can fail even when every
 asset has a result.
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
+
+If another run holds the lock, the timer check (`run --if-due`) exits `0`
+without starting work. For [monthly client workbooks](#monthly-client-workbooks),
+`4` means there was nothing to compare and no ZIP was written.
 
 If a stored finding cannot be read, the scan continues with the other findings.
 It warns and reports incomplete coverage if the advisory appears again or
