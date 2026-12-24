@@ -413,6 +413,100 @@ def watch_command(monkeypatch, config, handler, clock):
     return command
 
 
+def test_interrupted_split_import_holds_manual_digest_until_resume(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", channels=WEBHOOK, extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook"]
+""")
+    monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 1)
+    receipts = []
+    pages = iter([nvd_page([nvd_cve()], total=2), nvd_page([nvd_cve()]), None,
+                  nvd_page([nvd_cve("CVE-2026-0002")])])
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.append(json.loads(request.content)["events"])
+            return httpx.Response(200, json={})
+        page = next(pages)
+        if page is None:
+            raise KeyboardInterrupt
+        return httpx.Response(200, json=page)
+
+    command = watch_command(monkeypatch, config, handler, lambda: NOW)
+    assert command("watch", "sync") == 130
+    meta = metadata(config)
+    assert meta["initial_mode"] == "backfill" and "initialized_at" not in meta
+    assert not meta.get("sync_nvd_error")
+    assert command("watch", "evaluate", "--all", "--yes") == 0
+    assert command("watch", "notify") == 0
+    assert not receipts
+    assert command("watch", "run") == 0
+    assert command("watch", "notify") == 0
+    assert len(receipts) == 1
+    assert sorted(event["cve_id"] for event in receipts[0]) == ["CVE-2026-0001", "CVE-2026-0002"]
+
+
+def test_clock_rollback_cannot_release_an_outage_digest(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", channels=WEBHOOK, extra="""
+[[watch.rules]]
+name = "critical"
+condition = { cvss_min = 9 }
+channels = ["hook"]
+""")
+    receipts = []
+
+    def handler(request):
+        if request.url.host == "example.test":
+            receipts.extend(json.loads(request.content)["events"])
+            return httpx.Response(200, json={})
+        if now == NOW + timedelta(hours=1):
+            return httpx.Response(503)
+        return httpx.Response(200, json=nvd_page([nvd_cve()]))
+
+    command = watch_command(monkeypatch, config, handler, lambda: now)
+    now = NOW
+    assert command("watch", "sync") == 0
+    now += timedelta(hours=1)
+    assert command("watch", "run") == 2 and not receipts
+    now = NOW - timedelta(hours=1)
+    assert command("watch", "run") == 2
+    meta = metadata(config)
+    assert meta["sync_nvd_requests"] == "0" and meta["sync_nvd_error"]
+    assert meta["nvd_cursor"] == meta["sync_nvd_success_at"] == NOW.isoformat()
+    assert not receipts and "initial_evaluated_at" not in meta
+    now = NOW + timedelta(hours=2)
+    assert command("watch", "run") == 0
+    assert [event["initial"] for event in receipts] == [True]
+    assert not metadata(config)["sync_nvd_error"]
+
+
+def test_clock_rollback_does_not_finish_a_split_first_import(tmp_path, monkeypatch):
+    config = write_config(tmp_path, initial="backfill", backfill_days=1)
+    monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 1)
+    replies = iter([httpx.Response(200, json=nvd_page([nvd_cve()], total=2)),
+                    httpx.Response(200, json=nvd_page([nvd_cve()])), httpx.Response(503)])
+    with pytest.raises(SourceError, match="503"):
+        run(config, handler_for(nvd=lambda _: next(replies)))
+    boundary = NOW - timedelta(hours=12)
+    assert metadata(config)["nvd_cursor"] == boundary.isoformat()
+    with pytest.raises(SourceError, match="nvd"):
+        run(config, handler_for(), now=boundary)
+    meta = metadata(config)
+    assert "initialized_at" not in meta and meta["sync_nvd_error"]
+    assert meta["nvd_cursor"] == boundary.isoformat()
+    starts = []
+
+    def resume(request):
+        starts.append(request.url.params["lastModStartDate"])
+        return httpx.Response(200, json=nvd_page([]))
+
+    assert not run(config, handler_for(nvd=resume)).failures
+    assert starts == [iso_timestamp(boundary)]
+    assert metadata(config)["initialized_at"] == NOW.isoformat()
+
+
 def test_three_day_nvd_outage_delivers_each_change_on_its_day(tmp_path, monkeypatch, capsys):
     config = write_config(
         tmp_path, initial="backfill", inventory=False, channels=WEBHOOK,

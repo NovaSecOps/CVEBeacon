@@ -1282,24 +1282,26 @@ def _cron_status(text):
 
 def status(*, system: str = "auto", run=subprocess.run) -> str:
     resolved = _host_system(system)
-    if resolved == "windows":
+    try:
+        if resolved == "linux":
+            return _cron_status(_read_crontab(run))[0]
         result = run(
             ["schtasks", "/Query", "/TN", WINDOWS_TASK, "/XML"],
             capture_output=True,
             check=False,
             stdin=subprocess.DEVNULL,
         )
-        stdout = _command_text(getattr(result, "stdout", ""), windows=True)
-        stderr = _command_text(getattr(result, "stderr", ""), windows=True)
-        if result.returncode == 0:
-            summary = _describe_windows_xml(stdout)
-            return summary or stdout.strip()
-        message = f"{stdout}\n{stderr}".casefold()
-        if any(value in message for value in ("cannot find", "not found", "does not exist", "nicht finden")):
-            return "not installed"
-        raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
-    return _cron_status(_read_crontab(run))[0]
-
+    except OSError as exc:
+        raise SchedulingError("The current schedule could not be checked.") from exc
+    stdout = _command_text(getattr(result, "stdout", ""), windows=True)
+    stderr = _command_text(getattr(result, "stderr", ""), windows=True)
+    if result.returncode == 0:
+        summary = _describe_windows_xml(stdout)
+        return summary or stdout.strip()
+    message = f"{stdout}\n{stderr}".casefold()
+    if any(value in message for value in ("cannot find", "not found", "does not exist", "nicht finden")):
+        return "not installed"
+    raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
 
 
 def installed_scan_state(summary: str, config_path: Path, *, windows: bool = False) -> str:
@@ -1315,7 +1317,6 @@ def native_schedule(summary: str, config_path: Path, *, windows: bool) -> tuple[
     if not marker:
         return "unknown", UNKNOWN_TARGET if summary else None
     program, module = _schedule_program("windows" if windows else "linux")
-    path_type = PureWindowsPath if windows else PurePosixPath
     known = set()
     differences = []
     for line in commands.splitlines():
@@ -1328,10 +1329,18 @@ def native_schedule(summary: str, config_path: Path, *, windows: bool) -> tuple[
             if not path.is_absolute() or path.resolve() != config_path.resolve():
                 differences.append(f"a different configuration ({path})")
             executable, launch = parts[0].strip('"'), parts[1:option]
-            same = (path_type(executable), launch) == (path_type(str(program)), ["-m", "cvebeacon"] if module else [])
-            # One environment starts through its launcher or with `python -m cvebeacon`.
-            if launch == ["-m", "cvebeacon"] or (not launch and path_type(executable).stem.casefold() == "cvebeacon"):
-                same = same or path_type(str(Path(executable).parent.resolve())) == path_type(str(program.parent.resolve()))
+            candidate = Path(executable)
+            if launch == ["-m", "cvebeacon"] and not getattr(sys, "frozen", False):
+                # Two virtual environments can link to the same system Python.
+                python = Path(sys.executable)
+                same = (candidate.parent.resolve() == python.parent.resolve()
+                        and candidate.resolve() == python.resolve())
+            elif not launch and module:
+                target = candidate.resolve()
+                same = (target.name.casefold() in {"cvebeacon", "cvebeacon.exe"}
+                        and target.parent == program.parent.resolve())
+            else:
+                same = not launch and candidate.resolve() == program
             if not same:
                 differences.append(f"a different program path ({executable})")
             known.add(_scan_action(tuple(parts[option + 2:])))

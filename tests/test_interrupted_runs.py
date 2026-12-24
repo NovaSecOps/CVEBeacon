@@ -116,6 +116,27 @@ def test_only_proven_dead_owner_files_are_removed(tmp_path, monkeypatch):
         os.close(fd)
 
 
+def test_linked_state_in_another_directory_cannot_prove_interruption(monitor, tmp_path):
+    config, store, _ = monitor
+    directory = tmp_path / "second"
+    directory.mkdir(mode=0o700)
+    other = replace(config, database_path=directory / "state.db")
+    active = locking.OperationLock(config, "scan")
+    assert active.acquire()
+    try:
+        store.start_scan()
+        other.database_path.hardlink_to(store.path)
+        second = locking.OperationLock(other, "scan")
+        assert second.acquire()
+        try:
+            StateStore(other.database_path).recover_scan_attempts()
+            assert store.dashboard_snapshot()["attempt"]["status"] == "running"
+        finally:
+            second.release()
+    finally:
+        active.release()
+
+
 def test_idle_timer_recovers_attempts_without_inventing_a_scan(monitor, monkeypatch):
     config, store, args = monitor
     monkeypatch.setattr(scheduling, "_aware_now", lambda value=None: value or NOW)

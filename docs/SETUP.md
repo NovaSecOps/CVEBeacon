@@ -68,7 +68,8 @@ cvebeacon schedule install --every 4 --command both --dry-run
 ```
 
 Check for `every 4 hours`, your configuration path and a command ending
-in `run`. It scans the inventory first, then runs Watch. If the plan is
+in `run`. It scans the inventory first, then runs Watch. Stop if the preview
+warns that you would replace another installation's schedule. If the plan is
 right, run the following and answer `y` when asked.
 
 ```console
