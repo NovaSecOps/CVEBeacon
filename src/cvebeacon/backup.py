@@ -1084,7 +1084,14 @@ def _verify_database(path, row):
 
 def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=None, import_from=None) -> tuple[Backup, dict]:
     source = import_from or backup_path(config, backup_id)
-    manifest = _load_manifest(source, importing=import_from is not None)
+    importing = import_from is not None
+    try:
+        manifest = _load_manifest(source, importing=importing)
+    except BackupError as exc:
+        if not importing:
+            raise
+        raise BackupError(f"{exc}. Use a complete, verified copy with the original ID folder name.") from None
+    hint = ". Copy the whole ID folder again from a verified backup." if importing else ""
     managed_section = manifest.get("managed")
     managed_names = set()
     if isinstance(managed_section, dict) and managed_section.get("status") == "included":
@@ -1097,15 +1104,15 @@ def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=
         try:
             details = path.lstat()
         except FileNotFoundError:
-            raise BackupError(f"backup file is missing: {path}") from None
+            raise BackupError(f"backup file is missing: {path}{hint}") from None
         if not stat.S_ISREG(details.st_mode) or details.st_size != row["size"]:
-            raise BackupError(f"backup file size differs: {row['name']}")
+            raise BackupError(f"backup file size differs: {row['name']}{hint}")
         if COMPRESSED_FILE.fullmatch(row["name"]):
             if details.st_nlink != 1 or managed.client_archive._reparse(details):
                 raise BackupError("compressed state database must be a regular file without links")
             encoded = path, managed_payload._signature(details)
         elif digest(path) != row["sha256"]:
-            raise BackupError(f"backup file checksum differs: {row['name']}")
+            raise BackupError(f"backup file checksum differs: {row['name']}{hint}")
     for row in manifest["databases"]:
         if row["exists"] and "encoding" not in row:
             _verify_database(source / row["backup"], row)
@@ -1113,12 +1120,15 @@ def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=
         try:
             managed_payload.verify(config, source, managed_section)
         except (CVEBeaconError, ValueError, TypeError) as exc:
+            if importing:
+                raise BackupError(f"Cannot verify managed files in {source}. Check owner-only permissions "
+                                  "and use a complete, verified copy.") from None
             raise BackupError(
                 f"backup managed data failed verification at {source}. {exc}. Restore the rest with --no-managed") from None
     if encoded:
         path, signature = encoded
         row = next(row for row in manifest["databases"] if row["role"] == "state")
-        directory = config.database_path.parent if restore else source.parent
+        directory = config.database_path.parent if restore or importing else source.parent
         with ExitStack() as scratch:
             plain, identity = _expand_state(path, row, signature, directory, scratch)
             _verify_database(plain, row)
@@ -1234,10 +1244,14 @@ def _import_backup(config, source, targets):
     if not BACKUP_ID.fullmatch(source.name):
         raise BackupError("Choose the folder named with the backup ID. Unpack a dashboard download first.")
     private_directory(source, owner_only=True, create=False)
+    source = source.resolve()
     if os.path.lexists(source / "secrets"):
         private_directory(source / "secrets", owner_only=True, create=False)
     saved, manifest = _verify(config, source.name, import_from=source)
     _refuse_newer(manifest)
+    if saved.managed == "included" and any(source.is_relative_to(config.database_path.parent / role)
+                                           for role in folders.ROOTS):
+        raise BackupError("Keep the copied ID folder outside the managed folders that restore replaces.")
     rows = manifest["databases"]
     if len(rows) != len(targets) or {row["role"] for row in rows} != targets.keys():
         raise BackupError("Cannot map extra or missing databases. Restore the original folder at the original paths.")
@@ -1245,7 +1259,11 @@ def _import_backup(config, source, targets):
         row["path"] = str(targets[row["role"]])
     keys = {frozenset(refs): path for path, refs in _secret_files(config).items()}
     for row in manifest["secrets"]:
-        path = keys.get(frozenset(row.get("references", [row["reference"]])))
+        refs = frozenset(row.get("references", [row["reference"]]))
+        if saved.created_by == "pre-restore":
+            # A safety copy also marks keys about to be replaced, even when configured.
+            refs = refs - {"restore-target"}
+        path = keys.pop(refs, None)
         if not path or digest(path) != row["sha256"]:
             raise BackupError("Match each saved key file to its references in the new configuration before import.")
         row["path"] = str(path)
@@ -1258,24 +1276,38 @@ def _import_backup(config, source, targets):
     target = backup_root(config) / saved.id
     if os.path.lexists(target):
         raise BackupError(f"{target} already exists. Use a separate empty backup store.")
-    _require_space((target.parent, manifest["total_size"]))
+    _require_space((target.parent, manifest["total_size"] + len(_encode_manifest(manifest))))
     _private_backup_directory(target.parent, create=True)
     _exclusive_directory(target)
+    chain = managed._directory_chain(target)
+    if not chain or not chain[-1][1]:
+        raise BackupError(f"Cannot identify the new backup folder. Inspect {target}.")
     try:
         if manifest["secrets"]:
             private_directory(target / "secrets", owner_only=True)
         for row in manifest["files"]:
             name = row["name"]
             original = config.config_path if name == "config.toml" else source / name
-            folders._copy(original, target / name, row["sha256"])
+            try:
+                folders._copy(original, target / name, row["sha256"])
+            except StateError:
+                raise BackupError(f"Check that {original} is a regular file with owner-only access "
+                                  "for the CVEBeacon account.") from None
+            if managed._directory_chain(target) != chain:
+                raise BackupError(f"Backup folder changed during import. Inspect {target}.")
         if manifest["secrets"]:
             _sync_directory(target / "secrets")
         _write_manifest(target, manifest)
     except BaseException:
-        shutil.rmtree(target)
+        if managed._directory_chain(target) == chain:
+            shutil.rmtree(target)
         raise
-    _sync_directory(target)
-    _sync_directory(target.parent)
+    try:
+        _sync_directory(target)
+        _sync_directory(target.parent)
+    except OSError as exc:
+        raise BackupError(_unfinished(config, saved, f"storage did not confirm it ({_detail(exc)})")) from None
+    return saved, len(keys)
 
 
 def _active_jobs(config: AppConfig) -> list[dict]:
@@ -2227,10 +2259,19 @@ def _cli(args, config: AppConfig) -> int:
             with _locked(config, "backup-create"):
                 if warning := folders.warning(config):
                     raise BackupError(warning)
-                _import_backup(config, args.folder.absolute(), targets)
+                saved, omitted = _import_backup(config, args.folder.absolute(), targets)
         except (OSError, sqlite3.Error) as exc:
             raise _failure("backup import", exc) from None
-        print(f"imported {args.folder.name} with the current configuration. Check it with backup verify {args.folder.name}.")
+        print(f"imported {saved.id} into {backup_root(config)} with {config.config_path}. "
+              f"{saved.databases} database(s), managed data {saved.managed}.")
+        if saved.managed != "included":
+            print("Recover managed folders separately if you use them.")
+        if saved.excluded:
+            print(f"Skipped {saved.excluded} managed entries. Remember to {SKIPPED_HINT}.")
+        if omitted:
+            print(f"Keep {omitted} key file(s) separately. This backup omits them.")
+        print(f"Check the data folder {config.database_path.parent} before restoring. "
+              f"Run {restore_marker.command(config, 'backup', 'verify', saved.id)}.")
         return 0
     if command == "list":
         if warning := folders.warning(config):

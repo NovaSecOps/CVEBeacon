@@ -1,5 +1,8 @@
 # Upgrading CVEBeacon
 
+If you are starting with a backup on an empty server, follow
+[Moving to a new server or starting again after a loss](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+
 Find the executable and config in the actual job or service. Record their paths.
 From 0.4.0 check that executable with `cvebeacon --version` (for example `cvebeacon 0.6.0`).
 On Windows use `.\cvebeacon.exe --version`. For Compose run `docker compose run --rm run --version`
