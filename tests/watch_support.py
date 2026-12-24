@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import gzip
+import os
 from datetime import date, datetime, timezone
+from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 
 from cvebeacon.config import AppConfig, HttpConfig, load_config
 from cvebeacon.http import HttpClient
+from cvebeacon.watch.directories import ensure_private_directory
+from cvebeacon.watch.users import UserStore
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
 
@@ -22,6 +27,25 @@ type = "teams"
 enabled = false
 webhook_url_env = "CVEBEACON_TEST_TEAMS_WEBHOOK"
 """
+
+
+@cache
+def _empty_user_schema() -> bytes:
+    """Build the empty tables once, leaving each copy to generate its own store ID."""
+    with TemporaryDirectory() as directory:
+        store = UserStore(Path(directory) / "users.db")
+        store.initialize()
+        with store.transaction() as db:
+            db.execute("DELETE FROM cb_user_meta WHERE key='store_id'")
+        return store.path.read_bytes()
+
+
+def dashboard_users(config: AppConfig) -> UserStore:
+    path = config.watch.users_database
+    ensure_private_directory(path.parent)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(_empty_user_schema())
+    return UserStore(path)
 
 
 def write_config(

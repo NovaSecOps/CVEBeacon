@@ -19,13 +19,13 @@ from cvebeacon.private_storage import private_directory, private_file
 from cvebeacon.web_assets import client_key
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_dashboard_watch import PASSWORD, csrf, login
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 
 @pytest.fixture
 def deployment(tmp_path):
     config = write_config(tmp_path, inventory=False)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     admin = users.authenticate("admin", PASSWORD)
     users.save_role("inventory", {"view", "manage_inventory"}, authorization=admin)

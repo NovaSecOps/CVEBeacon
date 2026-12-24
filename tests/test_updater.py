@@ -1,5 +1,6 @@
 """Offline hostile-release and native update transaction coverage."""
 from dataclasses import replace
+from functools import partial
 import hashlib
 import io
 import json
@@ -275,7 +276,12 @@ class FakeNative:
         self.calls.append(action)
         if manifest_hash:
             assert hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest() == manifest_hash
-        getattr(update_state, action)(self.config, self.config.config_path.parent, directory)
+        # These synthetic databases have no open SQLite locks to isolate.
+        # The WAL, reader and contention tests below use the real child process.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(update_state, "_copy_sqlite_bounded", partial(
+                update_state._backup_copy_worker, wait_seconds=update_state.BACKUP_BUSY_WAIT_SECONDS))
+            getattr(update_state, action)(self.config, self.config.config_path.parent, directory)
 
     def install(self, venv, artifacts, packages, target, *, python=None):
         assert packages == list(u.PACKAGES)

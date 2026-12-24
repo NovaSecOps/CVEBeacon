@@ -8,6 +8,27 @@ import subprocess
 import pytest
 
 
+@pytest.fixture(scope="session", autouse=True)
+def compiled_templates():
+    """Reuse only Jinja bytecode. Each app still has its own environment and globals."""
+    from flask import Flask
+    from jinja2 import BytecodeCache
+
+    class Templates(BytecodeCache):
+        def __init__(self):
+            self.code = {}
+
+        def load_bytecode(self, bucket):
+            bucket.code = self.code.get((bucket.key, bucket.checksum))
+
+        def dump_bytecode(self, bucket):
+            self.code[bucket.key, bucket.checksum] = bucket.code
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(Flask.jinja_options, "bytecode_cache", Templates())
+        yield
+
+
 @pytest.fixture(autouse=True)
 def empty_schedule(monkeypatch):
     """Keep the default dashboard and doctor probes read-only, including after reloads."""

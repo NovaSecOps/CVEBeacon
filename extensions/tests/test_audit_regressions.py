@@ -287,14 +287,16 @@ def test_linked_publication_leaves_preserve_targets(tmp_path, leaf):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX special input files")
-def test_fifo_socket_device_inputs_are_rejected_before_open(tmp_path):
+def test_fifo_socket_device_inputs_are_rejected_before_open(tmp_path, monkeypatch):
     import socket
     fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
     sock = socket.socket(socket.AF_UNIX)
     try:
         endpoint = tmp_path / "socket"
-        sock.bind(str(endpoint))
+        # Only the name passed to bind must fit in sockaddr_un.
+        monkeypatch.chdir(tmp_path)
+        sock.bind(endpoint.name)
         for path in (fifo, endpoint, Path("/dev/null")):
             with pytest.raises(ExtensionError, match="regular"):
                 contract.read_bytes(path)

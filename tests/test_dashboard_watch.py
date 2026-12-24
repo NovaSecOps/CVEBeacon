@@ -29,7 +29,7 @@ from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.sync import sync_watch
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_watch_statements import docx_bytes
-from watch_support import NOW as SYNC_NOW, mock_client, write_config
+from watch_support import NOW as SYNC_NOW, dashboard_users, mock_client, write_config
 
 PASSWORD = "Synthetic dashboard watch password"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
@@ -93,7 +93,7 @@ def seeded(tmp_path: Path, *, identity: str = "open", sources=("nvd", "euvd", "e
         extra=f'[watch.reporting]\nidentity = "{identity}"\n',
         channels=CHANNELS,
     )
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add(
         "admin",
         password=PASSWORD,
