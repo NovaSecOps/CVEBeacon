@@ -12,6 +12,11 @@
 {% if job.active %}{% call callout('info') %}<p>This page refreshes every two seconds while the job is queued or running.</p>{% endcall %}{% endif %}
 {% if scan %}{% call callout('info', 'A later scan is available' if scan.later else 'Scan results are ready') %}<p>Latest recorded scan · {{ stamp(scan.completed_at) }} · {{ 'Coverage is incomplete' if scan.status != 'completed' or scan.coverage_unknown_count else 'Finished' }}.
 {% if scan.coverage_unknown_count %}{{ inconclusive_assets(scan.coverage_unknown_count) }}. {% endif %}
+{% if scan.client and not scan.later %}
+</p><p class="form-actions">
+<a class="break" href="{{ url_for('findings', scan_client=scan.client) }}">Results for {{ scan.client }}</a>
+{% if scan.progress %}<a href="{{ url_for('watch.client_progress', client=scan.client, date=scan.completed_at[:10]) }}">Client progress</a>{% endif %}
+{% endif %}
 <a href="{{ url_for('findings', current='yes') }}">View latest findings</a></p>{% endcall %}{% endif %}
 {% if job.audit_pending %}{% call callout('warning', 'The outcome audit is pending') %}<p>The audit entry will be retried.</p>{% endcall %}{% endif %}
 
