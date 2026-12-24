@@ -204,12 +204,15 @@ def test_bad_lock_does_not_hide_operations(tmp_path):
 ])
 def test_windows_operations_schedule_is_restricted_and_cached(tmp_path, monkeypatch, xml, recognized):
     config = make_config(tmp_path)
+    launcher = Path("/opt/private/cvebeacon").resolve()
+    monkeypatch.setattr(scheduling.sys, "argv", [str(launcher)])
+    xml = xml.replace("/opt/private/cvebeacon", launcher.as_posix())
     new_accounts(config)
     app = dashboard.create_app(config)
     calls = []
     def scheduler(*args, **kwargs):
         calls.append(args)
-        return _Result(stdout=xml.replace("{config}", str(config.config_path)))
+        return _Result(stdout=xml.replace("{config}", f'"{config.config_path}"'))
     app.extensions["dashboard_schedule_runner"] = scheduler
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
     client = app.test_client()

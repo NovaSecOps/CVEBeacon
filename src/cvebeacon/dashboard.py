@@ -1218,22 +1218,33 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         back = findings_url(page=page if "page" in request.args else None)
         for row in page_rows:
             row["back"] = back
+
+        def summary_url(applicability=None):
+            # Counts link to their matching rows. A zero offers a different list.
+            key, value = ("applicability", applicability) if applicability else ("cisa", "yes")
+            count = summary_counts[applicability] if applicability else cisa[True]
+            if count:
+                return findings_url(work="", **{key: value})
+            if filters[key] == value:
+                return findings_url()
+            return findings_url(applicability=applicability, cisa="" if applicability else "yes")
+
         summary = [
             {"label": "Affected findings", "filter_label": "Affected", "value": summary_counts["affected"],
              "help": "", "tone": "critical",
-             "url": findings_url(work="", applicability="affected")},
+             "url": summary_url("affected")},
             {"label": "Findings needing review", "filter_label": "Needs review", "value": summary_counts["needs_review"],
              "help": "A person must decide", "tone": "warning",
-             "url": findings_url(work="", applicability="needs_review")},
+             "url": summary_url("needs_review")},
             {"label": "Findings with unknown coverage", "filter_label": "Coverage unknown", "value": summary_counts["coverage_unknown"],
              "help": "The scan could not check these", "tone": "warning",
-             "url": findings_url(work="", applicability="coverage_unknown")},
+             "url": summary_url("coverage_unknown")},
             {"label": "CISA KEV findings", "filter_label": "CISA KEV", "value": cisa[True],
              "help": f"CISA KEV · listed · {cisa[None]} unknown", "tone": None,
-             "url": findings_url(work="", cisa="yes")},
+             "url": summary_url()},
             {"label": "Findings marked not affected", "filter_label": "Not affected", "value": summary_counts["not_affected"],
              "help": "Check the observation date", "tone": None,
-             "url": findings_url(work="", applicability="not_affected")},
+             "url": summary_url("not_affected")},
         ]
 
         filter_labels = {

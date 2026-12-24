@@ -431,13 +431,22 @@ def sync_watch(
     first_commit = True
     while pending_windows:
         window_start, window_end = pending_windows.pop()
-        feed = feeds.fetch_nvd_window(
-            http,
-            start=window_start,
-            end=window_end,
-            api_key=api_key,
-            interval=interval,
-        )
+        try:
+            feed = feeds.fetch_nvd_window(
+                http,
+                start=window_start,
+                end=window_end,
+                api_key=api_key,
+                interval=interval,
+            )
+        except SourceError as exc:
+            # NVD stops the sync before the normal status update. Keep completed windows.
+            failed = SourceSummary(
+                "nvd", http.requests - nvd_before, nvd_records, nvd_new, nvd_changed,
+                error=str(exc),
+            )
+            _record_sync_status(store, (failed, *summaries), now)
+            raise
         if feed.split:
             middle = window_start + (window_end - window_start) / 2
             pending_windows.append((middle, window_end))
@@ -993,6 +1002,15 @@ def kev_counts(status, sources):
     return status["any_watched"] or ("Unknown" if "Unknown" in lists else 0), lists
 
 
+BASELINE_MESSAGE = ("Starting point set. Later runs look for changes. "
+                    "Zero requests means Watch did not contact that source.")
+
+
+def last_sync_was_baseline(meta: Mapping[str, str]) -> bool:
+    return (meta.get("initial_mode") == "baseline" and bool(meta.get("initialized_at"))
+            and meta["initialized_at"] == meta.get("last_sync_at"))
+
+
 def watch_status(watch: WatchConfig) -> str:
     _require_enabled(watch)
     store = WatchStore(watch.database)
@@ -1027,11 +1045,13 @@ def watch_status(watch: WatchConfig) -> str:
         f"lookups pending/backing off: {status['lookups']}",
         f"reported to clients: {status['reported']}",
     ]
+    if last_sync_was_baseline(meta):
+        lines.append(BASELINE_MESSAGE)
     for row in store.delivery_status(channel.name for channel in watch.channels):
         lines.append(
-            f"channel {row.channel}: pending {row.pending}, "
+            f"channel {row.channel}: Waiting {row.pending}, "
             f"failed {row.failed} ({row.given_up} given up), "
-            f"ambiguous {row.ambiguous}, sending {row.sending}, last success "
+            f"Unsure {row.ambiguous}, sending {row.sending}, last success "
             f"{row.last_success or 'never'}"
         )
     return "\n".join(lines)

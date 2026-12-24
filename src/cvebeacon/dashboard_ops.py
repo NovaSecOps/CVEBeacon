@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from flask import (
@@ -407,6 +409,14 @@ def _install_block_reason() -> str | None:
     return None
 
 
+def _replacement(config, status_text):
+    _, target = scheduling.native_schedule(
+        status_text, config.config_path, windows=scheduling.platform.system() == "Windows"
+    )
+    if target:
+        return {"target": target, "token": hashlib.sha256(status_text.encode("utf-8", "surrogateescape")).hexdigest()}
+
+
 def _schedule_context(
     config: AppConfig,
     *,
@@ -467,6 +477,7 @@ def _schedule_context(
     return {
         "error": error,
         "status_text": status_text,
+        "replacement": _replacement(config, status_text),
         "cron_hint": scheduling.edited_cron_hint(status_text, config.config_path)
         if scheduling.platform.system().casefold() == "linux" else None,
         "update_policy": snapshot.get("update_policy"),
@@ -850,6 +861,12 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             }, ensure_ascii=False, separators=(",", ":"))
             if plan.run_logged_out and not password:
                 raise ConfigurationError("the Windows account password is required for a logged-out schedule")
+            current = scheduling.status(run=_bounded_schedule_runner(_runner()))
+            replacement = _replacement(config, current)
+            if replacement and _text(request.form, "replace") != replacement["token"]:
+                return _render_schedule(config, error="Review the current schedule and confirm its replacement.", status=409)
+            if plan.system == "linux":
+                plan = replace(plan, expected_cron=current)
             _record("schedule_install_requested", detail)
             if plan.run_logged_out:
                 scheduling.install(plan, password=password, run=_runner())
@@ -857,7 +874,7 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
                 scheduling.install(plan, run=_runner())
             current_app.extensions.pop("operations_schedule_summary", None)
             _record("schedule_installed", detail)
-        except (CVEBeaconError, OSError) as exc:
+        except (CVEBeaconError, OSError, subprocess.SubprocessError) as exc:
             detail = (
                 "Schedule installation or its audit failed; password-bearing diagnostics [redacted]. "
                 "Check schedule status before retrying."

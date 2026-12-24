@@ -977,8 +977,8 @@ def test_pause_windows_changes_task_only(tmp_path, monkeypatch, reply):
     site = tmp_path / "Site settings"
     site.mkdir()
     config = write_config(site, inventory=False)
-    plan = scheduling.make_plan(config.config_path, times="08:30", command="watch",
-                                executable=tmp_path / "Program Files" / "monitor.exe")
+    monkeypatch.setattr(scheduling.sys, "argv", [str(tmp_path / "Program Files" / "cvebeacon.exe")])
+    plan = scheduling.make_plan(config.config_path, times="08:30", command="watch")
     xml = scheduling._windows_xml(plan, now=datetime(2026, 11, 26)).decode("utf-16")
     changes = []
 

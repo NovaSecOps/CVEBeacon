@@ -103,7 +103,8 @@ Follow the link to **Sources** for incomplete coverage or **Operations**
 to check jobs and run the scan again.
 
 **Last Watch sync** shows when the last recorded sync started and which
-sources failed. **Last delivery failure** shows the newest unresolved scan
+sources failed. If NVD stops the sync, the next run resumes from the last
+saved window. **Last delivery failure** shows the newest unresolved scan
 or Watch alert failure on an enabled channel. Removed or disabled channels
 still count in the delivery totals below. A successful retry clears the failure.
 
@@ -375,7 +376,8 @@ client's sites, detected products, latest detection, inventory changes and next
 actions. In **Next steps**, choose **Review products** to see only products
 that need review. The list also points to expired or soon-to-expire site
 authorisations, incomplete or old detection results and missing products
-that still need a decision when sync is off.
+that still need a decision when sync is off. It suggests adding ready products
+only when managed inventories are on.
 **Sites** holds the saved list, add and change forms and bulk import.
 **Detection** holds the plan and run controls, the latest run summary with its
 notes, the entries to review and the last detection job. **Products** holds the
@@ -1003,6 +1005,12 @@ accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
 
+If the cron block or Windows task uses another configuration or program path,
+**Schedule** shows the path. Only people with `manage_schedule` can see it.
+Check the path and tick the confirmation box before choosing **Replace schedule**.
+The old schedule will stop running. Home and Operations show **Unknown** for
+this configuration.
+
 If a manual edit prevents pausing or resuming, **Schedule** explains how to
 restore or replace the cron block. With an administrator update policy, remove
 the block before installing updates. Pausing it still blocks updates.
@@ -1040,6 +1048,8 @@ change scan or delivery state.
   (including EUVD page progress and the CVE List initial mode/start), the last
   sync per source with request counts, EPSS score date, SSVC counts, the
   reported-to-clients count and initial mode.
+  After a first baseline run, **Starting point set** explains why a source
+  can show zero requests. Later runs look for changes.
   **Stored CVEs** counts every CVE in Watch. A rule can match now without
   an earlier alert. **Stored CVEs in KEV** counts known matches from enabled
   sources. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive

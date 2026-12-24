@@ -52,8 +52,8 @@ This sends another message. A terminal test does not update it.
 cvebeacon watch run
 ```
 
-The first run sets a starting point. Expect `baseline mode stores no history`
-and no alerts. Later runs check for changes. If a source fails, check
+Expect `Starting point set` and no alerts on the first baseline run.
+Later runs check for changes. If a source fails, check
 `cvebeacon watch status` and [network access](NETWORK_REQUIREMENTS.md),
 then repeat `cvebeacon watch run`.
 
@@ -122,10 +122,12 @@ check **Users** for the viewer role. The viewer should see **Home** without
 
 ## Dashboard setup
 
-Follow **Getting started** on Home. With inventory enabled, add an inventory
-first, download Watch data, test an alert channel, choose a rule, set a
-schedule and make a backup. For Watch alone, start with Watch data. The
-inventory step comes after the rule.
+Follow **Getting started** on Home. Inventory comes first if configured,
+already present or explicitly enabled with `[inventory] managed = true`.
+The wizard sets this even for Watch alone. You can skip the upload for Watch.
+Download Watch data, test an alert channel and choose a rule. With no inventory
+or explicit managed setting, the inventory step appears here. Then set a
+schedule and make a backup.
 
 To add an inventory, open **Clients → Inventory** and choose **Add inventory**.
 The Client field defaults to **No client**. A client profile is optional.

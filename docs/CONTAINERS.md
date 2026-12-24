@@ -63,9 +63,12 @@ sources disabled. Scan exit code 4 means incomplete/review/unknown coverage.
 SQLite needs local storage with correct locking. Use one scheduled scanner per
 state directory and prevent overlapping manual/scheduled writers. A local
 dashboard may share state under normal core transactions; do not scale replicas
-across hosts or put WAL state on an arbitrary network share. Stop processes and
-back up state before upgrades. Roll back with the matching image and database
-backup, not an in-place database downgrade.
+across hosts or put WAL state on an arbitrary network share. Follow [upgrading](UPGRADING.md) and its [Docker steps](UPGRADING.md#docker).
+Preserve the deployed image and matching recovery set. Stop host schedules and
+drain jobs before backup. The example mounts config and secrets read-only.
+If a backup restore must replace them, use a stopped installation and a one-off
+restore container with private, writable directories at the original paths.
+Restore the read-only mounts before resuming service.
 
 ## External scheduling
 
@@ -90,7 +93,9 @@ Allow a shutdown grace period before forced kill.
 `secrets` and `inventory` directories beside it, owned by `65532:65532`.
 Supply `deploy/container/inventory/inventory.json` or change the path and
 format as in the [Docker walkthrough](DEPLOY.md#prepare-the-runtime-directory).
-Copy the sample only on a fresh install. Build and validate before scanning.
+Copy the sample only on a fresh install. Build from the checkout as shown.
+The relative build context `../..` changes if you move `compose.yml`. Use a
+prebuilt image with the deployed copy. Validate before scanning.
 
 ```console
 sudo install -o 65532 -g 65532 -m 0644 deploy/container/cvebeacon.example.toml deploy/container/cvebeacon.toml

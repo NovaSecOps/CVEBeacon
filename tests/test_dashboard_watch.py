@@ -11,7 +11,7 @@ import sqlite3
 import pytest
 
 import cvebeacon.clients as clients_module
-from cvebeacon import dashboard, dashboard_watch
+from cvebeacon import cli, dashboard, dashboard_watch
 from cvebeacon.errors import CVEBeaconError, ConfigurationError
 from cvebeacon.models import Applicability, Asset, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
@@ -1179,7 +1179,7 @@ def test_authenticated_report_rechecks_the_account_before_writing(tmp_path):
     assert store.report_trail("CVE-2026-0001") == ()
 
 
-def test_sync_records_last_source_status(tmp_path):
+def test_sync_records_last_source_status(tmp_path, capsys):
     config = write_config(
         tmp_path,
         sources=("nvd",),
@@ -1197,6 +1197,21 @@ def test_sync_records_last_source_status(tmp_path):
     assert metadata["sync_nvd_at"] == SYNC_NOW.isoformat()
     assert metadata["sync_nvd_requests"] == "0"
     assert metadata["last_sync_failures"] == ""
+    client = dashboard.create_app(config).test_client()
+    page = client.get("/watch").text
+    assert "Starting point set" in page and ">OK<" not in page
+    assert "Data download finished" not in page and "First alert check finished" not in page
+    assert "Later runs look for changes" in page
+    cli._print_sync_report(report)
+    output = capsys.readouterr().out
+    assert "Starting point set" in output and "Later runs look for changes" in output
+    assert "0 request(s)" in output
+    assert cli.main(["--config", str(config.config_path), "watch", "status"]) == 0
+    assert "Starting point set" in capsys.readouterr().out
+    later = SYNC_NOW.replace(year=SYNC_NOW.year + 1).isoformat()
+    WatchStore(config.watch.database).set_metadata({"last_sync_at": later, "sync_nvd_at": later})
+    page = client.get("/watch").text
+    assert ">OK<" in page and "Starting point set" not in page
 
 
 def test_head_on_statement_route_is_the_page_not_a_download(watch, monkeypatch):
