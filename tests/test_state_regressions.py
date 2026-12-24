@@ -78,6 +78,42 @@ def test_first_epss_during_outage_and_only_new_kev_alerts(tmp_path):
     assert len(store.history()) == 2
 
 
+def test_recovery_keeps_newer_product_epss_and_records_the_scan_answer(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / "s.db")
+    item = finding()
+    now = datetime(2026, 11, 3, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: now.isoformat())
+
+    def scan(day, score, *, outage=False, target=item):
+        nonlocal now
+        now += timedelta(days=1)
+        stamp = date(2026, 11, day)
+        details = {"score": score, "percentile": score, "score_date": stamp.isoformat()}
+        evidence = Evidence("epss", "predictive_enrichment", "test", details=details)
+        answer = replace(target, evidence=(*target.evidence, evidence), vulnerability=replace(
+            target.vulnerability, epss_score=score, epss_percentile=score, epss_date=stamp))
+        checks = (SourceHealth("nvd", HealthStatus.FAILED if outage else HealthStatus.OK, now, "test"),
+                  SourceHealth("epss", HealthStatus.OK, now, "test"))
+        return store.record_scan([QueryResult(answer.asset, (answer,), checks)])
+
+    scan(3, .2)
+    assert not scan(5, .8, outage=True)[1]
+    recovery, events = scan(4, .1)
+    assert not events
+    saved, = store.latest_findings()
+    vuln = saved["vulnerability"]
+    assert (vuln["epss_date"], vuln["epss_score"], vuln["epss_percentile"]) == ("2026-11-05", .8, .8)
+    proof, = [e for e in saved["evidence"] if e["source"] == "epss"]
+    assert proof["details"] == {"score": .8, "percentile": .8, "score_date": "2026-11-05"}
+    with store.reading() as db:
+        raw, = db.execute("SELECT payload_json FROM scan_finding_details WHERE run_id=?", (recovery,)).fetchone()
+    assert json.loads(raw)["vulnerability"]["epss_date"] == "2026-11-04"
+    assert not scan(6, .05)[1]
+    assert store.latest_findings()[0]["vulnerability"]["epss_score"] == .05
+    scan(4, .1, target=replace(item, asset=replace(item.asset, version="2")))
+    assert store.latest_findings()[0]["vulnerability"]["epss_score"] == .1
+
+
 def test_core_failure_preserves_known_finding_and_no_false_resolution(tmp_path):
     store = StateStore(tmp_path / "s.db"); item = finding()
     store.record_scan([QueryResult(item.asset, (item,), ())])

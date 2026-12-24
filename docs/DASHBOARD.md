@@ -59,8 +59,10 @@ check cannot read its state, the step
 says it could not be checked. A **Done** badge means only that the condition
 for that step is recorded. It does not mean CVEBeacon found every flaw. For
 example, Watch needs a recent sync without failures and a result for each
-selected source. A newly selected source says **Not synced yet** until its
-first sync. The rule step checks for an enabled rule and channel. When Watch
+selected source. In baseline mode the first run sets a starting point.
+Run Watch again to check for changes and complete the step.
+A newly selected source says **Not synced yet** until its first sync.
+The rule step checks for an enabled rule and channel. When Watch
 is off, the rule stays configured but sends no alerts.
 If you cannot open Schedule, ask an administrator for the run times.
 
@@ -105,7 +107,9 @@ to check jobs and run the scan again.
 If a scan stops without recording its outcome, it can still say **Running**.
 The next inventory scan or timer check that gets the scan lock marks it
 **Interrupted**. **Detected** is when CVEBeacon noticed the interruption.
-Home also says whether the scan saved a result.
+Home also says whether the scan saved a result. Use one path for the state
+database. If it has multiple hard links, CVEBeacon skips automatic recovery
+because another scan could be using a different lock.
 
 If a scan is dated in the future, Home shows its time in UTC. Home and
 Findings can miss newer results while that scan has the latest date.
@@ -1073,7 +1077,8 @@ change scan or delivery state.
   can show zero requests. Later runs look for changes.
   **Stored CVEs** counts every CVE in Watch. A rule can match now without
   an earlier alert. **Stored CVEs in KEV** counts known matches from enabled
-  sources. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive
+  sources. A list that synced successfully with no matches shows **0**, even
+  if the list was empty. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive
   CISA evidence. Missing CISA details stay unknown when membership is unknown.
   **Alert and report notice delivery** includes both kinds of messages.
   **Waiting** means queued. For **Unsure**, check the destination before retrying.
