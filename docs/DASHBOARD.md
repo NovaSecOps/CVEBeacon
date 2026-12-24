@@ -27,6 +27,7 @@ focus to the button. Use Enter or Space to open and close a section.
 On phones, wide lists such as **CVE explorer**, **History** and **Audit**
 show labelled fields together for each entry. Read down the page to see
 all the fields. This also works in **By technology** on the technology report.
+These lists use the same labels on paper so the last columns fit on the page.
 For tables that still extend beyond the screen, Tab to the outline and use the left
 and right arrow keys to scroll. Screen readers announce the table name.
 After you submit a form, look for the focus outline on the error message,
@@ -1107,7 +1108,8 @@ change scan or delivery state.
   matches CVEs for that client in the latest successful scan. Results are
   grouped by the day the alert was raised in UTC, newest first. The Time
   column shows the time in UTC. Hover over it for the full date and time.
-  Screen readers announce both. Each page
+  Screen readers announce both. **Date unknown** groups missing or unreadable
+  times. The Time column keeps any text that was recorded. Each page
   holds up to 50 alerts. A day can continue on the next page. Client choices are capped at
   1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
@@ -1310,6 +1312,7 @@ can use any letter case. For a single new name, choose **Create client**
 or **Use No client** to enable Save. Either choice returns you to the save
 options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
+**First rows in your file** keeps the original letter case of column headings.
 The preview warns you if it ignores names in the file. Check the destination
 beside **Save inventory**. Choose **Use No client instead** to turn off the
 automatic choice. **Add these assets to the current inventory** is selected
@@ -1548,8 +1551,19 @@ rows; protect database files and backups as described in the watch guide.
 **Audit** shows the newest entries first, up to 100 per page.
 Open it with an administrator account or a role with `view_audit`.
 **What happened** summarizes each action. When an action has extra details,
-open **Details** to read them. For an unrecognized action, open **Technical details**. Exports keep the
-stored action text.
+open **Details** to read them. For an unrecognized action, open **Technical details**.
+Exports keep the stored action text.
+
+**Job queued** records when a job entered the queue. Check **Jobs** for the outcome.
+**Backup requested** lists the options chosen. Check **Backups** for the saved copy.
+**Download prepared** means the backup was ready to send. Check that the file
+arrived. **Role saved** can include saving the same permissions again.
+Resuming a schedule clears its pause. Check **Schedule** to see whether the
+timer is running. After inventory removal the count shows how many rows remain.
+The automatic removal setting applies only in Auto mode.
+Expired backup cleanup and product report withdrawal show how many backups
+or report marks were removed, which can be zero.
+
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
 [check the records independently](USER_GUIDE.md#export-the-account-audit).

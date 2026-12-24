@@ -798,6 +798,7 @@ def test_dashboard_compression_is_per_request_and_audited(tmp_path, monkeypatch)
     assert {"--compress-state", "--no-managed", "--include-secrets", "--created-by=admin"} <= set(first)
     assert "--compress-state" not in second
     assert any("compress-state" in entry.action and entry.actor == "admin" for entry in users.audit_entries())
+    assert "Include secrets · Omit managed data · Compressed scan history requested" in client.get("/audit").text
     assert cli.main(first) == 0
     saved, = backup.list_backups(config)
     assert saved.compressed and saved.include_secrets and saved.managed == "not included"

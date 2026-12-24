@@ -1408,6 +1408,20 @@ def test_direct_timer_exit_four_keeps_the_scan_result(ops, monkeypatch, path):
     assert "Finished with warnings" in head and "Check schedule" not in head
 
 
+def test_repeated_resume_does_not_claim_an_inactive_timer_is_running(ops, monkeypatch):
+    config, users, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    timer = FakeSystemd(config.config_path, timer_state="inactive")
+    timer.loaded_dropins = (True, True)
+    app.extensions["dashboard_schedule_runner"] = timer
+    scheduling.set_paused(config, True, timer=True, run=timer)
+    login(client)
+    for _ in range(2):
+        assert submit(client, "/operations/schedule/resume").status_code == 303
+    assert users.audit_entries()[-1].action == "schedule_resume_skipped"
+    assert "Schedule was not paused" in client.get("/audit").text
+
+
 @pytest.mark.parametrize("timer", [False, True])
 def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
     config, users, app, client = ops

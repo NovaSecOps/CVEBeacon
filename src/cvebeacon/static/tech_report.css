@@ -51,7 +51,7 @@ form.tech-report-filters {
   text-transform: none;
 }
 .tech-report-site-table { min-width: 58rem; }
-@media (min-width: 641px) { .tech-report-flat-table { min-width: 112rem; } }
+@media screen and (min-width: 641px) { .tech-report-flat-table { min-width: 112rem; } }
 
 .tech-report-site-table thead th.tech-report-name { width: 13%; }
 .tech-report-site-table thead th.tech-report-versions { width: 10%; }

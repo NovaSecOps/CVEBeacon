@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from html import escape
 from io import BytesIO
 import json
 from pathlib import Path
@@ -696,6 +697,19 @@ def test_alert_time_keeps_full_utc_stamp_for_accessibility(watch):
     assert 'title="2026-11-03 23:15 UTC"' in cell
     assert 'class="visually-hidden">2026-11-03 23:15 UTC</span>' in cell
     assert 'aria-hidden="true">23:15 UTC</span>' in cell
+
+
+@pytest.mark.parametrize("stored", ["", "broken <date> UTC", "0001-01-01T00:00:00+01:00"])
+def test_alerts_keep_rows_without_a_readable_day(watch, stored):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET created_at=?", (stored,))
+    response = client.get("/watch/events")
+    assert response.status_code == 200
+    assert re.findall(r'scope="rowgroup"[^>]*>([^<]+)', response.text) == ["Date unknown"]
+    visible = re.findall(r'data-label="Time".*?aria-hidden="true">([^<]+)', response.text)
+    assert visible == [escape(stored) or "Not recorded"] * 3
 
 
 @pytest.mark.parametrize("stored,display", [

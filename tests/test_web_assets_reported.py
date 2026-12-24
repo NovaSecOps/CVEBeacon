@@ -165,6 +165,15 @@ def test_monitored_and_service_picks_are_skipped_not_errors(web):
 # R4 ---------------------------------------------------------------------------------
 
 
+def test_audit_distinguishes_withdrawal_with_no_saved_mark(web):
+    client = seed(web, PRODUCTS)
+    response = mark(client, [wid(1)], action="withdraw")
+    assert response.status_code == 303 and "withdrawn=0" in response.headers["Location"]
+    page = client.get("/audit").text
+    assert "Product report withdrawal" in page and "Acme · 0 products" in page
+    assert "Product reports withdrawn" not in page
+
+
 def test_mark_and_withdraw_round_trip(web):
     config, users, _, client = web
     seed(web, PRODUCTS)

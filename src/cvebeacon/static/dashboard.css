@@ -1050,11 +1050,6 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   }
   th { white-space: normal; }
   .alert-table tr:has(th[scope="rowgroup"]) { padding: 0; }
-  .compact-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
-  .compact-table :is(.wide-cell, [colspan]) { grid-column: 1 / -1; }
-  .compact-table .nowrap { white-space: normal; }
-  .compact-table .cvss-score-list { min-width: 0; }
-  .compact-table tbody th { background: inherit; color: inherit; text-transform: none; letter-spacing: normal; }
   .web-sync-table thead {
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
@@ -1072,6 +1067,14 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
     text-transform: uppercase; color: var(--text-muted);
   }
 }
+@media print, (max-width: 640px) {
+  .compact-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
+  .compact-table :is(.wide-cell, [colspan]) { grid-column: 1 / -1; }
+  .compact-table .nowrap { white-space: normal; }
+  .compact-table .cvss-score-list { min-width: 0; }
+  .compact-table tbody th { background: inherit; color: inherit; text-transform: none; letter-spacing: normal; }
+}
+.inventory-sample thead th:not(:first-child), .inventory-sample tbody td::before { text-transform: none; white-space: pre-wrap; }
 
 /* Field grid for site forms. One column on narrow screens. */
 .field-grid {
@@ -1253,6 +1256,13 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
 
 .client-print { display: none; }
 @media print {
+  /* Paper has no horizontal scroll. Use the same labelled rows as on phones. */
+  .compact-table, .compact-table tbody { display: block; }
+  .compact-table thead { display: none; }
+  .compact-table tbody tr { break-inside: avoid; }
+  .compact-table tbody :is(th, td) { min-width: 0; padding: 4pt; text-align: left; white-space: normal; }
+  .compact-table tbody :is(th, td)::before { content: attr(data-label); display: block; font-weight: 700; }
+  .compact-table .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .client-row details, .client-expand { display: none; }
   .client-print { display: block; white-space: pre-line; }
   .client-row { break-inside: avoid; }

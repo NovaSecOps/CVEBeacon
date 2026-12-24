@@ -1653,21 +1653,28 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return f"#{int(job)} · {OPERATION_LABELS[operation]}"
             if action == "role_save":
                 role, permissions = detail.split(":")
-                return role + " · " + count(len(permissions.split(",")) if permissions else 0, "permission")
+                names = permissions.split(",") if permissions else []
+                if not role or len(set(names)) != len(names) or not set(names) <= PERMISSIONS:
+                    return ""
+                return role + " · " + count(len(names), "permission")
             if action == "user_edit":
                 return detail.replace(":", " · ")
             if action == "config_save":
                 section, lines, secrets = detail.split(":")
+                if not lines.startswith("changed_lines=") or not secrets.startswith("secrets="):
+                    return ""
                 name = {"http": "Network requests", "system": "Storage", "notifications": "Scan-report notifications"}
                 return " · ".join((name.get(section, section.replace("-", " ").capitalize()),
                                    count(int(lines.removeprefix("changed_lines=")), "line") + " changed",
                                    count(int(secrets.removeprefix("secrets=")), "secret") + " written"))
             if action == "backup_prune":
-                return count(int(detail.removeprefix("removed=")), "backup")
+                if not detail.startswith("removed="):
+                    return ""
+                return count(int(detail.removeprefix("removed=")), "backup") + " deleted"
             if action.startswith("backup_"):
                 backup, *flags = detail.split(":")
-                labels = {"secrets": "Includes secrets", "omit-managed": "Managed data omitted",
-                          "compress-state": "Compressed scan history"}
+                labels = {"secrets": "Include secrets", "omit-managed": "Omit managed data",
+                          "compress-state": "Compressed scan history requested"}
                 return " · ".join(["New backup" if backup == "new" else backup, *(labels[f] for f in flags)])
             data = json.loads(detail)
             if not isinstance(data, dict) or not isinstance(data.get("client", ""), str):
@@ -1685,9 +1692,21 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 if action in {"client_deleted", "client_restored"}:
                     parts.append(count(data["files"], "file"))
                 elif action in {"inventory_saved", "inventory_removed"}:
-                    parts.append(count(data["row_count"], "row"))
+                    rows = count(data["row_count"], "row")
+                    parts.append(rows + " remaining" if action == "inventory_removed" else rows)
                 elif action == "web_inventory_sync_mode":
-                    parts.extend((data["mode"].capitalize(), "Automatic removal " + data["auto_remove"]))
+                    from .web_inventory_sync import MODE_CHOICES, REMOVAL_CHOICES
+
+                    mode, removal = data["mode"], data["auto_remove"]
+                    if mode not in MODE_CHOICES or removal not in REMOVAL_CHOICES:
+                        return ""
+                    parts.append(mode.capitalize())
+                    if removal == "default":
+                        parts.append("Automatic removal uses the default")
+                    elif mode == "auto":
+                        parts.append("Automatic removal " + removal)
+                    else:
+                        parts.append("Automatic removal in Auto mode is " + removal)
                 elif action == "web_inventory_sync_handover":
                     if not isinstance(data["asset_ids"], list):
                         return ""

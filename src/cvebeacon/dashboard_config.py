@@ -3861,7 +3861,8 @@ def _section_states(editor, permissions):
         return {}
     try:
         document, _, _, _, config = editor.read()
-    except (ConfigurationError, OSError):
+    except (ConfigurationError, OSError, TypeError, ValueError, RuntimeError):
+        # Invalid paths and deeply nested TOML can fail before validation.
         return dict.fromkeys(visible, "Unavailable")
 
     def counts(items, noun):

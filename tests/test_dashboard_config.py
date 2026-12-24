@@ -137,6 +137,21 @@ webhook_url_env = "PRIVATE_REFERENCE"
     assert "Unavailable" in page.text and "4 retries" not in page.text
 
 
+@pytest.mark.parametrize("damaged", [
+    pytest.param('[state]\ndatabase="broken\\u0000path"', id="invalid-path"),
+    pytest.param("[state]\ndatabase=123", id="wrong-type"),
+    pytest.param("[web]\ninventory_sync=" + "[" * 1100 + "]" * 1100, id="nested-array"),
+])
+def test_index_still_offers_recovery_for_invalid_settings(accounts, damaged):
+    config, _, _, client = accounts
+    login(client, "admin")
+    config.config_path.write_text(damaged, encoding="utf-8", newline="\n")
+    page = client.get("/config/")
+    assert page.status_code == 200 and 'href="/config/backups"' in page.text
+    assert page.text.count("Unavailable") == len(SECTIONS)
+    assert "broken" not in page.text
+
+
 @pytest.mark.parametrize("section,permission", SECTIONS.items())
 @pytest.mark.parametrize("grants", ["neither", "view", "edit", "both"])
 def test_section_permissions(accounts, section, permission, grants):

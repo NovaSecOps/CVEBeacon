@@ -76,6 +76,81 @@ def test_audit_summaries_keep_the_original_details_and_export(accounts):
     assert stored == [name + ":" + detail for name, detail, _ in expected]
 
 
+def test_audit_distinguishes_saved_settings_and_remaining_rows(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    name = "North: A · <East>"
+    actions = [
+        ("inventory_removed", {"client": name, "row_count": 0, "mode": "remove"}),
+        ("web_inventory_sync_mode", {"client": name, "mode": "review", "auto_remove": "on"}),
+        ("web_inventory_sync_mode", {"client": name, "mode": "off", "auto_remove": "on"}),
+        ("web_inventory_sync_mode", {"client": name, "mode": "auto", "auto_remove": "default"}),
+    ]
+    for action, detail in actions:
+        users.record_action(action, username="admin", detail=json.dumps(detail))
+    page = client.get("/audit").text
+    assert "<East>" not in page
+    visible = unescape(re.sub(r"<details\b.*?</details>", "", page, flags=re.S))
+    assert f"{name} · 0 rows remaining" in visible
+    assert f"{name} · Auto · Automatic removal uses the default" in visible
+    for mode in ("Review", "Off"):
+        assert f"{name} · {mode} · Automatic removal in Auto mode is on" in visible
+
+
+def test_audit_does_not_claim_a_queued_job_ran_or_a_role_changed(accounts, monkeypatch):
+    _, users, app, client = accounts
+    login(client, "admin")
+    admin = users.authenticate("admin", PASSWORD)
+    for _ in range(2):
+        users.save_role("analyst", {"view"}, authorization=admin)
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    job = manager.submit("scan", started_by="admin", argv=["unused"])
+    assert manager.store.get(job.id).status == "queued"
+    assert manager.cancel(job.id)
+    page = client.get("/audit").text
+    assert "Job queued" in page and "Job started" not in page
+    assert page.count("Role saved") == 2
+
+
+@pytest.mark.parametrize("action,label", [
+    ("config_save:http:23:4", "Configuration changed"),
+    ("backup_prune:7", "Expired backup cleanup"),
+    ("role_save:viewer:view,,view", "Role saved"),
+    ('web_inventory_sync_mode:{"client":"A","mode":"review","auto_remove":"yes"}',
+     "Inventory sync settings changed"),
+])
+def test_audit_does_not_infer_counts_or_settings_from_damaged_details(accounts, action, label):
+    _, users, _, client = accounts
+    login(client, "admin")
+    with users.transaction() as db:
+        append_audit_row(db, action, "sample", STAMP, "test", "host")
+    page = client.get("/audit")
+    cell = re.search(r'data-label="What happened"[^>]*>(.*?)</td>', page.text, re.S)[1]
+    visible, details = cell.split("<details", 1)
+    assert action.split(":", 1)[1] in unescape(details)
+    assert re.sub(r"<[^>]*>", "", visible).strip() == label
+
+
+def test_audit_shows_when_expiry_removed_nothing(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    assert client.post("/backups/prune", data={"csrf": csrf(client)}).status_code == 303
+    assert users.audit_entries()[-1].action == "backup_prune:removed=0"
+    page = client.get("/audit").text
+    assert "0 backups deleted" in page and "Expired backups deleted" not in page
+
+
+def test_audit_keeps_other_actions_visible_for_unconvertible_time(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    with users.transaction() as db:
+        append_audit_row(db, "logout", "sample", "0001-01-01T00:00:00+01:00", "test", "host")
+    page = client.get("/audit")
+    assert page.status_code == 200 and "Signed in" in page.text
+    assert "0001-01-01T00:00:00+01:00" in page.text
+
+
 def test_audit_damaged_details_stay_in_disclosures(accounts):
     _, users, _, client = accounts
     login(client, "admin")
