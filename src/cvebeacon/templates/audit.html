@@ -1,9 +1,10 @@
 {% extends 'base.html' %}
-{% from 'ui.html' import page_header, callout, table_wrap %}
+{% from 'ui.html' import page_header, callout, table_wrap, pagination %}
 {% block title %}Account audit · CVEBeacon{% endblock %}
 {% set action_labels = {
   'finding_dismissed': 'Finding dismissed',
   'finding_reopened': 'Finding reopened',
+  'audit_export': 'Audit exported',
   'add': 'Account added',
   'passwd': 'Password changed',
   'unlock': 'Account unlocked',
@@ -56,21 +57,34 @@
   'schedule_remove_skipped': 'Schedule removal skipped',
 } %}
 {% block content %}
-{{ page_header('Audit', 'A chronological log of the actions CVEBeacon recorded, with a record check that earlier entries have not changed.') }}
+{{ page_header('Audit', 'Review recorded actions or export a date range.') }}
 {% if broken is none %}
-{% call callout('success', 'Record check passed') %}<p>Every entry still matches its stored checksum, so edits to earlier entries would be noticed. The check does not cover removal of the newest rows, or changes made directly in other account tables.</p>{% endcall %}
+{% call callout('success', 'Record check passed') %}<p>Every entry matches its stored checksum. The check cannot detect a rebuilt log or missing rows at the end.</p>{% endcall %}
 {% else %}
 {% call callout('danger', 'The log does not match its stored checksum') %}<p>Record check failed at row {{ broken }}. Rows may have been edited or damaged outside the normal recording process. Treat the log as untrustworthy and investigate before relying on it.</p>{% endcall %}
 {% endif %}
+<form method="post" class="filters">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>From (UTC)<input type="date" name="from" required></label>
+<label>To (UTC, inclusive)<input type="date" name="to" required></label>
+<label>Format<select name="format"><option value="csv">CSV</option><option value="json">JSON</option></select></label>
+<button type="submit">Export audit</button>
+</form>
+<p class="muted">Choose CSV for a spreadsheet or JSON to check the records. Each export covers all pages and is recorded.</p>
 {% call table_wrap('Account audit entries') %}<thead><tr><th>Time</th><th>What happened</th><th>Account</th><th>Actor</th></tr></thead><tbody>
 {% for entry in entries %}{% set parts = entry.action.split(':', 1) %}{% set label = action_labels.get(parts[0]) %}
 <tr><td>{{ watch_stamp(entry.at) }}</td><td>{% if label %}{{ label }}
-{% if parts[0] == 'client_deleted' and parts|length > 1 %}
+{% if parts[0] == 'audit_export' and parts|length > 1 %}
+<span class="muted">{{ parts[1]|upper|replace(':', ' · ') }}</span>
+{% elif parts[0] == 'client_deleted' and parts|length > 1 %}
 <div>{{ parts[1]|removal_summary }}</div>
 <details class="disclosure"><summary>Details</summary><code class="muted">{{ parts[1] }}</code></details>
 {% elif parts|length > 1 %} <span class="muted">{{ parts[1] }}</span>{% endif %}{% else %}Other recorded action <details class="disclosure"><summary>Technical details</summary><code class="muted">{{ entry.action }}</code></details>{% endif %}</td><td>{{ entry.username }}</td><td>{{ entry.actor or '' }}</td></tr>
 {% else %}<tr><td colspan="4">No audit entries recorded yet. Entries appear when accounts are created, changed or used.</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
-<p class="muted">Actions are recorded by CVEBeacon itself: the dashboard, the command-line tool and background jobs. An empty Actor means the action was not attributed to a signed-in administrator, such as a sign-in attempt or a command-line command. The short note after the action gives the affected job, version, setting or record. Changes made directly in the account data files are not recorded, and the record check can only cover the rows that are here.</p>
+{% if page > 1 or more %}
+{{ pagination(page, url_for('audit', page=page-1) if page > 1 else none, url_for('audit', page=page+1) if more else none, 'audit entries') }}
+{% endif %}
+<p class="muted">The log covers the dashboard, command line and background jobs. A blank Actor means no signed-in account was recorded for that action. Direct edits to other account tables are outside this check.</p>
 {% endblock %}

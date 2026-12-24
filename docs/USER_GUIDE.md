@@ -785,3 +785,44 @@ The standalone executable accepts the same commands, for example `cvebeacon.exe 
 The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception. Authenticated operators can start scans, watch runs, evaluations, deliveries and channel tests as single-flight background jobs with bounded logs and audited history, and can install or remove the native schedule where the host setup is safe. See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
 
 State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.
+
+### Export the account audit
+
+Run `cvebeacon users export --from 2024-10-01 --to 2024-12-31 --format json --output audit.json`.
+Both dates include the whole UTC day. Use `--format csv --output audit.csv`
+for a spreadsheet. Choose a new file name. Keep the file private because it
+includes account names, hosts and action details. Each export is recorded
+after the snapshot. CVEBeacon records no passwords or keys here. A name that
+somebody typed at sign-in is included as it is stored. If a row or date is
+unreadable, the export stops. Run `cvebeacon users verify` to find it.
+
+Save this as `check.py` beside `audit.json` and run `python check.py` there.
+
+```python
+import hashlib, json
+
+with open("audit.json", encoding="utf-8") as file:
+    audit = json.load(file)
+runs = 0
+for row in audit["rows"]:
+    if "previous" in row:
+        previous = row.pop("previous")
+        runs += 1
+    stored = row.pop("chain")
+    text = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if hashlib.sha256((previous + text).encode()).hexdigest() != stored:
+        raise ValueError(f"Mismatch at row {row['id']}")
+    previous = stored
+print(len(audit["rows"]), "rows in", runs, "runs. Whole log verified:", audit["verified"])
+```
+
+Each run starts with the stored value before its first row (empty at the
+start of the log). If the clock moved back, rows outside the period can
+separate runs. The check covers links within each run only. An empty period
+has no links to check. `verified` reports the whole log check at export,
+including rows outside the period. If false, investigate `broken_at`.
+
+These checks detect edits that break a link. They cannot prove completeness,
+authenticate the file or detect a database writer rebuilding the chain or
+removing the newest rows. Keep a trusted copy elsewhere and compare matching
+row IDs and chain values.

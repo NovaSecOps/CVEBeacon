@@ -1742,12 +1742,14 @@ class UserStore:
         except sqlite3.Error as exc:
             raise StateError("Cannot check client audit history.") from exc
 
-    def audit_entries(self) -> tuple[UserAuditEntry, ...]:
+    def audit_entries(self, *, newest=None, offset=0) -> tuple[UserAuditEntry, ...]:
+        """All entries in recorded order, or one page of the newest entries first."""
         self.initialize()
         with closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT id,action,username,actor,at,os_account,host,chain "
-                "FROM cb_user_audit ORDER BY id"
+                f"FROM cb_user_audit ORDER BY id {'DESC' if newest else 'ASC'} LIMIT ? OFFSET ?",
+                (newest or -1, offset),
             ).fetchall()
         return tuple(
             UserAuditEntry(
@@ -1777,9 +1779,16 @@ class UserStore:
         The check never creates a missing account file or table. It covers the
         user-admin audit log, not direct edits to the ``cb_user`` account rows.
         """
+        with self.audit_snapshot() as (_, broken):
+            return broken
+
+    @contextmanager
+    def audit_snapshot(self):
+        """Keep verification and export on the same read snapshot."""
         if not self.path.is_file():
             raise StateError("CVEBeacon user database not found")
         with closing(self._connect(create=False)) as db:
+            db.execute("BEGIN")
             tables = {
                 row[0]
                 for row in db.execute(
@@ -1798,9 +1807,5 @@ class UserStore:
             if not required <= columns:
                 raise StateError("cb_user_audit is missing required columns")
             db.text_factory = decode_text
-            rows = db.execute(
-                "SELECT * FROM cb_user_audit ORDER BY id"
-            ).fetchall()
-        return verify_chain(
-            rows, AUDIT_CHAIN_FIELDS, optional_fields=("actor",)
-        )
+            rows = db.execute("SELECT * FROM cb_user_audit ORDER BY id")
+            yield db, verify_chain(rows, AUDIT_CHAIN_FIELDS, optional_fields=("actor",))

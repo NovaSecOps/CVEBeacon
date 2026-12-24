@@ -1,0 +1,232 @@
+"""Account audit downloads, including the independent check in the user guide."""
+
+import csv
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import stat
+import tracemalloc
+
+import pytest
+
+from cvebeacon import cli
+from cvebeacon.errors import StateError
+from cvebeacon.watch.chain import chain_hash
+from cvebeacon.watch.users import UserStore, append_audit_row
+from test_dashboard_accounts import PASSWORD, accounts, csrf, login
+from watch_support import write_config
+
+START, END = "2024-10-01", "2024-12-31"
+STAMP = "2024-10-05T00:00:00+00:00"
+
+
+def export(config, path, start=START, end=END):
+    return cli.main(["--config", str(config.config_path), "users", "export",
+                     "--from", start, "--to", end, "--format", path.suffix[1:], "--output", str(path)])
+
+
+@pytest.fixture
+def trail(tmp_path):
+    config = write_config(tmp_path)
+    users = UserStore(config.watch.users_database, clock=lambda: datetime.fromisoformat(STAMP))
+    users.initialize()
+    with users.transaction() as db:
+        for i, stamp in enumerate((
+            "2024-10-01T01:59:59.999999+02:00", "2024-09-30T20:00:00-04:00",
+            STAMP, "2024-12-31T23:59:59.999999Z", "2025-01-01T00:00:00+00:00",
+        )):
+            append_audit_row(db, "add", f"user{i}", stamp, "local", "café", "admin" if i == 2 else None)
+    return config, users
+
+
+def check_guide(tmp_path, monkeypatch):
+    guide = (Path(__file__).parents[1] / "docs/USER_GUIDE.md").read_text(encoding="utf-8")
+    recipe = guide.split("### Export the account audit", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+    monkeypatch.chdir(tmp_path)
+    exec(recipe, {})
+
+
+def test_period_and_standalone_check(trail, tmp_path, monkeypatch):
+    config, users = trail
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 0
+    data = json.loads(path.read_bytes())
+    entries = users.audit_entries()
+    assert data["verified"] and data["broken_at"] is None
+    assert (data["from"], data["to"], data["timezone"]) == (START, END, "UTC")
+    assert [row["id"] for row in data["rows"]] == [2, 3, 4]
+    assert data["rows"][0]["previous"] == entries[0].chain
+    assert data["rows"][1]["actor"] == "admin"
+    assert entries[-1].action == f"audit_export:json:{START}:{END}"
+    assert entries[-1].actor is None and users.verify_audit() is None
+    check_guide(tmp_path, monkeypatch)
+    data["rows"][1]["action"] = "changed"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        check_guide(tmp_path, monkeypatch)
+
+
+def test_broken_middle_and_empty_period(trail, tmp_path, monkeypatch):
+    config, users = trail
+    with users.transaction() as db:
+        db.execute("UPDATE cb_user_audit SET action='disable' WHERE id=3")
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 0
+    data = json.loads(path.read_bytes())
+    assert data["verified"] is False and data["broken_at"] == 3
+    assert data["rows"][1]["action"] == "disable"
+    with pytest.raises(ValueError):
+        check_guide(tmp_path, monkeypatch)
+    empty = tmp_path / "empty.json"
+    assert export(config, empty, "2000-01-01", "2000-01-01") == 0
+    data = json.loads(empty.read_bytes())
+    assert data["rows"] == [] and not data["verified"] and data["broken_at"] == 3
+
+
+def test_separated_runs_use_actual_predecessors(trail, tmp_path, monkeypatch, capsys):
+    config, users = trail
+    users.record_action("logout", username="reader")
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 0
+    rows = json.loads(path.read_bytes())["rows"]
+    assert rows[-1]["previous"] == users.audit_entries()[4].chain
+    check_guide(tmp_path, monkeypatch)
+    assert "2 runs" in capsys.readouterr().out
+
+
+def test_private_csv_literals_and_no_overwrite(trail, tmp_path):
+    config, users = trail
+    prefixes = "=+-@\t\r"
+    with users.transaction() as db:
+        for char in prefixes:
+            append_audit_row(db, "login", char + "A", STAMP, char + "B", char + "C", char + "D")
+    path = tmp_path / "audit.csv"
+    assert export(config, path) == 0
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with path.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 9
+    for char, row in zip(prefixes, rows[3:], strict=True):
+        assert [row[k] for k in ("username", "os_account", "host", "actor")] == [
+            "'" + char + letter for letter in "ABCD"]
+    original = path.read_bytes()
+    assert export(config, path) == 2 and path.read_bytes() == original
+    assert users.audit_entries()[-1].action == f"audit_export:csv:{START}:{END}"
+
+
+@pytest.mark.parametrize("start", ["2024-02-30", "2025-01-01", "20241001"])
+def test_bad_dates_create_no_file(trail, tmp_path, start):
+    config, users = trail
+    path = tmp_path / "audit.json"
+    assert export(config, path, start) == 2
+    assert not path.exists() and users.audit_count() == 5
+
+
+@pytest.mark.parametrize("role", ["admin", "viewer", "custom"])
+@pytest.mark.parametrize("kind", ["json", "csv"])
+def test_download_permissions_and_same_export(accounts, tmp_path, role, kind):
+    config, users, app, client = accounts
+    app.extensions["dashboard_users"]._clock = lambda: datetime.fromisoformat("2025-01-03T00:00:00Z")
+    if role == "custom":
+        proof = users.authenticate("admin", PASSWORD)
+        users.save_role("auditor", {"view_audit"}, authorization=proof)
+        users.edit_user("reader", role="auditor", disabled=False, authorization=proof)
+    name = "admin" if role == "admin" else "reader"
+    login(client, name)
+    with users.transaction() as db:
+        append_audit_row(db, "login", "sample", STAMP, "test", "host")
+        db.execute("ALTER TABLE cb_user_audit ADD COLUMN unrelated TEXT DEFAULT 'private-value'")
+    form = {"csrf": csrf(client), "from": START, "to": END, "format": kind}
+    page = client.get("/audit")
+    response = client.post("/audit", data=form)
+    if role == "viewer":
+        assert page.status_code == response.status_code == 403
+        return
+    assert "Export" in page.text and "UTC" in page.text
+    assert response.status_code == 200 and "attachment" in response.headers["Content-Disposition"]
+    assert response.headers["Cache-Control"] == "no-store"
+    with response:
+        payload = response.data
+    assert b"sample" in payload
+    for secret in (b"private-value", PASSWORD.encode(), b"scrypt:", form["csrf"].encode()):
+        assert secret not in payload
+    entry = users.audit_entries()[-1]
+    assert entry.actor == name and entry.action == f"audit_export:{kind}:{START}:{END}"
+    path = tmp_path / f"audit.{kind}"
+    assert export(config, path) == 0 and path.read_bytes() == payload
+    assert client.post("/audit", data={**form, "from": "invalid"}).status_code == 400
+    assert client.post("/audit", data={**form, "format": "html"}).status_code == 400
+
+
+def test_page_is_bounded_but_download_includes_every_page(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    with users.transaction() as db:
+        for i in range(120):
+            append_audit_row(db, "login", f"person-{i}", STAMP, "local", "host")
+    page = client.get("/audit")
+    assert page.text.index("person-119") < page.text.index("person-60") and "Next" in page.text
+    assert "person-0<" not in page.text and "person-0<" in client.get("/audit?page=2").text
+    with client.post("/audit", data={"csrf": csrf(client), "from": START, "to": END, "format": "json"}) as r:
+        assert len([row for row in r.json["rows"] if row["username"].startswith("person-")]) == 120
+
+
+@pytest.mark.parametrize("kind", ["json", "csv"])
+def test_an_entry_that_looks_like_a_link_or_key_does_not_block_the_export(trail, tmp_path, kind):
+    config, users = trail
+    with users.transaction() as db:
+        append_audit_row(db, "login_failed", "https://example.test/start", STAMP, "local", "host")
+        append_audit_row(db, "client_added:Token: Service GmbH", "reader", STAMP, "local", "host")
+    path = tmp_path / f"audit.{kind}"
+    assert export(config, path) == 0
+    saved = path.read_text(encoding="utf-8")
+    assert "https://example.test/start" in saved and "Token: Service GmbH" in saved
+
+
+def test_failed_recording_blocks_download(accounts, monkeypatch):
+    _, _, _, client = accounts
+    login(client, "admin")
+
+    def fail(*args, **kwargs):
+        raise StateError("Cannot record export")
+
+    monkeypatch.setattr(UserStore, "record_action", fail)
+    response = client.post("/audit", data={"csrf": csrf(client), "from": START, "to": END, "format": "json"})
+    assert response.status_code == 503 and "Content-Disposition" not in response.headers
+
+
+def test_no_guess_for_unreadable_date(trail, tmp_path):
+    config, users = trail
+    with users.transaction() as db:
+        db.execute("UPDATE cb_user_audit SET at='unknown' WHERE id=2")
+    path = tmp_path / "audit.json"
+    assert export(config, path) == 2 and not path.exists()
+
+
+def test_large_verified_export_has_bounded_memory(tmp_path):
+    config = write_config(tmp_path)
+    users = UserStore(config.watch.users_database)
+    users.initialize()
+
+    def records():
+        previous = ""
+        for i in range(1, 200_001):
+            row = dict(id=i, action="login", username="reader", at=STAMP, os_account="local", host="host")
+            previous = chain_hash(previous, row)
+            yield {**row, "chain": previous}
+
+    with users.transaction() as db:
+        db.executemany("INSERT INTO cb_user_audit(id, action, username, at, os_account, host, chain) "
+                       "VALUES (:id, :action, :username, :at, :os_account, :host, :chain)", records())
+    path = tmp_path / "large.json"
+    tracemalloc.start()
+    try:
+        assert export(config, path) == 0
+        assert tracemalloc.get_traced_memory()[1] < 12 * 1024 * 1024
+    finally:
+        tracemalloc.stop()
+    with path.open("rb") as stream:
+        assert b'"verified":true' in stream.readline().replace(b" ", b"")
+        assert sum(line.count(b'"id"') for line in stream) == 200_000
