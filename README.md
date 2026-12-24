@@ -6,6 +6,9 @@ changed records and send alerts.
 
 ## Quick start
 
+If you have a backup, follow [Moving to a new server or starting again after a loss](docs/BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss)
+before creating an administrator or running a scan.
+
 Use Python 3.11 or newer with `venv` and outbound HTTPS. You need no API key
 for a scan. Start in the [source folder](https://github.com/NovaSecOps/CVEBeacon)
 that contains `pyproject.toml` (download and unpack the ZIP or clone it first).

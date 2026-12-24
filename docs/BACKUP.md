@@ -12,45 +12,47 @@ Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 
 ## Moving to a new server or starting again after a loss
 
-Keep the original untouched. Only use a trusted copy. Checksums cannot prove who made it.
-On the same operating system, install a compatible [release](UPGRADING.md) with
-`backup import` (after 0.7.0). Stop timers, the dashboard, updater and all other writers.
-Skip setup, first runs and creating an administrator. Extra databases (a null `role`
-in `manifest.json`) need the original ID folder and [paths](#command-line) omitted from downloads.
+Keep the original untouched. Use only a trusted copy on the same operating system.
+Install a compatible [release](UPGRADING.md) with `backup import` (after 0.7.0).
+On both servers, stop the dashboard, timers, updater and all other writers.
 
-1. As the new service account, start in an empty private folder. Use writable copies
-   owned by that account (Linux folders 700, files 600, Windows owner-only ACLs).
-   For [Docker](CONTAINERS.md), work in `/config` in a one-off container with writable
-   folders for configuration, keys and state. Use paths inside the container.
-2. Put the copied ID folder outside the installation. For a trusted download,
-   unpack the tar or tar.gz there into an empty folder first. Check rights again.
-   Replace `COPY` with the full path to the folder containing `manifest.json`,
-   quoted if needed. Replace `BACKUP_ID` with that folder's name.
-3. Copy its `config.toml` here as `cvebeacon.toml`. Edit only this new file. Update
-   `database` under `[state]` and `[watch]`, and paths for reports, inputs and keys.
-   Set `[backup]` directory to an empty folder. Keep rule and channel names. For
-   managed inventory alone, use `managed = true` under `[inventory]`. Put back
-   [separate files](#files-to-copy-separately) outside managed folders and restore environment values.
-4. Before running any command, supply every referenced key file. In `manifest.json`,
-   match each `secrets` entry's `file` to its `references`. Copy the numbered file
-   unchanged to the new path (`watch.channels.hook.url` means the `url_file` for `hook`).
-   Recover omitted keys separately or reissue them. Stop if a required file is missing.
+1. **Start empty.** As the service account, open a terminal in a new private folder.
+   Run commands here. Skip setup, first runs and administrator creation. In [Docker](CONTAINERS.md),
+   use `/config` and writable configuration, key and state folders in a one-off container.
+2. **Copy the whole ID folder elsewhere**, including `secrets/` if present, or unpack
+   a trusted tar or tar.gz into an empty folder. Use private local copies owned by the
+   service account (Linux folders 700, files 600, Windows owner-only ACLs).
+3. **Find the folder containing `manifest.json`.** Replace `BACKUP_ID` with its original
+   name (like `20261119T120000Z`) and `COPY` with its full path, quoted if needed. Extra
+   databases (`"role": null`) need the original folder and [paths](#command-line) omitted from downloads.
+4. **Prepare the configuration.** Copy `config.toml` to the new folder as `cvebeacon.toml`.
+   Edit only this new file. Check `database` under `[state]` and `[watch]`. Under `[backup]`,
+   set `directory` to an empty folder. Relative paths start beside `cvebeacon.toml`. Check
+   report, input and key paths. Keep rule and channel names. For managed inventory alone,
+   set `managed = true` under `[inventory]`. Restore environment values and put
+   [separate files](#files-to-copy-separately) outside managed folders.
+5. **Supply keys before running any command.** In `manifest.json`, match each `secrets`
+   entry's `file` to its `references`. For `watch.channels.hook.url`, copy the numbered
+   file unchanged to the new `url_file` for `hook`. Recover or reissue omitted keys.
 
-Import checks the copy and saves it with **your edited configuration** in the new
-store. Allow room for another copy and [temporary files](#compress-scan-history).
-Run one command at a time. Stop on errors, unexpected counts or missing data.
+Import saves **your edited configuration**. Allow [extra space](#compress-scan-history).
+Run one command at a time. Stop on errors or missing files.
 
 ```console
 cvebeacon backup import COPY
 cvebeacon backup verify BACKUP_ID
 ```
 
-Expect `imported`, then `verified` and, for managed files, `managed data included`.
-Check the date, databases and keys before answering `y`. Expect `restored` and
-`Managed files restored` if included. Skip checks for features you never used.
+Check the store and data folder after `imported`. Expect `verified`, the right database
+count and, if used, `managed data included`. Stop if paths or counts are wrong.
+**Restore** only after checking the date and keys. Answer `y` and wait for `restored`
+and, if included, `Managed files restored`. Skip checks for features you never used.
 
 ```console
 cvebeacon backup restore BACKUP_ID
+```
+
+```console
 cvebeacon doctor --allow-watch-only --local-state
 cvebeacon inventory validate
 cvebeacon users list
@@ -61,14 +63,13 @@ cvebeacon doctor
 ```
 
 Run the [archive check](#unfinished-inventory-changes). Expect `complete` for each archived client.
-Check for `ok`, expected assets, users, rules, stored CVEs and the
-last NVD cursor. Start the [dashboard](DEPLOY.md) privately. Sign in with a saved account.
-Check access, clients and findings. Review waiting and unsure deliveries with recipients.
-Alerts sent after the backup can repeat. Run `cvebeacon scan`, then `cvebeacon watch run`
-once if used. Check results and Watch status before retrying. Avoid a new baseline or full
-evaluation. Rebuild the [updater](UPGRADING.md#supported-updater-installations) if used.
-[Restore schedules](DEPLOY.md) last with the new account and paths. Check the time zone,
-times and pauses before enabling. Keep paused jobs off.
+Check for `ok`, expected assets, users, rules, stored CVEs and the last NVD cursor.
+Start the [dashboard](DEPLOY.md) privately. Sign in with a saved account. Check access,
+clients and findings. Review waiting and unsure deliveries with recipients. Alerts sent
+after the backup can repeat. Run `cvebeacon scan`, then `cvebeacon watch run` once if used.
+Check results before retrying. Avoid a new baseline or full evaluation. Rebuild the
+[updater](UPGRADING.md#supported-updater-installations) if used. [Restore schedules](DEPLOY.md)
+last. Check account, paths, times and time zone. Keep paused jobs off.
 
 ## What a backup contains
 
@@ -150,6 +151,8 @@ Growth compares the original sizes of scan history. The list shows stored sizes.
 - Creation temporarily needs both the uncompressed snapshot and the gzip file
   on the backup disk. Allow just over twice the history size, plus other files.
   Some data compresses very little.
+- Import expands the compressed file temporarily beside the new state database.
+  The source disk needs no extra space. The new store needs room for the copy.
 - Verification, including checks during pruning and download, needs temporary
   room for the original history size on the backup disk. A download also needs
   space for the archive in temporary storage.
@@ -450,9 +453,17 @@ says what to stop or wait for.
 `backup import` keeps the original ID and date. It checks all saved files,
 including the original configuration. The new copy uses the current configuration,
 matches databases by role (state, Watch, accounts and jobs) and checks that included
-keys match their new files. It leaves live databases alone. If the ID already
-exists, check the store and use a separate empty one. Keep the source until you
-have tested recovery. See [moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss).
+keys match their new files. It leaves live databases alone. Check the printed
+store, configuration and data folder before restoring. Recover any omitted keys,
+managed folders or skipped files separately. A safety backup can also list
+`restore-target` beside a key's setting. Only the setting identifies its new path.
+A key with only `restore-target` needs the original paths.
+
+After an interrupted import, run `backup list` and verify the ID if listed.
+An unfinished folder without a manifest stays out of the list. If the ID already
+exists, keep that folder intact and retry in a separate empty store. Keep the
+original outside the store so pruning cannot remove it. See
+[moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss).
 
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery

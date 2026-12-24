@@ -1,5 +1,8 @@
 # Deployment
 
+To recover an existing installation, start with
+[Moving to a new server or starting again after a loss](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+
 For a first scan on your own computer, use the [quick start](../README.md#quick-start).
 For a service, choose [Linux](#a-linux-vm-native-install), [Docker](#b-docker)
 or [Windows](#c-windows-native). The examples below start with Watch.

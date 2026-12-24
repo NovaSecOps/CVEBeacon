@@ -22,13 +22,13 @@ def installation(directory):
     write(directory / "hook", b"https://example.invalid/hook")
     path = write(directory / "service.toml", f"""
 [state]
-database = '{directory}/state.db'
+database = '{directory / "state.db"}'
 [watch]
 enabled = true
-database = '{directory}/watch.db'
+database = '{directory / "watch.db"}'
 [watch.channels.alerts]
 type = "webhook"
-url_file = '{directory}/hook'
+url_file = '{directory / "hook"}'
 """.encode())
     return load_config(path)
 
@@ -100,6 +100,153 @@ def test_import_accepts_the_first_backup_format(tmp_path, monkeypatch):
     assert values(new.watch.database) == ["watch original"]
 
 
+def test_import_safety_backup_with_a_configured_key(tmp_path):
+    old = installation(tmp_path / "old")
+    seed(old)
+    saved = backup.create(old, include_secrets=True)
+    safety = backup.restore(old, saved.id)["safety"]
+    source = backup.backup_path(old, safety)
+    before = snapshot(source)
+    new = installation(tmp_path / "new")
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(source)]) == 0
+    (tmp_path / "new" / "hook").write_bytes(b"https://example.invalid/changed")
+    backup.restore(new, safety)
+    assert (tmp_path / "new" / "hook").read_bytes() == b"https://example.invalid/hook"
+    assert values(new.database_path) == ["state original"]
+    assert snapshot(source) == before
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_import_leaves_a_replaced_destination_alone(tmp_path, monkeypatch, fail):
+    saved = backup.create(installation(tmp_path / "old"))
+    new = installation(tmp_path / "new")
+    target = backup.backup_root(new) / saved.id
+    copy = backup.folders._copy
+
+    def replace_folder(*args):
+        copy(*args)
+        target.rename(tmp_path / "aside")
+        write(target / "keep", b"unrelated")
+        if fail:
+            raise OSError("copy interrupted")
+
+    monkeypatch.setattr(backup.folders, "_copy", replace_folder)
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 2
+    assert list(target.iterdir()) == [target / "keep"]
+    assert (target / "keep").read_bytes() == b"unrelated"
+
+
+def test_import_compressed_backup_needs_no_space_on_source_disk(tmp_path, monkeypatch):
+    old = installation(tmp_path / "old")
+    seed(old)
+    saved = backup.create(old, compress_state=True)
+    new = installation(tmp_path / "new")
+    before = snapshot(saved.path.parent)
+    monkeypatch.setattr(backup, "_volume", lambda p: (1, 0) if p == saved.path.parent else (2, 10_000_000))
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 0
+    assert backup.verify(new, saved.id).compressed
+    assert snapshot(saved.path.parent) == before
+
+
+def test_import_needs_space_for_the_local_manifest(tmp_path, monkeypatch):
+    saved = backup.create(installation(tmp_path / "old"))
+    new = installation(tmp_path / "new")
+    monkeypatch.setattr(backup, "_volume", lambda p: (1, new.config_path.stat().st_size))
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 2
+    assert not (backup.backup_root(new) / saved.id).exists()
+
+
+def test_import_reports_a_published_copy_after_sync_failure(tmp_path, monkeypatch, capsys):
+    saved = backup.create(installation(tmp_path / "old"))
+    new = installation(tmp_path / "new")
+    target = backup.backup_root(new) / saved.id
+    sync = backup._sync_directory
+
+    def fail(path):
+        if path == target:
+            raise OSError("sync failed")
+        sync(path)
+
+    monkeypatch.setattr(backup, "_sync_directory", fail)
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 2
+    assert f"backup verify {saved.id}" in capsys.readouterr().err
+    assert backup.verify(new, saved.id).valid
+
+
+def test_import_refuses_a_copy_that_restore_would_move(tmp_path, capsys):
+    old = installation(tmp_path / "old")
+    saved = backup.create(old)
+    new = installation(tmp_path / "new")
+    source = unpack(old, saved.id, new.inventory_directory)
+    before = snapshot(source)
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(source)]) == 2
+    assert "outside" in capsys.readouterr().err
+    assert not backup.list_backups(new) and snapshot(source) == before
+
+
+def test_import_reports_the_destination_and_missing_data_before_restore(tmp_path, capsys):
+    old = installation(tmp_path / "old")
+    saved = backup.create(old, include_managed=False)
+    new = installation(tmp_path / "new")
+    write(new.config_path, new.config_path.read_bytes() + b"\n[backup]\ndirectory = '../elsewhere'\n")
+    new = load_config(new.config_path)
+    seed(new)
+    before = snapshot(new.database_path.parent)
+    command = ["--config", str(new.config_path), "backup"]
+    assert cli.main([*command, "import", str(saved.path)]) == 0
+    out = capsys.readouterr().out
+    assert str(backup.backup_root(new)) in out and str(new.database_path.parent) in out
+    assert "0 database(s)" in out and "managed data not included" in out
+    assert "1 key file(s)" in out and "separately" in out
+    after = snapshot(new.database_path.parent)
+    assert all(after[name] == value for name, value in before.items())
+
+
+def test_import_managed_folder_relative_to_new_installation(tmp_path, monkeypatch):
+    old = installation(tmp_path / "old")
+    write(old.inventory_directory / CURRENT)
+    saved = backup.create(old)
+    new = installation(tmp_path / "new")
+    monkeypatch.chdir(new.config_path.parent)
+    source = Path("..") / "old" / "backups" / saved.id
+    assert cli.main(["--config", "service.toml", "backup", "import", str(source)]) == 0
+    assert backup.verify(new, saved.id).has_managed_files
+
+
+@pytest.mark.parametrize("problem", ["config", "missing", "edited", "manifest", "renamed"])
+def test_import_identifies_the_copy_to_fix(tmp_path, capsys, problem):
+    saved = backup.create(installation(tmp_path / "old"), include_secrets=True)
+    new = installation(tmp_path / "new")
+    source = saved.path
+    if problem == "config":
+        make_public(new.config_path)
+    elif problem == "missing":
+        (source / "secrets" / "0").unlink()
+    elif problem == "manifest":
+        (source / "manifest.json").unlink()
+    elif problem == "renamed":
+        source = source.rename(source.with_name(saved.id + "-1"))
+    else:
+        (source / "config.toml").write_bytes(b"edited")
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(source)]) == 2
+    error = capsys.readouterr().err
+    if problem == "config":
+        assert str(new.config_path) in error and "owner-only" in error
+    else:
+        assert "copy" in error.lower() and "verified" in error
+
+
+def test_import_missing_managed_file_gives_an_import_recovery_step(tmp_path, capsys):
+    old = installation(tmp_path / "old")
+    write(old.inventory_directory / CURRENT)
+    saved = backup.create(old)
+    (saved.path / manifest(saved)["managed"]["files"][0]["name"]).unlink()
+    new = installation(tmp_path / "new")
+    assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 2
+    error = capsys.readouterr().err
+    assert "verified" in error and "--no-managed" not in error
+
+
 @pytest.mark.parametrize("problem", ["extra", "duplicate", "key", "changed key", "config", "permissions", "space", "copy"])
 def test_import_refuses_unsafe_or_incomplete_copies(tmp_path, problem, monkeypatch, capsys):
     old = installation(tmp_path / "old")
@@ -166,14 +313,15 @@ def test_import_never_publishes_overlapping_paths(tmp_path, overlap):
     saved = backup.create(old)
     before = snapshot(saved.path)
     new = installation(tmp_path / "new")
-    text = new.config_path.read_text(encoding="utf-8")
+    original = new.config_path.read_text(encoding="utf-8")
     if overlap == "copy":
-        text += f"\n[backup]\ndirectory = '{saved.path}/store'\n"
+        text = original + f"\n[backup]\ndirectory = '{saved.path / 'store'}'\n"
     elif overlap == "state":
-        text = text.replace(str(new.database_path), str(saved.path / "state.db"))
+        text = original.replace(str(new.database_path), str(saved.path / "state.db"))
     else:
         # The account database was absent. Its target must still be distinct.
-        text = text.replace("watch.db", "cvebeacon-users.db")
+        text = original.replace("watch.db", "cvebeacon-users.db")
+    assert text != original
     write(new.config_path, text.encode())
     assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 2
     assert snapshot(saved.path) == before
@@ -198,3 +346,9 @@ def test_new_server_guide_commands():
     checks = guide.split("### Unfinished inventory changes", 1)[1].split("\n### ", 1)[0]
     assert "`cvebeacon inventory archives`" in checks
     parser.parse_args(["inventory", "archives"])
+
+
+def test_recovery_is_linked_from_installation_guides():
+    root = Path(__file__).parents[1]
+    for guide in (root / "README.md", root / "docs" / "DEPLOY.md", root / "docs" / "UPGRADING.md"):
+        assert "BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss)" in guide.read_text(encoding="utf-8")
