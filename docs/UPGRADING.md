@@ -543,7 +543,14 @@ else
 fi
 ```
 
-1. Disable the scheduler you actually use. Remove a managed cron schedule with
+Read the section for your installed version above before you start. Its checks,
+backup and copies come before these steps. If your inventory is a YAML file,
+replace aliases and merge keys with the values themselves. The inventory loader
+refuses them.
+
+1. Disable the scheduler you actually use. Keep the output of
+   `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule status` to set
+   the same times and command again later. Remove a managed cron schedule with
    `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`,
    or stop the systemd timer. Then wait for every running CVEBeacon process and
    queued dashboard job to finish; do not terminate a sync or start a new job:
@@ -613,6 +620,7 @@ fi
    Include `cvebeacon-extensions==VERSION` and `cvebeacon-automation==VERSION`
    when those distributions were installed before. No PyPI or git pull is part
    of the updater. Never mix unverified files into the wheel directory.
+   Then run `python -m pip check` in the new venv and stop if it reports a problem.
 5. As the service account, run the new `cvebeacon --config CONFIG migrate`
    and `cvebeacon --config CONFIG doctor --allow-watch-only --local-state`.
    They migrate and check local databases without contacting sources.
@@ -632,9 +640,6 @@ is on or an inventory source is configured; a monitoring timer's editor changes
 timing only. Alternatively, update the managed service command to
 `cvebeacon --config CONFIG run`. The combined command runs watch jobs before the
 first upload and includes scans once an inventory is available.
-
-Expand YAML aliases and merge keys into individual values before upgrading.
-The inventory loader now requires explicit values in configured YAML files.
 
 ## Adopt an existing single-venv install
 

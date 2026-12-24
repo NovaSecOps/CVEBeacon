@@ -69,6 +69,7 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
     assert "systemctl is-active cvebeacon.service" in manual
     assert "must print nothing" in manual
     assert "Change `/opt/cvebeacon` and the `-u` service account" in manual
+    assert manual.index("YAML file") < manual.index("schedule status") < manual.index("schedule remove --yes")
     disable_scheduler = manual.index("schedule remove --yes")
     disable_timer = manual.index("stop the systemd timer")
     wait_for_processes = manual.index("sudo pgrep -u cvebeacon")
@@ -77,6 +78,7 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
     )
     backup = manual.index("SQLite's online backup")
     install_packages = manual.index("pip --isolated install")
+    packages_fit = manual.index("python -m pip check")
     migrate = manual.index("cvebeacon --config CONFIG migrate")
     full_check = manual.index("run the new `cvebeacon --config CONFIG doctor`")
     restart = manual.index("Select the new installation and restart the dashboard")
@@ -88,6 +90,7 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
         < stop_dashboard
         < backup
         < install_packages
+        < packages_fit
         < migrate
         < full_check
         < restart
