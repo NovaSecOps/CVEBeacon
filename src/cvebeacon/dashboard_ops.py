@@ -456,11 +456,14 @@ def _schedule_context(
             timer_enable_command = control_details.get("enable_command")
         except (CVEBeaconError, OSError, subprocess.SubprocessError):
             timer_enable_command = None
+    paused = snapshot.get("scan_state") == "paused"
     return {
         "error": error,
         "status_text": status_text,
-        "paused": snapshot.get("scan_state") == "paused",
-        "can_pause": timer_control_enabled if snapshot["timer_managed"] else (
+        "paused": paused,
+        # Pausing a timer that is off would leave a cron schedule running.
+        "can_pause": timer_control_enabled and (paused or snapshot["timer_status"]["state"] != "Off")
+        if snapshot["timer_managed"] else (
             not status_error and snapshot["scan_state"] in {"scan", "watch", "paused"} and not _install_block_reason()
         ),
         "status_error": status_error,

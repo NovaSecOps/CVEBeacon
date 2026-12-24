@@ -429,6 +429,7 @@ def test_watch_product_starts_only_the_new_rule(tmp_path, rules):
     before = config.config_path.read_bytes()
     index = len(rules)
     normal = client.get("/config/rules").text
+    assert "Leave this rule empty to skip it." in normal
     assert selected_use(normal, index, "product") == ""
     page = client.get("/config/rules?new=product")
     assert selected_use(page.text, index, "product") == "include"

@@ -847,6 +847,42 @@ def test_pause_direct_timer_only_prints_admin_command(tmp_path, monkeypatch, cap
     assert not runner.actions and not (tmp_path / "schedule.json").exists()
 
 
+@pytest.mark.parametrize(("command", "calendar"), [
+    (("run", "--if-due"), TICK), (("run",), "*-*-* 07,19:00:00"),
+])
+def test_schedule_commands_use_cron_when_the_timer_is_switched_off(tmp_path, monkeypatch, capsys, command, calendar):
+    config = write_config(tmp_path, inventory=False)
+    timer = FakeSystemd(config.config_path, command=command, calendar=calendar)
+    text = b""
+
+    def runner(args, **kw):
+        nonlocal text
+        if args == ["crontab", "-"]:
+            text = kw["input"]
+        elif args[0] != "crontab":
+            return timer(args, **kw)
+        return subprocess.CompletedProcess(args, 0, text)
+
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    install = scheduling.install
+    monkeypatch.setattr(cli, "install", lambda plan: install(plan, run=runner))
+    args = ["--config", str(config.config_path), "schedule"]
+    if "--if-due" not in command:
+        assert cli.main([*args, "install", "--times", "05:30", "--yes"]) == 2
+        assert "sudo systemctl disable --now cvebeacon.timer" in capsys.readouterr().err
+    timer.fields.update(ActiveState="inactive", UnitFileState="disabled")
+    assert cli.main([*args, "install", "--times", "05:30", "--yes"]) == 0
+    assert b"30 5 * * * " in text and not (tmp_path / "schedule.json").exists()
+    active = text
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert b"# CVEBEACON PAUSED 30 5 * * * " in text
+    capsys.readouterr()
+    assert cli.main([*args, "status"]) == 0
+    summary = capsys.readouterr().out
+    assert summary.startswith("Paused") and "05:30" in summary
+    assert cli.main([*args, "resume", "--yes"]) == 0 and text == active
+
+
 def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
     config = write_config(tmp_path, inventory=False)
     plan = scheduling.make_plan(config.config_path, times="07:00,19:15", command="watch")

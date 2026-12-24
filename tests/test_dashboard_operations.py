@@ -1405,6 +1405,18 @@ def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
         assert "Schedule is paused" in home and "No scheduled scan" not in home
 
 
+def test_pause_is_not_offered_while_the_timer_is_off(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dashboard_ops, "UPDATE_POLICY_PATH", config.config_path.with_name("absent"))
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, timer_state="inactive")
+    login(client, "scheduler")
+    assert ">Pause</button>" not in client.get("/operations/schedule").text
+    scheduling.set_paused(config, True, timer=True)
+    assert ">Resume</button>" in client.get("/operations/schedule").text
+
+
 def test_pause_wrong_configuration_or_direct_timer_is_refused(ops, monkeypatch):
     config, _, app, client = ops
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")

@@ -1467,8 +1467,13 @@ def _schedule_timer(args):
             "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
         )
         if timer["matches"]:
+            units = scheduling.systemd_timer_status(
+                "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
+            )
+            if (units["state"], units["boot"]) == ("Off", "No"):
+                return None  # A timer that never starts leaves the schedule to cron.
             if not timer["enabled"] and args.schedule_command != "status":
-                verb = "start" if args.schedule_command == "resume" else "stop"
+                verb = {"resume": "start", "install": "disable --now"}.get(args.schedule_command, "stop")
                 raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
             return timer
     return None
