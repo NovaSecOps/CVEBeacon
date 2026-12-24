@@ -245,7 +245,7 @@ Unavailable
 {% endif %}
 
 {% if printable %}
-<p class="summary-line report-print-summary">{{ summary['technologies'] }} detection{{ '' if summary.technologies == 1 else 's' }} · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored</p>
+<p class="summary-line report-print-summary">{{ summary['technologies'] }} detection{{ '' if summary.technologies == 1 else 's' }} · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited{% if report.unmonitored is not none %} · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored{% endif %}</p>
 {% else %}
 {% call stat_grid() %}
 {{ stat(summary['technologies'], 'Detections', 'One product on one site') }}
@@ -254,7 +254,7 @@ Unavailable
 {{ stat(summary['critical'], 'Critical', 'CVEs in window', tone='critical' if summary['critical'] else none) }}
 {{ stat(summary['cisa_kev'], 'CISA KEV', 'CVEs in window', tone='warning' if summary['cisa_kev'] else none) }}
 {% endcall %}
-<p class="summary-line report-summary-details">High · {{ summary['high'] }} · EU KEV · {{ summary['eu_kev'] }}{% if vulncheck_on %} · VulnCheck KEV · {{ summary['vulncheck_kev'] }}{% endif %} · Actively exploited · {{ summary['active'] }} · Monitored · {{ summary['monitored'] }} · Not monitored · {{ summary['unmonitored'] }}</p>
+<p class="summary-line report-summary-details">High · {{ summary['high'] }} · EU KEV · {{ summary['eu_kev'] }}{% if vulncheck_on %} · VulnCheck KEV · {{ summary['vulncheck_kev'] }}{% endif %} · Actively exploited · {{ summary['active'] }}{% if report.unmonitored is not none %} · Monitored · {{ summary['monitored'] }} · Not monitored · {{ summary['unmonitored'] }}{% endif %}</p>
 
 <details class="filter-panel" open data-filter-panel{% if active_filter_count %} data-active-filters{% endif %}>
 <summary>Filters{% if active_filter_count %} ({{ active_filter_count }} active){% endif %}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
@@ -287,7 +287,7 @@ Unavailable
     <div class="tech-report-fields">
       {{ select('site', 'Site', report.sites, filters['site'], 'All sites') }}
       {{ select('category', 'Category', report.categories, filters['category'], 'All categories') }}
-      {{ select('status', 'Status', [('any', 'Any status')] + (status_labels.items() | list), filters['status']) }}
+      {% if report.unmonitored is not none %}{{ select('status', 'Status', [('any', 'Any status')] + (status_labels.items() | list), filters['status']) }}{% endif %}
       {{ select('severity', 'Minimum severity', severities, filters['severity']) }}
       {{ select('kev', 'KEV only', [('any', 'Any'), ('cisa', 'CISA'), ('eu', 'EU')] + ([('vulncheck', 'VulnCheck'), ('either', 'Any catalog')] if vulncheck_on else [('either', 'Either catalog')]), filters['kev']) }}
       {{ select('exploited', 'Exploited only', [('any', 'Any'), ('active', 'Active'), ('poc', 'Active or PoC')], filters['exploited']) }}
@@ -322,7 +322,7 @@ Unavailable
 
 {% if report.unmonitored %}
 {% call callout('info') %}
-<p>{{ report.unmonitored }} {{ 'detection is' if report.unmonitored == 1 else 'detections are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
+<p>{% if not filters.show_empty %}Before hiding detections with no CVEs in the window, {% endif %}{{ report.unmonitored }} {{ 'detection is' if report.unmonitored == 1 else 'detections are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
 {% endcall %}
 {% endif %}
 {% if report.rows_capped or report.cves_capped %}

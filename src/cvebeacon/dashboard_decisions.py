@@ -67,6 +67,8 @@ def blocked(data, row, asset, *, confirm_in=None):
         return MISSING_HISTORY
     if data["settings"] is None:
         return f"Cannot read the configuration file {data['config_name']}."
+    if data["inventory_incomplete"] and key not in data["identities"]:
+        return "Could not verify the asset in the current inventory."
     if data["identities"].get(key) != asset_key(asset):
         return "Asset identity changed or removed from inventory."
     if not _confirmed(row["last_seen"], data["now"]):

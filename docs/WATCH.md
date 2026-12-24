@@ -1480,9 +1480,12 @@ window's cursor advances.
   sources.
 
 `watch status` prints the database path, schema version, cursors, EPSS score
-date, row counts, EUVD items, KEV catalog entries, watched CVEs in KEV, active
+date, **Stored CVEs**, EUVD items, KEV catalog entries, **Stored CVEs in KEV**, active
 SSVC exploitation, EPSS rows, pending/backing-off lookups, and the number of
-CVEs marked as reported to clients. When a large EUVD window is still being
+CVEs marked as reported to clients. **Stored CVEs** includes CVEs that match
+no rule. The KEV count includes known matches from enabled sources. With a
+list off, missing evidence shows as **Unknown**. Positive CISA evidence from
+NVD still counts. When a large EUVD window is still being
 read, the EUVD cursor line also names the window, whether it is being scanned
 or verified, and the next page, so a throttled full-history catch-up shows its
 progress. When a completed window has a saved successor whose first page has
@@ -1661,9 +1664,9 @@ is scoped to the requested CVE, even for an advisory with multiple aliases. No f
 feed cursor advances. Only the requested CVE's
 rules are evaluated; matching events and pending deliveries use the normal
 ledger. Refresh does not send notifications; `watch notify` or `watch run`
-delivers them normally. The dashboard says they go out on the next watch notify
-or watch run and offers **Deliver now** to accounts with `run` permission, using
-the existing audited notify job. Source errors retain previous observations and are
+delivers them normally. With Watch enabled, accounts with `run` permission
+can choose **Deliver now** to start the audited notify job. Turning Watch
+off hides both refresh and delivery actions. Source errors retain previous observations and are
 reported as degraded coverage.
 
 The dashboard action requires an account with `run`, a valid CSRF token and an

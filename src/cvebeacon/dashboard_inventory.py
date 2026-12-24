@@ -584,6 +584,7 @@ def create_blueprint(config):
         return render_template(
             "inventory.html", no_client=no_client,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
+            web_snapshots=config.inventory and config.inventory.web_snapshots,
             configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
             can_manage=can_manage, storage_warning=storage_warning, web_warnings=web_warnings,
         )

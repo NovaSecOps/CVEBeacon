@@ -59,7 +59,7 @@ from .watch.statements import (
     write_statement,
 )
 from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
-from .watch.sync import euvd_progress
+from .watch.sync import euvd_progress, kev_counts
 
 STATE_KEY = "dashboard_watch"
 # The 262,014-byte quote-heavy TOML fixture posts 1,461,491 URL-encoded bytes.
@@ -162,6 +162,7 @@ def register_watch(app, config: AppConfig) -> None:
         "config": config,
         "store": WatchStore(config.watch.database),
     }
+    app.jinja_env.globals["watch_enabled"] = config.watch.enabled
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
@@ -385,7 +386,7 @@ def overview():
         },
         last_sync_at=_stamp(meta.get("last_sync_at")),
         failures=meta.get("last_sync_failures", ""),
-        watch_enabled=config.watch.enabled,
+        kev=kev_counts(status, config.watch.sources),
     )
 
 

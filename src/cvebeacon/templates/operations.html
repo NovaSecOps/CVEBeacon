@@ -71,9 +71,9 @@
 } %}
 {% call card('Run a job', 'Choose one action. The job starts in the background and you can follow it below.') %}
 {% call table_wrap('Tasks available to run') %}<table>
-<thead><tr><th>Task</th><th>What it does</th><th>Start it</th></tr></thead>
+<thead><tr><th>Task</th>{% if watch_enabled %}<th>What it does</th>{% endif %}<th>Start it</th></tr></thead>
 <tbody>
-{% for operation, label in operation_labels.items() %}{% if operation in ['scan', 'run'] or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr><td>{{ label }}</td><td class="muted">{{ operation_help.get(operation, '') }}</td><td>
+{% for operation, label in operation_labels.items() %}{% if operation == 'scan' or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr><td>{{ label }}{% if watch_enabled %}</td><td class="muted">{% else %}<br>{% endif %}{{ operation_help.get(operation, '') }}</td><td{% if not watch_enabled and available and can('run') %} class="nowrap"{% endif %}>
 {% if not available %}<span class="muted">Unavailable: no inventory is configured.</span>
 {% elif 'run' in permissions %}{% if full_history and operation in ['watch-sync', 'watch-run', 'run'] %}
 <form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="confirm" value="full-history">{{ button('Confirm full-history ' ~ (label | lower)) }}</form>

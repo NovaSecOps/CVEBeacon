@@ -55,7 +55,7 @@
 {% endif %}
 {% endif %}
 
-{% if job.operation == 'watch-refresh' %}
+{% if watch_enabled and job.operation == 'watch-refresh' %}
 {% call card('Deliver queued alerts', 'A refresh only queues deliveries. They go out the next time watch monitoring runs.') %}
 <p>They also go out when you choose <strong>Deliver pending alerts</strong> on Operations.</p>
 {% if accounts and 'run' in permissions %}<form method="post" action="{{ url_for('operations.run_job') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="watch-notify">{{ button('Deliver now') }}</form>{% endif %}

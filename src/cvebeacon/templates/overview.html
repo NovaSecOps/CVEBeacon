@@ -75,7 +75,7 @@
 {% set next = setup.items|selectattr('state','in',['todo','attention'])|first %}
 <p class="summary-line">Next step · {{ next.title }} · <a href="#getting-started">View setup checklist</a></p>
 {% endif %}
-{% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed', current='yes') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>. <a href="{{ url_for('findings', work='open') }}">Open work</a> hides them.</p>{% endif %}
+{% if data.dismissed %}<p>Totals include <a href="{{ url_for('findings', work='dismissed', current='yes') }}">{{ data.dismissed }} dismissed finding{{ '' if data.dismissed == 1 else 's' }}</a>. <a href="{{ url_for('findings', work='open', current='yes') }}">Open work</a> hides them.</p>{% endif %}
 {% if data.ended %}<p><a href="{{ url_for('findings', work='ended') }}">{{ data.ended }} dismissal{{ '' if data.ended == 1 else 's' }} ended in the last scan</a>.</p>{% endif %}
 <div class="home-kpis" id="home-kpis">
 {% if inventory_configured and data.latest %}<p class="summary-line">One finding per asset and advisory. Includes findings from earlier scans.</p>{% endif %}

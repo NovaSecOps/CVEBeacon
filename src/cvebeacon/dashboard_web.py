@@ -171,7 +171,7 @@ def _ready_product_count(config, client, output, products):
         try:
             managed_assets = _read_managed(config, client)[1]
         except ConfigurationError:
-            pass
+            return None
     match_products(client, products, snapshots, managed_assets)
     return actions.ready_count(products)
 
@@ -575,11 +575,13 @@ def _severity_level(score):
     return "critical" if score >= 9 else "high" if score >= 7 else "medium" if score >= 4 else "low" if score > 0 else "none"
 
 
-def _cve_cell(items, findings):
+def _cve_cell(items, findings, *, inventory_unavailable=False):
     """Count distinct findings and keep a link to each contributing inventory row."""
     from .tech_report import UNDISCLOSED, coverage_label
 
     ids = {key for item in items for key in item["covered_ids"]}
+    if inventory_unavailable and not ids:
+        return {"label": "Unavailable"}
     if not ids:
         item = next((item for item in items if item["inventory_versions"]), items[0])
         label = coverage_label(item, pending="Unavailable")
@@ -599,7 +601,7 @@ def _cve_cell(items, findings):
         state = "coverage_unknown"
     assets = sorted(key for key in ids if findings and findings.get(key))
     label = coverage_label({"coverage": state, "possible": any(item["possible"] for item in items)})
-    if missing:
+    if missing and not inventory_unavailable:
         label = " · ".join(filter(None, (label, f"Not monitored on {missing} of {len(sites)} sites")))
     scanned = {findings[key].version for key in assets if findings[key].version}
     shown = {v for item in items for v in item["shown_versions"]} or {UNDISCLOSED}
@@ -1071,6 +1073,8 @@ def create_web_blueprint(config):
         retry = page == "products" and request.method == "POST"
         filters = request.form if retry else request.args
         flt = _filter_args(filters, set(categories), set(site_names))
+        if managed_warning:
+            flt["inv"] = "any"
         chips = dict.fromkeys((*_STATUS_CHOICES, *_REPORTED_LABELS, "with_version"), 0)
         matched = []
         other_filters = dict(flt, rep="any")
@@ -1083,9 +1087,10 @@ def create_web_blueprint(config):
                     matched.append(item)
         active_filters = _filter_params(flt)
         flt["active"] = bool(active_filters)
-        can_add = bool(g.accounts and config.managed_inventory and {"view", "manage_inventory"} <= g.permissions)
+        can_add = bool(not managed_warning and g.accounts and config.managed_inventory
+                       and {"view", "manage_inventory"} <= g.permissions)
         can_report = bool(g.accounts and "report" in g.permissions)
-        ready_total = chips["ready"] = actions.ready_count(products)
+        ready_total = chips["ready"] = 0 if managed_warning else actions.ready_count(products)
         ready_shown = actions.ready_count(matched) if active_filters else ready_total
         quick = []
         for levels, label in (
@@ -1133,7 +1138,8 @@ def create_web_blueprint(config):
                         items.sort(key=lambda i: (i["display_name"].casefold(), i["site_label"].casefold()))
                     page_items = items[first:last]
                     product_groups.append(dict(title=name, primary=name if by_category else "",
-                                               items=page_items, count=len(items), badges=_status_badges(items),
+                                               items=page_items, count=len(items),
+                                               badges=[] if managed_warning else _status_badges(items),
                                                open=name == flt["category" if by_category else "site"]))
                     visible.extend(page_items)
                 if by_category and not any(group["open"] for group in product_groups):
@@ -1162,7 +1168,8 @@ def create_web_blueprint(config):
                     item["check_url"] = url_for("query", client=client, web=item["check_key"])
             findings, _ = read_results(config, visible, targets, summary=True)
             for row in tech_rows or visible:
-                row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings)
+                row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings,
+                                       inventory_unavailable=bool(managed_warning))
         filter_chips = []
         if flt["conf"] != set(_CONFIDENCE_CHOICES):
             for level in _CONFIDENCE_CHOICES:
@@ -1267,7 +1274,7 @@ def create_web_blueprint(config):
         elif page == "products":
             section_description = (
                 "Filter detected products, add them to inventory and record report marks."
-                if client else "Inspect detected products for a client.")
+                if client and not managed_warning else "Inspect detected products for a client.")
         elif page == "changes":
             section_description = (
                 "Configure inventory sync and review the changes detection proposes."

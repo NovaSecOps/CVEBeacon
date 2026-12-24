@@ -263,11 +263,11 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
     assert "Findings matching all active filters" in text
     assert 'href="/findings?applicability=needs_review&amp;cisa=no"><span class="stat-value">' not in text
     assert 'href="/findings?applicability=affected&amp;cisa=yes"><span class="stat-value">' not in text
-    assert 'aria-label="Show these · Findings needing review">Show these</a>' in text
-    assert 'aria-label="Show these · CISA KEV findings">Show these</a>' in text
+    assert '>Switch to Needs review</a>' in text
+    assert '>Switch to CISA KEV</a>' in text
     filtered = client.get("/findings?applicability=affected").text
     assert stat_value(client, filtered, "Affected findings") == "1"
-    switch = re.search(r'href="([^"]+)" aria-label="Show these · Findings needing review"', filtered)
+    switch = re.search(r'href="([^"]+)">Switch to Needs review</a>', filtered)
     switched = client.get(html.unescape(switch[1]))
     assert "of 2 matching findings" in switched.text and "CVE-2026-0002" in switched.text
     assert "CVE-2026-0001" not in switched.text
@@ -278,9 +278,9 @@ def test_zero_count_switches_omit_already_selected_filters(setup):
     page = client.get("/findings?q=absent&applicability=affected&cisa=yes").text
     for label in ("Affected findings", "CISA KEV findings"):
         assert stat_value(client, page, label) == "0"
-        assert f'aria-label="Show these · {label}"' not in page
+        assert f">Switch to {label.removesuffix(' findings')}</a>" not in page
     assert "Recorded as affected" not in page and 'for="f-cisa">CISA KEV</label>' in page
-    assert 'aria-label="Show these · Findings needing review"' in page
+    assert '>Switch to Needs review</a>' in page
 
 
 def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setup):
@@ -293,3 +293,11 @@ def test_coverage_precedes_results_once_and_evidence_names_both_identifiers(setu
     assert page.index(link) < page.index("Latest known findings")
     assert 'aria-label="Evidence and assessment for b · CVE-2026-0099"' in page
     assert 'aria-label="Findings (1) for b"' in page
+
+
+def test_unknown_coverage_before_first_scan(setup):
+    config, _, client = setup
+    write_inventory(config, ["a,Acme,Widget,1,", "b,Beta,Server,2,"])
+    text = client.get("/findings").text
+    assert "These assets have no conclusive scan result yet." in text
+    assert "The latest scan could not fully check" not in text

@@ -207,6 +207,7 @@ def test_sources_step_reports_stale_sync():
 def test_sources_step_staleness_boundary_is_three_days():
     fresh = step(steps_for(unit_config(), meta={
         "last_sync_at": (NOW - timedelta(days=STALE_SYNC_DAYS)).isoformat(),
+        "sync_nvd_at": (NOW - timedelta(days=STALE_SYNC_DAYS)).isoformat(),
     }), "sources")
     assert fresh.state == "done"
     stale = step(steps_for(unit_config(), meta={
@@ -216,8 +217,9 @@ def test_sources_step_staleness_boundary_is_three_days():
 
 
 def test_sources_step_reports_done_with_source_count_and_stamp():
-    item = step(steps_for(unit_config(sources=("nvd", "cve")), meta={
+    item = step(steps_for(unit_config(sources=("nvd", "epss")), meta={
         "last_sync_at": "2026-11-23T09:30:00+00:00",
+        "sync_nvd_at": NOW.isoformat(), "sync_epss_at": NOW.isoformat(),
     }), "sources")
     assert item.state == "done"
     assert item.detail == "Watching 2 sources. Last sync 2026-11-23 09:30 UTC."
@@ -639,7 +641,7 @@ def test_setup_summary_collapses_when_nothing_needs_attention():
     )
     steps = steps_for(
         config,
-        meta={"last_sync_at": "2026-11-23T09:30:00+00:00"},
+        meta={"last_sync_at": "2026-11-23T09:30:00+00:00", "sync_nvd_at": NOW.isoformat()},
         jobs=(make_job(),),
         schedule_state="scan",
         backup_info={"count": 1, "last": "2026-11-23T09:30:00+00:00", "last_id": "b"},
@@ -1083,3 +1085,22 @@ def test_gather_uses_the_recent_job_limit(tmp_path):
         manager.store.recent = recent
         gather(config, viewer=make_viewer())
         assert calls == [MAX_HISTORY]
+
+
+def test_new_source_waits_for_its_own_sync():
+    config = unit_config(sources=("nvd", "epss"))
+    meta = {"last_sync_at": NOW.isoformat(), "sync_nvd_at": NOW.isoformat()}
+    item = step(steps_for(config, meta=meta), "sources")
+    assert item.state == "todo" and "Not synced yet" in item.detail and "epss" in item.detail
+
+
+def test_configured_rule_with_watch_off():
+    config = unit_config(enabled=False, channels=(make_channel(),), rules=(make_rule(),))
+    assert step(steps_for(config), "rule").detail == "Rule configured. Watch is off."
+    assert step(steps_for(config), "channel").action_url is None
+
+
+def test_installed_schedule_advice_requires_permission():
+    viewer = make_viewer({"view", "run"}, is_admin=False)
+    item = step(steps_for(unit_config(), viewer=viewer, schedule_state="scan"), "schedule")
+    assert "Ask an administrator" in item.detail and "Open Schedule" not in item.detail

@@ -1671,3 +1671,12 @@ def test_general_paste_edit_keeps_target_and_invalidates_preview(deployment):
     assert data in html.unescape(edit.text) and 'value="New client"' in edit.text
     assert 'value="json" selected' in edit.text
     assert general_submit(browser, preview, review=False).status_code == 409
+
+
+def test_inventory_distinguishes_saved_web_results_when_inclusion_is_off(tmp_path):
+    from test_web_inventory import snapshot
+
+    config = write_config(tmp_path, inventory=False)
+    snapshot(config.database_path.parent / "web-inventory")
+    text = create_app(config).test_client().get("/inventory").text
+    assert "Saved web results · automatic inclusion off" in text
