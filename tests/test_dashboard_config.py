@@ -102,6 +102,41 @@ def confirm(client, response, section="http", **changes):
     return client.post("/config/" + section, data=data)
 
 
+def test_index_summarizes_saved_sections_without_private_values(accounts):
+    config, users, app, client = accounts
+    with config.config_path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("""
+[http]
+retries = 4
+[watch.channels.private-label]
+type = "webhook"
+url = "https://example.invalid/private-destination"
+[watch.channels.other]
+type = "teams"
+enabled = false
+webhook_url_env = "PRIVATE_REFERENCE"
+""")
+    login(client, "admin")
+    page = client.get("/config/").text
+    assert page.count('class="badge badge-neutral"') == len(SECTIONS)
+    assert "2 channels, 1 off" in page and "4 retries" in page
+    for private in ("private-label", "example.invalid", "private-destination", "PRIVATE_REFERENCE",
+                    "inventory.csv", "state.db", str(config.config_path)):
+        assert private not in page
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role("limited", {"view", "edit_http"}, authorization=proof)
+    users.edit_user("reader", role="limited", disabled=False, authorization=proof)
+    limited = app.test_client()
+    login(limited)
+    page = limited.get("/config/").text
+    assert page.count('class="badge badge-neutral"') == 1
+    assert "4 retries" in page and "2 channels" not in page
+    config.config_path.write_text("[broken", encoding="utf-8", newline="\n")
+    page = client.get("/config/")
+    assert page.status_code == 200 and 'href="/config/backups"' in page.text
+    assert "Unavailable" in page.text and "4 retries" not in page.text
+
+
 @pytest.mark.parametrize("section,permission", SECTIONS.items())
 @pytest.mark.parametrize("grants", ["neither", "view", "edit", "both"])
 def test_section_permissions(accounts, section, permission, grants):

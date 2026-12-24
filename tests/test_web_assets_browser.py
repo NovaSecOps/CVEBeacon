@@ -415,6 +415,46 @@ def test_long_site_filter_fits_phone(tmp_path, web):
     assert layout["page"] == layout["width"]
 
 
+def test_filter_controls_share_top_and_bottom_edges(tmp_path, web):
+    url = render_page(tmp_path, web[3], {}, "", path="/audit")
+    layout = frame_report(tmp_path, url, """
+        const controls = doc.querySelectorAll('form.filters :is(input[type=date], select, button)');
+        finish({width, edges: Array.from(controls, control => {
+            const rect = control.getBoundingClientRect();
+            return [rect.top, rect.bottom];
+        })});
+    """, width=1280)
+    assert len(layout["edges"]) == 4
+    assert len(set(map(tuple, layout["edges"]))) == 1
+
+
+def test_alert_dates_and_identifiers_stay_together_with_long_names(tmp_path):
+    from test_dashboard_watch import login, seeded
+
+    _, _, store, _, client = seeded(tmp_path)
+    login(client, "reader")
+    channel = "support-" + "operations" * 10
+    with store.transaction() as db:
+        db.execute("UPDATE watch_event SET rule=? WHERE rule='all'", ("platform-" + "x" * 54,))
+        db.execute("UPDATE watch_delivery SET channel=?", (channel,))
+    url = render_page(tmp_path, client, {"client": "", "channel": channel}, "", path="/watch/events")
+    layout = frame_report(tmp_path, url, """
+        const table = doc.querySelector('.alert-table');
+        const cells = table.querySelectorAll('tbody td:first-child a, tbody td:nth-last-child(-n+2)');
+        const lines = Array.from(cells, cell => {
+            const range = doc.createRange();
+            range.selectNodeContents(cell);
+            return range.getClientRects().length;
+        });
+        table.querySelectorAll('details').forEach(item => item.open = true);
+        const wrap = table.closest('.table-wrap');
+        finish({width, lines, channel: doc.querySelector('.filter-chips').innerText,
+                fits: wrap.scrollWidth <= wrap.clientWidth && doc.documentElement.scrollWidth <= width});
+    """, width=1280)
+    assert channel in layout["channel"] and layout["fits"]
+    assert len(layout["lines"]) >= 3 and set(layout["lines"]) == {1}
+
+
 def test_asset_source_observations_stack_only_on_phone(tmp_path, setup):
     _, store, client = setup
     store.record_scan([scan_result()])
@@ -871,6 +911,9 @@ FLAT_WIDTH_HARNESS = finish_script("""
     var wrap = document.querySelector('.tech-report-flat-table').closest('.table-wrap');
     finish({width: document.documentElement.scrollWidth,
             client: document.documentElement.clientWidth,
+            fields: Array.from(wrap.querySelectorAll('tbody tr:first-child > *'))
+              .filter(cell => cell.getClientRects().length && getComputedStyle(cell, '::before').content !== 'none')
+              .map(cell => cell.dataset.label),
             tableScroll: wrap.scrollWidth > wrap.clientWidth});
   });
 """)
@@ -906,7 +949,7 @@ def test_report_page_does_not_scroll_with_long_unbroken_values(tmp_path, web):
     assert result["width"] == result["client"]
 
 
-def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
+def test_report_flat_view_keeps_all_fields_without_sideways_scrolling_on_mobile(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
     seed(config, [
@@ -916,7 +959,9 @@ def test_report_flat_view_scrolls_inside_its_wrapper_on_mobile(tmp_path, web):
                              width=380, height=800))
     assert result["width"] == result["client"]
     assert result["client"] <= 640
-    assert result["tableScroll"] is True
+    assert result["tableScroll"] is False
+    assert len(result["fields"]) == 14
+    assert result["fields"][:2] == ["Site", "Technology"]
 
 
 TAB_VISIBILITY_HARNESS = finish_script("""

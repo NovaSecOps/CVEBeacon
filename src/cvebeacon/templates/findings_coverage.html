@@ -10,13 +10,13 @@
 {% if not data.inventory_error %}
 <p class="summary-line">{% if total_coverage %}Showing {{ page_start }}–{{ page_end }} of {{ total_coverage }} coverage record{{ '' if total_coverage == 1 else 's' }} for current inventory assets.{% else %}0 coverage records for current inventory assets.{% endif %}</p>
 {% if rows %}
-{% call table_wrap('Coverage by asset') %}
-<thead><tr><th scope="col">Asset</th><th scope="col">Version</th><th scope="col">Coverage</th><th scope="col">Reason</th></tr></thead>
-<tbody>{% for row in rows %}<tr>
-<td><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a>{% if row.asset.vendor or row.asset.product %}<br><span class="muted">{{ row.asset.vendor }}{% if row.asset.vendor and row.asset.product %} · {% endif %}{{ row.asset.product }}</span>{% endif %}</td>
-<td>{% if row.asset.version %}Version {{ row.asset.version }}{% elif is_commit_only(row.asset) %}Version unknown{% else %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}</td>
-<td>{{ applicability_badge(row.coverage) }}</td>
-<td>{{ row.reason or 'Unresolved coverage' }}</td>
+{% call table_wrap('Coverage by asset', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Asset</th><th scope="col" role="columnheader">Version</th><th scope="col" role="columnheader">Coverage</th><th scope="col" role="columnheader">Reason</th></tr></thead>
+<tbody role="rowgroup">{% for row in rows %}<tr role="row">
+<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a>{% if row.asset.vendor or row.asset.product %}<br><span class="muted">{{ row.asset.vendor }}{% if row.asset.vendor and row.asset.product %} · {% endif %}{{ row.asset.product }}</span>{% endif %}</td>
+<td role="cell" data-label="Version">{% if row.asset.version %}Version {{ row.asset.version }}{% elif is_commit_only(row.asset) %}Version unknown{% else %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}</td>
+<td role="cell" data-label="Coverage" class="wide-cell">{{ applicability_badge(row.coverage) }}</td>
+<td role="cell" data-label="Reason" class="wide-cell">{{ row.reason or 'Unresolved coverage' }}</td>
 </tr>{% endfor %}</tbody>
 {% endcall %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'coverage records') }}{% endif %}

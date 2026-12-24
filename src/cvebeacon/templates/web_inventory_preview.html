@@ -10,8 +10,8 @@
 {% call card('To add (' ~ rows | length ~ ')') %}
 {% if not sync_token %}<p>{{ rows|length }} in this batch · {{ remaining }} remaining ready to add{% if filters %} with these filters{% endif %}.{% if remaining and rows and request.form.get('action') != 'selected' %} After saving, repeat the same Add action for the next batch.{% endif %}</p>{% endif %}
 {% if rows %}
-{% call table_wrap('Products to add') %}<thead><tr><th scope="col">Product</th><th scope="col">Version</th><th scope="col">Category</th><th scope="col">Site</th><th scope="col">Identifier</th></tr></thead><tbody>
-{% for item, asset in rows %}<tr><td>{{ item.get('name') or asset.vendor ~ '/' ~ asset.product }}</td><td>{{ asset.version or "Version not disclosed · Possible matches need review" }}</td><td>{{ asset.category }}</td><td>{{ asset.system_id or 'Site not recorded' }}</td><td class="break">{{ asset.purl or asset.cpe or (asset.vendor ~ ' / ' ~ asset.product) }}</td></tr>{% endfor %}
+{% call table_wrap('Products to add', 'compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Product</th><th scope="col" role="columnheader">Version</th><th scope="col" role="columnheader">Category</th><th scope="col" role="columnheader">Site</th><th scope="col" role="columnheader">Identifier</th></tr></thead><tbody role="rowgroup">
+{% for item, asset in rows %}<tr role="row"><td role="cell" data-label="Product">{{ item.get('name') or asset.vendor ~ '/' ~ asset.product }}</td><td role="cell" data-label="Version">{{ asset.version or "Version not disclosed · Possible matches need review" }}</td><td role="cell" data-label="Category">{{ asset.category }}</td><td role="cell" data-label="Site">{{ asset.system_id or 'Site not recorded' }}</td><td role="cell" class="wide-cell break" data-label="Identifier">{{ asset.purl or asset.cpe or (asset.vendor ~ ' / ' ~ asset.product) }}</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 <form method="post" class="stack" action="{{ url_for('web.inventory_save', sync_page=sync_page if sync_page > 1 else none, **filters) }}">

@@ -3,8 +3,10 @@
 import csv
 from contextlib import closing
 from datetime import datetime
+from html import unescape
 import json
 from pathlib import Path
+import re
 import sqlite3
 import tracemalloc
 
@@ -20,6 +22,75 @@ from watch_support import write_config
 
 START, END = "2024-10-01", "2024-12-31"
 STAMP = "2024-10-05T00:00:00+00:00"
+
+
+def test_audit_summaries_keep_the_original_details_and_export(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    cases = [
+        ("role_save", "analyst:view,view_audit", "analyst · 2 permissions"),
+        ("role_delete", "analyst", "analyst"),
+        ("user_edit", "viewer:disabled", "viewer · disabled"),
+        ("finding_dismissed finding_reopened", "Asset A · CVE-2026-1234 · #8", "Asset A · CVE-2026-1234 · #8"),
+        ("config_save", "product-mappings:changed_lines=2:secrets=0", "Product mappings · 2 lines changed · 0 secrets written"),
+        ("job_started job_cancel_requested job_succeeded job_failed job_cancelled job_interrupted",
+         "54:backup-create", "#54 · Create backup"),
+        ("timer_schedule_update_requested timer_schedule_updated", '{"mode":"interval","every":4,"times":null}', "Every 4 hours"),
+        ("schedule_install_requested schedule_installed", '{"command":"watch","times":"07:00,19:00","every":null}', "Watch · 07:00, 19:00"),
+        ("backup_create_requested", "new:secrets:omit-managed:compress-state", "Compressed scan history"),
+        ("backup_verify_requested backup_restore_requested backup_download_requested backup_download", "backup-1", "backup-1"),
+        ("backup_prune", "removed=1", "1 backup"),
+        ("update_request", "0.7.0", "0.7.0"),
+        ("cve_refresh_requested", "CVE-2026-1234", "CVE-2026-1234"),
+        ("client_added web_snapshot_remove", '{"client":"Acme"}', "Acme"),
+        ("client_deleted client_restored", '{"client":"Acme","files":1,"key":"abc"}', "Acme · 1 file"),
+        ("client_restore_started", "archive-1", "archive-1"),
+        ("inventory_saved inventory_removed", '{"client":"Acme","row_count":12,"mode":"replace"}', "Acme · 12 rows"),
+        ("web_inventory_sync_mode", '{"client":"Acme","mode":"auto","auto_remove":"off"}', "Acme · Auto · Automatic removal off"),
+        ("web_inventory_sync_handover", '{"client":"Acme","asset_ids":["a","b"]}', "Acme · 2 assets"),
+        ("web_inventory_sync_ignore web_inventory_sync_keep_version web_inventory_sync_keep_removal web_inventory_sync_reconsider",
+         '{"client":"Acme","asset_id":"A-1"}', "Acme · A-1"),
+        ("web_asset_add web_asset_change web_asset_remove web_asset_replaced",
+         '{"client": "Acme", "host": "example.invalid"}', "Acme · example.invalid"),
+        ("web_asset_import", '{"client":"Acme","count":1}', "Acme · 1 site"),
+        ("web_report_mark web_report_withdraw", '{"client":"Acme","count":3}', "Acme · 3 products"),
+        ("shodan_exposure_enable shodan_exposure_disable", '{"client":"Acme","key":"abc"}', "Acme"),
+        ("shodan_exposure_run_start", '{"hosts":1,"status":"started"}', "1 host"),
+        ("shodan_exposure_run", '{"hosts":4,"status":"ok","results":3,"errors":0}', "Complete · 4 hosts · 3 results · 0 errors"),
+        ("audit_export", "json:2024-10-01:2024-12-31", "JSON · 2024-10-01 · 2024-12-31"),
+    ]
+    expected = [(name, detail, summary) for group, detail, summary in cases for name in group.split()]
+    ids = set()
+    with users.transaction() as db:
+        for name, detail, _ in expected:
+            ids.add(append_audit_row(db, name + ":" + detail, "admin", STAMP, "test", "host"))
+    page = client.get("/audit")
+    assert page.status_code == 200 and "Other recorded action" not in page.text
+    cells = re.findall(r'data-label="What happened"[^>]*>(.*?)</td>', page.text, re.S)
+    for cell, (name, detail, summary) in zip(cells[:len(expected)], reversed(expected), strict=True):
+        visible, disclosure = unescape(cell).split("<details", 1)
+        assert summary in visible and "{" not in visible, name
+        assert "<summary>Details</summary>" in disclosure and detail in disclosure
+    with client.post("/audit", data={"csrf": csrf(client), "from": START, "to": END, "format": "json"}) as r:
+        stored = [row["action"] for row in json.loads(r.data)["rows"] if row["id"] in ids]
+    assert stored == [name + ":" + detail for name, detail, _ in expected]
+
+
+def test_audit_damaged_details_stay_in_disclosures(accounts):
+    _, users, _, client = accounts
+    login(client, "admin")
+    damaged = ["web_asset_add:{bad", "client_deleted:null", "inventory_saved:[]", "role_save:",
+               "schedule_installed:" + "[" * 2000, 'web_asset_import:{"count":true,"client":[]}',
+               r'client_added:{"client":"\ud800"}', "config_save:bad", "future_action:<script>bad()</script>"]
+    with users.transaction() as db:
+        for action in damaged:
+            append_audit_row(db, action, "sample", STAMP, "test", "host")
+    page = client.get("/audit")
+    assert page.status_code == 200 and "<script>bad()" not in page.text
+    visible = re.sub(r"<details\b.*?</details>", "", page.text, flags=re.S)
+    assert "Other recorded action" in visible and visible.count("sample") == len(damaged)
+    assert "{bad" not in visible and "future_action" not in visible and "[[" not in visible
+    assert "future_action:&lt;script&gt;" in page.text and "{bad" in page.text
 
 
 def export(config, path, start=START, end=END):

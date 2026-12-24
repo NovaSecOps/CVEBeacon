@@ -43,10 +43,10 @@
 {% call card('Review this inventory') %}
 {% if preview.sample %}
 <h3>First rows in your file</h3>
-{% call table_wrap('First rows in your file') %}
-  <thead><tr><th scope="col" class="num">Row</th>{% for header in preview.headers %}<th scope="col">{{ header }}</th>{% endfor %}</tr></thead>
-  <tbody>{% for number, cells in preview.sample %}
-    <tr><th scope="row" class="num">{{ number }}</th>{% for cell in cells %}<td>{{ cell }}</td>{% endfor %}</tr>
+{% call table_wrap('First rows in your file', 'compact-table', stacked=true) %}
+  <thead role="rowgroup"><tr role="row"><th scope="col" class="num" role="columnheader">Row</th>{% for header in preview.headers %}<th scope="col" role="columnheader">{{ header }}</th>{% endfor %}</tr></thead>
+  <tbody role="rowgroup">{% for number, cells in preview.sample %}
+    <tr role="row"><th role="rowheader" scope="row" class="num" data-label="Row">{{ number }}</th>{% for cell in cells %}<td role="cell" data-label="{{ preview.headers[loop.index0] }}">{{ cell }}</td>{% endfor %}</tr>
   {% endfor %}</tbody>
 {% endcall %}
 {% endif %}

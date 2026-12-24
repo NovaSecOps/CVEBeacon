@@ -57,7 +57,7 @@ def add_filtered(client, **fields):
 
 
 def previewed(response):
-    return sorted(re.findall(r"<td>([A-Za-z]+)</td><td>[\d.]+</td>", response.text))
+    return sorted(re.findall(r'<td role="cell" data-label="Product">([A-Za-z]+)</td><td role="cell" data-label="Version">[\d.]+</td>', response.text))
 
 
 def mark(client, picks, action="mark", **extra):

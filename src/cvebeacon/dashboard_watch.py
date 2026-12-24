@@ -164,6 +164,7 @@ def register_watch(app, config: AppConfig) -> None:
     }
     app.jinja_env.globals["watch_enabled"] = config.watch.enabled
     app.jinja_env.globals["watch_stamp"] = _stamp
+    app.jinja_env.globals["source_stamp"] = _source_stamp
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
     app.jinja_env.globals["delivery_label"] = _delivery_label
@@ -179,6 +180,17 @@ def _state():
 
 def _stamp(value: str | None, *, seconds: bool = False) -> str:
     return format_timestamp(value, seconds=seconds) if value else ""
+
+
+def _source_stamp(value):
+    """Keep local source times unzoned and show their midnight as a date."""
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            return _stamp(value)
+        return parsed.isoformat(" ", "minutes") if parsed.time() != datetime.min.time() else parsed.date().isoformat()
+    except (TypeError, ValueError, OverflowError):
+        return value or "Unknown"
 
 
 def _scan_stamps(values):

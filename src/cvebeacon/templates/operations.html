@@ -117,13 +117,13 @@
 {% if active %}
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
-{% call table_wrap('Jobs in progress') %}
-<thead><tr><th>Job ID</th><th>Task</th><th>Status</th><th>Started by</th></tr></thead>
-<tbody>{% for job in active %}<tr>
-<td class="num"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
-<td>{{ job.label }}</td>
-<td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
-<td>{{ job.started_by }}</td>
+{% call table_wrap('Jobs in progress', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Job ID</th><th scope="col" role="columnheader">Task</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Started by</th></tr></thead>
+<tbody role="rowgroup">{% for job in active %}<tr role="row">
+<td role="cell" class="num" data-label="Job ID"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
+<td role="cell" data-label="Task">{{ job.label }}</td>
+<td role="cell" data-label="Status">{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
+<td role="cell" data-label="Started by">{{ job.started_by }}</td>
 </tr>{% endfor %}</tbody>
 {% endcall %}
 {% elif active is not none and not external_runs %}

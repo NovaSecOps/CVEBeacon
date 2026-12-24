@@ -24,6 +24,9 @@ Press Tab, then Enter on **Skip to main content** to go past the navigation.
 On a small screen, open **Menu** with Enter. Escape closes it and returns
 focus to the button. Use Enter or Space to open and close a section.
 
+On phones, wide lists such as **CVE explorer**, **History** and **Audit**
+show labelled fields together for each entry. Read down the page to see
+all the fields. This also works in **By technology** on the technology report.
 When a table is wider than the screen, Tab to its outline and use the left
 and right arrow keys to scroll. Screen readers announce the table name.
 After you submit a form, look for the focus outline on the error message,
@@ -1102,7 +1105,10 @@ change scan or delivery state.
 - **Alerts:** filter by rule, kind, initial flag, date range, exact CVE, client,
   **Channel**, **Delivery state** and **Queued delivery**. The client filter
   matches CVEs for that client in the latest successful scan. Results are
-  ordered newest first and limited to 50 per page. Client choices are capped at
+  grouped by the day the alert was raised in UTC, newest first. The Time
+  column shows the time in UTC. Hover over it for the full date and time.
+  Screen readers announce both. Each page
+  holds up to 50 alerts. A day can continue on the next page. Client choices are capped at
   1,000 with an explicit notice. Select other clients through the Clients page.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
@@ -1117,7 +1123,11 @@ change scan or delivery state.
   all findings** to expand every list on the current page. Printing includes
   the identifiers on that page. Advisory identifiers without a CVE have no CVE
   link. Client names stay local.
-- **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
+- **CVE detail:** use the links at the top to jump to findings, sources,
+  scores, events or reporting history. In Summary, hover over a date to see
+  the stored value. Times with a time zone are shown in UTC. If the source
+  gives no zone, the time stays as supplied and midnight shows as a date.
+  The stored view includes all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
   publication date, **First stored in Watch**, the time and matching clients
   of the last successful inventory scan, any newer failed or running attempt,
@@ -1536,6 +1546,9 @@ rows; protect database files and backups as described in the watch guide.
 ### Export account activity
 
 **Audit** shows the newest entries first. Open it with an administrator account or a role with `view_audit`.
+**What happened** summarizes each action. Open **Details** for the original
+text, or **Technical details** for an unrecognized action. Exports keep the
+stored action text.
 Choose the first and last UTC dates and select **Export audit**. Both days
 are included across all pages. Use CSV for a spreadsheet or JSON to
 [check the records independently](USER_GUIDE.md#export-the-account-audit).
@@ -1638,6 +1651,10 @@ After account login, open **Configuration**. Each section requires both `view`
 and its edit permission for viewing, previewing and saving. Shared-password and
 anonymous sessions cannot use the editor. A viewer without edit permissions
 can see the section index, but cannot read configuration values.
+Each section you can edit shows a short summary of its saved settings.
+For example, **2 channels, 1 off** means one of the two channels is disabled.
+Source counts show selections, not whether a source is available. If the file
+cannot be read or validated, the summaries say **Unavailable**.
 
 The editor needs a configuration directory that the dashboard service can
 write: atomic replacement needs directory write access, not only write access

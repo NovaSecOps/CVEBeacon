@@ -5,14 +5,14 @@
 {% call page_header('Users', 'See who can sign in, what each account may do, and add a new account.') %}{{ link_button('Add user', url_for('user_list') ~ '#add') }}{% endcall %}
 {% if error %}{% call callout('danger', 'The account was not added') %}<p>{{ error }} Check the values below and try again.</p>{% endcall %}{% endif %}
 {% call card('Accounts', 'Every person signs in with their own username and password. A role bundles the permissions an account has.') %}
-{% call table_wrap('Accounts') %}<thead><tr><th>Username</th><th>Display name</th><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>
-{% for user in users %}<tr>
-<td><a href="{{ url_for('user_edit', username=user.username) }}">{{ user.username }}</a></td>
-<td>{{ user.display_name or '' }}</td>
-<td>{{ user.email or '' }}</td>
-<td>{{ user_roles.get(user.id, '') }}</td>
-<td>{% if user.disabled %}{{ badge('Disabled', 'neutral') }}{% else %}{{ badge('Enabled', 'success') }}{% endif %}{% if user.locked_until %}<br><span class="muted">Sign-in lock recorded until {{ watch_stamp(user.locked_until) }} after failed attempts</span>{% endif %}</td>
-</tr>{% else %}<tr><td colspan="5">No accounts yet. Add the first account with the form below.</td></tr>{% endfor %}
+{% call table_wrap('Accounts', 'compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Username</th><th scope="col" role="columnheader">Display name</th><th scope="col" role="columnheader">Email</th><th scope="col" role="columnheader">Role</th><th scope="col" role="columnheader">Status</th></tr></thead><tbody role="rowgroup">
+{% for user in users %}<tr role="row">
+<td role="cell" data-label="Username"><a href="{{ url_for('user_edit', username=user.username) }}">{{ user.username }}</a></td>
+<td role="cell" data-label="Display name">{{ user.display_name or '' }}</td>
+<td role="cell" data-label="Email" class="wide-cell">{{ user.email or '' }}</td>
+<td role="cell" data-label="Role">{{ user_roles.get(user.id, '') }}</td>
+<td role="cell" data-label="Status">{% if user.disabled %}{{ badge('Disabled', 'neutral') }}{% else %}{{ badge('Enabled', 'success') }}{% endif %}{% if user.locked_until %}<br><span class="muted">Sign-in lock recorded until {{ watch_stamp(user.locked_until) }} after failed attempts</span>{% endif %}</td>
+</tr>{% else %}<tr role="row"><td role="cell" colspan="5">No accounts yet. Add the first account with the form below.</td></tr>{% endfor %}
 </tbody>
 {% endcall %}
 <p class="muted">Repeated failed sign-ins lock an account for a short time. Unlock it on the account's own page.</p>

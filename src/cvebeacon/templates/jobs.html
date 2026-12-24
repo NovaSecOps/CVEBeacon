@@ -12,28 +12,28 @@
 {% set status_variants = {'queued': 'neutral', 'running': 'info', 'succeeded': 'success', 'failed': 'danger', 'cancelled': 'neutral'} %}
 {% set status_labels = {'queued': 'Queued', 'running': 'Running', 'succeeded': 'Succeeded', 'failed': 'Failed', 'cancelled': 'Cancelled'} %}
 <p class="muted">{{ jobs | length }} job{{ '' if jobs | length == 1 else 's' }} shown, newest first.</p>
-{% call table_wrap('Recent jobs') %}
-<thead><tr><th>Job ID</th><th>Task</th><th>Status</th><th>Started by</th><th>Timing</th><th>Result</th><th>Detail</th></tr></thead>
-<tbody>
+{% call table_wrap('Recent jobs', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Job ID</th><th scope="col" role="columnheader">Task</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Started by</th><th scope="col" role="columnheader">Timing</th><th scope="col" role="columnheader">Result</th><th scope="col" role="columnheader">Detail</th></tr></thead>
+<tbody role="rowgroup">
 {% set scans = jobs|selectattr('operation', 'in', ['scan', 'run'])|list %}
 {% set queued = scan_stamps(scans|map(attribute='created_at')) %}
 {% set started = scan_stamps(scans|map(attribute='started_at')) %}
 {% set ended = scan_stamps(scans|map(attribute='ended_at')) %}
-{% for job in jobs %}<tr>
+{% for job in jobs %}<tr role="row">
 {% set is_scan = job.operation in ['scan', 'run'] %}
-<td class="num"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
-<td>{{ job.label }}</td>
-<td>{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if show_output(job) and job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
-<td>{{ job.started_by }}</td>
-<td>
+<td role="cell" class="num" data-label="Job ID"><a aria-label="Job {{ job.id }} · {{ job.label }}" href="{{ url_for('operations.job_detail', job_id=job.id) }}">{{ job.id }}</a></td>
+<td role="cell" data-label="Task">{{ job.label }}</td>
+<td role="cell" data-label="Status">{{ badge(status_labels.get(job.status, job.status), status_variants.get(job.status, 'neutral')) }}{% if show_output(job) and job.id in queue_details %}<br><span class="muted">{{ queue_details[job.id] }}</span>{% endif %}</td>
+<td role="cell" data-label="Started by">{{ job.started_by }}</td>
+<td role="cell" data-label="Timing" class="wide-cell">
 {% for label, value, times, fallback in [('Queued', job.created_at, queued, 'Not recorded'),
                                         ('Started', job.started_at, started, 'Not started'),
                                         ('Ended', job.ended_at, ended, 'Not finished')] %}
 <span class="muted">{{ label }}</span> <span class="nowrap">{{ (times[value] if is_scan else stamp(value)) if value else fallback }}</span>{% if not loop.last %}<br>{% endif %}
 {% endfor %}
 </td>
-<td class="job-result">{% if job.exit_code is not none %}{{ job.exit_meaning }}{% call explain('Technical details') %}<p>Result code: <code class="num">{{ job.exit_code }}</code></p>{% endcall %}{% endif %}</td>
-<td class="break">{{ (job.message or '') if show_output(job) else 'Administrator only' }}</td>
+<td role="cell" class="wide-cell job-result" data-label="Result">{% if job.exit_code is not none %}{{ job.exit_meaning }}{% call explain('Technical details') %}<p>Result code: <code class="num">{{ job.exit_code }}</code></p>{% endcall %}{% endif %}</td>
+<td role="cell" class="wide-cell break" data-label="Detail">{{ (job.message or '') if show_output(job) else 'Administrator only' }}</td>
 </tr>{% endfor %}
 </tbody>{% endcall %}
 {% else %}
