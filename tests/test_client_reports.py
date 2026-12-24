@@ -14,7 +14,7 @@ from cvebeacon import cli, dashboard_watch, restore_marker
 from cvebeacon.config import load_config
 from cvebeacon.locking import OperationLock
 from cvebeacon.state import StateStore
-from test_client_progress import URL, body, page, plain, result, risk, scan, shodan
+from test_client_progress import URL, body, health, page, plain, result, risk, scan, shodan
 from test_dashboard_watch import login, seeded
 
 EARLY = "2024-11-30T23:59:00+00:00"
@@ -412,6 +412,17 @@ def test_batch_distinguishes_comparison_limits_from_findings(page, capsys):
             assert "No longer in the current inventory: Birch" in output and "Alder" not in output
         else:
             assert "Could not check the current inventory" in output and "Birch" not in output
+
+
+def test_summary_omits_kev_guidance_without_lists(page):
+    path, browser = page
+    store = StateStore(path)
+    for stamp in (EARLY, LATE):
+        scan(store, stamp, health(risk(cisa=None, eu=None), cisa_kev="disabled", eu_kev="disabled"))
+    book = load_workbook(BytesIO(browser.get(URL, query_string=dict(**QUERY, excel="yes")).data))
+    summary = str(list(book["Summary"].values))
+    assert "No KEV lists enabled" in summary
+    assert "KEV lists flaws" not in summary and "See the Advisories sheet" not in summary
 
 
 def test_advisories_name_software_from_the_matching_scan(page):

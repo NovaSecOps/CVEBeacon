@@ -179,6 +179,10 @@ def _scheduler_probe(config: AppConfig) -> dict:
                 timer_status = scheduling.systemd_timer_status(
                     *timer_units, config.config_path, run=bounded_run
                 )
+            if timer_control["matches"] and scheduling.timer_leaves_schedule_to_cron(timer_status):
+                managed = False
+                timer_status = timer_control = None
+        if managed:
             if timer_status["state"] == "On":
                 scan_state = timer_status["scan_state"]
             elif timer_status["state"] == "Off":

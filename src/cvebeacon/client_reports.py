@@ -112,9 +112,11 @@ def workbook(report, row):
         line(summary, f"No {side} results for this client. Changes cannot be measured.")
     if row["gaps"]:
         line(summary, "Incomplete checks in either scan can lower advisory counts.")
-    line(summary, "KEV lists flaws known to be actively exploited. See the Advisories sheet for details.")
-    line(summary, f"{lists} counts affected advisories listed there. Other sources can report active exploitation."
-         if lists else "No KEV lists enabled.")
+    if lists:
+        line(summary, "KEV lists flaws known to be actively exploited. See the Advisories sheet for details.")
+        line(summary, f"{lists} counts affected advisories listed there. Other sources can report active exploitation.")
+    else:
+        line(summary, "No KEV lists enabled.")
     line(summary, "Dismissed findings are included.")
     if "VulnCheck" in report["lists"]:
         line(summary, "Saved history cannot confirm VulnCheck listings.")

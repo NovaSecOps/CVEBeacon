@@ -796,7 +796,7 @@ def test_timer_read_and_dashboard_write_hold_the_same_directory_lock(tmp_path, m
 
 
 @pytest.mark.parametrize("interval", [False, True])
-def test_pause_timer_preserves_history_and_catches_up_once(tmp_path, monkeypatch, capsys, interval):
+def test_pause_timer_preserves_history_and_catches_up_once(tmp_path, monkeypatch, capsys, caplog, interval):
     config = write_config(tmp_path, inventory=False)
     runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
     monkeypatch.setattr(scheduling.subprocess, "run", runner)
@@ -825,7 +825,9 @@ def test_pause_timer_preserves_history_and_catches_up_once(tmp_path, monkeypatch
     assert ("4 hours" if interval else "07:00") in summary
     runs = []
     monkeypatch.setattr(cli, "_run_all", lambda *a, **kw: runs.append(True) or 0)
+    caplog.set_level("INFO")
     assert cli.main([*args[:-1], "run", "--if-due"]) == 0
+    assert "schedule is paused" in caplog.text and "scheduled run not due" not in caplog.text
     assert not runs and paused == path.read_bytes()
     assert cli.main([*args[:-1], "run"]) == 0 and len(runs) == 1
     assert cli.main([*args, "resume", "--yes"]) == 0
@@ -883,6 +885,23 @@ def test_schedule_commands_use_cron_when_the_timer_is_switched_off(tmp_path, mon
     assert cli.main([*args, "resume", "--yes"]) == 0 and text == active
 
 
+@pytest.mark.parametrize("line", [
+    "0 7 * * * {} > logfile", "MAILTO=alerts@example.com\n0 7 * * * {}", "*/30 * * * * {}", "@daily {}",
+])
+def test_pause_explains_hand_edited_cron_without_writing(tmp_path, line):
+    config = write_config(tmp_path)
+    plan = scheduling.make_plan(config.config_path, times="07:00")
+    command = scheduling._cron_lines(plan)[0].split(maxsplit=5)[5]
+    block = f"{scheduling.CRON_BEGIN}\n{line.format(command)}\n{scheduling.CRON_END}\n"
+
+    def read(args, **kwargs):
+        assert args == ["crontab", "-l"]
+        return subprocess.CompletedProcess(args, 0, block)
+
+    with pytest.raises(SchedulingError, match="changed by hand.*crontab -e"):
+        scheduling.set_paused(config, True, run=read)
+
+
 def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
     config = write_config(tmp_path, inventory=False)
     plan = scheduling.make_plan(config.config_path, times="07:00,19:15", command="watch")
@@ -918,6 +937,25 @@ def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
     assert cli.main([*args, "pause", "--yes"]) == 0
     assert scheduling.remove(run=runner) and writes[-1] == other
     assert cli.main([*args, "pause", "--yes"]) == 2 and writes[-1] == other
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-8", "utf-8-sig", "cp850"])
+def test_windows_task_with_umlauts(tmp_path, monkeypatch, encoding):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(scheduling, "WINDOWS_OEM", "cp850")
+    site = tmp_path / "Büro München"
+    site.mkdir()
+    config = write_config(site)
+    plan = scheduling.make_plan(config.config_path, times="08:30", run_logged_out=True, account="Müller")
+    xml = scheduling._windows_xml(plan, now=datetime(2026, 11, 26)).decode("utf-16")
+
+    def query(args, **kwargs):
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        return subprocess.CompletedProcess(args, 0, xml.encode(encoding))
+
+    summary = scheduling.status(run=query)
+    assert "Müller" in summary and "Büro München" in summary
+    assert scheduling.set_paused(config, True, run=query, dry_run=True)
 
 
 @pytest.mark.parametrize("reply", ["SUCCESS", "ERFOLGREICH"])

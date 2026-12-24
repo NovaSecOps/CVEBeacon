@@ -105,8 +105,10 @@ can follow **Open Schedule** to resume automatic runs.
 
 With dashboard timer control, check **Last scheduled start** and the estimated
 **Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
-overdue. After you save a schedule, it allows 30 minutes for the first check. Home flags failed timer checks separately. An idle check can
-succeed without starting a scan. Check the
+overdue. While another run holds the lock, Home shows **A run is in progress**
+instead. The timer tries again at the next check. After you save a schedule,
+Home allows 30 minutes for the first check. It flags failed timer checks
+separately. An idle check can succeed without starting a scan. Check the
 scan and Watch results separately. For a direct systemd timer, Home shows
 the timer start, service result and next run in server time.
 **Finished with warnings** means the service returned exit code 4. Check
@@ -962,8 +964,9 @@ cadence settings in the data directory after confirmation and records the
 change in the audit trail. It shows the next eligible timer check and lists the
 last scheduled monitoring start separately from the last timer check.
 
-When no matching standalone timer or administrator updater policy is present,
-the page manages the native Windows task or Linux crontab block. The form
+When a matching timer is off and will not start at boot, the dashboard uses
+the Linux cron schedule. Without a matching timer or administrator updater
+policy, the page manages the Windows task or Linux crontab block. The form
 accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
@@ -1091,7 +1094,8 @@ Monthly reports omit today's inventory labels and links to current Findings.
 
 For a finished month, open a client and choose **Download Excel**. This
 uses the same `view` permission, counts and limits as **Print this client**.
-The workbook contains only that client's results. **Summary** explains KEV.
+The workbook contains only that client's results. **Summary** explains KEV
+when a list is enabled. Otherwise it says **No KEV lists enabled**.
 **Advisories**, the page and the print view show each listed asset's product
 and installed version when recorded. Earlier-only examples use the earlier
 scan. Other examples use the later scan. Assigning an asset or
@@ -1295,8 +1299,9 @@ scans; the Inventory index does not. Changing the schedule requires
 update** form, and only when watch mode is enabled and managed inventory is on
 or an inventory source is configured. A monitoring timer's editor changes
 timing only. To start a scan from **Operations**, you need `run`.
-**Affected clients** on the CVE page reflects the latest
-successful scan. For format details, see the
+**Clients with matching assets** on the CVE page shows the latest successful
+scan. Choose **View stored findings for all clients** to open Findings for
+that exact CVE, including aliases and older observations. For format details, see the
 [user guide](USER_GUIDE.md#inventory-and-clients).
 
 ## Freshness and failures

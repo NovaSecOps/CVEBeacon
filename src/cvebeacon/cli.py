@@ -1470,8 +1470,8 @@ def _schedule_timer(args):
             units = scheduling.systemd_timer_status(
                 "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
             )
-            if (units["state"], units["boot"]) == ("Off", "No"):
-                return None  # A timer that never starts leaves the schedule to cron.
+            if scheduling.timer_leaves_schedule_to_cron(units):
+                return None
             if not timer["enabled"] and args.schedule_command != "status":
                 verb = {"resume": "start", "install": "disable --now"}.get(args.schedule_command, "stop")
                 raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
@@ -1505,10 +1505,14 @@ def run(args: argparse.Namespace) -> int:
             print(scheduling.timer_control(
                 "enable", config_path=config_path, data_directory=args.data_dir,
             ))
+            print("If there is a saved pause, the schedule starts paused. Use schedule resume to restart automatic runs.")
         elif args.data_dir is not None:
             raise SchedulingError("--data-dir is only used with timer-control enable")
         else:
             print(scheduling.timer_control(args.action))
+            if args.action == "disable":
+                print("The direct timer runs on its original schedule when active. "
+                      "Any saved pause applies again when you enable dashboard control.")
         return 0
     from .update_transaction import ensure_ready
     transaction = ensure_ready(args.command)
@@ -1645,7 +1649,6 @@ def run(args: argparse.Namespace) -> int:
                     LOG.error("scheduled run skipped: %s", exc)
                     return 2
                 if not due:
-                    LOG.info("scheduled run not due")
                     return 0
                 LOG.info("scheduled run due")
             return _run_all(config, yes=args.yes)

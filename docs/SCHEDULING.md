@@ -63,6 +63,9 @@ status` shows the account when the task XML has a `UserId`, and whether the task
 runs while logged off. S4U is not used: Windows refuses passwordless S4U for
 this setup, and a password-logon task is the documented alternative.
 
+For account names and paths with accents, CVEBeacon reads the task details
+in UTF-16, UTF-8 or the Windows OEM code page.
+
 ## What runs
 
 `--command scan|watch|both` chooses the scheduled action. With no value, it
@@ -154,7 +157,9 @@ sudo cvebeacon schedule timer-control disable
 
 `disable` removes the two `dashboard-schedule.conf` drop-ins and reloads the
 original unit configuration. It restarts a previously active timer and keeps
-an inactive timer stopped. If a switch is interrupted, repeat the command to
+an inactive timer stopped. The direct timer ignores a saved pause. If you
+enable dashboard control again, the pause still applies. Use `schedule resume`
+to restart automatic runs. If a switch is interrupted, repeat the command to
 recover the previous unit configuration before retrying the change.
 
 ## Pause and resume
@@ -176,9 +181,13 @@ Status keeps showing the times and commands. Installing a replacement makes it
 active. You can also remove a paused cron block or Windows task.
 The native updater refuses a paused cron block too, so remove it before an update.
 
+If CVEBeacon cannot pause a cron block you edited by hand, it leaves the
+block unchanged. Use `crontab -e` to restore the original lines and try again.
+
 Cron skips missed times. Windows keeps the task and its missed-start policy.
-With dashboard timer control, checks continue every 15 minutes. After you
-resume, the next check catches up at most one missed run. The service still
+With dashboard timer control, checks continue every 15 minutes and log that
+the schedule is paused. After you resume, the next check catches up at most
+one missed run. The service still
 sets the command. Change its times with **Schedule** or `schedule install`.
 Removing a cron block leaves the systemd timer alone.
 
@@ -188,8 +197,8 @@ For a direct systemd timer, ask an administrator to run
 again after a restart.
 
 To use cron instead of the timer, first run
-`sudo systemctl disable --now cvebeacon.timer`. The `schedule` commands then
-use the cron block.
+`sudo systemctl disable --now cvebeacon.timer`. The dashboard and the
+`schedule` commands then use the cron block.
 
 **Going back to 0.5.0.** Cron entries stay commented and the Windows task
 stays disabled, although 0.5.0 does not label them paused.
