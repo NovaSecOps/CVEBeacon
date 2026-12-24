@@ -146,10 +146,13 @@ Use **Operations → Schedule** to select an interval from 2 to 24 hours or fixe
 local times. Saving requires review and is recorded in the account audit
 trail. The service account owns both the cadence and the admission history in
 `schedule.json`. Checks skip when the recorded start is in the future and
-report an error when history is more than five minutes ahead. An account that
-can edit the file also has
-authority to start monitoring directly. Systemd unit changes require an
-administrator.
+report an error when history is more than five minutes ahead. In that case,
+`run --if-due` exits with code 2 and leaves the schedule unchanged. **Home**
+warns while the clock is behind by more than five minutes. Check the server
+time and clock synchronisation. The timer checks again at the next tick.
+
+An account that can edit the file also has authority to start monitoring
+directly. Systemd unit changes require an administrator.
 
 The root-only commands are idempotent:
 

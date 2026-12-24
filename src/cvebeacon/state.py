@@ -30,8 +30,10 @@ from .optional_sources import (
 from .reconcile import CVSS_CONFLICT
 from .sources.common import cve_id, cvss_metrics
 from .watch.directories import ensure_private_directory
+from .watch.reported import format_timestamp
 
 SCHEMA_VERSION = 3
+INTERRUPTED_SCAN = "Scan interrupted. Completion time records when the interruption was detected."
 COVERAGE_WEEKS = 12
 RECENT_ROW_LIMIT = 2_000
 _RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
@@ -41,6 +43,17 @@ _RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def scan_clock_warning(completed: str | None, now: datetime) -> str | None:
+    try:
+        if completed and datetime.fromisoformat(completed) > now:
+            stamp = format_timestamp(completed, seconds=True)
+            return (f"The clock was wrong. A scan is dated {stamp}. "
+                    "Home and Findings won't show newer scans until a scan is saved at or after that time.")
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
 
 
 def _utc(value: datetime) -> datetime:
@@ -970,6 +983,17 @@ class StateStore:
         except (sqlite3.Error, OSError) as exc:
             raise StateError(f"scan state transaction failed: {exc}") from exc
         return run_id, event_ids
+
+    def recover_scan_attempts(self) -> str | None:
+        """Under the exclusive scan lock, close abandoned attempts and read the latest scan time."""
+        if not self.path.is_file():
+            return None
+        with self.transaction() as db:
+            if [r[0] for r in db.execute("SELECT version FROM schema_info")] != [SCHEMA_VERSION]:
+                return None
+            db.execute("UPDATE scan_attempts SET status='failed', completed_at=?, message=? WHERE status='running'",
+                       (_timestamp(), INTERRUPTED_SCAN))
+            return db.execute("SELECT max(completed_at) FROM runs").fetchone()[0]
 
     def start_scan(self) -> str:
         self.initialize()

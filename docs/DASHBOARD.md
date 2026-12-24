@@ -102,6 +102,15 @@ the dashboard. A scan can save a full result before a later step fails.
 Follow the link to **Sources** for incomplete coverage or **Operations**
 to check jobs and run the scan again.
 
+If a scan stops without recording its outcome, it can still say **Running**.
+The next inventory scan or timer check that gets the scan lock marks it
+**Interrupted**. **Detected** is when CVEBeacon noticed the interruption.
+Home also says whether the scan saved a result.
+
+If a scan is dated in the future, Home shows its time in UTC. Home and
+Findings can miss newer results while that scan has the latest date.
+Check the server clock and run a scan at or after the time shown.
+
 **Last Watch sync** shows when the last recorded sync started. If a source fails,
 Home names the sources that failed and those that updated. **Check sources** opens
 the results for each source. After the first NVD download, other sources keep
@@ -126,7 +135,9 @@ With dashboard timer control, check **Last scheduled start** and the estimated
 **Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
 overdue. While another run holds the lock, Home shows **A run is in progress**
 instead. The timer tries again at the next check. After you save a schedule,
-Home allows 30 minutes for the first check. It flags failed timer checks
+Home allows 30 minutes for the first check. If the server clock falls more
+than five minutes behind the saved schedule history, Home explains why
+scheduled runs are skipped. It flags failed timer checks
 separately. An idle check can succeed without starting a scan. Check the
 scan and Watch results separately. For a direct systemd timer, Home shows
 the timer start, service result and next run in server time.
@@ -358,7 +369,9 @@ Configurations sharing either storage location therefore coordinate even when th
 
 Windows operational storage must support protected owner-only ACLs, such as NTFS. The hard-link fallback does not relax ACL validation; storage without those privacy guarantees is unsupported.
 
-Operations observes existing lock files without creating storage. Missing locks are omitted; an unsafe or inaccessible lock is shown as unavailable without hiding the page. Kernel contention always means an active run, even when its identity is unavailable. A free lock's record for a dead local PID is labelled stale. Windows and remote-host PID liveness can remain unknown. Operations shows whether monitoring is “Scheduled automatically”, “Paused”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache; the Operations overview does not predict the next execution time.
+Operations observes existing lock files without creating storage. Missing locks are omitted. An unsafe or inaccessible lock is shown as unavailable without hiding the page. A busy lock always means an active run, even when its identity is unavailable. A free lock's record for a dead local process is labelled stale. The next holder of the run lock removes old owner files only when it can verify that the process has stopped and the file belongs to this lock on local storage. Operations leaves the files alone.
+
+Operations shows whether monitoring is “Scheduled automatically”, “Paused”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache. The Operations overview does not predict the next execution time.
 
 **Queues and channel tests.** Manual jobs that need a held storage lock remain queued and show “waiting for &lt;holder&gt; to finish”. They wait up to six hours from submission before failing with the holder conflict message, and can be cancelled while waiting. If another run acquires the lock between the dashboard probe and child launch, the job returns to waiting within its original deadline. Only the child's explicit lock-contention outcome is retried; validation failures remain failures. Queued jobs show their position within their lane and the job ahead of them on Operations, job history and job detail pages. State-changing jobs run serially. Watch channel tests use a separate lane with one test at a time, so they can complete during a long scan or watch run. They retain the same job history, cancellation and audit behavior. Channel tests are offered only when watch is enabled. Web detection, including `--plan`, still takes the inventory lock and uses the main lane.
 
