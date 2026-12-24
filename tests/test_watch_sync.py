@@ -367,6 +367,26 @@ def test_nvd_failure_does_not_advance_cursors_or_commit_records(tmp_path):
     assert WatchStore(config.watch.database).status()["rows"] == 0
 
 
+def test_failed_nvd_window_replaces_last_sync_status_until_recovery(tmp_path):
+    config = write_config(tmp_path, initial="backfill")
+    healthy = handler_for(nvd=lambda request: httpx.Response(200, json=nvd_page([])))
+    run(config, healthy)
+    failed_at = NOW + timedelta(hours=1)
+    with pytest.raises(SourceError):
+        run(config, handler_for(nvd=lambda request: httpx.Response(503)), now=failed_at)
+    failed = metadata(config)
+    assert failed["last_sync_at"] == failed_at.isoformat()
+    assert failed["last_sync_failures"] == "nvd"
+    assert failed["sync_nvd_error"]
+    assert failed["sync_nvd_success_at"] == failed["nvd_cursor"] == NOW.isoformat()
+
+    recovered_at = failed_at + timedelta(hours=1)
+    run(config, healthy, now=recovered_at)
+    recovered = metadata(config)
+    assert recovered["last_sync_failures"] == recovered["sync_nvd_error"] == ""
+    assert recovered["sync_nvd_success_at"] == recovered["nvd_cursor"] == recovered_at.isoformat()
+
+
 def test_nvd_api_key_environment_is_used(tmp_path, monkeypatch):
     monkeypatch.setenv("NVD_API_KEY", "secret")
     config = write_config(tmp_path, initial="backfill")

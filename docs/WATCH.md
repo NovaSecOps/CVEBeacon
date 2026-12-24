@@ -786,7 +786,8 @@ reads them and `acknowledge` removes completed work. The combined view is derive
   fingerprint changes. A CVE List-only change queues just its stored evidence.
   Enabling it empty skips historical NVD rows.
 - `watch_meta.last_sync_at`, `last_sync_failures` and `sync_<source>_*` store the latest
-  completed sync's time, counts and errors. They do not control cursors or evaluation.
+  sync's time, counts and errors, even when an NVD request stops the sync.
+  The failed window does not advance the cursor or replace the last success time.
 
 ## Initial modes
 
