@@ -147,7 +147,8 @@
 {% if not read_only and groups|map(attribute='controls')|map('length')|sum > 3 %}<div class="form-actions">{{ button("Validate and preview") }}</div>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% set new_rule = section == 'rules' and not group.data %}
-{% if new_rule and index %}<details class="new-rule"{% if request.method == 'POST' %} open{% endif %}><summary>Add a rule</summary>{% endif %}
+{% set product_rule = new_rule and not read_only and request.method == 'GET' and request.args.get('new') == 'product' %}
+{% if new_rule and index %}<details class="new-rule"{% if product_rule or request.method == 'POST' %} open{% endif %}><summary>Add a rule</summary>{% endif %}
 {% call card('New rule (optional)' if new_rule else group_title) %}
 {% if new_rule %}<p class="help">Leave the name blank to skip this rule. The choices below are defaults for a new rule.</p>{% endif %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}

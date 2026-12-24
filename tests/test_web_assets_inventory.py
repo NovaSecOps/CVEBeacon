@@ -182,6 +182,28 @@ def test_web_save_confirms_removed_name(blank, route):
         assert len(saved(config)) == 1
 
 
+def test_products_offer_restore_before_adding_again(blank):
+    from test_client_archive import REMOVED, removed, write_client
+
+    config, users, app, client = blank
+    seed(blank)
+    other = removed(config, users, "Another client")
+    assert other not in page(client)
+    archive = removed(config, users, "Acme")
+    products = page(client)
+    link = f'href="{REMOVED}/{archive}">Preview</a>'
+    assert link in products and products.index(link) < products.index("Tick the products")
+    assert 'name="confirm_name"' in client.get(f"{REMOVED}/{archive}").text
+    reader = app.test_client()
+    login(reader, "webonly")
+    assert archive not in page(reader)
+    save_products(config, [PRODUCTS[2]])
+    review = page(client)
+    assert link in review and review.index(link) < review.index("Add selected to inventory")
+    write_client(config, "Acme", current=False, history=0, sync=0)
+    assert archive not in page(client)
+
+
 def test_web_only_writer_learns_nothing_about_removed_names(blank):
     from test_client_archive import removed
 

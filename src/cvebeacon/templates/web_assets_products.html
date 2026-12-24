@@ -83,6 +83,11 @@
 {% if not client %}
 {{ client_chooser('web.products') }}
 {% elif document %}
+{% if archive %}
+{% call callout('info', 'You can restore this removed client') %}
+<p><a href="{{ url_for('client_inventory.removed_detail', archive=archive) }}">Preview</a> the saved copy of {{ client }}. Adding products will block the restore.</p>
+{% endcall %}
+{% endif %}
 {% call stat_grid() %}
 {{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version') }}
 {{ stat(chips['monitored'], 'Monitored', chips['monitored'] ~ ' of ' ~ total_products ~ ' products', href=url_for('web.products', client=client, view=flt['view'], inv='monitored')) }}

@@ -2,7 +2,7 @@
 {% set nav_active = 'client_inventory.index' if is_unassigned else 'watch.clients' %}
 {% from 'watch_macros.html' import stamp %}
 {% from 'macros.html' import client_warning, current_assets, review_assets, inconclusive_assets %}
-{% from 'ui.html' import button, card, callout, empty_state, link_button, page_header, pagination, steps, table_wrap %}
+{% from 'ui.html' import button, card, callout, empty_state, inventory_scan, link_button, page_header, pagination, steps, table_wrap %}
 {% block title %}{{ profile.name }} · CVEBeacon{% endblock %}
 {% block content %}
 {% set can_manage = enabled and accounts and 'manage_inventory' in permissions and not read_only %}
@@ -10,12 +10,7 @@
 <div class="client-detail">
 {% call page_header(profile.name, 'Review this inventory and its saved rows. No client is assigned.' if is_unassigned else none) %}
 {% if can_scan %}
-<form method="post" id="scan-inventory" action="{{ url_for('operations.run_job') }}">
-  <input type="hidden" name="csrf" value="{{ csrf }}">
-  <input type="hidden" name="operation" value="scan">
-  {% if not is_unassigned %}<input type="hidden" name="client" value="{{ profile.name }}">{% endif %}
-  {{ button('Run a scan now for all clients') }}
-</form>
+{{ inventory_scan(csrf, none if is_unassigned else profile.name) }}
 {% endif %}
 {% if can_manage and is_unassigned %}
 {{ link_button('Add inventory', upload_href) }}

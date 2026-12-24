@@ -775,6 +775,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     ):
         assert title in page.text
     checklist = checklist_text(page.text)
+    assert "/inventory/add" not in checklist.split("</li>", 1)[0]
     assert "setup-unknown" not in checklist
     assert '<li class="setup-step setup-todo" id="setup-inventory">' in checklist
     assert "Add a client" not in page.text
@@ -1035,7 +1036,11 @@ def test_home_inventory_action_links_to_inventory_add(tmp_path):
     client = app.test_client()
     login(client)
     checklist = checklist_text(client.get("/").text)
-    assert 'href="/inventory/add">Add inventory</a>' in checklist
+    first, rest = checklist.split("</li>", 1)
+    assert "Run the first sync" in first
+    assert 'href="/inventory/add">Add inventory</a>' in first
+    assert "A scan can start right after you save." in first
+    assert 'href="/inventory/add">Add inventory</a>' in rest
 
 
 def test_rendered_checklist_avoids_banned_words(tmp_path):
