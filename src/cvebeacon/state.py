@@ -346,8 +346,25 @@ def _retain_package_names(saved: dict, other: dict) -> None:
     target["aliases"] = sorted(aliases - {None, target["cve_id"]})
 
 
+def _newer_epss(old: dict, new: dict, item: dict) -> bool:
+    """Match the dated product score to its evidence before replacing either."""
+    if not new["cve_id"] or old["cve_id"] != new["cve_id"] or item["role"] != "predictive_enrichment":
+        return False
+    # The EPSS adapter validates dates and Finding.to_dict writes ISO calendar dates.
+    prior, stamp = old.get("epss_date"), new["epss_date"]
+    if not stamp or (prior is not None and (not isinstance(prior, str) or stamp <= prior)):
+        return False
+    score = score_or_none(new["epss_score"], 1)
+    percentile = score_or_none(new["epss_percentile"], 1)
+    details = item["details"]
+    return (score is not None and percentile is not None
+            and details.get("cve_id", new["cve_id"]) == new["cve_id"]
+            and details.get("score_date") == stamp
+            and details.get("score") == score and details.get("percentile") == percentile)
+
+
 def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
-    """Keep the previous judgement and only advance confirmed risk indicators."""
+    """Refresh independent evidence and report only new listings or higher CVSS."""
     old, new = previous["vulnerability"], current["vulnerability"]
     asset = Asset(**current["asset"])
     same_target = Asset(**previous["asset"]).target_key == asset.target_key
@@ -361,9 +378,16 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
                    if (key := cve_id(name))}
     listed = set()
     fresh = []
+    refreshed_epss = False
     for item in current["evidence"]:
         source = item["source"]
         if source in OPTIONAL_SOURCES:
+            fresh.append(item)
+        elif (source == "epss" and same_target and asset.identity_path in {"product", "cpe"}
+              and health.get(source) == HealthStatus.OK and _newer_epss(old, new, item)):
+            for key in ("epss_score", "epss_percentile", "epss_date"):
+                old[key] = new[key]
+            refreshed_epss = True
             fresh.append(item)
         elif (not excluded and source in _LISTS and health.get(source) == HealthStatus.OK
               and new[source] is True and old.get(source) is not True and item["role"] == "known_exploitation"):
@@ -405,6 +429,7 @@ def _refresh_risk(previous: dict, current: dict, health: dict) -> bool:
     previous["evidence"] = [
         item for item in previous["evidence"]
         if item["source"] not in OPTIONAL_SOURCES and item["source"] not in listed
+        and not (refreshed_epss and item["source"] == "epss")
         and not (scores and item["role"] == "cvss")
     ] + fresh + scores
     return bool(listed or scores)

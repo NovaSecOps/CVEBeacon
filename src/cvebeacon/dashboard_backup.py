@@ -11,6 +11,7 @@ from .backup import (
     list_backups,
     backup_path,
     prune,
+    space_forecast,
     summary,
 )
 from .dashboard_home import age
@@ -45,9 +46,10 @@ def create_blueprint(config):
             preview = next((item for item in backups if item.restore_preview), None)
             if selected and preview is None:
                 error = error or "The selected backup is missing or unreadable."
-        except BackupError as exc:
+        except (BackupError, OSError) as exc:
             preview = None
-            backups, stats, error = [], {"count": 0, "last": None, "last_id": None, "total_size": 0}, error or str(exc)
+            backups, stats = [], {"count": 0, "last": None, "last_id": None, "total_size": 0}
+            error = error or (str(exc) if _can_admin() and isinstance(exc, BackupError) else "Cannot read backups.")
         try:
             active = _manager().store.active()
         except Exception:
@@ -56,6 +58,7 @@ def create_blueprint(config):
             "backups.html",
             backups=backups, preview=preview, pending=g.restore_record if _can_admin() else None,
             stats=stats, last_age=age(stats["last"], datetime.now(timezone.utc)),
+            space=space_forecast(config, backups=backups),
             error=error,
             active=active,
             can_admin=_can_admin(),

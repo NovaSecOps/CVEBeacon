@@ -639,6 +639,8 @@ Empty independent product searches and disabled core sources leave coverage unco
 
 During a core source outage, monitoring still alerts on confirmed new CISA or EU KEV listings and higher scores in the stored CVSS version. It uses known CVE aliases if OSV is unavailable. A failed score lookup alone cannot lower a package's stored score. When OSV confirms a package is unaffected, the alert omits the earlier score. For an unchanged target, monitoring keeps the previous applicability decision during a core outage unless the record is rejected or withdrawn. If the installed version changes, a confirmed increase names the new version. Otherwise the earlier observation stays historical until a complete refresh.
 
+When a scan keeps an earlier product assessment, a newer EPSS score for the same target and CVE still replaces the old one. This includes decreases. The score, percentile, date and evidence update together. A failed, missing or older answer leaves them unchanged. In Findings and on the asset page, open **Evidence and assessment** to see the EPSS date. It can be later than **Last observed**. EPSS alone creates no scan alert or history event.
+
 When a core source or KEV list recovers for the same target, monitoring updates the evidence silently if applicability, rejection status, score, CVSS version and positive KEV listings are unchanged. Changes to affected versions still trigger alerts during an EPSS outage or a package metadata outage when OSV is healthy.
 
 If a stored finding cannot be read, the scan continues with the other findings. It warns once and exits with incomplete coverage if the advisory appears again or coverage for that asset is uncertain. A complete observation can replace the damaged row. If the asset has left the inventory or a complete search no longer finds the advisory, the row stays in history without affecting the scan's exit code. The dashboard still flags incomplete totals.
@@ -652,6 +654,8 @@ cvebeacon doctor
 cvebeacon doctor --live
 cvebeacon source-status
 ```
+
+With an inventory, `doctor` shows scan history size, free disk space and estimated monthly growth under `space`. The time left covers history alone. Free up space if the next full backup cannot fit or less than a month remains. This warning leaves the exit code unchanged.
 
 `doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
 

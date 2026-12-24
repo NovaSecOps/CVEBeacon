@@ -1,19 +1,24 @@
 """Finished-month downloads and private batch reports."""
 
-from datetime import UTC, datetime
+from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime, timezone
 from html import unescape
 from io import BytesIO
 import os
 import re
-from zipfile import ZipFile
+import sqlite3
+from types import SimpleNamespace
+from zipfile import ZipFile, ZipInfo
 
 from openpyxl import load_workbook
 import pytest
 
-from cvebeacon import cli, dashboard_watch, restore_marker
+from cvebeacon import backup, cli, dashboard_watch, restore_marker
 from cvebeacon.config import load_config
 from cvebeacon.locking import OperationLock
 from cvebeacon.state import StateStore
+from cvebeacon.stix import export_stix
 from test_client_progress import URL, body, health, page, plain, result, risk, scan, shodan
 from test_dashboard_watch import login, seeded
 
@@ -47,6 +52,75 @@ def contents(data):
 
 def values(book):
     return [list(sheet.values) for sheet in book]
+
+
+def test_closed_month_bytes_and_saved_rows_survive_scan_and_restore(page, monkeypatch):
+    path, browser = page
+    config = load_config(path.parent / "config.toml")
+    store = StateStore(path)
+    # Freeze workbook properties and both ZIP layers at creation, then compare the raw files.
+    clock = SimpleNamespace(datetime=cli.datetime, timezone=timezone)
+    monkeypatch.setattr("openpyxl.packaging.core.datetime", clock)
+    monkeypatch.setattr("openpyxl.writer.excel.datetime", clock)
+    header = ZipInfo.FileHeader
+
+    def fixed_date(self, *args, **kwargs):
+        self.date_time = (2025, 1, 1, 0, 0, 0)
+        return header(self, *args, **kwargs)
+
+    monkeypatch.setattr(ZipInfo, "FileHeader", fixed_date)
+
+    def export(folder):
+        directory = path.parent / folder
+        assert run(path, output=directory) == 0
+        return (directory / "cvebeacon-clients-2024-12.zip").read_bytes()
+
+    def rows():
+        with closing(sqlite3.connect(path)) as db:
+            return {name: db.execute(f'SELECT rowid,* FROM "{name}" ORDER BY rowid').fetchall()
+                    for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+    def record(stamp, *results, **options):
+        monkeypatch.setattr("cvebeacon.state._timestamp", lambda: stamp)
+        return store.record_scan(results, **options)
+
+    _, ids = record("2024-11-01T00:00:00+00:00", risk(score=9.5), channels=("test",))
+    store.mark_delivery("test", ids, accepted=True)
+    record(EARLY, result("tie", "WRONG"))
+    early, _ = record(EARLY, risk(score=5.1), result("moved", "MOVED"), result("gap", version="unknown"))
+    with store.transaction() as db:
+        db.execute("UPDATE events SET payload_json='bad' WHERE run_id=?", (early,))
+    record(LATE, result("tie", "WRONG"))
+    record(LATE, health(risk(score=8.7), nvd="ok"), result("moved", "MOVED", client="Birch"), result("gap"))
+    record("2024-12-31T23:59:00+00:00", result("failed"), inventory_incomplete=True)
+    store.start_scan()
+    bundle = path.parent / "bundle.json"
+    export_stix(path, bundle, generated_at=cli.datetime.now(UTC))
+    original = bundle.read_bytes()
+    text = plain(body(browser, **QUERY))
+    assert "CVSS not recorded → 8.7" in text and "9.5" not in text and "WRONG" not in text
+    assert "Moved to another client" in text and "Version not recorded" in text
+    expected = export("before")
+    with ZipFile(BytesIO(expected)) as archive:
+        assert len(archive.infolist()) == 2
+        for entry in archive.infolist():
+            assert entry.date_time == (2025, 1, 1, 0, 0, 0)
+            with ZipFile(BytesIO(archive.read(entry))) as workbook:
+                assert all(member.date_time == entry.date_time for member in workbook.infolist())
+    saved = rows()
+    assert saved["stix_object_created"] and saved["review_changes"] and ids
+    copy = backup.create(config)
+    item = risk(name="CVE-2025-4321", client="Birch")
+    finding, = item.findings
+    changed = replace(finding, vulnerability=replace(finding.vulnerability, aliases=("CVE-2026-1200",)))
+    record("2025-01-01T00:00:00+00:00", replace(item, findings=(changed,)))
+    assert export("after") == expected and plain(body(browser, **QUERY)) == text
+    backup.restore(config, copy.id)
+    assert rows() == dict(saved, review_changes=[])
+    assert not store.pending_events("test")
+    assert export("restored") == expected and plain(body(browser, **QUERY)) == text
+    export_stix(path, bundle, generated_at=cli.datetime.now(UTC))
+    assert bundle.read_bytes() == original
 
 
 @pytest.mark.parametrize("previous", ["", "Alder Ltd", "Birch"], ids=["assigned", "renamed", "moved"])
