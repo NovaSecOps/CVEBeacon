@@ -107,8 +107,9 @@ combinations have passed.
 
 Public Core commands report `0`, `1`, `2`, `3`, and `4`. A dashboard-supervised
 Core child uses internal exit `75` specifically for run-lock contention, so the
-dashboard can return it to the queue within its original deadline. Interactive
-and scheduled CLI lock conflicts still exit `2`. Automation preserves Core's public codes and adds
+dashboard can return it to the queue within its original deadline. If the lock
+is busy, `run --if-due` exits `0` without recording a start. Other interactive
+and scheduled CLI lock conflicts exit `2`. Automation preserves Core's public codes and adds
 `5` for degraded optional operations and `75` for a nonblocking resource-lock
 conflict. Container entrypoints translate SIGTERM into bounded cleanup and exit
 `143`.
@@ -119,7 +120,7 @@ conflict. Container entrypoints translate SIGTERM into bounded cleanup and exit
 | 1 | Core | Operation cancelled by the user, a required confirmation was refused, or a backup was saved without its managed data |
 | 2 | Core, Automation | Validation or operational failure |
 | 3 | Core | Notification delivery failure (takes precedence over 4) |
-| 4 | Core, Automation | Uncertain coverage or degraded sources |
+| 4 | Core, Automation | Uncertain coverage or degraded sources. For `client-reports`, nothing to compare and no ZIP written. |
 | 5 | Automation | Completed with degraded optional operations |
 | 75 | Automation; dashboard-supervised Core child | Nonblocking resource-lock conflict; the dashboard requeues child contention within its original deadline |
 | 143 | Container entrypoint | SIGTERM handled and cleanup completed |

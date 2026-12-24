@@ -209,7 +209,7 @@ def test_local_and_shared_cannot_decide(setup, shared, monkeypatch):
     assert "named account" in client.get("/findings").text
     assert "Cannot dismiss" not in detail(client).text
     store.record_scan([observation(cisa_kev=True)])
-    assert "Cannot dismiss. A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal." in detail(client).text
+    assert "Cannot dismiss. Listed in CISA KEV." in detail(client).text
     with client.session_transaction() as session:
         token = session["csrf"]
     assert client.post(URL, data={"csrf": token}).status_code == 403
@@ -299,7 +299,7 @@ def test_decision_and_filters_use_the_same_full_finding(ready, old, new, query):
     ("version", "identity"), ("client", "identity"),
     ("system", "identity"), ("stale", "confirmed"),
     ("rejected", "rejected"),
-    ("conflicts", "disagree"), ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"),
+    ("conflicts", "disagree"), ("cisa_kev", "Listed in CISA KEV."), ("eu_kev", "Listed in EU KEV."),
     ("score", "higher"), ("inventory", "inventory"), ("unreadable", "unavailable"),
 ])
 def test_open_and_return(ready, case, why):
@@ -1681,10 +1681,33 @@ def run_scan(config, monkeypatch, *results):
     return cli._run_scan(config)
 
 
+def test_only_new_signals_explain_a_dismissal_change():
+    from cvebeacon.finding_decisions import end_reason
+
+    previous = observation(cisa_kev=True).findings[0].to_dict()
+    fresh = observation(cisa_kev=True, eu_kev=True, vulncheck_ransomware=True).findings[0].to_dict()
+    assert end_reason(fresh, previous=previous) == "Listed in EU KEV. Ransomware use reported by VulnCheck."
+    assert end_reason(fresh, previous=fresh) == ""
+
+
+def test_stored_dismissal_reason_is_not_inferred_from_current_listing(ready):
+    _, store, _, client = ready
+    dismiss(client)
+    store.record_scan([observation(cisa_kev=True)])
+    saved = "A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal."
+    with store.transaction() as db:
+        db.execute("UPDATE review_changes SET detail=? WHERE asset_id='a' AND advisory=?", (saved, CVE))
+    page = detail(client).text
+    assert f" · {saved}" in page and "Cannot dismiss. Listed in CISA KEV." in page
+    with store.reading() as db:
+        assert db.execute("SELECT detail FROM review_changes WHERE asset_id='a' AND advisory=?", (CVE,)).fetchone()[0] == saved
+
+
 @pytest.mark.parametrize("field,reason", [
-    ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"), ("vulncheck_kev", "KEV listing"),
-    ("vulncheck_ransomware", "reported ransomware use"), ("shodan_cvedb_kev", "KEV listing"),
-    ("shodan_cvedb_ransomware", "reported ransomware use"), ("rejected", "rejected"),
+    ("cisa_kev", "Listed in CISA KEV."), ("eu_kev", "Listed in EU KEV."),
+    ("vulncheck_kev", "Listed in VulnCheck KEV."), ("shodan_cvedb_kev", "Listed in Shodan CVEDB KEV."),
+    ("vulncheck_ransomware", "Ransomware use reported by VulnCheck."),
+    ("shodan_cvedb_ransomware", "Ransomware use reported by Shodan CVEDB."), ("rejected", "rejected"),
     ("higher", "higher"), ("first", "first"), ("affected", "affected"),
     ("needs_review", "review"), ("conflicts", "disagree"),
 ])
@@ -1715,6 +1738,7 @@ def test_scan_ends_dismissal_without_account_writes(ready, monkeypatch, field, r
         end = db.execute("""SELECT completed_at,detail FROM review_changes JOIN runs USING(run_id)
                             WHERE asset_id='a' AND advisory=?""", (CVE,)).fetchone()
         stamp = datetime.fromisoformat(end[0]).strftime("%Y-%m-%d %H:%M UTC")
+        assert reason in end[1]
         assert f"Dismissal ended · {stamp} · {end[1]}" in page
     assert run_scan(config, monkeypatch, value) == 0
     assert "ended in the last scan" not in client.get("/").text

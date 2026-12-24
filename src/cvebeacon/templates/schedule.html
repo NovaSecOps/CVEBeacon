@@ -7,17 +7,31 @@
 
 {% if error %}{% call callout('danger', 'The schedule action failed') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 
+{% if can_pause %}
+{% set action = 'resume' if paused else 'pause' %}
+{% call card('Schedule is paused' if paused else 'Pause automatic runs') %}
+<p>Pausing keeps the times and commands. Runs in progress continue. You can still start a scan by hand.</p>
+{% if paused %}<p>Saving a new schedule also resumes automatic runs.</p>{% endif %}
+<form method="post" action="{{ url_for('operations.schedule_pause', action=action) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">{{ button(action|capitalize, kind='secondary') }}
+</form>
+{% endcall %}
+{% endif %}
 {% if timer_managed %}
 {% call card('Monitoring timer', 'The systemd timer that runs CVEBeacon monitoring.') %}
 <p>{{ badge(timer_status.state, 'success' if timer_status.state == 'On' else 'neutral' if timer_status.state == 'Off' else 'warning') }}</p>
 <p>Starts at boot: {{ timer_status.boot }}</p>
 {% if timer_control_enabled %}
-<p>Next scheduled run: {{ timer_schedule_next_run }}</p>
+{% if paused %}<p>The timer still checks the schedule. It skips monitoring until you resume.</p>
+{% else %}<p>Next scheduled run: {{ timer_schedule_next_run }}</p>{% endif %}
 <p>Timer tick: {{ timer_tick }}</p>
 <p>Last scheduled monitoring start: {{ timer_schedule_last_start }}</p>
 <p>Last timer check: {{ timer_status.last_run }}</p>
 {% else %}
 <p>Current timer schedule: {{ timer_calendar_words }}.</p>
+{% if timer_control_matches %}<p>Ask an administrator to pause or resume this timer.</p>
+<p>Pause with <code>sudo systemctl stop cvebeacon.timer</code>.</p>
+<p>Resume with <code>sudo systemctl start cvebeacon.timer</code>.</p>{% endif %}
 <p>Next timer tick: {{ timer_status.next_run }}</p>
 <p>Last run: {{ timer_status.last_run }}</p>
 <p>Last result: {{ timer_status.last_result }}</p>
@@ -30,6 +44,8 @@
 {% elif status_text == 'not installed' %}
 <p>{{ badge('Not installed', 'neutral') }}</p>
 <p>CVEBeacon does not run automatically yet. Install a schedule below, or ask an administrator to do it.</p>
+{% elif paused %}
+<p>{{ badge('Paused', 'warning') }}</p>
 {% elif status_text %}
 <p>{{ badge('Installed', 'success') }}</p>
 <p>CVEBeacon is set to run automatically. The exact times and what it runs are in the technical details below.</p>

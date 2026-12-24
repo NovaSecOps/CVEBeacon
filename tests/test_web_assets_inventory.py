@@ -18,12 +18,12 @@ from cvebeacon.models import (Applicability as A, Asset, Evidence, Finding, Heal
                               QueryResult, SourceHealth, Vulnerability, utc_now)
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import paths
-from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from cvebeacon.watch.users import BOOTSTRAP
 
 from test_dashboard_accounts import PASSWORD, csrf, login
 from test_dashboard_web import save
 from test_web_inventory import snapshot
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 PRODUCTS = [
     dict(asset_id="w-nginx", hostname="a.example", vendor="nginx", product="nginx", name="nginx",
@@ -54,7 +54,7 @@ def _dashboard(tmp_path, *, snapshots=False):
         config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n" + text,
                                       encoding="utf-8", newline="\n")
         config = load_config(config.config_path)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     admin = users.authenticate("admin", PASSWORD)
     users.save_role("web-only", {"view", "manage_web_assets"}, authorization=admin)
@@ -180,6 +180,28 @@ def test_web_save_confirms_removed_name(blank, route):
         assert {a.product for a in managed_rows(config)} == {"nginx", "lodash"}
     else:
         assert len(saved(config)) == 1
+
+
+def test_products_offer_restore_before_adding_again(blank):
+    from test_client_archive import REMOVED, removed, write_client
+
+    config, users, app, client = blank
+    seed(blank)
+    other = removed(config, users, "Another client")
+    assert other not in page(client)
+    archive = removed(config, users, "Acme")
+    products = page(client)
+    link = f'href="{REMOVED}/{archive}">Preview</a>'
+    assert link in products and products.index(link) < products.index("Tick the products")
+    assert 'name="confirm_name"' in client.get(f"{REMOVED}/{archive}").text
+    reader = app.test_client()
+    login(reader, "webonly")
+    assert archive not in page(reader)
+    save_products(config, [PRODUCTS[2]])
+    review = page(client)
+    assert link in review and review.index(link) < review.index("Add selected to inventory")
+    write_client(config, "Acme", current=False, history=0, sync=0)
+    assert archive not in page(client)
 
 
 def test_web_only_writer_learns_nothing_about_removed_names(blank):

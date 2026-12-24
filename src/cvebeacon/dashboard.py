@@ -886,6 +886,36 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["assets"] = []
         return data
 
+    def finding_ids(vuln):
+        return {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"),
+                                    *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
+
+    @app.template_global()
+    def finding_counts(*, cve=None, client=None):
+        """Use the same visible rows and client assignments as the two Findings links."""
+        from .clients import _read
+
+        def read(db):
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, db=db)
+            rows = data["findings"]
+            if client:
+                total = sum(row["display_client"].casefold() == client.casefold() for row in rows)
+                latest = store.client_scan_findings(db, data, client)
+                return None if data["findings_incomplete"] else dict(latest=len(latest), total=total)
+            owners = Counter(row["display_client"].casefold() for row in rows
+                             if cve in {v.upper() for v in finding_ids(row["finding"]["vulnerability"])})
+            return dict(total=owners.total(), unassigned=owners[""], clients=len(owners.keys() - {""}),
+                        incomplete=data["findings_incomplete"])
+
+        try:
+            if getattr(g, "read_only_storage", False):
+                return None
+            if cve and not config.database_path.exists():
+                return dict(total=0, incomplete=False)
+            return _read(config.database_path, read, None)
+        except CVEBeaconError:
+            return None
+
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now, db):
@@ -1066,7 +1096,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if vuln and filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
                 return False
-            identifiers = {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"), *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
+            identifiers = finding_ids(vuln)
             if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
                 return False
             if not (wanted or query):

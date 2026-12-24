@@ -146,7 +146,7 @@ class _LocalServer(socketserver.ThreadingTCPServer):
 def local_server(monkeypatch, responder):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     server = _LocalServer(responder)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield server
@@ -172,7 +172,7 @@ def local_tls_server(monkeypatch, responder, certfile, keyfile):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(str(certfile), str(keyfile))
     server = _TlsLocalServer(responder, context)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         yield server

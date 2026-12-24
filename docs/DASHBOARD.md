@@ -26,13 +26,20 @@ and recorded activity. It does not save or dismiss checklist state. The list
 opens when a step is unfinished or needs attention and otherwise starts
 collapsed.
 
-The steps cover getting watch data, setting up and testing an alert channel,
-choosing an alert rule, adding an inventory, installing a schedule, and making
-a backup. The inventory step is Done when a configured file exists, an enabled
+With a configured inventory file, web snapshots, or managed inventory enabled
+explicitly or already in use, start by adding an inventory. Then download Watch
+data, set up and test an alert channel, choose a rule, set a schedule and make
+a backup. With Watch alone, the inventory step comes after the rule.
+On an empty installation, people who can manage inventory can also choose
+**Add inventory** beside the first Watch step. A scan can start as soon as
+you save the inventory.
+
+The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped and make the scan incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
+individual snapshots that fail validation are skipped and make the scan incomplete.
+Check scan status at the top of Home. A client is optional. A no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
@@ -75,6 +82,38 @@ This also applies to Recent changes, History, Job history and Client progress.
 Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
+
+**Latest attempt** shows when the scan started. It includes scans run outside
+the dashboard. A scan can save a full result before a later step fails.
+Follow the link to **Sources** for incomplete coverage or **Operations**
+to check jobs and run the scan again.
+
+**Last Watch sync** shows when the last recorded sync started and which
+sources failed. **Last delivery failure** shows the newest unresolved scan
+or Watch alert failure on an enabled channel. Removed or disabled channels
+still count in the delivery totals below. A successful retry clears the failure.
+
+Open **Operations** to retry. With run permission, choose **Scan inventory**
+to retry scan alerts or **Deliver pending alerts** for Watch alerts due for
+another attempt. If Watch shows **Gave up**, fix the channel first. Someone
+with retry permission can then choose **Retry failed deliveries**. This
+retries all failed Watch deliveries on enabled channels.
+
+When a schedule is paused, Home shows the pause time if the timer saved it.
+Home skips missed-start warnings while paused. Anyone with `manage_schedule`
+can follow **Open Schedule** to resume automatic runs.
+
+With dashboard timer control, check **Last scheduled start** and the estimated
+**Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
+overdue. While another run holds the lock, Home shows **A run is in progress**
+instead. The timer tries again at the next check. After you save a schedule,
+Home allows 30 minutes for the first check. It flags failed timer checks
+separately. An idle check can succeed without starting a scan. Check the
+scan and Watch results separately. For a direct systemd timer, Home shows
+the timer start, service result and next run in server time.
+**Finished with warnings** means the service returned exit code 4. Check
+**Latest attempt** to see whether the scan finished or coverage was incomplete.
+Cron provides no run history. A manual scan cannot confirm that a schedule ran.
 
 **Affected findings** and **Findings needing review** count one finding per
 asset and advisory. The same advisory on two assets counts twice. Both the
@@ -119,7 +158,7 @@ count individual findings even when a recent row groups several together.
 Watch totals open **Alerts** with **Channel** and **Delivery state** selected.
 Report and withdrawal notices are excluded.
 **Watch deliveries needing attention** counts each waiting, sending, failed,
-abandoned or uncertain delivery once. **Gave up** means retries have stopped.
+abandoned or uncertain delivery once. **Gave up** means automatic retries have stopped.
 Service acceptance does not confirm that a person received the message.
 
 After a scan, **Affected findings by severity** shows the current CVSS
@@ -155,14 +194,18 @@ web snapshots still count.
 **Source observations** groups the latest scan's source health into one row per
 source and check result, problems first, with the number of assets and the
 oldest and newest check times. Per-asset source observations are shown on the
-asset page.
+asset page. On a phone, each source's freshness and check times appear below
+its result.
 
 ## Views and investigation
 
-- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success.
+  For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. Older alerts may be outside that list.
+  **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. Partial results cover only the channels shown. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
+  Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. On a zero card, **Show these** changes the selection to that category. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
 - **Coverage** lists current assets with unresolved coverage. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
-- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
+- **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. On a phone, each asset's labelled values appear together in one block. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
@@ -235,7 +278,9 @@ restore, a gap in scan history or a scan by an older release that cannot
 track these answers, run a new scan and make a new decision.
 
 Home and Findings link to dismissals ended in the last scan. The finding
-shows the most recent relevant change and its time. The same listing on
+shows the most recent relevant change and its time. New reasons name the
+KEV list or the source reporting ransomware use. **Cannot dismiss** shows
+the same details for current findings. Older reasons stay as recorded. The same listing on
 consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
@@ -286,13 +331,13 @@ leave the XLSX cell blank.
 | `watch report`, `watch unreport`, dashboard report/unreport | Watch storage |
 | `watch notify test` | None; sends a labelled test without changing delivery state |
 
-Configurations sharing either storage location therefore coordinate even when their other location differs. On contention an interactive or scheduled CLI command prints `another run is in progress`, names the holder when available, asks you to wait, and exits `2`. A dashboard-supervised child instead uses internal exit `75` to request a queue retry within its original deadline. Cancellation from the Operations page is offered only for a verified dashboard holder. Other lock failures are operational errors. Dashboard probes are advisory; the child takes the authoritative locks. The operating system releases locks on process exit.
+Configurations sharing either storage location therefore coordinate even when their other location differs. If another run holds the lock, the timer check (`run --if-due`) exits `0` and tries again at the next check. Other interactive or scheduled CLI commands print `another run is in progress`, name the holder when available, ask you to wait, and exit `2`. A dashboard-supervised child instead uses internal exit `75` to request a queue retry within its original deadline. Cancellation from the Operations page is offered only for a verified dashboard holder. Other lock failures are operational errors. Dashboard probes are advisory; the child takes the authoritative locks. The operating system releases locks on process exit.
 
 **External runs.** Anyone with `view` can see an **Active run** panel for a scheduled or command-line holder, including its account, host, PID, UTC start time, short command label and elapsed seconds. External runs have no dashboard cancel button. Holder records are published atomically in owner-only `cvebeacon-run.lock.owner.<token>.json` files beside each lock and removed before release; full command arguments and credentials are never recorded. An opaque acquisition token in the lock, the lock inode and a live record lease bind the private record to its holder. Only these verified records identify a contended holder. Before a new record is ready, including when an older version left tokenless inline metadata, Operations shows an active run with identity unavailable. Legacy records remain observable as stale or unknown only while the lock is free. Existing files are never replaced. When permissions, unsupported hard links or link limits prevent private publication, monitoring still runs with holder identity unavailable after rollback completes. Rollback attempts every owned file and handle, retries a transient cleanup refusal once, and stops the operation if fallback cleanup remains incomplete. A write failure remains an operational error even if cleanup also fails; refused deletion can leave private artifacts, but no successful fallback is reported. Other accounts may share the lock without being able to read private identity fields.
 
 Windows operational storage must support protected owner-only ACLs, such as NTFS. The hard-link fallback does not relax ACL validation; storage without those privacy guarantees is unsupported.
 
-Operations observes existing lock files without creating storage. Missing locks are omitted; an unsafe or inaccessible lock is shown as unavailable without hiding the page. Kernel contention always means an active run, even when its identity is unavailable. A free lock's record for a dead local PID is labelled stale. Windows and remote-host PID liveness can remain unknown. Operations shows whether monitoring is “Scheduled automatically”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache; the Operations overview does not predict the next execution time.
+Operations observes existing lock files without creating storage. Missing locks are omitted; an unsafe or inaccessible lock is shown as unavailable without hiding the page. Kernel contention always means an active run, even when its identity is unavailable. A free lock's record for a dead local PID is labelled stale. Windows and remote-host PID liveness can remain unknown. Operations shows whether monitoring is “Scheduled automatically”, “Paused”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache; the Operations overview does not predict the next execution time.
 
 **Queues and channel tests.** Manual jobs that need a held storage lock remain queued and show “waiting for &lt;holder&gt; to finish”. They wait up to six hours from submission before failing with the holder conflict message, and can be cancelled while waiting. If another run acquires the lock between the dashboard probe and child launch, the job returns to waiting within its original deadline. Only the child's explicit lock-contention outcome is retried; validation failures remain failures. Queued jobs show their position within their lane and the job ahead of them on Operations, job history and job detail pages. State-changing jobs run serially. Watch channel tests use a separate lane with one test at a time, so they can complete during a long scan or watch run. They retain the same job history, cancellation and audit behavior. Channel tests are offered only when watch is enabled. Web detection, including `--plan`, still takes the inventory lock and uses the main lane.
 
@@ -386,6 +431,11 @@ summary entry, in the same transaction that rechecks your permission.
 The Detected products list on **Products** groups results by site by default and
 sorts each site by category and display name. **Previous** and **Next** keep
 your filters. Counts and group totals cover all matching products across pages.
+On a phone, the **Site** filter fits the screen even for long site names.
+If you can manage inventory and a removed client with the same name can be
+restored, choose **Preview** before adding products. Adding products creates
+a new inventory that blocks the restore.
+
 By site and By category show up to 500 rows per page. By category lists each
 product once under its primary category. **By technology** counts matching detections,
 distinct technologies and distinct sites across all pages. Several sites
@@ -428,7 +478,8 @@ or a usable release.
 
 Accounts with `view` and `run` can choose **Check** beside an unmonitored
 product. In **By technology**, expand **Sites** to choose the right site.
-It opens **Manual query** with the saved software details and any version you
+On a phone, open the technology to see its sites. Scroll inside a long list
+to see more sites. **Check** opens **Manual query** with the saved software details and any version you
 typed beside the product. Review them and choose **Query sources** to start the
 check. The client and hostname stay local. If you choose **Add to inventory** from the result, the form includes
 the client and uses the hostname as **System ID**. Preview the row before saving.
@@ -587,7 +638,9 @@ explicitly handed over. Replacing or restoring an inventory puts all its
 rows under manual control, even if the contents are identical. Appending
 rows preserves the existing decisions for older rows. Choosing **Update**
 puts future changes under your control. Run an inventory scan to check the
-saved version. Choosing **Keep**
+saved version. With the `run` permission, choose **Run a scan now for all clients**
+on **Changes**. The job links to results for the client you updated.
+Choosing **Keep**
 for a version or a missing product puts that row under manual control until
 you hand it over again.
 
@@ -820,9 +873,10 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
-In **By technology**, the page number includes the total number of pages
-and the number of technologies on this page. Each technology stays with
-its CVEs, so pages can have different numbers of rows.
+**Detections** counts one product on one site. The same product on four
+sites counts as four detections and one technology. In **By technology**,
+the page number includes the total pages and the number of detections on
+this page. Each detection stays with its CVEs, so page lengths can vary.
 
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
@@ -854,7 +908,7 @@ CVEBeacon first detected the finding or the CVE's modification date. Findings
 without the selected date appear only in **All time**. Invalid windows reset to
 the last 30 days by publication date.
 
-Clear **Show technologies with no CVEs in the window** to hide checked rows
+Clear **Show detections with no CVEs in the window** to hide checked rows
 with no matches and ordinary unmonitored rows. The report keeps rows marked
 **Version change pending**, **Awaiting scan**, **Coverage unknown** or
 **Unavailable**.
@@ -866,30 +920,38 @@ has no active or PoC indicator. **Unknown** means the catalog view is unavailabl
 for that CVE. KEV flags are displayed separately from exploitation.
 
 The same filters apply to XLSX, CSV and JSON downloads. XLSX includes a window
-and filter header and three sheets:
+and filter header, the total number of matching **Detections** and three sheets.
+JSON lists detections under `technologies`. In XLSX, **Technology rows**
+counts detections per site. The **Technologies** column lists distinct names.
 
-- **Technologies** keeps the per-technology row with site, technology, versions,
+- **Technologies** keeps one row per detection with site, technology, versions,
   confidence, status, CVE counts, severity, KEV, exploitation, EPSS and dates.
-- **By site** has one row per site: the site, its technologies, technology row
+- **By site** has one row per site: the site, its technologies, detection
   count, monitored count, distinct CVEs in the window, total current CVEs
-  (summed across its technology rows), critical and high CVE counts, CISA KEV,
+  (each ID counted once per site), critical and high CVE counts, CISA KEV,
   EU KEV (and VulnCheck KEV when enabled), actively exploited and highest
   severity.
 - **CVEs** keeps the per-CVE rows with the technology identity and the CVE
   fields.
 
-CSV includes a status row with empty CVE fields for each exported technology
-without matching findings. JSON nests CVEs under each technology and includes
-the window and filters. The report displays up to 1,000 technologies and 200 CVEs per
-technology. **By technology** splits long tables into pages and keeps each row's
+CSV includes a status row with empty CVE fields for each exported detection
+without matching findings. JSON nests CVEs under each detection and includes
+the window and filters. The report displays up to 1,000 detections and 200 CVEs per
+detection. **By technology** splits long tables into pages and keeps each row's
 CVE details together. **Previous** and **Next** preserve the filters. Summary
 counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
 
-**Printable view** shows a card for each displayed technology and the same
+**Printable view** shows a card for each displayed detection and the same
 site totals as the report. Use the browser's Print command and choose **Save
 as PDF** to keep a copy for the client.
 
 ## Native schedule
+
+Choose **Pause** to keep the times and commands during maintenance. A run in
+progress continues and you can still start a scan by hand. **Resume** or saving
+a new schedule turns automatic runs back on. Operations and the client inventory
+page also show when the schedule is paused. See [Pause and resume](SCHEDULING.md#pause-and-resume)
+for missed runs and administrator commands.
 
 The **Schedule** page requires `manage_schedule`. The Linux dashboard checks
 whether the loaded reference `cvebeacon.timer` targets `cvebeacon.service` and
@@ -902,8 +964,9 @@ cadence settings in the data directory after confirmation and records the
 change in the audit trail. It shows the next eligible timer check and lists the
 last scheduled monitoring start separately from the last timer check.
 
-When no matching standalone timer or administrator updater policy is present,
-the page manages the native Windows task or Linux crontab block. The form
+When a matching timer is off and will not start at boot, the dashboard uses
+the Linux cron schedule. Without a matching timer or administrator updater
+policy, the page manages the Windows task or Linux crontab block. The form
 accepts an interval or fixed local times, the `scan`, `watch` or `both` command,
 and the Windows `--run-logged-out` option. The separate cron removal action
 removes the dashboard-managed cron block.
@@ -919,7 +982,7 @@ Leave an unreadable `update-request.json` in place and check the updater log.
 Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
-Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
+Schedule changes require an audited intent before installation, update, pause, resume or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
 Operation storage accepts existing shared POSIX and Windows parent directories; the path itself and each ancestor must be a directory, not a link or reparse point. New directories use 0700 on POSIX and a protected owner-only ACL on Windows. The `dashboard-jobs/` directory is always private even under a shared parent: on POSIX it must be owned by the service account and have no group or other permission bits, and on Windows it must have a protected owner-only ACL. The run-lock file carries no state and may be owned by another service account, so only its regular-file shape, link count and non-truncating open are checked. A new POSIX lock file is created under the process umask instead of a forced mode, so in a cross-account setup both accounts need write access to the lock file. Job history and log files still require service-account ownership, private permissions and no links; new POSIX files use 0600. Use a single dashboard process per state directory. Every account that can write the state directory is trusted with the SQLite databases in it and their sidecar files; keep it writable only by trusted accounts.
 
@@ -933,8 +996,11 @@ The **Watch** pages read the watch database through the same store and status
 helpers as `cvebeacon watch status`. They never contact a source and do not
 change scan or delivery state.
 
-- **Watch overview:** a link to the alert rules for accounts that can edit them,
-  where you add a product to watch, database path and schema, NVD, EUVD and CVE List cursors
+- **Watch overview:** if you can edit rules, **Watch a product** opens a new
+  rule with **Include** selected and the cursor in the product field.
+  Enter the product, name the rule, choose a channel and preview the change.
+  If you enter a product and leave the name blank, the editor asks for a name.
+  The page also shows the database path and schema, NVD, EUVD and CVE List cursors
   (including EUVD page progress and the CVE List initial mode/start), the last
   sync per source with request counts, EPSS score date, watched/KEV/SSVC counts,
   per-channel pending, sending, failed and ambiguous deliveries, the
@@ -949,7 +1015,7 @@ change scan or delivery state.
   A client filter exceeding 100,000 CVEs shows a results-incomplete notice;
   an exact CVE filter checks membership directly without that cap.
   Each row shows all available CVSS scores with versions and providers, the
-  published and first-seen dates, and the current reported mark. Report and unreport notices are excluded;
+  **Published** and **First stored in Watch** dates, and the current reported mark. Report and unreport notices are excluded;
   they appear in the CVE trail.
 - **Clients** lists 50 scanned clients per page. Each row shows how many
   scanned assets lack a conclusive result. The first page also shows
@@ -961,12 +1027,16 @@ change scan or delivery state.
   link. Client names stay local.
 - **CVE detail:** the stored view with all versioned CVSS scores, EPSS, CISA and EU KEV
   dates and required action, exploitation and its sources, CWEs, products, references,
-  publication and first-seen dates, the clients affected in the latest
-  successful inventory scan, the CVE's events with per-channel delivery
+  publication date, **First stored in Watch**, the time and matching clients
+  of the last successful inventory scan, any newer failed or running attempt,
+  the CVE's events with per-channel delivery
   state, and the report/unreport trail with its notice states. The trail is
   paginated at 50 entries per page; each event or notice shows at most 20
   channel deliveries and says explicitly when more exist. Links open NVD,
   CVE.org and EUVD. Reference links are rendered only for HTTP and HTTPS URLs.
+  **First stored in Watch** dates the Watch record. A scan may have
+  found the CVE earlier. Follow **History** to find the first recorded change
+  for that ID.
   If you open a CVE from a client and Watch has no record for it, use **View
   stored findings for all clients** to find it after an asset moves.
 - **Reported to clients:** current report marks, 100 per page. The full
@@ -1017,9 +1087,22 @@ The month and both scan times appear on screen and in print.
 Save the link to reopen the same month. For example,
 `/watch/clients/progress?month=2026-12` selects December 2026.
 Use a past or current month, without `days`, `date` or `oldest`. The current
-month can change as scans finish. Later months' scans do not change a
-finished month. Monthly reports omit today's inventory labels, links to
-current Findings and warnings about the latest attempt.
+month can change as scans finish. On screen and in print, it shows the last
+successful scan for the month and warns if the latest attempt failed or is still running.
+Finished months exclude later scans and warnings about the latest attempt.
+Monthly reports omit today's inventory labels and links to current Findings.
+
+For a finished month, open a client and choose **Download Excel**. This
+uses the same `view` permission, counts and limits as **Print this client**.
+The workbook contains only that client's results. **Summary** explains KEV
+when a list is enabled. Otherwise it says **No KEV lists enabled**.
+**Advisories**, the page and the print view show each listed asset's product
+and installed version when recorded. Earlier-only examples use the earlier
+scan. Other examples use the later scan. Assigning an asset or
+changing its client label keeps the asset's first seen date and the
+advisory's saved CVSS and KEV history. Each incomplete check appears
+only for the client that had the asset at the time of the scan.
+For all clients, use the [monthly command](USER_GUIDE.md#monthly-client-workbooks).
 
 A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
@@ -1075,6 +1158,8 @@ names the lists used in the comparison. CISA and EU each count if enabled in eit
 counts when currently enabled. With no lists, a dash replaces the count.
 Only the latest successful scan keeps full details. Monthly reports use
 saved events for both scans so the next scan cannot change the comparison.
+After a search returns no results, a lower score or a removed KEV listing
+is not saved as a change, so the month can show the earlier value.
 Other views use events when earlier details are missing. The last matching
 event up to each scan can supply CVSS and CISA or EU status, but cannot
 establish VulnCheck status. Changes to today's VulnCheck and Shodan CVEDB
@@ -1153,6 +1238,11 @@ saved in that scan. An unchanged finding shows its latest
 check. If a later partial scan or reassignment changed it, open **Check latest
 finding** before deciding.
 
+Under **Latest findings**, **Last successful scan** opens the findings for
+that client as recorded in the scan. **Include older findings** also shows
+retained findings and uses current client assignments for matching assets.
+Each link counts individual findings, so one advisory on two assets counts twice.
+
 The client summary also shows when the inventory changed, who changed it
 when known, the last successful scan and the scan schedule. **Update inventory**
 opens automatically for a first upload or after an upload error. Contact and
@@ -1193,15 +1283,25 @@ Viewers need `view` to browse Inventory. Adding, replacing, restoring or
 removing inventories requires an authenticated account with both `view` and
 `manage_inventory`. Administrators have these capabilities. To delegate the
 workflow, grant those two permissions to a role. Add `run` if that person
-should also be able to choose **Run a scan now for all clients**. When an inventory is
-readable, its detail page shows whether the installed native schedule includes
+should also be able to choose **Run a scan now for all clients**.
+
+Starting a scan from a named client's inventory page checks the whole
+inventory. The job address includes the client name. Anyone with `view`
+can open that address. If the latest scan completed during the job and
+included that client, **Results for** opens their findings. This link
+still works if the scan succeeded but alert delivery failed.
+**Client progress** compares the latest two successful scans when both
+exist. **View latest findings** opens results for the whole inventory.
+
+When an inventory is readable, its detail page shows whether the installed native schedule includes
 scans; the Inventory index does not. Changing the schedule requires
 `manage_schedule`. The **Both** command appears only on the **Install or
 update** form, and only when watch mode is enabled and managed inventory is on
 or an inventory source is configured. A monitoring timer's editor changes
 timing only. To start a scan from **Operations**, you need `run`.
-**Affected clients** on the CVE page reflects the latest
-successful scan. For format details, see the
+**Clients with matching assets** on the CVE page shows the latest successful
+scan. Choose **View stored findings for all clients** to open Findings for
+that exact CVE, including aliases and older observations. For format details, see the
 [user guide](USER_GUIDE.md#inventory-and-clients).
 
 ## Freshness and failures
@@ -1327,7 +1427,7 @@ logout, even if its role has no permissions.
 | `edit_system` | View state database and report output paths; changes are administrator-only |
 | `manage_inventory` | With `view`, manage inventories and remove or restore clients. Restoring a client's inventory ends its dismissals. |
 | `manage_web_assets` | Add, change and remove attested client web assets |
-| `manage_schedule` | View, install, edit and remove the native schedule, including the Windows logged-out password prompt |
+| `manage_schedule` | View, install, edit, pause, resume and remove the native schedule, including the Windows logged-out password prompt |
 | `manage_secrets` | Change any credential-bearing channel, add/change/remove environment references, and stage file-secret contents; `*_file` paths are administrator-only |
 | `manage_users` | Manage non-admin accounts and role assignments within the acting permissions; administrators can manage all accounts |
 | `view_audit` | View account activity and hash-chain verification status, export the full reported audit trail and, with `view`, read private dismissal explanations |
@@ -1624,7 +1724,13 @@ Requests are bounded by the dashboard's
 split larger edits into smaller saves where possible. Pending previews hold
 full documents, so a session's pending count is also a memory bound.
 
-Saving removes hand-written **comments and formatting**. Before replacement,
+If you confirm unchanged settings or restore identical settings, the dashboard
+says **Nothing changed**. It keeps the original file, including comments and
+formatting. It makes no backup and records no save in the audit log. Replacing
+a secret, applying a pending change to session access or loading settings edited
+directly in the file still counts as a change.
+
+Saving changes removes hand-written **comments and formatting**. Before replacement,
 the original bytes are kept in an owner-only sibling directory named
 `.CONFIG_FILENAME.backups`. The last ten timestamped backups are retained.
 The new configuration is written atomically with `os.replace`, preserving the
@@ -1860,6 +1966,11 @@ Findings can be filtered by category, system, ecosystem, PURL, advisory ID and C
 
 ## CVE explorer and refresh
 
+Enter a complete CVE ID in the header to open its stored record directly.
+Letter case and surrounding spaces do not matter. If the ID is missing, the
+explorer says so. Other searches show the matching records. Header searches
+use only stored data. Searching inside the explorer always shows the list.
+
 Open **CVEs** (`/watch/cves`) to browse stored watch records, including CVE
 List-only entries. Search by CVE ID, description keyword or alias. Results show
 the total and are paginated in groups of 50. Filters are in the URL, including
@@ -1892,8 +2003,12 @@ LIKE fallback.
 The CVSS and exploitation indexes are built on the first watch write after
 upgrading. Broad filters can take longer on databases awaiting that write.
 
-An absent ID shows “Not in our database”, source sync times and, for accounts
-with `run`, a **Fetch or refresh this CVE now** action. The same action appears
+When the explorer or a CVE page says **No Watch record**, it also checks
+stored findings for that exact ID, including aliases. Any matches appear first,
+with finding and client counts and a link to **Findings**. This search includes
+older findings across all clients. An empty result cannot rule out exposure.
+Source sync times appear below. Accounts with `run` can choose
+**Fetch or refresh this CVE now**. The same action appears
 on `/watch/cve/<CVE-ID>`. It submits an audited background job under the shared
 run lock, requires CSRF protection, and refreshes only that CVE from enabled
 sources. It evaluates that CVE's rules and queues matching deliveries without

@@ -596,7 +596,8 @@ def test_watch_overview_says_how_to_watch_a_product(ops, name, editor):
     ops_login(client, name)
     text = client.get("/watch").text
     assert "A watch rule creates an alert" not in text and "Deliver pending alerts" in text
-    assert ('<a href="/config/rules">Watch a product</a>' in text) == editor
+    assert ('<a href="/config/rules?new=product">Watch a product</a>' in text) == editor
+    assert ("Watch a product</a>" in text) == editor
     assert ("Ask someone who can edit alert rules" in text) == (not editor)
     assert (client.get("/config/rules").status_code == 403) == (not editor)
 

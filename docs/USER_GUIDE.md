@@ -161,9 +161,13 @@ to use.
 Save the address to print the same month again. The month in the address,
 such as `?month=2026-12`, stays with client pages and print views.
 You can use any past or current month. The current month can still change.
-A finished month excludes later scans. Monthly reports leave out links to
-current Findings and today's inventory and scan warnings. Both scans use
-saved history. Missing details, including VulnCheck status, appear as
+On screen and in print, it shows the last successful scan for the month
+and warns if the latest attempt failed or is still running.
+Finished months exclude later scans and warnings about the latest attempt.
+Monthly reports omit today's inventory labels and links to current Findings.
+Both scans use saved history. After a search returns no results, a lower
+score or a removed KEV listing is not saved as a change, so the month can
+show the earlier value. Missing details, including VulnCheck status, appear as
 **not recorded**. Today's VulnCheck and Shodan CVEDB settings still apply.
 
 Each advisory counts once per
@@ -210,6 +214,49 @@ Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
 Use the browser's Print command to print or save as PDF.
 
+### Monthly client workbooks
+
+For a finished month, open a client in **Client progress** and choose
+**Download Excel**. The **Summary** fits on one printed page. **Advisories**
+shows up to 100 entries per group and three asset examples per status.
+Each example includes the product and installed version when recorded,
+as on the page and in print. Earlier-only findings show the earlier software.
+**Incomplete checks** appears only for clients with gaps and lists up to
+100 assets. The counts include every result. The first seen date follows
+the asset. The saved CVSS score and KEV status stay with the advisory
+when you assign an asset, rename a client or move the asset. Incomplete
+checks belong to the client that had the asset at the time of the scan.
+
+To prepare all clients at once, run
+
+```console
+cvebeacon --config CONFIG client-reports --output-dir DIR
+```
+
+The command reads saved scans for the last finished month in UTC. Add
+`--month 2024-12` to choose another finished month. Choose a writable folder
+outside the inventory and backups. Relative paths start in the current
+working directory. CVEBeacon creates missing folders and leaves existing
+folder permissions unchanged. It writes a private file and prints its
+full path. If a share cannot keep files private, use a local folder.
+The command never replaces an existing ZIP. Choose a different folder to rerun.
+
+**The unencrypted ZIP contains data for all clients.** Keep it and the
+command output private. Check the client name inside each workbook before
+sharing that file alone. Nothing is sent automatically.
+
+`cvebeacon-clients-YYYY-MM.zip` contains one workbook per named client in
+either scan, even with no findings. Check the list against your clients.
+Exit `0` means the ZIP was written. Check every workbook for findings before
+you send it. **Reports with incomplete comparisons or shortened lists** flags
+a comparison starting within the month, a client in only one scan,
+incomplete checks, **Not compared** entries or
+shortened advisory or asset lists. **None** says nothing about exposure.
+When the current inventory can be read, the command also names clients
+in the ZIP who are no longer in that inventory. Exit `4` means there were too
+few successful scans or no named clients, so no ZIP was written. Exit `2` means the command failed.
+See [monthly scheduling](SCHEDULING.md#monthly-client-reports).
+
 ### Inventory and clients
 
 Open **Clients** to see results from the last successful scan. Each advisory
@@ -226,8 +273,10 @@ of assets without a conclusive result alongside each client's findings.
 It includes unknown coverage and coverage needing review, even when there
 are no findings.
 
-Select a client to see findings, saved assets and version history. The summary
-links each count to its list and shows the last inventory change, last
+Select a client to see findings, saved assets and version history.
+**Last successful scan** opens just that scan's findings. **Include older
+findings** also shows retained results. Both links count findings per asset.
+The summary links each count to its list and shows the last inventory change, last
 successful scan and schedule. **More actions** includes Web assets and the
 technology report. **Update inventory** opens automatically for a first upload
 or after an upload error. Contact details and notes appear below it. The
@@ -269,8 +318,13 @@ contact is for reference and receives no automatic notifications.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now for all clients** if you have the `run` permission. Scheduled
-   scans pick up saved changes automatically. If your schedule runs only
+5. Choose **Run a scan now for all clients** if you have the `run` permission.
+   The scan checks the whole inventory. If you started it from a named
+   client's page, choose **Results for** that client while the successful
+   scan is still the latest.
+   Choose **View latest findings** for the whole inventory.
+
+   Scheduled scans pick up saved changes automatically. If your schedule runs only
    watch jobs, use **Operations → Schedule** and choose a schedule that includes
    scans when the **Install or update** form is shown; a monitoring timer's
    editor changes timing only. Every saved inventory is included in normal
@@ -422,6 +476,10 @@ asset has a result.
 
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
+If another run holds the lock, the timer check (`run --if-due`) exits `0`
+without starting work. For [monthly client workbooks](#monthly-client-workbooks),
+`4` means there was nothing to compare and no ZIP was written.
+
 If a stored finding cannot be read, the scan continues with the other findings.
 It warns and reports incomplete coverage if the advisory appears again or
 coverage for that asset is uncertain. Check the monitoring database.
@@ -479,6 +537,8 @@ dismissal sooner for a new KEV listing, ransomware evidence, a first or higher
 CVSS score, rejection or a changed or disputed assessment. A conclusive
 **Not affected** result also ends it. The comparison uses the previous
 stored observation. Open the decision details to see why and when it ended.
+For a new KEV listing or ransomware report, the reason names the source.
+**Cannot dismiss** names the source too. Older reasons keep their original wording.
 To end it yourself, choose **Reopen finding**.
 
 If a scan sees a different version or identity, the old dismissal ends
@@ -515,6 +575,9 @@ cvebeacon export --format json --output report.json
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
 Each sheet records its row and column counts for read-only readers, including
 `inventory inspect`. Row counts include the header.
+
+JSON reports write one asset at a time to a temporary file. The finished
+report replaces the previous file only after all assets have been written.
 
 A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
 If the score was already unknown, this alone does not trigger a new alert.
@@ -553,6 +616,9 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
+Follow **Latest attempt** to investigate a failure. Check the last Watch
+sync and any unresolved alert delivery failure on an enabled channel. For a systemd
+timer, compare the [scheduled times and results](DASHBOARD.md#home).
 If the scan is old or the latest attempt failed or is unfinished, Home shows
 a warning and the last known counts. A zero says **Not known**, including
 in the severity breakdown. Asset coverage warnings alone do not hide zeros.
@@ -573,8 +639,11 @@ See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed
 channel. Scan totals count findings, including those grouped into one row.
 Open **Alerts** to see each alert's delivery status. Mixed outcomes show
 channel counts. **Waiting** means queued and **Sending** means delivery is
-underway. A report mark records a separate action. Open the CVE for recent
-channel details or expand its highest score to compare versions and vectors.
+underway. A report mark records a separate action. For waiting or failed
+deliveries, select **Recent deliveries** to open the CVE's **Events** section.
+**Latest recorded failure** shows the most recent failure time still recorded for
+the matching channels. A retry can replace that time.
+Expand the highest score to compare versions and vectors.
 Select a filter chip to remove it.
 
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV alone decides applicability, so an outage of NVD, CVE List or EUVD does not invalidate it. The scan still counts as failed while one of these enabled sources does not answer. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.

@@ -18,6 +18,7 @@ from cvebeacon.errors import ConfigurationError
 from cvebeacon.locking import OperationLock
 from cvebeacon.managed_inventory import client_key, versions
 from cvebeacon.models import Asset
+from cvebeacon.private_storage import private_file
 from cvebeacon.web_inventory import WEB_SYNC_SCHEMA, read_bytes, web_asset_id
 
 from test_dashboard_accounts import PASSWORD, csrf, login
@@ -2233,8 +2234,11 @@ def test_maintenance_rotates_bounded_entries_and_switches_storage(blank, monkeyp
     monkeypatch.setattr(maintenance, "monotonic", lambda: 0)
     names = {f"Client {i}" for i in range(1005)}
     for name in names:
-        web_assets.save_allowlist(directory / f"{web_assets.client_key(name)}.json",
-                                  {"client": name, "assets": [{}]})
+        # Seed existing private files without running publication and fsync for each one.
+        path = directory / f"{web_assets.client_key(name)}.json"
+        with os.fdopen(private_file(path, create=True, exclusive=True), "w", encoding="utf-8", newline="\n") as out:
+            json.dump({"client": name, "assets": [{}]}, out)
+            out.write("\n")
     for i, bad in enumerate((b"{", b"[]", b'{"client":"wrong","assets":[{}]}')):
         web_assets.replace_bytes(directory / f"{i:064x}.json", bad)
     calls = []

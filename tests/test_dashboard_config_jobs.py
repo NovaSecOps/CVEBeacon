@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
 import waitress
 
 from cvebeacon import dashboard
@@ -20,16 +21,28 @@ from test_dashboard_operations import (
 )
 
 
-def test_config_save_reuses_job_manager_while_jobs_are_active(tmp_path, monkeypatch):
+@pytest.fixture
+def release_job(tmp_path):
+    marker = tmp_path / "release"
+    try:
+        yield marker
+    finally:
+        marker.touch()
+
+
+def waiting_job(marker):
+    return fake_job("import pathlib, sys, time\n"
+                    "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)", marker)
+
+
+def test_config_save_reuses_job_manager_while_jobs_are_active(tmp_path, monkeypatch, release_job):
     config = make_config(tmp_path)
     config.config_path.chmod(0o644)
     users = new_accounts(config)
     app = dashboard.create_app(config)
     client = app.test_client()
     manager = app.extensions["dashboard_jobs"]
-    manager.command_builder = lambda *args, **kwargs: fake_job(
-        "import time; time.sleep(3)"
-    )
+    manager.command_builder = lambda *args, **kwargs: waiting_job(release_job)
     login(client, "admin")
     first_response = submit(client, "/operations/run", operation="watch-notify")
     assert first_response.status_code == 303
@@ -59,6 +72,8 @@ def test_config_save_reuses_job_manager_while_jobs_are_active(tmp_path, monkeypa
     assert third_response.status_code == 303
     third = job_id(third_response)
 
+    assert manager.store.get(first).status == "running"
+    release_job.touch()
     for identifier in (first, second, third):
         job = manager.wait(identifier, timeout=10)
         assert job is not None and job.status == "succeeded"
@@ -90,16 +105,14 @@ def test_create_app_can_reuse_an_existing_job_manager(tmp_path):
     manager.shutdown()
 
 
-def test_refused_job_storage_move_leaves_no_save_audit_or_backup(tmp_path):
+def test_refused_job_storage_move_leaves_no_save_audit_or_backup(tmp_path, release_job):
     config = make_config(tmp_path)
     config.config_path.chmod(0o644)
     users = new_accounts(config)
     app = dashboard.create_app(config)
     client = app.test_client()
     manager = app.extensions["dashboard_jobs"]
-    manager.command_builder = lambda *args, **kwargs: fake_job(
-        "import time; time.sleep(8)"
-    )
+    manager.command_builder = lambda *args, **kwargs: waiting_job(release_job)
     login(client, "admin")
     response = submit(client, "/operations/run", operation="watch-notify")
     assert response.status_code == 303
@@ -119,6 +132,7 @@ def test_refused_job_storage_move_leaves_no_save_audit_or_backup(tmp_path):
     assert editor.backups() == backups
     assert users.audit_count() == audit_count
     assert manager.store.get(identifier).status == "running"
+    release_job.touch()
     manager.wait(identifier, timeout=10)
     manager.shutdown()
 

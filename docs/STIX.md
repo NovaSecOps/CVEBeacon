@@ -44,6 +44,9 @@ Without `--client`, the export includes findings whether or not their assets
 have a client label. `--client` selects findings for a named client only and
 does not select assets with no client.
 
+The export releases scan history as it builds the bundle. Large exports still
+need enough memory for the complete bundle and space for a temporary file.
+
 The source is the newest inventory run with `status='completed'` in the state
 database. Asset coverage warnings can occur in a completed run. An unreadable
 inventory or a failed required lookup leaves the last successful run in place.

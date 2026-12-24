@@ -8,7 +8,7 @@ reported as a good state.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
@@ -17,11 +17,12 @@ from typing import Callable, Mapping
 
 from flask import current_app, g, url_for
 
-from . import backup
-from .config import AppConfig
+from . import backup, scheduling
+from .config import AppConfig, WATCH_SOURCES
 from .dashboard_jobs import MAX_HISTORY
-from .dashboard_ops import schedule_scan_state
+from .dashboard_ops import _schedule_snapshot, schedule_scan_state
 from .errors import CVEBeaconError
+from .locking import OperationLock
 from .managed_inventory import has_managed_inventory
 from .watch.reported import format_timestamp
 
@@ -102,6 +103,9 @@ class Setup:
     total: int
     unknown: int
     open: bool
+    sync_at: str | None = None
+    sync_failures: tuple[str, ...] | None = None
+    timer: dict | None = None
 
     @classmethod
     def from_steps(cls, steps) -> "Setup":
@@ -133,7 +137,8 @@ def _age(value, now: datetime) -> timedelta | None:
 def _failure_names(value) -> tuple[str, ...]:
     if not isinstance(value, str):
         return ()
-    return tuple(part.strip() for part in value.split(",") if part.strip())
+    return tuple(part.strip() if part.strip() in WATCH_SOURCES else "unknown source"
+                 for part in value.split(",") if part.strip())
 
 
 def _failed_test_detail(names) -> str:
@@ -379,6 +384,10 @@ def _inventory_step(
 
 
 def _schedule_step(state: str, viewer: Viewer) -> Step:
+    if state == "paused":
+        return _step("schedule", SCHEDULE_TITLE, "attention", "The schedule is paused.",
+                     _link(viewer, "manage_schedule", "operations.schedule", "Open Schedule",
+                           "Ask an administrator to resume the schedule."))
     if state in {"scan", "watch"}:
         return _step(
             "schedule", SCHEDULE_TITLE, "done",
@@ -453,12 +462,17 @@ def build_setup(
         _sources_step(config, meta, now, viewer),
         _channel_step(config, jobs, viewer),
         _rule_step(config, viewer),
-        _inventory_step(
-            inventory_info, viewer,
-            managed_inventory_enabled=config.managed_inventory,
-        ),
-        _schedule_step(schedule_state, viewer),
     ]
+    inventory = _inventory_step(
+        inventory_info, viewer, managed_inventory_enabled=config.managed_inventory,
+    )
+    # Watch-only configurations also allow managed uploads by default.
+    if (config.inventory is not None or config.managed_inventory_explicit
+            or (inventory_info and inventory_info.exists)):
+        steps.insert(0, inventory)
+    else:
+        steps.append(inventory)
+    steps.append(_schedule_step(schedule_state, viewer))
     backup_step = _backup_step(backup_info, now, viewer)
     if backup_step is not None:
         steps.append(backup_step)
@@ -497,6 +511,39 @@ def _schedule_state(config: AppConfig) -> str:
         return schedule_scan_state(config)
     except READ_FAILURES:
         return "unknown"
+
+
+def _timer_status(config: AppConfig):
+    """Use the checklist's cached probe. An idle check is not a monitoring run."""
+    snapshot = _schedule_snapshot(config)
+    if not snapshot["timer_status"]:
+        return None
+    timer = snapshot["timer_status"].copy()
+    timer["failed"] = timer["last_result"] not in {
+        "Succeeded", "Finished with warnings", "Unknown", "Never", "Never run",
+    }
+    if not snapshot["timer_control"].get("enabled"):
+        return timer if timer.get("last_trigger") else None
+    try:
+        saved = scheduling.load_timer_schedule(config.database_path.parent)
+        now = scheduling.local_now()
+        upcoming = scheduling.schedule_next_run(saved, now)
+        start = saved.last_start
+        # Allow a full timer tick after the first eligible quarter-hour.
+        due = scheduling._schedule_window(saved, now)
+        path = config.database_path.parent / scheduling.TIMER_SCHEDULE_FILENAME
+        # A schedule saved after its time has passed starts at the next check.
+        changed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) if path.exists() else due
+        overdue = (start or saved.eligible_since) and max(due, changed) + timedelta(minutes=30) <= now
+        if overdue and any(row["state"] == "active" for row in OperationLock(config, "run").snapshots()):
+            timer["running"] = True
+            overdue = False
+        timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
+                     next_run=format_timestamp(upcoming.isoformat()),
+                     overdue=format_timestamp((start or due).isoformat()) if overdue else None)
+    except (CVEBeaconError, OSError, ValueError, OverflowError):
+        timer.update(start="Unknown", next_run="Unknown")
+    return timer
 
 
 def _backup_info(config: AppConfig, viewer: Viewer):
@@ -552,14 +599,25 @@ def _inventory_info(config: AppConfig):
 
 def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) -> Setup:
     """Read the real state once, then build the checklist."""
+    now = now or datetime.now(timezone.utc)
+    meta = _watch_metadata(config)
+    state = _schedule_state(config)
+    timer = _timer_status(config) if state in {"scan", "watch"} else None
+    if state == "paused":
+        paused_at = _schedule_snapshot(config).get("paused_at")
+        timer = {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
     steps = build_setup(
         config,
-        meta=_watch_metadata(config),
+        meta=meta,
         jobs=_recent_jobs(),
-        schedule_state=_schedule_state(config),
+        schedule_state=state,
         backup_info=_backup_info(config, viewer),
         inventory_info=_inventory_info(config),
-        now=now or datetime.now(timezone.utc),
+        now=now,
         viewer=viewer,
     )
-    return Setup.from_steps(steps)
+    sync_at = (meta or {}).get("last_sync_at")
+    failures = (meta or {}).get("last_sync_failures")
+    return replace(Setup.from_steps(steps), timer=timer,
+                   sync_at=sync_at if _age(sync_at, now) is not None else None,
+                   sync_failures=_failure_names(failures) if failures is not None else None)

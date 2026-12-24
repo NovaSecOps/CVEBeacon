@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import os
 import re
@@ -31,9 +31,11 @@ from cvebeacon.dashboard_jobs import (
 )
 from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.locking import RunLock, run_lock_path
+from cvebeacon.models import Applicability, Asset, QueryResult
+from cvebeacon.state import StateStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from systemd_support import EXECUTABLE, SERVICE, TICK, TIMER, FakeSystemd
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 PASSWORD = "Synthetic operations password 123"
 CHANNELS = """
@@ -81,7 +83,7 @@ def make_config(tmp_path, *, initial="baseline", channels=CHANNELS):
 
 
 def new_accounts(config):
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     for name in ("viewer", "runner", "retrier", "tester", "scheduler", "empty"):
         users.add(name, password=PASSWORD)
@@ -176,6 +178,7 @@ def test_systemd_timer_probe_maps_active_enabled_status_and_scan(tmp_path, monke
         "boot": "Yes",
         "next_run": "2026-11-26 07:00",
         "last_run": "2026-11-25 07:04",
+        "last_trigger": "2026-11-25 07:00",
         "last_result": "Succeeded",
         "scan_state": "scan",
     }
@@ -982,6 +985,10 @@ def test_schedule_page_installs_and_removes_with_fake_runners(ops, monkeypatch):
     assert scheduling.CRON_BEGIN in state["text"]
     assert scheduling.CRON_END in state["text"]
     assert "0 7,19 * * *" in state["text"]
+    home = client.get("/").text
+    assert "A schedule is installed for this configuration" in home
+    assert "Last scheduled start" not in home and "No scheduled scan" not in home
+    assert "Next scheduled run" not in home and str(config.config_path) not in home
     page = client.get("/operations/schedule")
     assert "CVEBeacon" in page.text
     assert submit(
@@ -1138,7 +1145,17 @@ def test_job_history_store_retains_only_the_latest_jobs(tmp_path):
     first = store.create("scan", "admin", ["scan"])
     store.finish(first.id, "succeeded", exit_code=0)
     store.clear_audit(first.id)
-    for _ in range(205):
+    # Seed completed history in one transaction, then cross the real pruning
+    # boundary through the public create, finish and audit operations.
+    with closing(store._connect()) as db, db:
+        db.executemany(
+            """INSERT INTO dashboard_job(operation,status,started_by,created_at,ended_at,exit_code,log_path,argv)
+               SELECT operation,status,started_by,created_at,ended_at,exit_code,?,argv
+               FROM dashboard_job WHERE id=?""",
+            [(str(store.directory / f"job-{i}.log"), first.id) for i in range(2, 201)],
+        )
+    assert store.get(first.id) is not None
+    for _ in range(6):
         job = store.create("scan", "admin", ["scan"])
         store.finish(job.id, "succeeded", exit_code=0)
         store.clear_audit(job.id)
@@ -1237,3 +1254,227 @@ def test_scan_job_times_distinguish_only_same_minute_scans(ops, monkeypatch):
     text = client.get("/operations/jobs").text
     assert "12:15:31 UTC" in text and "12:15:03 UTC" in text
     assert text.count("12:14 UTC") == 2
+
+
+def test_home_timer_distinguishes_idle_checks_from_monitoring(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    app.extensions["dashboard_schedule_runner"] = runner
+    start = datetime(2026, 11, 25, 3, tzinfo=timezone.utc)
+    now = start.replace(hour=7, minute=10)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    schedule = scheduling.build_timer_schedule(4, last_start=start)
+    monkeypatch.setattr(scheduling, "load_timer_schedule", lambda directory: schedule)
+    login(client, "viewer")
+
+    def status():
+        return client.get("/").text.split('id="home-kpis"')[0]
+
+    head = status()
+    assert "Last scheduled start" in head and "2026-11-25 03:00 UTC" in head
+    assert "Next scheduled run" in head and "2026-11-25 07:15 UTC" in head
+    assert "Succeeded" not in head and "No scheduled" not in head
+    assert len(runner.calls) == 5
+    now = now.replace(hour=8)
+    assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
+    with RunLock(run_lock_path(config), command="run"):
+        head = status()
+        assert "A run is in progress" in head and "No scheduled scan" not in head
+    assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
+    assert '/operations/schedule' not in status()
+    login(client, "scheduler")
+    assert 'href="/operations/schedule">Check schedule</a>' in status()
+    schedule = scheduling.build_timer_schedule(times=("03:00", "09:00"), last_start=start)
+    assert "No scheduled scan" not in status() and "2026-11-25 09:00 UTC" in status()
+    now = now.replace(hour=11)
+    assert "No scheduled scan since" in status()
+    schedule = scheduling.build_timer_schedule(times=("03:00",))
+    assert "No scheduled scan" not in status()
+    schedule = replace(schedule, eligible_since=start.replace(hour=0))
+    assert "No scheduled scan recorded since 2026-11-25 03:00 UTC" in status()
+
+    def unreadable(directory):
+        raise OSError("/private/path")
+
+    monkeypatch.setattr(scheduling, "load_timer_schedule", unreadable)
+    head = status()
+    assert "No scheduled scan" not in head and "/private/path" not in head
+    assert "07:00" not in head and "Succeeded" not in head
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, result="timeout",
+    )
+    assert "Last timer check" in status() and "Timed out · 2026-11-25 07:00" in status()
+    assert "Last timer run" not in status() and "No scheduled scan" not in status()
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, timer_state="inactive",
+    )
+    assert "Last scheduled start" not in status() and "Next scheduled run" not in status()
+
+
+def test_home_waits_for_the_first_check_after_saving_an_earlier_time(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK)
+    saved = datetime(2026, 11, 25, 10, 2, tzinfo=timezone.utc)
+    now = saved
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    path = scheduling.save_timer_schedule(config.database_path.parent, replace(
+        scheduling.build_timer_schedule(times=("08:00",), last_start=saved.replace(hour=7)),
+        eligible_since=saved.replace(hour=0, minute=0)))
+    os.utime(path, (saved.timestamp(), saved.timestamp()))
+    login(client, "viewer")
+    assert "No scheduled scan" not in client.get("/").text
+    now = saved + timedelta(minutes=31)
+    assert "No scheduled scan since" in client.get("/").text
+
+
+def test_home_direct_timer_shows_service_outcome_and_next_tick(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(config.config_path, result="timeout")
+    login(client, "scheduler")
+    head = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Last timer start" in head and "2026-11-25 07:00" in head
+    assert "Last timer run" in head and "Timed out · 2026-11-25 07:04" in head
+    assert "Next scheduled run" in head and "2026-11-26 07:00" in head
+    assert 'href="/operations/schedule">Check schedule</a>' in head
+    assert "No scheduled scan" not in head and EXECUTABLE not in head
+
+
+@pytest.mark.parametrize("path", ["/", "/operations/schedule"])
+def test_direct_timer_exit_four_keeps_the_scan_result(ops, monkeypatch, path):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, result="exit-code", exit_status=4,
+    )
+    login(client, "scheduler")
+    store = StateStore(config.database_path)
+    result = QueryResult(Asset("a", "Acme", "Widget", "1"), (), (), Applicability.NEEDS_REVIEW)
+    store.record_scan([result])
+    page = client.get(path).text
+    if path == "/operations/schedule":
+        assert "Last result: Finished with warnings" in page
+        return
+    head = page.split('id="home-kpis"')[0]
+    assert "Finished with warnings" in head and "Latest attempt</a> Finished" in head
+    assert 'role="alert"' not in head and "Check schedule" not in head
+    store.record_scan([result], inventory_incomplete=True)
+    head = client.get("/").text.split('id="home-kpis"')[0]
+    assert 'role="alert"' in head and "Latest attempt</a> Failed" in head
+    assert "Finished with warnings" in head and "Check schedule" not in head
+
+
+@pytest.mark.parametrize("timer", [False, True])
+def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
+    config, users, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dashboard_ops, "UPDATE_POLICY_PATH", config.config_path.with_name("absent"))
+    now = datetime(2026, 11, 26, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    if timer:
+        runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+        scheduling.save_timer_schedule(config.database_path.parent,
+                                       scheduling.build_timer_schedule(4, last_start=now.replace(hour=1)))
+    else:
+        runner, _ = fake_scheduler({})
+        scheduling.install(scheduling.make_plan(config.config_path, 4), run=runner)
+    app.extensions["dashboard_schedule_runner"] = runner
+    url = "/operations/schedule"
+    login(client, "viewer")
+    assert submit(client, url + "/pause").status_code == 403
+    login(client, "scheduler")
+    assert client.post(url + "/pause").status_code == 400
+    page = client.get(url).text
+    assert ">Pause</button>" in page and 'action="/operations/schedule/pause"' in page
+    assert submit(client, url + "/pause").status_code == 303
+    home = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Schedule is paused" in home and 'href="/operations/schedule"' in home
+    assert ("2026-11-26 13:00 UTC" in home) is timer
+    assert "No scheduled scan" not in home and "Next scheduled run" not in home
+    assert "Paused" in client.get("/operations/").text
+    page = client.get(url).text
+    assert ">Resume</button>" in page and ">Pause</button>" not in page
+    assert 'action="/operations/schedule/resume"' in page
+    assert "Next scheduled run" not in page
+    login(client, "viewer")
+    home = client.get("/").text
+    assert "Schedule is paused" in home and "/operations/schedule" not in home
+    assert submit(client, url + "/resume").status_code == 403
+    login(client, "scheduler")
+    assert submit(client, url + "/resume").status_code == 303
+    assert "Schedule is paused" not in client.get("/").text
+    assert ">Pause</button>" in client.get(url).text
+    assert {"schedule_pause_requested", "schedule_paused", "schedule_resume_requested",
+            "schedule_resumed"} <= {event.action for event in users.audit_entries()}
+    login(client)
+    audit = client.get("/audit").text
+    assert "Schedule paused" in audit and "Schedule resumed" in audit
+    if timer:
+        # A command-line pause can happen while the dashboard has a cached timer probe.
+        scheduling.set_paused(config, True, timer=True, run=runner)
+        home = client.get("/").text
+        assert "Schedule is paused" in home and "No scheduled scan" not in home
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_dashboard_uses_cron_when_timer_is_off_and_disabled(ops, monkeypatch, controlled):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    timer = FakeSystemd(config.config_path, timer_state="inactive", unit_file_state="disabled")
+    timer.loaded_dropins = (controlled, controlled)
+    cron, _ = fake_scheduler({})
+    scheduling.install(scheduling.make_plan(config.config_path, times="05:30"), run=cron)
+    if controlled:
+        scheduling.set_paused(config, True, timer=True, run=timer)
+
+    def runner(args, **kw):
+        return (cron if args[0] == "crontab" else timer)(args, **kw)
+
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    assert "Scheduled automatically" in client.get("/operations/").text
+    assert "A schedule is installed for this configuration" in client.get("/").text
+    page = client.get("/operations/schedule").text
+    assert "daily at 05:30" in page and ">Pause</button>" in page and "Monitoring timer" not in page
+    assert submit(client, "/operations/schedule/pause").status_code == 303
+    assert scheduling.status(run=cron).startswith("Paused")
+    assert "Schedule is paused" in client.get("/").text
+    assert not timer.actions
+
+
+def test_pause_is_not_offered_while_the_timer_is_off(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dashboard_ops, "UPDATE_POLICY_PATH", config.config_path.with_name("absent"))
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, timer_state="inactive")
+    login(client, "scheduler")
+    assert ">Pause</button>" not in client.get("/operations/schedule").text
+    scheduling.set_paused(config, True, timer=True)
+    assert ">Resume</button>" in client.get("/operations/schedule").text
+
+
+def test_pause_wrong_configuration_or_direct_timer_is_refused(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    state = {}
+    runner, _ = fake_scheduler(state)
+    scheduling.install(scheduling.make_plan(config.config_path.with_name("other.toml"), 4), run=runner)
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    original = state.copy()
+    url = "/operations/schedule"
+    assert ">Pause</button>" not in client.get(url).text
+    response = submit(client, url + "/pause")
+    assert response.status_code == 400 and state == original
+    assert "no matching schedule for this configuration" in response.text
+    direct = FakeSystemd(config.config_path)
+    app.extensions["dashboard_schedule_runner"] = direct
+    page = client.get(url).text
+    assert "sudo systemctl stop cvebeacon.timer" in page and "sudo systemctl start cvebeacon.timer" in page
+    assert ">Pause</button>" not in page
+    assert submit(client, url + "/pause").status_code == 400
+    assert not direct.actions and not (config.database_path.parent / "schedule.json").exists()

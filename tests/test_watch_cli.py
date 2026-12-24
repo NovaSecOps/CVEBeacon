@@ -501,6 +501,7 @@ def test_watch_output_is_ascii_under_cp1252(tmp_path, monkeypatch):
 
 
 def test_watch_only_config_can_schedule_watch_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
     config = write_config(tmp_path, inventory=False)
     installed = []
     monkeypatch.setattr("cvebeacon.scheduling.platform.system", lambda: "Linux")
@@ -712,7 +713,7 @@ def test_watch_only_doctor_rejects_a_missing_watch_schema_column(
     os.name != "posix" or os.geteuid() == 0,
     reason="POSIX file modes for a non-root account",
 )
-def test_watch_only_doctor_unwritable_database_has_no_traceback(tmp_path):
+def test_watch_only_doctor_unwritable_database_has_no_traceback(tmp_path, empty_child_crontab):
     config = write_config(tmp_path, inventory=False)
     WatchStore(config.watch.database).initialize()
     config.watch.database.chmod(0o400)
@@ -901,7 +902,7 @@ def test_watch_only_doctor_reports_unwritable_new_watch_directory(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
-def test_watch_only_doctor_unwritable_directory_has_no_traceback(tmp_path):
+def test_watch_only_doctor_unwritable_directory_has_no_traceback(tmp_path, empty_child_crontab):
     blocked = tmp_path / "blocked"
     blocked.mkdir()
     blocked.chmod(0o500)

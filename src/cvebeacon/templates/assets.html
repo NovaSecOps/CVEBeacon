@@ -19,15 +19,15 @@
 {% if rows %}
 {% call card('Inventory assets', 'Each asset links to its findings, coverage, and recorded identities.') %}
 {% call table_wrap('Inventory assets') %}
-<table>
-<thead><tr><th>Asset</th><th>Client</th><th>Vendor</th><th>Product</th><th>Version</th><th>Last scan coverage</th></tr></thead>
-<tbody>{% for row in rows %}<tr>
-<td><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a><br><span class="muted">{{ row.asset.category or 'No category' }} · {{ row.asset.system_id or 'No system' }}</span></td>
-<td>{{ row.asset.client or 'No client' }}</td>
-<td>{{ row.asset.vendor }}</td>
-<td>{{ row.asset.product }}<br><span class="muted">{{ row.asset.ecosystem or 'No ecosystem' }}</span></td>
-<td>{% if row.asset.version %}{{ row.asset.version }}{% elif not is_commit_only(row.asset) %}{{ badge('Version unknown', 'warning') }} Check the installed version.{% endif %}</td>
-<td>{% if row.coverage %}{{ applicability_badge(row.coverage) }}{% else %}<span class="muted">Evaluated; review findings and source status</span>{% endif %}{% if row.reason %}<br><span class="muted">{{ row.reason }}</span>{% endif %}</td>
+<table class="asset-table" role="table">
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Vendor</th><th role="columnheader" scope="col">Product</th><th role="columnheader" scope="col">Version</th><th role="columnheader" scope="col">Last scan coverage</th></tr></thead>
+<tbody role="rowgroup">{% for row in rows %}<tr role="row">
+<td role="cell" data-label="Asset"><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a><br><span class="muted">{{ row.asset.category or 'No category' }} · {{ row.asset.system_id or 'No system' }}</span></td>
+<td role="cell" data-label="Client">{{ row.asset.client or 'No client' }}</td>
+<td role="cell" data-label="Vendor">{{ row.asset.vendor }}</td>
+<td role="cell" data-label="Product">{{ row.asset.product }}<br><span class="muted">{{ row.asset.ecosystem or 'No ecosystem' }}</span></td>
+<td role="cell" data-label="Version">{% if row.asset.version %}{{ row.asset.version }}{% elif not is_commit_only(row.asset) %}{{ badge('Version unknown', 'warning') }} Check the installed version.{% endif %}</td>
+<td role="cell" data-label="Last scan coverage">{% if row.coverage %}{{ applicability_badge(row.coverage) }}{% else %}<span class="muted">Evaluated; review findings and source status</span>{% endif %}{% if row.reason %}<br><span class="muted">{{ row.reason }}</span>{% endif %}</td>
 </tr>{% endfor %}</tbody>
 </table>
 {% endcall %}

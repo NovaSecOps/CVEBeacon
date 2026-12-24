@@ -164,7 +164,7 @@ def test_unknown_client_has_an_empty_report(tmp_path):
         assert "Export XLSX" not in chooser.text
         response = client.get(PAGE, query_string={"client": "Unknown"})
         assert response.status_code == 200
-        assert "No detected technologies" in response.text
+        assert "No saved detections" in response.text
         assert client.get(EXPORT, query_string={"client": "Unknown", "format": "bin"}).status_code == 400
     finally:
         app.extensions["dashboard_jobs"].shutdown()
@@ -308,7 +308,7 @@ def test_correlation_and_status(seeded):
     other = technology(report, "c.example")
     assert other["status"] == "ready" and other["cves"] == [] and other["current_count"] is None
     rendered = page(seeded).text
-    assert "5 detected technologies are not covered by CVE scans" in rendered
+    assert "5 detections are not covered by CVE scans" in rendered
     assert "CVEs (3)" in rendered and "91.00%" in rendered and "Fixed versions" in rendered
     assert f'/watch/cve/{id_for(1)}' in rendered
     assert re.search(r'stat-value">1</span><span class="stat-label">Critical', rendered)
@@ -542,8 +542,8 @@ def test_report_limits_keep_counts_and_export_all_technologies(seeded, monkeypat
     response = page(seeded)
     assert "Showing the first" in response.text and "Counts include all matching CVEs" in response.text
     assert response.text.count('scope="row"') == 2 and "CVEs (3)" in response.text
-    assert "Showing 2 of 6 technologies." in response.text
-    assert "Showing the first 2 of 6 matching technology rows at 3 sites." in response.text
+    assert "Showing 2 of 6 detections." in response.text
+    assert "Showing the first 2 of 6 matching detections at 3 sites." in response.text
     assert id_for(1) in response.text and id_for(2) not in response.text
     result = export(seeded)
     assert result.headers["X-CVEBeacon-Report-Truncated"] == "true"
@@ -741,7 +741,7 @@ def test_grouped_report_has_site_summaries_and_row_details(seeded):
     groups = re.findall(r'<details class="product-group report-site-group"([^>]*)>', text)
     assert len(groups) == 3
     assert groups[0].strip() == "open" and groups[1:] == ["", ""]
-    assert "a.example" in text and "2 technologies" in text and "3 CVEs in window" in text
+    assert "a.example" in text and "2 detections" in text and "3 CVEs in window" in text
     assert text.count('<table class="tech-report-table tech-report-site-table">') == 3
     assert text.count("<summary>Row details</summary>") == 6
     assert "Total current CVEs" in text and "Max CVSS" in text
@@ -883,7 +883,7 @@ def test_printable_view_hides_the_shell_and_expands_groups(seeded):
 
 def test_empty_report_keeps_export_actions(seeded):
     text = seeded[1].get(PAGE, query_string={"client": "Unknown"}).text
-    assert "No detected technologies yet" in text
+    assert "No saved detections yet" in text
     assert "Export XLSX" in text and "Export CSV" in text and "Export JSON" in text
     assert "Printable view" in text
 
@@ -912,12 +912,12 @@ def test_valid_long_saved_label_renders_without_a_managed_key(tmp_path):
 
 def test_printable_empty_states_are_text_only(seeded):
     filtered = page(seeded, print="1", filters="1", site="b.example", category="web-server").text
-    assert "No technologies match this report" in filtered
+    assert "No detections match this report" in filtered
     state = filtered.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
     assert "<a " not in state and "Clear filters" not in state
 
     empty = seeded[1].get(PAGE, query_string={"client": "Unknown", "print": "1"}).text
-    assert "No detected technologies yet" in empty
+    assert "No saved detections yet" in empty
     state = empty.split('<div class="empty-state">', 1)[1].split("</div>", 1)[0]
     assert "<a " not in state and "Open Detection" not in state
 
@@ -2058,7 +2058,7 @@ def test_report_preserves_site_headers_beyond_detail_limit(seeded, monkeypatch):
     monkeypatch.setattr(tech_report, "PAGE_ROWS", 1)
     for response in (page(seeded), page(seeded, print="1")):
         summary = response.text.partition('class="group-title">z.example</span>')[2].split("</summary>")[0]
-        assert "1 technology" in summary and "1 CVE in window" in summary and "Critical" in summary
+        assert "1 detection" in summary and "1 CVE in window" in summary and "Critical" in summary
         assert id_for(50) not in response.text
 
 
@@ -2325,9 +2325,9 @@ def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeyp
     totals = []
     for number in range(1, 7):
         visible = re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text)
-        noun = "technology" if len(visible) == 1 else "technologies"
+        noun = "detection" if len(visible) == 1 else "detections"
         totals.append(int(re.search(rf"Page {number} of (\d+) · {len(visible)} {noun} on this page", text)[1]))
-        assert 'Showing 6 of 6 technologies' not in text and '6 technologies at 3 sites' in text
+        assert 'Showing 6 of 6 detections' not in text and '6 detections at 3 sites' in text
         rows.extend(visible)
         link = re.search(r'href="([^"]+)">Next</a>', text)
         if not link:
@@ -2352,3 +2352,13 @@ def test_confidence_uses_product_colours_and_whole_heading(seeded):
         assert rule and "white-space: nowrap" in rule[1]
     badges = re.search(r"\.tech-report-table \.badge \{([^}]+)\}", css)
     assert badges and "max-width: 100%" in badges[1] and "white-space: normal" in badges[1]
+
+
+def test_detection_counts_keep_export_fields(seeded):
+    assert "6 detections at 3 sites" in page(seeded, window="all").text
+    assert "6 detections · 3 sites" in page(seeded, window="all", print="1").text
+    assert len(export(seeded, window="all").json["technologies"]) == 6
+    book = load_workbook(BytesIO(export(seeded, "xlsx", window="all").data))
+    assert book["Technologies"]["A6"].value == "Detections"
+    assert book["Technologies"]["B6"].value == 6
+    assert book["By site"]["C7"].value == "Technology rows"

@@ -29,7 +29,7 @@ from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.sync import sync_watch
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from test_watch_statements import docx_bytes
-from watch_support import NOW as SYNC_NOW, mock_client, write_config
+from watch_support import NOW as SYNC_NOW, dashboard_users, mock_client, write_config
 
 PASSWORD = "Synthetic dashboard watch password"
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
@@ -93,7 +93,7 @@ def seeded(tmp_path: Path, *, identity: str = "open", sources=("nvd", "euvd", "e
         extra=f'[watch.reporting]\nidentity = "{identity}"\n',
         channels=CHANNELS,
     )
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add(
         "admin",
         password=PASSWORD,
@@ -202,6 +202,30 @@ def seeded(tmp_path: Path, *, identity: str = "open", sources=("nvd", "euvd", "e
 @pytest.fixture
 def watch(tmp_path):
     return seeded(tmp_path)
+
+
+def test_known_cve_links_to_exact_stored_findings_for_all_clients(watch):
+    config, _, _, app, client = watch
+    store = StateStore(config.database_path)
+    cve = "CVE-2026-0001"
+    for owner, vuln in (
+        ("Alder", Vulnerability(advisory_id="GHSA-AAAA-BBBB-CCCC", aliases=(cve.lower(),))),
+        ("Other", Vulnerability(cve + "0")),
+        ("Birch", Vulnerability(cve)),
+    ):
+        asset = Asset(owner.lower(), "Acme", "Widget", "1", client=owner)
+        finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "Match")
+        store.record_scan([QueryResult(asset, (finding,), ())])
+    login(client, "reader")
+    page = client.get("/watch/cve/" + cve).text.split("Clients with matching assets")[1]
+    link = re.search(r'href="([^"]+)">View stored findings for all clients</a>', page)
+    assert link and link[1] == f"/findings?exact_cve={cve}"
+    findings = client.get(link[1]).text
+    assert "of 2 matching findings" in findings and "Historical observation" in findings
+    assert "Alder" in findings and "Birch" in findings and "GHSA-AAAA-BBBB-CCCC" in findings
+    forbidden = app.test_client()
+    login(forbidden, "nobody")
+    assert forbidden.get("/watch/cve/" + cve).status_code == forbidden.get(link[1]).status_code == 403
 
 
 def seed_explorer_clients(config):
@@ -657,16 +681,16 @@ def test_events_filters_and_pagination(watch):
     login(client, "reader")
     first = client.get("/watch/events")
     assert first.status_code == 200
-    assert first.text.count('href="/watch/cve/') == 50
+    assert first.text.count('data-label="CVE"><a href="/watch/cve/') == 50
     assert "Page 1" in first.text and '>Next</a>' in first.text
     assert "<summary>Filter</summary>" in first.text
     second = client.get("/watch/events?page=2")
     assert second.status_code == 200
-    assert second.text.count('href="/watch/cve/') == 13
+    assert second.text.count('data-label="CVE"><a href="/watch/cve/') == 13
     assert "Page 2" in second.text and '>Previous</a>' in second.text
     empty = client.get("/watch/events?page=3")
     assert empty.status_code == 200
-    assert empty.text.count('href="/watch/cve/') == 0
+    assert empty.text.count('data-label="CVE"><a href="/watch/cve/') == 0
     for path in (
         "/watch/events?page=0",
         "/watch/events?page=abc",
@@ -710,7 +734,7 @@ def test_events_filter_results(watch, query, expected):
     login(client, "reader")
     response = client.get("/watch/events?" + query)
     assert response.status_code == 200
-    assert response.text.count('href="/watch/cve/') == expected
+    assert response.text.count('data-label="CVE"><a href="/watch/cve/') == expected
 
 
 @pytest.mark.parametrize(
@@ -1214,8 +1238,12 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
         with store.transaction() as db:
             db.execute("UPDATE watch_delivery SET status=?, attempts=? WHERE event_id=?",
                        (status, attempts, event.id))
-        assert label in cell()
+        delivery = cell()
+        assert label in delivery
+        assert ('href="/watch/cve/CVE-2026-0001#events"' in delivery) == (status in {"pending", "failed"})
+        assert ("Latest recorded failure" in delivery) == (status == "failed")
         detail = client.get("/watch/cve/CVE-2026-0001").text
+        assert 'id="events"' in detail
         assert f"hook: {label} ({attempts} attempt{'s' if attempts != 1 else ''})" in detail
         assert f"hook · {label}: " in client.get("/").text
         if status == "sending":
@@ -1227,10 +1255,47 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
     with store.transaction() as db:
         db.execute("DELETE FROM watch_delivery WHERE event_id=?", (event.id,))
     assert "No deliveries recorded." in cell() and "Sent" not in cell()
+    assert "#events" not in cell() and "Latest recorded failure" not in cell()
     with store.transaction() as db:
         db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
                        [(event.id, str(i), "sent", NOW.isoformat()) for i in range(21)])
     assert "Additional channel deliveries are not shown." in cell() and "Sent" not in cell()
+    assert "Latest recorded failure" not in cell()
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed' WHERE event_id=? AND channel='0'", (event.id,))
+    assert "Latest recorded failure in partial results 2026-11-03 12:00 UTC" in cell()
+
+
+def test_alert_failure_time_uses_only_matching_channel_states(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    cve = "CVE-2026-0001"
+    event = store.events(cve=cve)[0]
+    with store.transaction() as db:
+        db.executemany(
+            "INSERT INTO watch_delivery(event_id,channel,status,attempts,last_error,updated_at) VALUES(?,?,?,?,?,?)",
+            [(event.id, channel, status, attempts, "private error", NOW.replace(hour=hour).isoformat())
+             for channel, status, attempts, hour in [
+                 ("mail", "failed", 1, 9), ("chat", "failed", 10, 11),
+                 ("other", "ambiguous", 1, 15), ("done", "sent", 1, 16)]],
+        )
+
+    def cell(**filters):
+        page = client.get("/watch/events", query_string=dict(cve=cve, **filters)).text
+        assert "private error" not in page and "Reported by seed" in page
+        return page.split('data-label="Delivery">')[1].split("</td>")[0]
+
+    before = store.event_deliveries([event.id]), store.reported_marks({cve})
+    assert "Latest recorded failure 2026-11-03 11:00 UTC" in cell()
+    assert "Latest recorded failure 2026-11-03 09:00 UTC" in cell(channel="mail")
+    assert "Latest recorded failure 2026-11-03 09:00 UTC" in cell(state="failed")
+    assert "Latest recorded failure 2026-11-03 11:00 UTC" in cell(state="given_up")
+    waiting = cell(channel="hook")
+    assert "Waiting" in waiting and "#events" in waiting and "failure" not in waiting
+    assert before == (store.event_deliveries([event.id]), store.reported_marks({cve}))
+    store.reset_failed("mail")
+    reset = cell(channel="mail")
+    assert "Failed" in reset and "#events" in reset and "1970" not in reset and "Latest recorded failure" not in reset
 
 
 def test_older_alerts_only_promise_recent_channel_details(watch):

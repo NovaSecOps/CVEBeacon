@@ -16,13 +16,17 @@ from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, Healt
 from cvebeacon.state import StateStore
 
 
-@pytest.fixture
-def setup(tmp_path):
+def dashboard_config(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[inventory]\npath='inventory.csv'\n[state]\ndatabase='state.db'\n[output]\ndirectory='reports'\n[sources]\n" +
                     "\n".join(f"{name}_enabled=false" for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")), encoding="utf-8")
     (tmp_path / "inventory.csv").write_text("asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
-    config = load_config(path)
+    return load_config(path)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    config = dashboard_config(tmp_path)
     store = StateStore(config.database_path)
     app = dashboard.create_app(config)
     return config, store, app.test_client()
@@ -194,7 +198,7 @@ def test_assets_explains_coverage_and_asset_detail_marks_active_nav(setup):
     _, store, client = setup
     store.record_scan([result()])
     assets = client.get("/assets").text
-    assert "<td>No client</td>" in assets
+    assert '<td role="cell" data-label="Client">No client</td>' in assets
     assert "Unassigned" not in assets
     assert "Coverage means whether the last scan could check an item." in assets
     assert "Unknown coverage is not the same as no vulnerabilities." in assets
@@ -204,7 +208,7 @@ def test_assets_explains_coverage_and_asset_detail_marks_active_nav(setup):
 
 def rows_for(text, asset_id):
     marker = f"/asset?asset_id={asset_id}"
-    return [row.split("</tr>", 1)[0] for row in text.split("<tr>") if marker in row]
+    return [row.split("</tr>", 1)[0] for row in text.split('<tr role="row">') if marker in row]
 
 
 def finding_sections_for(text, asset_id):
@@ -287,7 +291,7 @@ def test_unfinished_or_failed_attempt_overrides_old_success(setup):
     identifier = store.start_scan()
     assert "may be running or interrupted" in client.get("/").text
     store.finish_scan(identifier, successful=False)
-    assert "latest scan or delivery failed" in client.get("/").text
+    assert "No scan result was saved." in client.get("/").text
 
 
 @pytest.mark.parametrize("query,expected", [("q=widget", True), ("asset=a&vendor=Acme&product=Widget&version=1&cve=1234", True),

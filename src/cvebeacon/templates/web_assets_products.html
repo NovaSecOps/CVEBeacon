@@ -46,11 +46,18 @@
 
 {% macro tech_versions(group) %}{% for version, count in group['version_counts'] %}<span class="badge badge-info web-version-badge">{{ version }}</span> <span class="muted">x{{ count }}</span> {% endfor %}{% if group['undisclosed'] %}<span class="muted">version not disclosed x{{ group['undisclosed'] }}</span>{% endif %}{% endmacro %}
 {% macro tech_reported(group) %}{{ group['reported_sites'] }} of {{ group['site_count'] }} site{{ '' if group['site_count'] == 1 else 's' }}{% if group['reported_sites'] %}<div class="muted">Latest {{ watch_stamp(group['reported_at']) }}</div>{% if group['reported_changed'] %}<div><span class="badge badge-warning">Changed since reported</span></div>{% endif %}{% else %}<div class="muted">Not reported</div>{% endif %}{% endmacro %}
-{% macro tech_where(group) %}<details class="web-evidence"><summary>Sites ({{ group['site_count'] }})</summary><div class="web-evidence-panel"><ul>{% for site, version, item in group['site_rows'] %}<li>{{ site }} · {% if version %}<span class="badge badge-info web-version-badge">{{ version }}</span>{% else %}<span class="muted">version not disclosed</span>{% endif %} {{ conf_badge(item.confidence_class, item.confidence_label) }} {{ check_link(item) }}</li>{% endfor %}</ul></div></details>{% endmacro %}
+{% macro tech_sites(group) %}<ul>{% for site, version, item in group['site_rows'] %}<li>{{ site }} · {% if version %}<span class="badge badge-info web-version-badge">{{ version }}</span>{% else %}<span class="muted">version not disclosed</span>{% endif %} {{ conf_badge(item.confidence_class, item.confidence_label) }} {{ check_link(item) }}</li>{% endfor %}</ul>{% endmacro %}
+{% macro tech_where(group) %}<details class="web-evidence"><summary>Sites ({{ group['site_count'] }})</summary><div class="web-evidence-panel">{{ tech_sites(group) }}</div></details>{% endmacro %}
 {% macro tech_group(group) %}
 <details class="product-group web-tech-group">
 <summary><span class="group-title">{{ group['name'] }}</span><span class="group-meta">{{ group['site_count'] }} site{{ '' if group['site_count'] == 1 else 's' }}</span>{{ inventory_badge(group) }}<svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-<div class="group-body"><dl class="web-tech-detail"><div><dt>Versions seen</dt><dd>{{ tech_versions(group) }}</dd></div><div><dt>Confidence</dt><dd>{{ conf_badge(group['class'], group['label']) }}</dd></div><div><dt>Known CVEs</dt><dd>{{ cve_cell(group['cve']) }}</dd></div><div><dt>Reported</dt><dd>{{ tech_reported(group) }}</dd></div><div><dt>Where</dt><dd>{{ tech_where(group) }}</dd></div></dl></div>
+<div class="group-body"><dl class="web-tech-detail">
+<div><dt>Sites</dt><dd class="web-evidence-panel" tabindex="0" role="region" aria-label="Sites for {{ group['name'] }}">{{ tech_sites(group) }}</dd></div>
+<div><dt>Versions seen</dt><dd>{{ tech_versions(group) }}</dd></div>
+<div><dt>Confidence</dt><dd>{{ conf_badge(group['class'], group['label']) }}</dd></div>
+<div><dt>Known CVEs</dt><dd>{{ cve_cell(group['cve']) }}</dd></div>
+<div><dt>Reported</dt><dd>{{ tech_reported(group) }}</dd></div>
+</dl></div>
 </details>
 {% endmacro %}
 
@@ -76,6 +83,11 @@
 {% if not client %}
 {{ client_chooser('web.products') }}
 {% elif document %}
+{% if archive %}
+{% call callout('info', 'You can restore this removed client') %}
+<p><a href="{{ url_for('client_inventory.removed_detail', archive=archive) }}">Preview</a> the saved copy of {{ client }}. Adding products will block the restore.</p>
+{% endcall %}
+{% endif %}
 {% call stat_grid() %}
 {{ stat(total_products, 'Detected products', chips['with_version'] ~ ' with a version') }}
 {{ stat(chips['monitored'], 'Monitored', chips['monitored'] ~ ' of ' ~ total_products ~ ' products', href=url_for('web.products', client=client, view=flt['view'], inv='monitored')) }}

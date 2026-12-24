@@ -1137,7 +1137,7 @@ def run_smtp_test(
         auth=auth,
         eightbitmime=eightbitmime,
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         if trusted and certificate is not None:
@@ -1217,7 +1217,7 @@ def test_smtp_test_message_is_quoted_printable(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = FakeSMTPServer(("127.0.0.1", 0), FakeSMTPHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         config = make_config(
@@ -1287,7 +1287,7 @@ def test_smtp_authentication_gives_up_after_three_attempts(tmp_path, monkeypatch
     server = FakeSMTPServer(
         ("127.0.0.1", 0), FakeSMTPHandler, auth=("beacon", "right-password")
     )
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         config = make_config(
@@ -2369,7 +2369,7 @@ def test_request_once_stops_a_slow_drip_body(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = SlowDripServer(("127.0.0.1", 0), SlowDripHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         client = HttpClient(HttpConfig(retries=0))
@@ -3140,7 +3140,7 @@ def test_fake_smtp_server_unstuffs_leading_dots(tmp_path, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", REAL_CONNECT)
     monkeypatch.setattr(socket, "getaddrinfo", loopback_getaddrinfo)
     server = FakeSMTPServer(("127.0.0.1", 0), FakeSMTPHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
     try:
         client = smtplib.SMTP("127.0.0.1", server.server_address[1], timeout=5)

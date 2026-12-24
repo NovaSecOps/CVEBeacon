@@ -1,8 +1,66 @@
 from __future__ import annotations
 
+from functools import partial
+import os
 import socket
+import subprocess
 
 import pytest
+
+
+@pytest.fixture(scope="session", autouse=True)
+def compiled_templates():
+    """Reuse only Jinja bytecode. Each app still has its own environment and globals.
+
+    Autoescape and filters on constant text are fixed by the first compilation.
+    """
+    from flask import Flask
+    from jinja2 import BytecodeCache
+
+    class Templates(BytecodeCache):
+        def __init__(self):
+            self.code = {}
+
+        def load_bytecode(self, bucket):
+            bucket.code = self.code.get((bucket.key, bucket.checksum))
+
+        def dump_bytecode(self, bucket):
+            self.code[bucket.key, bucket.checksum] = bucket.code
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(Flask.jinja_options, "bytecode_cache", Templates())
+        yield
+
+
+@pytest.fixture(autouse=True)
+def empty_schedule(monkeypatch):
+    """Keep the default dashboard and doctor probes read-only, including after reloads."""
+    from cvebeacon import cli, dashboard_ops
+
+    def read(args, **kwargs):
+        if args == ["crontab", "-l"]:
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        if args[:2] in (["systemctl", "show"], ["schtasks", "/Query"]):
+            return subprocess.CompletedProcess(args, 1, b"", b"not found")
+        pytest.fail("schedule changes require an explicit fake runner")
+
+    runner, default = dashboard_ops._runner, subprocess.run
+
+    def dashboard_runner():
+        run = runner()
+        return read if run is default else run
+
+    monkeypatch.setattr(dashboard_ops, "_runner", dashboard_runner)
+    monkeypatch.setattr(cli, "status", partial(cli.status, run=read))
+
+
+@pytest.fixture
+def empty_child_crontab(tmp_path, monkeypatch):
+    """The POSIX doctor subprocess cannot inherit a Python fixture."""
+    script = tmp_path / "crontab"
+    script.write_text("#!/bin/sh\n[ \"$1\" = -l ]\n", encoding="utf-8", newline="\n")
+    script.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
 
 
 @pytest.fixture(autouse=True)

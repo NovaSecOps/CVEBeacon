@@ -14,7 +14,8 @@ from cvebeacon.config import AppConfig, DashboardConfig, WatchConfig, load_confi
 from cvebeacon.errors import ConfigurationError, PasswordCheckUnavailable
 from cvebeacon.watch.permissions import PERMISSIONS
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
-from test_dashboard import setup
+from test_dashboard import dashboard_config, setup
+from watch_support import dashboard_users
 
 PASSWORD = "Synthetic account password 123"
 
@@ -27,9 +28,9 @@ def submit(client, path, **values):
 
 
 @pytest.fixture
-def accounts(setup):
-    config = setup[0]
-    users = UserStore(config.watch.users_database)
+def accounts(tmp_path):
+    config = dashboard_config(tmp_path)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     users.add("reader", password=PASSWORD)
     app = dashboard.create_app(config)

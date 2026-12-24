@@ -245,11 +245,11 @@ Unavailable
 {% endif %}
 
 {% if printable %}
-<p class="summary-line report-print-summary">{{ summary['technologies'] }} technologies · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored</p>
+<p class="summary-line report-print-summary">{{ summary['technologies'] }} detection{{ '' if summary.technologies == 1 else 's' }} · {{ summary['sites'] }} sites · {{ summary['cves'] }} CVEs in window · {{ summary['critical'] }} critical · {{ summary['high'] }} high · {{ summary['cisa_kev'] }} CISA KEV · {{ summary['eu_kev'] }} EU KEV{% if vulncheck_on %} · {{ summary['vulncheck_kev'] }} VulnCheck KEV{% endif %} · {{ summary['active'] }} actively exploited · {{ summary['monitored'] }} monitored · {{ summary['unmonitored'] }} not monitored</p>
 {% else %}
 {% call stat_grid() %}
-{{ stat(summary['technologies'], 'Technologies', 'Matching technology rows') }}
-{{ stat(summary['sites'], 'Sites', 'With matching technologies') }}
+{{ stat(summary['technologies'], 'Detections', 'One product on one site') }}
+{{ stat(summary['sites'], 'Sites', 'With matching detections') }}
 {{ stat(summary['cves'], 'CVEs in window', 'Distinct CVE IDs') }}
 {{ stat(summary['critical'], 'Critical', 'CVEs in window', tone='critical' if summary['critical'] else none) }}
 {{ stat(summary['cisa_kev'], 'CISA KEV', 'CVEs in window', tone='warning' if summary['cisa_kev'] else none) }}
@@ -300,7 +300,7 @@ Unavailable
     </fieldset>
     <label class="tech-report-checkbox">
       <input type="checkbox" name="show_empty" value="1"{% if filters['show_empty'] %} checked{% endif %}>
-      Show technologies with no CVEs in the window
+      Show detections with no CVEs in the window
     </label>
   </fieldset>
   <div class="filter-actions">{{ button('Apply filters') }} {{ link_button('Reset', reset_url, kind='secondary') }}</div>
@@ -308,8 +308,8 @@ Unavailable
 </details>
 
 <p class="summary-line">{% if page_count > 1 %}
-{{ summary.technologies }}{% if summary.technologies != report.total_technologies %} of {{ report.total_technologies }}{% endif %} technologies at {{ summary.sites }} site{{ '' if summary.sites == 1 else 's' }}.
-{% elif report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} technologies{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved technologies for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
+{{ summary.technologies }}{% if summary.technologies != report.total_technologies %} of {{ report.total_technologies }}{% endif %} detections at {{ summary.sites }} site{{ '' if summary.sites == 1 else 's' }}.
+{% elif report['total_technologies'] %}Showing {{ report['technologies'] | length }} of {{ report['total_technologies'] }} detection{{ '' if report.total_technologies == 1 else 's' }}{% if not report['rows_capped'] %} at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}{% endif %}.{% else %}No saved detections for this client.{% endif %}{% if active_filter_count %} <a href="{{ reset_url }}">Clear filters</a>{% endif %}</p>
 
 {% if filter_chips %}
 <ul class="filter-chips" aria-label="Active filters">{% for chip in filter_chips %}<li><a class="filter-chip" href="{{ chip['url'] }}">{{ chip['label'] }} <span aria-hidden="true">×</span><span class="visually-hidden">Remove this filter</span></a></li>{% endfor %}<li><a class="filter-chip" href="{{ reset_url }}">Clear all</a></li></ul>
@@ -322,13 +322,13 @@ Unavailable
 
 {% if report.unmonitored %}
 {% call callout('info') %}
-<p>{{ report.unmonitored }} detected {{ 'technology is' if report.unmonitored == 1 else 'technologies are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
+<p>{{ report.unmonitored }} {{ 'detection is' if report.unmonitored == 1 else 'detections are' }} not covered by CVE scans, so no CVEs are shown for {{ 'it' if report.unmonitored == 1 else 'them' }}. <a href="{{ web_url }}">Open Web assets to add technologies to inventory</a>.</p>
 {% endcall %}
 {% endif %}
 {% if report.rows_capped or report.cves_capped %}
 {% call callout('info') %}
-{% if report.rows_capped %}<p>Showing the first {{ report['technologies'] | length }} of {{ summary['technologies'] }} matching technology rows at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}. XLSX and JSON include all matching technologies.</p>{% endif %}
-{% if report.cves_capped %}<p>The page shows up to {{ page_cves }} CVEs per technology row.{% if not report.findings_capped %} Counts include all matching CVEs.{% endif %}</p>{% endif %}
+{% if report.rows_capped %}<p>Showing the first {{ report['technologies'] | length }} of {{ summary['technologies'] }} matching detections at {{ summary['sites'] }} site{{ '' if summary['sites'] == 1 else 's' }}. XLSX and JSON include all matching detections.</p>{% endif %}
+{% if report.cves_capped %}<p>The page shows up to {{ page_cves }} CVEs per detection.{% if not report.findings_capped %} Counts include all matching CVEs.{% endif %}</p>{% endif %}
 {% endcall %}
 {% endif %}
 
@@ -336,7 +336,7 @@ Unavailable
 {% if view == 'tech' and not printable %}
 {% if page_count > 1 %}
 {% set visible = flat_rows|length %}
-{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' technology' if visible == 1 else ' technologies') ~ ' on this page', previous_url, next_url, 'technologies') }}
+{{ pagination(page ~ ' of ' ~ page_count ~ ' · ' ~ visible ~ (' detection' if visible == 1 else ' detections') ~ ' on this page', previous_url, next_url, 'detections') }}
 {% endif %}
 {{ flat_table() }}
 {% else %}
@@ -344,20 +344,20 @@ Unavailable
 <details class="product-group report-site-group"{% if group['open'] %} open{% endif %}>
 <summary>
   <span class="group-title">{{ group['site'] }}</span>
-  <span class="group-meta">{{ group['count'] }} technolog{{ 'y' if group['count'] == 1 else 'ies' }}</span>
+  <span class="group-meta">{{ group['count'] }} detection{{ '' if group['count'] == 1 else 's' }}</span>
   <span class="group-meta">{% if group['window_count'] is none %}CVE counts unavailable{% else %}{{ group['window_count'] }} CVE{{ '' if group['window_count'] == 1 else 's' }} in window{% endif %}</span>
   {{ severity_badge(group['severity']) }}
   <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg>
 </summary>
-<div class="group-body">{% if group.rows %}{{ site_table(group) }}{{ site_cards(group) }}{% else %}<p>Filter by this site to see its technologies.</p>{% endif %}</div>
+<div class="group-body">{% if group.rows %}{{ site_table(group) }}{{ site_cards(group) }}{% else %}<p>Filter by this site to see its detections.</p>{% endif %}</div>
 </details>
 {% endfor %}
 {% endif %}
 {% else %}
 {% if report['total_technologies'] %}
-{{ empty_state('No technologies match this report', 'No saved technologies match these filters. Clear the filters or choose a wider time window.', none if printable else reset_url, none if printable else 'Clear filters') }}
+{{ empty_state('No detections match this report', 'No saved detections match these filters. Clear the filters or choose a wider time window.', none if printable else reset_url, none if printable else 'Clear filters') }}
 {% else %}
-{{ empty_state('No detected technologies yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', none if printable else url_for('web.detection', client=report.client), none if printable else 'Open Detection') }}
+{{ empty_state('No saved detections yet', 'Detection results are hints for review, not proof of what is installed. Run detection after saving an authorised site.', none if printable else url_for('web.detection', client=report.client), none if printable else 'Open Detection') }}
 {% endif %}
 {% endif %}
 {% endif %}

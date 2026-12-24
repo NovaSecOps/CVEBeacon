@@ -553,6 +553,13 @@ def test_steps_are_in_the_documented_order():
     ]
 
 
+def test_explicit_managed_inventory_comes_first():
+    config = replace(unit_config(), managed_inventory_explicit=True)
+    assert [item.id for item in steps_for(config)] == [
+        "inventory", "sources", "channel", "rule", "schedule", "backup",
+    ]
+
+
 def test_actions_without_an_endpoint_get_no_link():
     endpoints = BASE_ENDPOINTS - {"operations.schedule"}
     item = step(steps_for(unit_config(), viewer=make_viewer(endpoints=endpoints)),
@@ -756,6 +763,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     page = app.test_client().get("/")
     assert page.status_code == 200
     assert "0 of 6 steps done" in page.text
+    assert "Next step · Download the first Watch data" in page.text
     assert 'id="getting-started" open' in page.text
     for title in (
         "Download the first Watch data",
@@ -767,6 +775,7 @@ def test_fresh_watch_install_renders_every_step_to_do(tmp_path):
     ):
         assert title in page.text
     checklist = checklist_text(page.text)
+    assert "/inventory/add" not in checklist.split("</li>", 1)[0]
     assert "setup-unknown" not in checklist
     assert '<li class="setup-step setup-todo" id="setup-inventory">' in checklist
     assert "Add a client" not in page.text
@@ -786,6 +795,16 @@ def test_home_get_does_not_create_scan_database_sidecars(tmp_path):
             assert not sidecar.exists(), sidecar
 
 
+def test_home_starts_with_a_configured_but_missing_inventory(tmp_path):
+    _, app = make_app(tmp_path, inventory=True)
+    page = app.test_client().get("/").text
+    assert "0 of 6 steps done" in page
+    assert "Next step · Add inventory" in page
+    assert re.findall('id="setup-([a-z]+)"', checklist_text(page)) == [
+        "inventory", "sources", "channel", "rule", "schedule", "backup",
+    ]
+
+
 def test_fresh_scan_install_marks_an_existing_inventory_done(tmp_path):
     (tmp_path / "missing-inventory.csv").write_text(
         "asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
@@ -793,6 +812,7 @@ def test_fresh_scan_install_marks_an_existing_inventory_done(tmp_path):
     page = app.test_client().get("/")
     assert page.status_code == 200
     assert "1 of 6 steps done" in page.text
+    assert "Next step · Turn on watching and get the first data" in page.text
     assert INVENTORY_PRESENT in page.text
     assert "Turn on watching and get the first data" in page.text
     assert "Watch mode is off" in page.text
@@ -1016,7 +1036,11 @@ def test_home_inventory_action_links_to_inventory_add(tmp_path):
     client = app.test_client()
     login(client)
     checklist = checklist_text(client.get("/").text)
-    assert 'href="/inventory/add">Add inventory</a>' in checklist
+    first, rest = checklist.split("</li>", 1)
+    assert "Run the first sync" in first
+    assert 'href="/inventory/add">Add inventory</a>' in first
+    assert "A scan can start right after you save." in first
+    assert 'href="/inventory/add">Add inventory</a>' in rest
 
 
 def test_rendered_checklist_avoids_banned_words(tmp_path):

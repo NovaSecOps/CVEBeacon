@@ -25,7 +25,8 @@ from cvebeacon.rule_builder import (
 )
 from cvebeacon.watch.records import CVSSEntry, KEVFields, Product, WatchRecord
 from cvebeacon.watch.rules import CONDITION_SCHEMA, parse_condition, rule_hash
-from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from cvebeacon.watch.users import BOOTSTRAP
+from watch_support import dashboard_users
 
 PASSWORD = "Synthetic rule builder password"
 CHANNEL = {
@@ -70,7 +71,7 @@ def write_app(tmp_path, rules=(), channels=None, sources=None, watch_enabled=Tru
         "asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8", newline="\n"
     )
     config = load_config(path)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     app = dashboard.create_app(config)
     client = app.test_client()
@@ -423,6 +424,37 @@ def test_rules_render_hook_is_lazy_and_skips_an_absent_builder_module(monkeypatc
     assert dashboard_config._rule_builder_render_context("rules", {}, 1) == {}
 
 
+@pytest.mark.parametrize("rules", [[], [model_rule({"kev": "cisa"})]])
+def test_watch_product_starts_only_the_new_rule(tmp_path, rules):
+    config, _, client = write_app(tmp_path, rules)
+    before = config.config_path.read_bytes()
+    index = len(rules)
+    normal = client.get("/config/rules").text
+    assert "Leave this rule empty to skip it." in normal
+    assert selected_use(normal, index, "product") == ""
+    page = client.get("/config/rules?new=product")
+    assert selected_use(page.text, index, "product") == "include"
+    assert re.search(fr'id="b{index}_product_value"[^>]* autofocus', page.text)
+    if rules:
+        assert '<details class="new-rule" open>' in page.text
+        assert selected_use(page.text, 0, "product") == ""
+        assert selected_use(page.text, 0, "kev") == "include"
+    data = page_form(page.text)
+    assert not data[f"g{index}_name"] and f"b{index}_channels" not in data
+    assert "Nothing has changed" in client.post("/config/rules", data=data).text
+    data[f"b{index}_product_value"] = "Widget"
+    unnamed = client.post("/config/rules", data=data)
+    assert unnamed.status_code == 400
+    assert f'<a href="#control-g{index}_name">Enter a name for this rule.</a>' in unnamed.text
+    assert re.search(fr'<input[^>]* id="control-g{index}_name"', unnamed.text)
+    assert re.search(fr'id="b{index}_product_value"[^>]* value="Widget"', unnamed.text)
+    data[f"g{index}_name"] = "widgets"
+    data[f"b{index}_channels"] = "email"
+    preview_page = client.post("/config/rules", data=data)
+    assert preview_page.status_code == 200 and "Widget" in preview_page.text
+    assert config.config_path.read_bytes() == before
+
+
 def test_initial_builder_values_channels_and_events(tmp_path):
     rule = {
         "name": "example",
@@ -487,7 +519,8 @@ def test_noop_save_keeps_every_rule_and_the_document_equal(tmp_path):
     saved = confirm(client, response)
     assert saved.status_code == 303
     notice = client.get(saved.location).text
-    assert notice.count("Saved. Rules apply on the next run.") == 1
+    assert notice.count("Nothing changed.") == 1
+    assert "Saved. Rules apply on the next run." not in notice
     assert "Saved</" not in notice.split('class="callout', 1)[-1].split("</p>", 1)[0]
     assert config.config_path.read_bytes() == before_bytes
     after = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
@@ -537,7 +570,9 @@ def test_editing_one_rule_leaves_the_others_and_rule_hashes_alone(tmp_path):
     data["b0_cvss_min_value"] = "9.5"
     response = client.post("/config/rules", data=data)
     assert response.status_code == 200, response.text
-    assert confirm(client, response).status_code == 303
+    result = confirm(client, response)
+    assert result.status_code == 303
+    assert client.get(result.location).text.count("Saved. Rules apply on the next run.") == 1
     saved = load_config(config.config_path)
     assert saved.watch.rules[0].condition == parse_condition({"cvss_min": 9.5})
     assert saved.watch.rules[1] == before_second
