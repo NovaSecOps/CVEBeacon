@@ -22,6 +22,7 @@ from .config import AppConfig, WATCH_SOURCES
 from .dashboard_jobs import MAX_HISTORY
 from .dashboard_ops import _schedule_snapshot, schedule_scan_state
 from .errors import CVEBeaconError
+from .locking import OperationLock
 from .managed_inventory import has_managed_inventory
 from .watch.reported import format_timestamp
 
@@ -534,6 +535,9 @@ def _timer_status(config: AppConfig):
         # A schedule saved after its time has passed starts at the next check.
         changed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) if path.exists() else due
         overdue = (start or saved.eligible_since) and max(due, changed) + timedelta(minutes=30) <= now
+        if overdue and any(row["state"] == "active" for row in OperationLock(config, "run").snapshots()):
+            timer["running"] = True
+            overdue = False
         timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
                      next_run=format_timestamp(upcoming.isoformat()),
                      overdue=format_timestamp((start or due).isoformat()) if overdue else None)

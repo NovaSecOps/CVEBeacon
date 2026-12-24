@@ -27,6 +27,7 @@ from .errors import SchedulingError
 LOG = logging.getLogger("cvebeacon")
 
 WINDOWS_TASK = "CVEBeacon Monitor"
+WINDOWS_OEM = "oem"
 CRON_BEGIN = "# BEGIN CVEBEACON MANAGED"
 CRON_END = "# END CVEBEACON MANAGED"
 CRON_SEPARATOR = "# CVEBEACON SEPARATOR ADDED"
@@ -525,6 +526,7 @@ def should_run_scheduled(data_directory: str | Path, now: datetime | None = None
     with _schedule_directory(data_directory) as directory, _schedule_lock(directory):
         schedule, exists = _read_timer_schedule(directory)
         if schedule.paused_at is not None:
+            LOG.info("scheduled run skipped: schedule is paused")
             return False
         baseline = schedule.eligible_since
         if schedule.every_hours is None and schedule.last_start is None and baseline is None:
@@ -534,6 +536,8 @@ def should_run_scheduled(data_directory: str | Path, now: datetime | None = None
             _write_timer_schedule(directory, replace(
                 schedule, eligible_since=baseline, last_start=current if due else schedule.last_start,
             ))
+        if not due:
+            LOG.info("scheduled run not due")
         return due
 
 
@@ -1234,10 +1238,19 @@ def _host_system(system: str) -> str:
     return resolved
 
 
-def _command_text(value) -> str:
+def _command_text(value, *, windows=False) -> str:
     if isinstance(value, bytes):
         if value.startswith((b"\xff\xfe", b"\xfe\xff")):
             return value.decode("utf-16", errors="replace")
+        if windows:
+            if value[1:2] == b"\x00":
+                return value.decode("utf-16-le", errors="replace")
+            if value.startswith(b"\x00"):
+                return value.decode("utf-16-be", errors="replace")
+            try:
+                return value.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                return value.decode(WINDOWS_OEM, errors="replace")
         return value.decode("utf-8", errors="replace")
     return value or ""
 
@@ -1265,8 +1278,8 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
             check=False,
             stdin=subprocess.DEVNULL,
         )
-        stdout = _command_text(getattr(result, "stdout", ""))
-        stderr = _command_text(getattr(result, "stderr", ""))
+        stdout = _command_text(getattr(result, "stdout", ""), windows=True)
+        stderr = _command_text(getattr(result, "stderr", ""), windows=True)
         if result.returncode == 0:
             summary = _describe_windows_xml(stdout)
             return summary or stdout.strip()
@@ -1339,6 +1352,11 @@ def set_paused(config, paused: bool, *, timer=False, system="auto", run=subproce
         summary, match = _cron_status(text)
     state = installed_scan_state(summary, config.config_path, windows=windows)
     if state in {"none", "unknown"}:
+        if not windows and match and shlex.join(["--config", str(config.config_path)]) + " " in match.group():
+            raise SchedulingError(
+                "The managed cron block was changed by hand. "
+                "Restore the original lines with crontab -e and try again."
+            )
         raise SchedulingError("no matching schedule for this configuration")
     if (state == "paused") == paused:
         return False
@@ -2188,6 +2206,10 @@ def _service_result(result: str, status: str) -> str:
         "exec-condition": "Could not start",
         "exec-format": "Could not start",
     }.get(state, "Unknown")
+
+
+def timer_leaves_schedule_to_cron(units: dict[str, str]) -> bool:
+    return (units["state"], units["boot"]) == ("Off", "No")
 
 
 def systemd_timer_status(

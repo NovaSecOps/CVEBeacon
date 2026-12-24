@@ -204,6 +204,30 @@ def watch(tmp_path):
     return seeded(tmp_path)
 
 
+def test_known_cve_links_to_exact_stored_findings_for_all_clients(watch):
+    config, _, _, app, client = watch
+    store = StateStore(config.database_path)
+    cve = "CVE-2026-0001"
+    for owner, vuln in (
+        ("Alder", Vulnerability(advisory_id="GHSA-AAAA-BBBB-CCCC", aliases=(cve.lower(),))),
+        ("Other", Vulnerability(cve + "0")),
+        ("Birch", Vulnerability(cve)),
+    ):
+        asset = Asset(owner.lower(), "Acme", "Widget", "1", client=owner)
+        finding = Finding(asset, vuln, Applicability.AFFECTED, "high", "Match")
+        store.record_scan([QueryResult(asset, (finding,), ())])
+    login(client, "reader")
+    page = client.get("/watch/cve/" + cve).text.split("Clients with matching assets")[1]
+    link = re.search(r'href="([^"]+)">View stored findings for all clients</a>', page)
+    assert link and link[1] == f"/findings?exact_cve={cve}"
+    findings = client.get(link[1]).text
+    assert "of 2 matching findings" in findings and "Historical observation" in findings
+    assert "Alder" in findings and "Birch" in findings and "GHSA-AAAA-BBBB-CCCC" in findings
+    forbidden = app.test_client()
+    login(forbidden, "nobody")
+    assert forbidden.get("/watch/cve/" + cve).status_code == forbidden.get(link[1]).status_code == 403
+
+
 def seed_explorer_clients(config):
     state = StateStore(config.database_path)
     acme = Asset("named-acme", "Acme", "Widget", "1", client="Acme")

@@ -1268,6 +1268,10 @@ def test_home_timer_distinguishes_idle_checks_from_monitoring(ops, monkeypatch):
     assert len(runner.calls) == 5
     now = now.replace(hour=8)
     assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
+    with RunLock(run_lock_path(config), command="run"):
+        head = status()
+        assert "A run is in progress" in head and "No scheduled scan" not in head
+    assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
     assert '/operations/schedule' not in status()
     login(client, "scheduler")
     assert 'href="/operations/schedule">Check schedule</a>' in status()
@@ -1405,6 +1409,32 @@ def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
         assert "Schedule is paused" in home and "No scheduled scan" not in home
 
 
+@pytest.mark.parametrize("controlled", [False, True])
+def test_dashboard_uses_cron_when_timer_is_off_and_disabled(ops, monkeypatch, controlled):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    timer = FakeSystemd(config.config_path, timer_state="inactive", unit_file_state="disabled")
+    timer.loaded_dropins = (controlled, controlled)
+    cron, _ = fake_scheduler({})
+    scheduling.install(scheduling.make_plan(config.config_path, times="05:30"), run=cron)
+    if controlled:
+        scheduling.set_paused(config, True, timer=True, run=timer)
+
+    def runner(args, **kw):
+        return (cron if args[0] == "crontab" else timer)(args, **kw)
+
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    assert "Scheduled automatically" in client.get("/operations/").text
+    assert "A schedule is installed for this configuration" in client.get("/").text
+    page = client.get("/operations/schedule").text
+    assert "daily at 05:30" in page and ">Pause</button>" in page and "Monitoring timer" not in page
+    assert submit(client, "/operations/schedule/pause").status_code == 303
+    assert scheduling.status(run=cron).startswith("Paused")
+    assert "Schedule is paused" in client.get("/").text
+    assert not timer.actions
+
+
 def test_pause_is_not_offered_while_the_timer_is_off(ops, monkeypatch):
     config, _, app, client = ops
     monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
@@ -1428,7 +1458,9 @@ def test_pause_wrong_configuration_or_direct_timer_is_refused(ops, monkeypatch):
     original = state.copy()
     url = "/operations/schedule"
     assert ">Pause</button>" not in client.get(url).text
-    assert submit(client, url + "/pause").status_code == 400 and state == original
+    response = submit(client, url + "/pause")
+    assert response.status_code == 400 and state == original
+    assert "no matching schedule for this configuration" in response.text
     direct = FakeSystemd(config.config_path)
     app.extensions["dashboard_schedule_runner"] = direct
     page = client.get(url).text
