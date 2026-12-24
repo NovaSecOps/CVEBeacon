@@ -11,11 +11,13 @@ cvebeacon setup --config /etc/cvebeacon/cvebeacon.toml
 cvebeacon setup --config cvebeacon.toml --force
 ```
 
-When setting up through the dashboard, follow the **Getting started** list on
-Home: start watch data, test an alert channel, choose a rule, add an inventory,
-install a schedule, and make a backup. Start in **Clients → Inventory** and
-choose **Add inventory**; the Client field defaults to **No client**, and a
-client profile is optional.
+Follow **Getting started** on Home. With inventory enabled, add an inventory
+first, download Watch data, test an alert channel, choose a rule, set a
+schedule and make a backup. For Watch alone, start with Watch data. The
+inventory step comes after the rule.
+
+To add an inventory, open **Clients → Inventory** and choose **Add inventory**.
+The Client field defaults to **No client**. A client profile is optional.
 The inventory step is Done when a configured file exists, an enabled managed
 inventory file exists, or an enabled web snapshot directory contains a snapshot
 file. Its detail reads “An inventory is set up.” The check does not read the

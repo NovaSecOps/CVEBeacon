@@ -417,5 +417,5 @@ def test_unknown_version_instruction_is_unduplicated_in_product_and_asset(blank)
     summary = detail.split("Summary", 1)[1].split("</dl>")[0]
     assert "No version" not in detail and detail.count("Check the installed version.") == 1
     assert summary.count("Version unknown") == 1 and "Needs review" in detail
-    listing = browser.get("/assets").text.split("<tbody>")[1].split("</tbody>")[0]
+    listing = browser.get("/assets").text.split('<tbody role="rowgroup">')[1].split("</tbody>")[0]
     assert listing.count("Version unknown") == listing.count("Check the installed version.") == 1

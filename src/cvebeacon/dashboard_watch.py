@@ -721,6 +721,11 @@ def explorer():
         if overflow:
             abort(400, description="Client filter exceeds the local result limit")
     page = _page_number()
+    from .sources.common import cve_id
+    identifier = cve_id(filters["q"])
+    missing = identifier if identifier and store.view(identifier, catalogs=config.watch.sources) is None else None
+    if identifier and not missing and request.args.get("header") == "1" and set(request.args) == {"q", "header"}:
+        return redirect(url_for("watch.cve", cve_id=identifier))
     try:
         result = store.search(query=filters["q"], **{field: filters[field] for field in EXPLORER_CHOICES},
                               has_events=filters["has_events"],
@@ -731,9 +736,6 @@ def explorer():
                               catalogs=config.watch.sources, **bounds, **dates)
     except StateError as exc:
         abort(400, description=str(exc))
-    from .sources.common import cve_id
-    identifier = cve_id(filters["q"])
-    missing = identifier if identifier and store.view(identifier, catalogs=config.watch.sources) is None else None
     links = {key: value for key, value in filters.items() if value}
     return render_template("watch_explorer.html", result=result, filters=filters, page=page,
                            choices=EXPLORER_CHOICES,

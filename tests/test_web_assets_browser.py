@@ -471,6 +471,27 @@ def test_findings_keeps_five_equal_filter_columns_at_1400(tmp_path, setup):
     assert max(result["widths"]) - min(result["widths"]) <= 1
 
 
+def test_opening_a_technology_shows_a_scrollable_list_of_sites_on_mobile(tmp_path, web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed(config, [product(f"web-a{i}", f"site{i:02}.example", "Alpha") for i in range(25)])
+    harness = finish_script("""
+      const group = document.querySelector('.web-tech-group');
+      group.querySelector('summary').click();
+      const panel = group.querySelector('.web-evidence-panel');
+      const sites = panel.querySelectorAll('li');
+      const firstVisible = panel.getBoundingClientRect().height > 0 &&
+          !panel.closest('details:not([open])') && group.querySelector('dd') === panel;
+      panel.scrollTop = panel.scrollHeight;
+      finish({firstVisible, count: sites.length, scrolled: panel.scrollTop > 0,
+              last: sites[sites.length-1].innerText.includes('site24.example'),
+              desktopClosed: !document.querySelector('.web-tech-table details.web-evidence').open});
+    """)
+    url = render_page(tmp_path, client, {"view": "tech"}, harness)
+    assert report(dump_dom(url, width=390, height=800)) == {
+        "firstVisible": True, "count": 25, "scrolled": True, "last": True, "desktopClosed": True}
+
+
 def test_by_technology_collapses_each_technology_to_its_summary_on_mobile(tmp_path, web):
     config, _, _, client = web
     assert save(client).status_code == 303
@@ -911,15 +932,16 @@ def test_keyboard_focus_starts_at_the_first_asset(tmp_path, setup, width):
         region.focus();
         finish({focused: document.activeElement === region,
                 bar: document.querySelector('.topbar').getBoundingClientRect().bottom,
-                header: region.querySelector('th').getBoundingClientRect().top,
+                start: region.querySelector(matchMedia('(max-width: 640px)').matches
+                    ? 'tbody tr' : 'th').getBoundingClientRect().top,
                 first: region.querySelector('tbody tr').getBoundingClientRect().bottom,
                 wide: region.scrollWidth > region.clientWidth});
       });
     """)
     url = render_page(tmp_path, client, {"client": ""}, harness, path="/assets")
     result = report(dump_dom(url, width=width, height=800))
-    assert result["focused"] and (width == 1400 or result["wide"])
-    assert result["bar"] <= result["header"] < result["first"] <= 800
+    assert result["focused"] and not result["wide"]
+    assert result["bar"] <= result["start"] < result["first"] <= 800
 
 
 @pytest.mark.parametrize("width", [380, 1400])
@@ -1099,6 +1121,28 @@ EXPANDED_BOUNDS = finish_script("""
 def check_bounds(url, widths):
     for width in widths:
         assert report(dump_dom(url, width=width, height=800)) == {"page": 0, "overflow": []}, width
+
+
+def test_assets_stack_with_all_labels_on_phones_only(tmp_path, setup):
+    config, _, client = setup
+    config.inventory.path.write_text(
+        "asset_id,vendor,product,version\n" + "x" * 116 + ",Acme,Widget,1\n",
+        encoding="utf-8", newline="\n")
+    harness = finish_script("""
+      const wrap = document.querySelector('main .table-wrap');
+      const cells = [...wrap.querySelectorAll('tbody td')];
+      finish({overflow: wrap.scrollWidth - wrap.clientWidth,
+              labels: cells.map(cell => getComputedStyle(cell, '::before').content),
+              display: getComputedStyle(cells[0]).display});
+    """)
+    url = render_page(tmp_path, client, {"client": ""}, harness, path="/assets")
+    phone = report(dump_dom(url, width=390, height=800))
+    assert phone["overflow"] == 0
+    assert phone["display"] == "block"
+    assert [json.loads(label) for label in phone["labels"]] == [
+        "Asset", "Client", "Vendor", "Product", "Version", "Last scan coverage"]
+    desktop = report(dump_dom(url, width=1280, height=800))
+    assert desktop["display"] == "table-cell" and desktop["labels"] == ["none"] * 6
 
 
 def test_expanded_home_tables_fit_and_long_asset_ids_wrap(tmp_path, setup, monkeypatch):

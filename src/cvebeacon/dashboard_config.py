@@ -1649,6 +1649,7 @@ class Editor:
 
     def commit(self, identifier, section, users, permission, confirmed, *,
                origin=("full", None)):
+        """Return whether sessions ended, or None for an unchanged configuration."""
         self.cleanup()
         with _config_writer_lock(self.path):
             pending = self.pending.get(identifier)
@@ -1701,9 +1702,10 @@ class Editor:
             if old is not None and section != "rollback":
                 check_document(old)
             current_config = None
+            current_content = None
             if old is not None:
                 try:
-                    current_config = self.validate(old)[0]
+                    current_config, current_content = self.validate(old)
                 except ConfigurationError:
                     current_config = None
             checks_config = current_config or self.config
@@ -1779,7 +1781,11 @@ class Editor:
                 raise ConfigurationError("Configuration changes cannot turn off account authentication")
             if not destination_users.has_admin():
                 raise ConfigurationError("The destination account database needs an enabled administrator")
-            if self.jobs is not None:
+            # Compare the same TOML serialization used by the preview. A secret
+            # replacement or a live access change can still require a commit.
+            unchanged = (content == current_content and not end_sessions
+                         and not pending.staged and not prepared)
+            if self.jobs is not None and not unchanged:
                 transition = self.jobs.reserve_reconfigure(updated, destination_users)
             # The shared writer guard covers the account transaction, every
             # permission/credential check, target capture and live writes, the
@@ -1816,6 +1822,11 @@ class Editor:
                                       [checks_config, self.config],
                                       [pending.document] if invalid_current else
                                       [item for item in (old, pending.document) if item is not None])
+                if unchanged:
+                    if self.current_version() != version:
+                        abort(409, "Configuration changed; reload the form")
+                    self._discard_locked(identifier)
+                    return None
                 for replacement, target_info, secret_temp in prepared:
                     if not self._check_replacement(old or {}, pending.document, replacement,
                                                    checks_config, updated):
@@ -3915,7 +3926,7 @@ def register_config(app, config, *, host):
                                           {permission}, request.form.get("lockout") == "yes",
                                           origin=("full", None))
                     return redirect(url_for("login") if ended else
-                                    url_for("config_editor." + section, saved=1), code=303)
+                                    url_for("config_editor." + section, saved=0 if ended is None else 1), code=303)
                 if action != "preview" and not rule_action:
                     abort(400, "Unsupported configuration action; reload the form")
                 if request.form.get("version") != version:
@@ -4132,7 +4143,7 @@ def register_config(app, config, *, host):
                     ended = editor.commit(request.form.get("preview"), "rollback", app.extensions["dashboard_users"],
                                           set(SECTIONS.values()), request.form.get("lockout") == "yes")
                     return redirect(url_for("login") if ended else
-                                    url_for("config_editor.backups", saved=1), code=303)
+                                    url_for("config_editor.backups", saved=0 if ended is None else 1), code=303)
                 if request.form.get("action") != "preview":
                     abort(400, "Unsupported rollback action; reload the form")
                 if request.form.get("version") != version:

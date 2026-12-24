@@ -487,7 +487,8 @@ def test_noop_save_keeps_every_rule_and_the_document_equal(tmp_path):
     saved = confirm(client, response)
     assert saved.status_code == 303
     notice = client.get(saved.location).text
-    assert notice.count("Saved. Rules apply on the next run.") == 1
+    assert notice.count("Nothing changed.") == 1
+    assert "Saved. Rules apply on the next run." not in notice
     assert "Saved</" not in notice.split('class="callout', 1)[-1].split("</p>", 1)[0]
     assert config.config_path.read_bytes() == before_bytes
     after = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
@@ -537,7 +538,9 @@ def test_editing_one_rule_leaves_the_others_and_rule_hashes_alone(tmp_path):
     data["b0_cvss_min_value"] = "9.5"
     response = client.post("/config/rules", data=data)
     assert response.status_code == 200, response.text
-    assert confirm(client, response).status_code == 303
+    result = confirm(client, response)
+    assert result.status_code == 303
+    assert client.get(result.location).text.count("Saved. Rules apply on the next run.") == 1
     saved = load_config(config.config_path)
     assert saved.watch.rules[0].condition == parse_condition({"cvss_min": 9.5})
     assert saved.watch.rules[1] == before_second

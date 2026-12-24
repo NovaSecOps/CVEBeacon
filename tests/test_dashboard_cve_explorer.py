@@ -2,6 +2,41 @@
 from test_cve_explorer import official
 
 
+def test_header_opens_only_known_complete_ids(tmp_path):
+    from test_dashboard_watch import seeded, login
+
+    _, _, _, app, client = seeded(tmp_path)
+    login(client, "reader")
+    path = "/watch/cves"
+    query = {"q": "  cVe-2026-0001  ", "header": "1"}
+    response = client.get(path, query_string=query)
+    assert response.status_code == 302 and response.location == "/watch/cve/CVE-2026-0001"
+    page = client.get(path, query_string={"q": query["q"]})
+    assert page.status_code == 200 and "Matching CVEs and scores" in page.text
+    header, body = page.text.split("</header>", 1)
+    assert 'name="header" value="1"' in header and 'name="header"' not in body
+    missing = client.get(path, query_string={"q": "CVE-2026-9999", "header": "1"})
+    assert missing.status_code == 200 and "Not in our database" in missing.text
+    words = client.get(path, query_string={"q": "Widget", "header": "1"})
+    assert words.status_code == 200 and "Matching CVEs and scores" in words.text
+    login(client, "nobody")
+    assert client.get(path, query_string=query).status_code == 403
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_header_uses_stored_records_with_watch_off(tmp_path):
+    from cvebeacon import dashboard
+    from test_dashboard_watch import record, write_config
+
+    config = write_config(tmp_path, enabled=False)
+    app = dashboard.create_app(config)
+    store = app.extensions["dashboard_watch"]["store"]
+    store.upsert_nvd([record()], catalogs=config.watch.sources)
+    response = app.test_client().get("/watch/cves?header=1&q=CVE-2026-0001")
+    assert response.location == "/watch/cve/CVE-2026-0001"
+    app.extensions["dashboard_jobs"].shutdown()
+
+
 def test_no_client_match_is_scoped_to_the_scan(tmp_path):
     from cvebeacon.models import Asset, QueryResult
     from cvebeacon.state import StateStore

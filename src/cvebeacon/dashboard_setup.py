@@ -453,12 +453,17 @@ def build_setup(
         _sources_step(config, meta, now, viewer),
         _channel_step(config, jobs, viewer),
         _rule_step(config, viewer),
-        _inventory_step(
-            inventory_info, viewer,
-            managed_inventory_enabled=config.managed_inventory,
-        ),
-        _schedule_step(schedule_state, viewer),
     ]
+    inventory = _inventory_step(
+        inventory_info, viewer, managed_inventory_enabled=config.managed_inventory,
+    )
+    # Watch-only configurations also allow managed uploads by default.
+    if (config.inventory is not None or config.managed_inventory_explicit
+            or (inventory_info and inventory_info.exists)):
+        steps.insert(0, inventory)
+    else:
+        steps.append(inventory)
+    steps.append(_schedule_step(schedule_state, viewer))
     backup_step = _backup_step(backup_info, now, viewer)
     if backup_step is not None:
         steps.append(backup_step)
