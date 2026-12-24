@@ -10,23 +10,9 @@ The tool is deliberately conservative. A missing CPE, empty search result, unsup
 
 A source installation requires Python 3.11 or newer, DNS, and outbound HTTPS access described in [network requirements](NETWORK_REQUIREMENTS.md).
 
-Windows PowerShell:
-
-```console
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
-.venv\Scripts\python.exe -m pip install .
-.venv\Scripts\cvebeacon.exe --help
-```
-
-Linux:
-
-```console
-python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade 'pip>=26.2'
-.venv/bin/python -m pip install .
-.venv/bin/cvebeacon --help
-```
+Follow the [quick start](../README.md#quick-start) to install CVEBeacon,
+create an administrator and scan a CSV. The commands below assume the same
+terminal and data folder. Continue with [alerts, scheduling and backups](SETUP.md).
 
 Show the installed Core version with `cvebeacon --version`.
 Use `--verbose` before the command for detailed logging. The short forms
@@ -36,37 +22,23 @@ A platform-specific standalone executable needs no separate Python installation.
 
 ## 3. Initial configuration
 
+Use the [quick start configuration](../README.md#create-the-administrator)
+or the [setup wizard](SETUP.md#setup-wizard). The file
+`cvebeacon.example.toml` points to sample data. If you copy it, change
+`[inventory] path` to your file before validating.
+
+Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one.
+
 ### Set up from the dashboard
 
-On **Home**, follow the next step to the **Getting started** checklist
-at the bottom of the page. It guides you through turning on watch data and completing the first
-sync, setting up and testing an alert channel, choosing a rule, adding an
-inventory, installing a schedule, and making a backup. Inventory comes before
-client setup, and its client assignment is optional. The list reflects recorded
-settings and activity; it is not a coverage guarantee. **Done** means only that
-the condition for that step is recorded. A successful channel test
-means the destination service accepted the message, so check the destination
-yourself. The dashboard keeps the last 200 finished jobs in history; older
-channel tests eventually leave that history. See the [dashboard guide](DASHBOARD.md)
-for details.
+After creating the administrator, run `cvebeacon serve` and sign in at
+`http://127.0.0.1:8787`. On **Home**, open **Getting started**. With an
+inventory configured, the inventory step comes first. With Watch alone,
+it comes after the rule. See the [checklist](DASHBOARD.md#home-setup-checklist)
+for what **Done** means and [guided setup](SETUP.md#dashboard-setup)
+to add an alert channel.
 
-To add an alert destination, open **Configuration → Alert channels → Guided
-setup**. Choose the channel type, enter its details, review and save the
-change, then send a test. Use the full channel form for options not shown in
-the guided setup.
-
-Copy `cvebeacon.example.toml` to `cvebeacon.toml`. Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one. The minimum configuration is:
-
-```toml
-[inventory]
-path = "inventory.csv"
-
-[inventory.columns]
-asset_id = "asset_id"
-vendor = "vendor"
-product = "product"
-version = "version"
-```
+### Inventory fields
 
 The legacy product path requires `asset_id`, `vendor`, and `product` as nonblank text; `version` is optional on every path. Explicit package/PURL/CPE/commit identities may omit generic fields; see [identity rules and optional mappings](IDENTITY.md). Asset IDs must be unique without regard to case. CVEBeacon normalizes surrounding whitespace but does not rewrite the source inventory. Store versions as text, including `7.0`, `7.0.0`, and leading zeros; numeric, date, boolean, and compound values are rejected because their original spelling cannot be recovered reliably. Quote versions in JSON and YAML and format Excel cells as text before entering them.
 
@@ -772,7 +744,7 @@ cvebeacon --config /absolute/path/cvebeacon.toml schedule install --dry-run
 cvebeacon --config /absolute/path/cvebeacon.toml schedule install
 ```
 
-The interactive setup asks for an interval or fixed times, shows the proposal, and requires confirmation. Fixed times use `--times 07:00,19:00`; `--command scan|watch|both` selects the action and defaults to the configured mode. For automation, provide a value such as `--every 4h --yes`; Windows accepts 2 through 24 whole hours, while Linux cron accepts 2, 3, 4, 6, 8, 12, or 24. Inspect and remove with `schedule status` and `schedule remove`. See [scheduling](SCHEDULING.md) for exact ownership and safe manual native scheduling.
+Without a time or interval, `schedule install` asks for the interval in hours. The preview stops after showing the plan. Installation asks for confirmation. Fixed times use `--times 07:00,19:00`; `--command scan|watch|both` selects the action and defaults to the configured mode. For automation, provide a value such as `--every 4h --yes`; Windows accepts 2 through 24 whole hours, while Linux cron accepts 2, 3, 4, 6, 8, 12, or 24. Inspect and remove with `schedule status` and `schedule remove`. See [scheduling](SCHEDULING.md) for exact ownership and safe manual native scheduling.
 
 Ensure the scheduled account can read the inventory/configuration, write state/reports, reach source endpoints, and obtain notification environment variables.
 
