@@ -7,42 +7,7 @@ defaults. Database changes run locally and preserve existing records. If you
 skip releases, follow the applicable sections below in version order. Back up
 before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). Do not run an older executable against newer
-state unless the section below for your release says it can stay.
-
-## Upgrading from 0.5.x to 0.6.0
-
-Stop external jobs and let active and queued jobs finish. Keep a
-[verified backup](BACKUP.md) with managed data and separate copies of
-schedules and external inputs. No configuration edits or database conversions are needed.
-
-Upgrade Core and any installed Extensions and Automation together (`>=0.6.0,<0.7`).
-The native updater does this and stops its timers and dashboard for you.
-For a [manual upgrade](#manual-upgrades), keep all schedules off through
-the health and version checks.
-
-**Exit codes.** If another run holds the lock, `run --if-due` now exits
-`0` without recording a start. The next check tries again. The new
-[`client-reports` command](USER_GUIDE.md#monthly-client-workbooks) exits
-`0` for a written ZIP, `4` for nothing to compare (no ZIP) and `2` for an error.
-
-**What looks different**
-
-- The technology report counts **Detections**, one per product per site.
-- **First stored in Watch** dates the Watch record. A scan may have found the CVE earlier.
-- On a client page, **Last successful scan** shows that scan's findings.
-  **Include older findings** adds retained results.
-- **Nothing changed** leaves the settings file intact, with no backup or
-  save entry in the audit log. Saving still loads edits made directly in the file.
-
-### Going back to 0.5.0
-
-Stop scheduled jobs and all writers. You can keep the databases, configuration and inventory.
-For a paused dashboard-controlled timer, stop the systemd timer and run
-`cvebeacon --config CONFIG schedule resume` with 0.6.0. This removes
-`paused_at` from `schedule.json`, which 0.5.0 otherwise rejects.
-Paused cron entries stay commented and the Windows task stays disabled.
-Remove any separate `client-reports` job. Install matching 0.5.0 packages,
-run `cvebeacon --config CONFIG doctor` and check the schedule before restarting jobs.
+state; each section below states what an older release can and cannot read.
 
 ## Upgrading from 0.4.x to 0.5.0
 
@@ -1154,8 +1119,7 @@ include password hashes. The policy's `retention` overrides that count. A pendin
 transaction's snapshot is never pruned. Retained venvs are not deleted
 automatically. A new apply refuses an existing staging release directory;
 recover and inspect it before removing only that failed staging directory.
-For a deliberate later rollback, stop every writer. For 0.6.0 to 0.5.0, follow
-[Going back to 0.5.0](#going-back-to-050). For older releases, move the live inventory, Web
+For a deliberate later rollback, stop every writer. Move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
 taken from the same point in time. Do not overlay them: 0.3.0 cannot read
 `*.web-sync` files written by 0.4.0, and leftover 0.3.0 inventory journals or No

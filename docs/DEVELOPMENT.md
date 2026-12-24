@@ -107,9 +107,8 @@ combinations have passed.
 
 Public Core commands report `0`, `1`, `2`, `3`, and `4`. A dashboard-supervised
 Core child uses internal exit `75` specifically for run-lock contention, so the
-dashboard can return it to the queue within its original deadline. If the lock
-is busy, `run --if-due` exits `0` without recording a start. Other interactive
-and scheduled CLI lock conflicts exit `2`. Automation preserves Core's public codes and adds
+dashboard can return it to the queue within its original deadline. Interactive
+and scheduled CLI lock conflicts still exit `2`. Automation preserves Core's public codes and adds
 `5` for degraded optional operations and `75` for a nonblocking resource-lock
 conflict. Container entrypoints translate SIGTERM into bounded cleanup and exit
 `143`.

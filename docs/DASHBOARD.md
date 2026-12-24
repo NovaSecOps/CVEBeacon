@@ -329,7 +329,7 @@ leave the XLSX cell blank.
 | `watch report`, `watch unreport`, dashboard report/unreport | Watch storage |
 | `watch notify test` | None; sends a labelled test without changing delivery state |
 
-Configurations sharing either storage location therefore coordinate even when their other location differs. If another run holds the lock, the timer check (`run --if-due`) exits `0` and tries again at the next check. Other interactive or scheduled CLI commands print `another run is in progress`, name the holder when available, ask you to wait, and exit `2`. A dashboard-supervised child instead uses internal exit `75` to request a queue retry within its original deadline. Cancellation from the Operations page is offered only for a verified dashboard holder. Other lock failures are operational errors. Dashboard probes are advisory; the child takes the authoritative locks. The operating system releases locks on process exit.
+Configurations sharing either storage location therefore coordinate even when their other location differs. On contention an interactive or scheduled CLI command prints `another run is in progress`, names the holder when available, asks you to wait, and exits `2`. A dashboard-supervised child instead uses internal exit `75` to request a queue retry within its original deadline. Cancellation from the Operations page is offered only for a verified dashboard holder. Other lock failures are operational errors. Dashboard probes are advisory; the child takes the authoritative locks. The operating system releases locks on process exit.
 
 **External runs.** Anyone with `view` can see an **Active run** panel for a scheduled or command-line holder, including its account, host, PID, UTC start time, short command label and elapsed seconds. External runs have no dashboard cancel button. Holder records are published atomically in owner-only `cvebeacon-run.lock.owner.<token>.json` files beside each lock and removed before release; full command arguments and credentials are never recorded. An opaque acquisition token in the lock, the lock inode and a live record lease bind the private record to its holder. Only these verified records identify a contended holder. Before a new record is ready, including when an older version left tokenless inline metadata, Operations shows an active run with identity unavailable. Legacy records remain observable as stale or unknown only while the lock is free. Existing files are never replaced. When permissions, unsupported hard links or link limits prevent private publication, monitoring still runs with holder identity unavailable after rollback completes. Rollback attempts every owned file and handle, retries a transient cleanup refusal once, and stops the operation if fallback cleanup remains incomplete. A write failure remains an operational error even if cleanup also fails; refused deletion can leave private artifacts, but no successful fallback is reported. Other accounts may share the lock without being able to read private identity fields.
 
@@ -926,20 +926,20 @@ counts detections per site. The **Technologies** column lists distinct names.
   confidence, status, CVE counts, severity, KEV, exploitation, EPSS and dates.
 - **By site** has one row per site: the site, its technologies, detection
   count, monitored count, distinct CVEs in the window, total current CVEs
-  (each ID counted once per site), critical and high CVE counts, CISA KEV,
+  (summed across its technology rows), critical and high CVE counts, CISA KEV,
   EU KEV (and VulnCheck KEV when enabled), actively exploited and highest
   severity.
 - **CVEs** keeps the per-CVE rows with the technology identity and the CVE
   fields.
 
-CSV includes a status row with empty CVE fields for each exported detection
-without matching findings. JSON nests CVEs under each detection and includes
+CSV includes a status row with empty CVE fields for each exported technology
+without matching findings. JSON nests CVEs under each technology and includes
 the window and filters. The report displays up to 1,000 detections and 200 CVEs per
 detection. **By technology** splits long tables into pages and keeps each row's
 CVE details together. **Previous** and **Next** preserve the filters. Summary
 counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
 
-**Printable view** shows a card for each displayed detection and the same
+**Printable view** shows a card for each displayed technology and the same
 site totals as the report. Use the browser's Print command and choose **Save
 as PDF** to keep a copy for the client.
 
@@ -996,7 +996,6 @@ change scan or delivery state.
 - **Watch overview:** if you can edit rules, **Watch a product** opens a new
   rule with **Include** selected and the cursor in the product field.
   Enter the product, name the rule, choose a channel and preview the change.
-  If you enter a product and leave the name blank, the editor asks for a name.
   The page also shows the database path and schema, NVD, EUVD and CVE List cursors
   (including EUVD page progress and the CVE List initial mode/start), the last
   sync per source with request counts, EPSS score date, watched/KEV/SSVC counts,
@@ -1283,9 +1282,8 @@ should also be able to choose **Run a scan now for all clients**.
 
 Starting a scan from a named client's inventory page checks the whole
 inventory. The job address includes the client name. Anyone with `view`
-can open that address. If the latest scan completed during the job and
-included that client, **Results for** opens their findings. This link
-still works if the scan succeeded but alert delivery failed.
+can open that address. If the scan succeeded, is still the latest and
+included that client, **Results for** the client opens their findings.
 **Client progress** compares the latest two successful scans when both
 exist. **View latest findings** opens results for the whole inventory.
 

@@ -297,9 +297,8 @@ shared-directory lock only once, and releases any partial acquisition if a
 later lock is busy. Inventory-only or watch-only runs take only the applicable
 lock. Configurations sharing either storage location therefore coordinate even
 when their other location differs. The dashboard's background jobs take the
-same locks. If a lock is busy, the timer check (`run --if-due`) exits `0`
-without recording a start. Other interactive or scheduled runs fail immediately with
-`another run is in progress` and exit code `2`. Dashboard
+same locks. A second interactive CLI or scheduled run fails immediately with
+`another run is in progress` and exit code `2`; it does not wait. Dashboard
 manual jobs queue instead (see below). No run changes state concurrently. The
 operating system releases the lock when a process exits, including after a
 crash.
@@ -325,9 +324,9 @@ the original final newline state.
 The generated command uses absolute executable and configuration paths. A packaged executable schedules itself. A source invocation uses the installed console launcher when available, or the active Python interpreter with `-m cvebeacon`.
 
 Cron, Task Scheduler, interactive commands and dashboard jobs share storage locks.
-When a command reports a held lock, it includes the holder's account, host,
-PID, UTC start and short command label when readable.
-With dashboard timer control, the next check tries again.
+If a scheduled or interactive command encounters a held lock, it exits `2` with
+the holder's account, host, PID, UTC start and short command label when readable.
+With dashboard timer control, the check exits `0` instead and the next check tries again.
 Wait for that run to finish; cancellation from Operations is offered only when
 the holder is a dashboard job. The dashboard shows external holders in its
 **Active run** panel without a cancel button. Its manual jobs wait in the queue
