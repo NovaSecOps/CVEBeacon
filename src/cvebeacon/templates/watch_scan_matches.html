@@ -1,0 +1,15 @@
+{% from 'ui.html' import callout %}
+{% set counts = finding_counts(cve=cve_id) %}
+{% call callout('warning') %}
+{% if counts and counts.total %}
+<p><strong>{{ counts.total }} stored finding{{ '' if counts.total == 1 else 's' }} for {{ cve_id }}</strong> · {{ counts.clients }} client{{ '' if counts.clients == 1 else 's' }}{% if counts.unassigned %} · {{ counts.unassigned }} unassigned{% endif %}. The search includes older findings.</p>
+{% endif %}
+{% if counts is none or counts.incomplete %}<p>Could not check all stored findings. Exposure is still possible.</p>
+{% elif not counts.total %}<p>No stored findings match this ID, including aliases. This is not proof that your systems are unaffected.</p>{% endif %}
+{% if inventory_configured or (counts and counts.total) %}
+<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings{{ ' for all clients' if client }}</a>
+{% if client %} · <a href="{{ url_for('findings', exact_cve=cve_id, client=client) }}">View stored findings</a> for {{ client }}{% endif %}</p>
+{% endif %}
+<p>No Watch record for {{ cve_id }}. Check the ID and the last source sync below.</p>
+{% if inventory_configured %}<a href="{{ url_for('history', cve=cve_id) }}">See when findings first appeared in History</a>{% endif %}
+{% endcall %}

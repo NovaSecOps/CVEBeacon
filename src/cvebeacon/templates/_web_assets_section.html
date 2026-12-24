@@ -2,7 +2,7 @@
     and the notice area. Import with context, or include it after setting
     `section` to a dict with page, endpoint, description and optional primary
     action fields. It never contains inline style or script. -#}
-{% from 'ui.html' import page_header, section_tabs, callout %}
+{% from 'ui.html' import page_header, section_tabs, callout, inventory_scan %}
 {% from 'web_assets_import_card.html' import notice as import_notice with context %}
 {% set counts = tab_counts | default({}) %}
 
@@ -64,7 +64,11 @@
 
 {% if error %}{% call callout('danger', 'The change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}
 {% if client and section.page in ('overview', 'changes') and request.args.get('sync_result') == 'update' %}
-{% call callout('success') %}<p>Version saved. {% if can('run') and has_client_inventory and not g.restore_warning %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>{% endcall %}
+{% set can_scan = can('run') and has_client_inventory and not g.restore_warning %}
+{% call callout('success') %}
+<p>Version saved. {% if can_scan and section.page == 'overview' %}<a href="{{ url_for('client_inventory.detail', key=client_key, _anchor='scan-inventory') }}">Run an inventory scan</a>{% else %}Run an inventory scan{% endif %} to check it.</p>
+{% if can_scan and section.page == 'changes' %}{{ inventory_scan(csrf, client) }}{% endif %}
+{% endcall %}
 {% endif %}
 {% if added and client %}{% call callout('success', 'Products added') %}<p>Added {{ added }} product{{ '' if added == 1 else 's' }} to {{ client }}'s inventory. The next scan checks {{ 'it' if added == 1 else 'them' }} for CVEs. <a href="{{ url_for('client_inventory.detail', key=client_key, name=client) }}">Open the client's inventory</a>.</p>
 {% if section.page == 'products' %}<p>{{ added }} in this batch · {{ ready_shown }} remaining ready to add{% if flt.active %} with these filters{% endif %}.</p>{% endif %}{% endcall %}

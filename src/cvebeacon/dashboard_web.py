@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, abort, current_app, g, has_request_context, redirect, render_template, request, url_for
 
+from .client_archive import removed_client
 from .clients import client_name, client_page
 from .dashboard import DetectionChanged, _text, requires
 from .dashboard_inventory import MANAGE, _changes_allowed, _current, _publish, _revision, confirm_client_name, inventory_lock
@@ -1330,6 +1331,13 @@ def create_web_blueprint(config):
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)
         key, has_client_inventory = _managed_client(config, client)
+        archive = None
+        if (page == "products" and can_add and (ready_total or add_selected) and not has_client_inventory
+                and not managed_assets and not managed_warning and not g.restore_warning):
+            try:
+                archive = removed_client(config, client)
+            except (CVEBeaconError, OSError, ValueError):
+                pass  # The save still checks for a removed name before writing.
         exposure_url = ""
         if (page == "overview" and client and site_count
                 and g.accounts and "view" in g.permissions
@@ -1372,7 +1380,7 @@ def create_web_blueprint(config):
                                sync_coverage_warning=sync.COVERAGE_WARNING,
                                sync_removal_choices=sync.REMOVAL_CHOICES,
                                sync_notice=sync_notice, sync_waiting=sync.WAITING,
-                               added=added, client_key=key,
+                               added=added, client_key=key, archive=archive,
                                status_labels=actions.STATUS_LABELS, status_badges=actions.STATUS_BADGES,
                                page=page, section_page=page, site_rows=site_rows, site_count=site_count,
                                site_summary=site_summary, tab_counts=tab_counts, show_changes=show_changes,

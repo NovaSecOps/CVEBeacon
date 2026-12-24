@@ -34,15 +34,13 @@ from flask import (
 
 from .config import AppConfig
 from .clients import (
-    affected_clients,
     affected_clients_and_unassigned,
-    cve_findings,
+    cve_scan,
     client_cve_filter,
     client_name,
     client_options,
     explorer_cve_filter,
     impacts_for,
-    latest_successful_scan,
     scanned_client_keys,
     unassigned_impacts_for,
 )
@@ -60,7 +58,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -271,7 +269,6 @@ def _cve_context(
         return render_template(
             "watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier),
             client=_text(request.args, "client"),
-            stored_findings=bool(cve_findings(config.database_path, identifier, limit=1)),
         ), 404 if status == 200 else status
     events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
     trail_page = _page_number("trail_page")
@@ -291,9 +288,7 @@ def _cve_context(
         per_notice=20,
     )
     mark = store.reported_marks((identifier,)).get(identifier)
-    impacts = affected_clients(
-        config.database_path, (identifier,)
-    ).get(identifier.upper(), ())
+    scan, attempt, impacts, findings = cve_scan(config.database_path, identifier)
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -306,7 +301,7 @@ def _cve_context(
         cve_id=identifier,
         presence=presence, checked={row["source"] for row in presence
                                     if row["source"] in config.watch.sources and row["state"] == "absent"},
-        scan_findings=cve_findings(config.database_path, identifier),
+        scan_findings=findings,
         provider_records=store.provider_records(identifier),
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
                        "enabled": rule.enabled} for rule in config.watch.rules],
@@ -329,7 +324,7 @@ def _cve_context(
         ],
         mark_entry=mark,
         affected_clients=impacts,
-        inventory_scan=latest_successful_scan(config.database_path),
+        inventory_scan=scan, scan_attempt=attempt,
         trail_page=trail_page,
         trail_page_size=TRAIL_PAGE_SIZE,
         trail_has_previous=trail_page > 1,
@@ -419,6 +414,15 @@ def _delivery_summary(bundle: EventDeliveries) -> str:
         f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
         for label in _DELIVERY_LABELS.values() if counts[label]
     )
+
+
+def _alert_delivery(bundle: EventDeliveries):
+    # Each channel keeps only its current state. An explicit retry resets its timestamp.
+    failed = [row for row in bundle.rows if row.status == "failed"]
+    latest = max((row.updated_at for row in failed if row.updated_at and row.updated_at != DELIVERY_RETRY_FLOOR),
+                 default=None)
+    return dict(summary=_delivery_summary(bundle), latest=latest, truncated=bundle.truncated,
+                details=bool(failed) or any(row.status == "pending" for row in bundle.rows))
 
 
 @bp.get("/events")
@@ -529,7 +533,7 @@ def events():
     active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
-        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
+        delivery={row.id: _alert_delivery(deliveries[row.id]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
             for key in active
@@ -548,7 +552,7 @@ def events():
 @bp.get("/clients/progress")
 @requires("view")
 def client_progress():
-    from .client_progress import client_progress as compare
+    from .client_progress import client_progress as compare, count
     from .dashboard_inventory import current_client_counts
 
     config, _ = _state()
@@ -565,24 +569,35 @@ def client_progress():
             abort(400)
     oldest = _text(request.args, "oldest")
     printing = _text(request.args, "print")
+    excel = _text(request.args, "excel")
     client = _text(request.args, "client", required="client" in request.args, limit=120)
+    if excel and (excel != "yes" or not client or not month or month == current_month or printing):
+        abort(400)
     if (days not in {"7", "30", "90"} or printing not in {"", "yes"} or oldest not in {"", "yes"}
             or len({"days", "date", "oldest", "month"}.intersection(request.args)) > 1
             or (day and day.isoformat() != request.args["date"])):
         abort(400)
     page = _page_number()
     vulncheck = config.vulncheck_active()
+    in_progress = month == current_month
     report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest), month=month,
+                     current_month=in_progress,
                      client=client, page=page, printable=bool(printing),
                      cvedb=config.cvedb_active(), vulncheck=vulncheck)
     if client and report == {}:
         abort(404)
+    if excel:
+        from .client_reports import workbook
+        if not report or not report["clients"]:
+            abort(503 if report is None else 404)
+        name, data = workbook(report, report["clients"][0])
+        return send_file(BytesIO(data), as_attachment=True, download_name=name)
     if month:
         selection = {"month": month.isoformat()[:7]}
     else:
         selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
-    return render_template("client_progress.html", report=report, selection=selection,
-                           month_name=f"{month:%B %Y}" if month else "",
+    return render_template("client_progress.html", report=report, selection=selection, count=count,
+                           month_name=f"{month:%B %Y}" if month else "", in_progress=in_progress,
                            last_month=(current_month - timedelta(days=1)).isoformat()[:7],
                            current_counts=current_client_counts(config) if report and not month else None,
                            page=page, client=client, printable=bool(printing), vulncheck=vulncheck)
@@ -701,6 +716,11 @@ def explorer():
         if overflow:
             abort(400, description="Client filter exceeds the local result limit")
     page = _page_number()
+    from .sources.common import cve_id
+    identifier = cve_id(filters["q"])
+    missing = identifier if identifier and store.view(identifier, catalogs=config.watch.sources) is None else None
+    if identifier and not missing and request.args.get("header") == "1" and set(request.args) == {"q", "header"}:
+        return redirect(url_for("watch.cve", cve_id=identifier))
     try:
         result = store.search(query=filters["q"], **{field: filters[field] for field in EXPLORER_CHOICES},
                               has_events=filters["has_events"],
@@ -711,9 +731,6 @@ def explorer():
                               catalogs=config.watch.sources, **bounds, **dates)
     except StateError as exc:
         abort(400, description=str(exc))
-    from .sources.common import cve_id
-    identifier = cve_id(filters["q"])
-    missing = identifier if identifier and store.view(identifier, catalogs=config.watch.sources) is None else None
     links = {key: value for key, value in filters.items() if value}
     return render_template("watch_explorer.html", result=result, filters=filters, page=page,
                            choices=EXPLORER_CHOICES,

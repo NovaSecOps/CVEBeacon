@@ -283,7 +283,13 @@ def prepare_rules_form(form, document, current_config, count):
         row = _posted_row(form, index)
         rows[index] = row
         name = (form.get(f"g{index}_name") or "").strip()
-        if not name or form.get(f"remove{index}") == "yes":
+        if form.get(f"remove{index}") == "yes":
+            continue
+        if not name:
+            # An untouched new row stays optional. A filled one must not vanish.
+            if index >= len(rules) and any(use and row["values"][key].strip() for key, use in row["uses"].items()):
+                row["errors"]["name"] = "Enter a name for this rule."
+                failed = True
             continue
         original = rules[index] if index < len(rules) else {}
         condition, model = _build_condition(row, original)

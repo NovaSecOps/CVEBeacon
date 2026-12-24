@@ -108,6 +108,7 @@
   {{ link_button('All configuration sections', url_for('config_editor.index'), kind='secondary') }}
 {% endcall %}
 {{ steps(['Change settings', 'Review changes', 'Saved'], current=3 if saved else 2 if preview else 1) }}
+{% if request.method == 'GET' and request.args.get('saved') == '0' %}{% call callout('info') %}<p>Nothing changed.</p>{% endcall %}{% endif %}
 {% if saved %}{% call callout('success') %}<p>Saved. {% if section == 'rules' %}Rules apply on the next run.{% else %}Settings take effect on the next run. Restart other running commands to use them.{% endif %}</p>{% endcall %}{% endif %}
 {% if error %}{% call callout('danger', 'Configuration could not be loaded or saved') %}<div class="error-summary" id="error-summary"><p>{{ error }}</p>{% if field_error_control %}<ul><li><a href="#control-{{ field_error_control }}">Go to the setting that needs attention</a></li></ul>{% endif %}</div><p>Secret contents, unvalidated row labels and invalid credential references are not redisplayed. Re-enter changed row labels before submitting again.</p>{% endcall %}{% endif %}
 {% if read_only %}{% call callout('warning', 'Read-only configuration') %}<p>The dashboard service cannot write to the configuration directory. You can inspect these values, but saving is disabled. Ask the operator to enable editing for the dashboard service, then restart the other services after a save.</p>{% endcall %}{% endif %}
@@ -121,8 +122,8 @@
 <p>All settings are checked before you can confirm them. Monitoring and scan settings apply from the next run.</p>
 {% if section == 'notifications' %}<p>These settings use the <code>[notifications.teams]</code> and <code>[notifications.email]</code> tables in the configuration file. Secret values are read from environment variables.</p>
 {% elif section == 'channels' %}<p>Watch alert channels use <code>[watch.channels.*]</code> tables in the configuration file. Scan-report notifications use <code>[notifications.teams]</code> and <code>[notifications.email]</code>.</p>{% endif %}
-<p>Saving rewrites the configuration file, so comments and hand-made formatting are lost. A timestamped backup is kept first.</p>
-<p>Saving reloads the dashboard. Other running commands keep their old settings until they are restarted.</p>
+<p>If nothing changes, the file stays as it is. Saving a change makes a backup, then rewrites the file without comments or original formatting.</p>
+<p>The dashboard reloads after a change. Other running commands keep their old settings until they are restarted.</p>
 {% endcall %}
 {% if section in ['dashboard', 'reporting'] %}{% call callout('warning', 'Everyone will need to sign in again') %}<p>Changes here end every session, including yours.</p>{% endcall %}{% endif %}
 {% if section == 'sources' %}
@@ -146,9 +147,10 @@
 {% if not read_only and groups|map(attribute='controls')|map('length')|sum > 3 %}<div class="form-actions">{{ button("Validate and preview") }}</div>{% endif %}
 {% for group in groups %}{% set index = loop.index0 %}{% set group_title = group_titles.get(group.label, group.label) | replace('rules ', 'Rule ') | replace('product-mappings ', 'Mapping ') %}
 {% set new_rule = section == 'rules' and not group.data %}
-{% if new_rule and index %}<details class="new-rule"{% if request.method == 'POST' %} open{% endif %}><summary>Add a rule</summary>{% endif %}
+{% set product_rule = new_rule and not read_only and request.method == 'GET' and request.args.get('new') == 'product' %}
+{% if new_rule and index %}<details class="new-rule"{% if product_rule or request.method == 'POST' %} open{% endif %}><summary>Add a rule</summary>{% endif %}
 {% call card('New rule (optional)' if new_rule else group_title) %}
-{% if new_rule %}<p class="help">Leave the name blank to skip this rule. The choices below are defaults for a new rule.</p>{% endif %}
+{% if new_rule %}<p class="help">Leave this rule empty to skip it. The choices below are defaults for a new rule.</p>{% endif %}
 {% if group.readonly_reason %}<p class="help">{{ group.readonly_reason }}</p>{% endif %}
 {% if section in ['rules','channels','product-mappings'] and not new_rule %}<div class="field field-check"><input id="remove-{{ index }}" type="checkbox" name="remove{{ index }}" value="yes" {% if group.removed %}checked{% endif %} {% if read_only %}disabled{% endif %}><label for="remove-{{ index }}">Remove this row</label></div>{% endif %}
 {% for field in group.controls %}{% if section == 'rules' and field.key in ['condition', 'channels', 'events', 'cvss_providers'] %}{% include '_rule_builder.html' %}{% elif field.structured is defined %}{{ structured_control(field, index) }}{% else %}{{ config_control(field, index) }}{% endif %}{% endfor %}

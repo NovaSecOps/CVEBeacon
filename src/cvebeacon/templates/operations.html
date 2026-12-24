@@ -40,6 +40,8 @@
 {% if schedule_state == 'none' %}
 <p>{{ badge('Not scheduled', 'neutral') }}</p>
 <p>No automatic run is set up.{% if not can_schedule %} Ask an administrator to add one.{% endif %}</p>
+{% elif schedule_state == 'paused' %}
+<p>{{ badge('Paused', 'warning') }} Manual runs are still available.</p>
 {% elif schedule_state in ['scan', 'watch'] %}
 <p>{{ badge('Scheduled automatically', 'success') }}.</p>
 <p class="muted">{% if can_schedule %}Check the Schedule page for the current times and the command it runs.{% else %}Ask an administrator for the current times and the command it runs.{% endif %}</p>

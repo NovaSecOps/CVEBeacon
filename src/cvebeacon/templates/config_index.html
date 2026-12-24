@@ -63,7 +63,8 @@
 {% call card('Before you save') %}
 <ul>
   <li>Every save needs a preview first. You see a before-and-after difference, then confirm.</li>
-  <li>Saving rewrites the configuration file. Comments and hand-made formatting are lost.</li>
+  <li>If nothing changes, the file stays as it is and no backup is made.</li>
+  <li>Saving a change rewrites the configuration file. Comments and hand-made formatting are lost.</li>
   <li>The original file is backed up first. The last ten backups are kept.</li>
   <li>Saving reloads the dashboard. Changes to dashboard, sign-in or client-reporting settings end every session, so everyone signs in again. Other changes keep sessions signed in.</li>
   <li>Other changes take effect on the next run. Other running commands keep their old settings until they are restarted.</li>

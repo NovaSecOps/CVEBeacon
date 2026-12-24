@@ -42,7 +42,7 @@
 } %}
 {% import '_event_labels.html' as event_text %}{% set event_labels = event_text.labels %}
 
-{% macro error_target(key, index) %}{% if key == 'criteria' or key == 'condition' %}rule-{{ index }}-criteria{% elif key == 'channels' %}rule-{{ index }}-channels{% elif key == 'events' %}rule-{{ index }}-events{% elif key == 'join' %}b{{ index }}_join{% else %}b{{ index }}_{{ key }}_value{% endif %}{% endmacro %}
+{% macro error_target(key, index) %}{% if key == 'criteria' or key == 'condition' %}rule-{{ index }}-criteria{% elif key == 'channels' %}rule-{{ index }}-channels{% elif key == 'events' %}rule-{{ index }}-events{% elif key == 'join' %}b{{ index }}_join{% elif key == 'name' %}control-g{{ index }}_name{% else %}b{{ index }}_{{ key }}_value{% endif %}{% endmacro %}
 
 {% if field.key == 'condition' %}
 {% set stored = rule_builder_rows.get(index, {}) if rule_builder_rows is defined else {} %}
@@ -108,7 +108,8 @@
       <tbody>
       {% for criterion in criteria %}
         {% set key = criterion.key %}
-        {% set use = uses.get(key, '') %}
+        {% set focus_product = product_rule and key == 'product' %}
+        {% set use = 'include' if focus_product else uses.get(key, '') %}
         {% set value = values.get(key, '') %}
         {% set error = errors.get(key) %}
         {% set schema = condition_schema.get(key, {}) %}
@@ -132,7 +133,7 @@
             {% elif criterion.input == 'number' %}
               <input id="b{{ index }}_{{ key }}_value" name="b{{ index }}_{{ key }}_value" type="text" inputmode="decimal" value="{{ value }}" data-rule-value{% if read_only %} disabled{% endif %} aria-describedby="b{{ index }}_{{ key }}_help{% if error %} b{{ index }}_{{ key }}_error{% endif %}"{% if error %} aria-invalid="true"{% endif %}>
             {% else %}
-              <input id="b{{ index }}_{{ key }}_value" name="b{{ index }}_{{ key }}_value" type="text" value="{{ value }}" data-rule-value{% if read_only %} disabled{% endif %} aria-describedby="b{{ index }}_{{ key }}_help{% if error %} b{{ index }}_{{ key }}_error{% endif %}"{% if error %} aria-invalid="true"{% endif %}>
+              <input id="b{{ index }}_{{ key }}_value" name="b{{ index }}_{{ key }}_value" type="text" value="{{ value }}" data-rule-value{% if focus_product %} autofocus{% endif %}{% if read_only %} disabled{% endif %} aria-describedby="b{{ index }}_{{ key }}_help{% if error %} b{{ index }}_{{ key }}_error{% endif %}"{% if error %} aria-invalid="true"{% endif %}>
             {% endif %}
             {% if error %}<p class="field-error" id="b{{ index }}_{{ key }}_error">{{ error }}</p>{% endif %}
           </div></td>

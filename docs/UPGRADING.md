@@ -7,40 +7,113 @@ defaults. Database changes run locally and preserve existing records. If you
 skip releases, follow the applicable sections below in version order. Back up
 before upgrading with `cvebeacon backup create`; see
 [backup and restore](BACKUP.md). Do not run an older executable against newer
-state; each section below states what an older release can and cannot read.
+state unless the section below for your release says it can stay.
 
-## Upgrading from 0.4.0
+## Upgrading from 0.5.x to 0.6.0
 
-Before upgrading, keep a verified backup that includes managed data and
-separate copies of the configuration and any inputs outside the backup.
-Install matching versions of Core and any companion packages you use.
+Stop external jobs and let active and queued jobs finish. Keep a
+[verified backup](BACKUP.md) with managed data and separate copies of
+schedules and external inputs. No configuration edits or database conversions are needed.
 
-**Before updating from 0.4.0**, run
-`cvebeacon --config <config-file> doctor --local-state --allow-watch-only` as
-the service account. Repair everything it reports and run it again until it ends
-with code `0`. If an update fails, the rollback uses the health check of 0.4.0.
-That check stops at the same problems, so the dashboard stays off and scans stay
-blocked. Repairing a client list at that point does not help, because recovery
-restores the copy from the backup. Keep the update journal and the backup in
-that case.
+Upgrade Core and any installed Extensions and Automation together (`>=0.6.0,<0.7`).
+The native updater does this and stops its timers and dashboard for you.
+For a [manual upgrade](#manual-upgrades), keep all schedules off through
+the health and version checks.
 
-**Run an inventory scan after upgrading.** Only administrators can dismiss
-findings initially. Grant **Dismiss findings** (`dismiss_findings`) to other
-roles that need it. A new scan is required before the first dismissal.
+**Exit codes.** If another run holds the lock, `run --if-due` now exits
+`0` without recording a start. The next check tries again. The new
+[`client-reports` command](USER_GUIDE.md#monthly-client-workbooks) exits
+`0` for a written ZIP, `4` for nothing to compare (no ZIP) and `2` for an error.
+
+**What looks different**
+
+- The technology report counts **Detections**, one per product per site.
+- **First stored in Watch** dates the Watch record. A scan may have found the CVE earlier.
+- On a client page, **Last successful scan** shows that scan's findings.
+  **Include older findings** adds retained results.
+- **Nothing changed** leaves the settings file intact, with no backup or
+  save entry in the audit log. Saving still loads edits made directly in the file.
+
+### Going back to 0.5.0
+
+Stop scheduled jobs and all writers. You can keep the databases, configuration and inventory.
+For a paused dashboard-controlled timer, stop the systemd timer and run
+`cvebeacon --config CONFIG schedule resume` with 0.6.0. This removes
+`paused_at` from `schedule.json`, which 0.5.0 otherwise rejects.
+Paused cron entries stay commented and the Windows task stays disabled.
+Remove any separate `client-reports` job. Install matching 0.5.0 packages,
+run `cvebeacon --config CONFIG doctor` and check the schedule before restarting jobs.
+
+## Upgrading from 0.4.x to 0.5.0
+
+Stop scheduled jobs and standalone detectors. For a manual upgrade, save the
+schedule first as described in [step 1](#manual-upgrades). Wait for running and queued
+jobs to finish. [Check free disk space](#space-needed-for-a-native-update)
+yourself. The installed 0.4.0 updater skips that check.
+
+Use the service account and replace `CONFIG` with your configuration file.
+Run `cvebeacon --config CONFIG doctor --local-state --allow-watch-only`.
+Back up before repairs. Fix problems and repeat the check until it exits
+`0` without inventory warnings. In 0.4.0 a skipped web snapshot can produce a
+warning and exit `0`. Run detection again for that client. If the 0.4.0 check fails during
+rollback, the dashboard stays off and scans stay blocked. Keep the update
+journal and backup. Recovery restores its own snapshot on each attempt.
+
+With writers idle, run `cvebeacon --config CONFIG backup create --include-secrets`, then
+`cvebeacon --config CONFIG backup verify BACKUP_ID` with the ID it prints.
+Check for **managed data included**. Copy the whole ID directory from the
+backup store (by default `backups/` beside the monitoring database) to a
+private location outside the data directory. Keep the configuration,
+`inventories/*.web-sync`, schedules and external inputs such as the configured
+inventory, secrets and separate Automation database with it. If you repair
+anything later, repeat the backup, verification and copies.
+
+Install matching versions of Core and any companion packages you use. Extensions
+requires `cvebeacon>=0.5.0,<0.6`, and Automation also requires
+`cvebeacon-extensions>=0.5.0,<0.6`. The native updater installs them together.
+For a [manual upgrade](#manual-upgrades), install the matching packages in
+one command in a fresh environment. Run `python -m pip check` and
+`cvebeacon --config CONFIG doctor` with the service’s notification environment
+before restarting jobs. `doctor` exits `2` for incompatible companions.
+
+The default HTTP User-Agent changes from `CVEBeacon/0.1` to
+`CVEBeacon/0.5.0`. An explicit `user_agent` under `[http]` stays in effect.
+
+**Run an inventory scan before the first dismissal.** Only administrators can dismiss
+findings initially. Other roles need both **View** (`view`) and
+**Dismiss findings** (`dismiss_findings`). See
+[Dismiss or reopen a finding](DASHBOARD.md#dismiss-or-reopen-a-finding) for
+the findings that qualify.
 
 A scan succeeds when the whole inventory was read and every enabled required
 source answered its requests. Missing versions, unidentified products, empty
 searches and disabled sources can still leave assets without a conclusive
-result. Check that count on Home, Clients and Client progress. Exit code
-`4` and the coverage count are unchanged. A failed delivery still fails the
-attempt even when the scan results were saved.
+result. Check that count on Home, Clients and Client progress. The coverage
+count and exit code `4` are unchanged, so `4` can mean a successful scan with
+warnings or an incomplete one. Check **Latest attempt** on Home. If a
+required source fails or part of the inventory cannot be read, Clients
+and Client progress stay on the last successful scan. Home and Findings
+can show partial results. A failed delivery still fails the attempt even
+when the scan results were saved.
+
+With `web_snapshots = true`, a saved detection that cannot be read now makes the
+scan incomplete. Earlier releases left its assets out. Run detection again for
+that client. Products missing from a later detection are **Not compared** in
+Client progress.
 
 Clients, comparisons, statements, alerts and STIX can now use these scans.
-Older failed runs stay failed because the database cannot show whether an
-inventory file was skipped. If there is no earlier successful scan, run two
-scans and choose **Compare with the oldest scan**. If a client appears only
-in older scans, choosing another period may show **No results for this
-client**. Choose a date that includes it.
+Older failed runs stay failed. Clients can list current assets without
+results until a scan succeeds. The 30-day view looks back from the latest
+successful scan. If no scan succeeded at least 30 calendar days earlier,
+choose **Compare with the oldest scan** after two successes.
+For **No results for this client**, choose a date that includes the client.
+
+**Last month** compares the last successful scan before the month with
+the last one in it. If there was no earlier success, it uses the first and
+last successful scans within the month. For a first monthly report, get
+one successful scan now and another near the end of this month (UTC), then
+choose **Last month** next month. Check both times and save the report address.
+Later scans cannot fill gaps in a finished month.
 
 **Check scheduled `web-detect` commands.** For a removed client, detection
 stops with exit code `1`. Restore the client first, or confirm reuse of the
@@ -56,9 +129,12 @@ a version** where available. Possible matches need review. Inference alone
 cannot be added. See [Web assets](DASHBOARD.md#client-web-technology-detection)
 for the matching rules.
 
-**Affected findings** and **Needs review** on Home count retained findings
+**Affected findings** and **Findings needing review** on Home count retained findings
 when the asset matches the client, site, product and version in the latest
 scan. Counts can drop after the upgrade. Older results stay in **Findings**.
+
+The KEV columns say **Not listed** where 0.4.0 said **No**. This only describes
+the lists named beside it. Another source can still report active exploitation.
 
 The Technology report now counts each ID once per site in **Total current
 CVEs**, even across products. Detail exports identify the inventory versions
@@ -82,16 +158,24 @@ backup puts the restored rows under manual control again.
 
 1. Stop scheduled jobs and standalone detectors, turn off Auto and finish
    any pending restore with the current release. Stop all writers.
-2. Save the newer data separately. Restoring the old copies loses dismissals
+2. Move the newer data aside. Restoring the old copies loses dismissals
    and later edits. Alerts sent since those copies were made can be sent again.
-3. Restore the matching 0.4.0 Core and Extensions together with the
-   pre-upgrade configuration, accounts, databases, managed inventory and
-   Web assets, including the original `.web-sync` files. Use the paired
-   pre-upgrade copies for all of them. The 0.4.0 reader rejects newer sync
-   entries. Do not strip the row digests.
-4. Check the restored Auto settings before running detection or restarting
-   jobs. The older release can change imported rows automatically. Review the
-   inventory and reconcile later edits before enabling Auto again.
+3. Put back matching 0.4.0 packages, the configuration and external inputs
+   at their original paths. Return the copied backup ID directory to its
+   original backup store. As the service account, use the 0.4.0 command line to run
+   `cvebeacon --config CONFIG backup verify BACKUP_ID` and
+   `cvebeacon --config CONFIG backup restore BACKUP_ID`. A dashboard restore
+   keeps the live accounts and job history. Put back the original
+   `*.web-sync` copies before detection. The 0.4.0 reader
+   rejects newer sync entries. Do not strip the row digests.
+4. Run `cvebeacon --config CONFIG doctor` with the service’s notification
+   environment. Check the restored Auto settings
+   before running detection or restarting jobs. The older release can
+   change imported rows automatically. Review the inventory and reconcile
+   later edits before enabling Auto again.
+5. Restore the schedule last. For a systemd timer, put back the saved units,
+   drop-ins and `schedule.json` before starting it. A cron schedule is active
+   as soon as it is installed.
 
 ## Upgrading from 0.3.x to 0.4.0
 
@@ -499,9 +583,20 @@ else
 fi
 ```
 
-1. Disable the scheduler you actually use. Remove a managed cron schedule with
-   `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`,
-   or stop the systemd timer. Then wait for every running CVEBeacon process and
+Read the section for your installed version above before you start. If your
+inventory is a YAML file, replace aliases and merge keys with the values
+themselves. The inventory loader refuses them.
+
+1. Save the schedule you use, then turn it off:
+
+   - **Cron:** as the account that owns the schedule, save the output of
+     `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule status`. Then run
+     `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`.
+   - **Systemd:** stop the systemd timer. Copy its unit files and drop-ins, and
+     `schedule.json` beside the state database if that file exists. Backups leave
+     them out.
+
+   Then wait for every running CVEBeacon process and
    queued dashboard job to finish; do not terminate a sync or start a new job:
 
    ```console
@@ -509,12 +604,17 @@ fi
    ```
 
    The command must print nothing before you continue. Change `/opt/cvebeacon`
-   and the `-u` service account if the checkout or account differ. With a timer,
-   also confirm `systemctl is-active cvebeacon.service` reports `inactive`: a
-   start already queued by the timer can otherwise begin after this check. Stop
-   the dashboard and other data writers once work finishes.
+   and the `-u` service account if the checkout or account differ.
+
+   With the timer stopped, run `systemctl list-jobs --no-legend cvebeacon.service`
+   and then `systemctl is-active cvebeacon.service`. Continue only when the first
+   command succeeds with no jobs listed and the second reports `inactive`.
+   If a job is queued or running, let it finish and repeat both checks.
+
+   Stop the dashboard and other data writers once work finishes.
    Keep them stopped throughout the update.
-2. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
+2. Complete the checks, backup and copies in the section for your installed
+   version. Use the [backup command](BACKUP.md) (`cvebeacon --config CONFIG backup
    create --include-secrets`) for SQLite's online backup of the core state
    databases, including watch, account, monitoring, dashboard job and other
    discovered stores under the data directory, plus the configuration. If
@@ -569,13 +669,23 @@ fi
    Include `cvebeacon-extensions==VERSION` and `cvebeacon-automation==VERSION`
    when those distributions were installed before. No PyPI or git pull is part
    of the updater. Never mix unverified files into the wheel directory.
-5. As the service account, run the new `cvebeacon --config CONFIG migrate` and
-   `doctor --allow-watch-only --local-state`. These commands migrate and integrity-check local databases without
-   contacting sources; `doctor` also validates an inventory when configured.
-6. Select the new installation, restart the dashboard and re-enable the
-   scheduler. Check `doctor` and the loopback `/healthz` endpoint. If validation
-   fails, stop writers, restore **all** database, inventory directory and config
-   backups with their original service ownership, and restart the previous executable.
+   Then run `python -m pip check` in the new venv and stop if it reports a problem.
+5. As the service account, run the new `cvebeacon --config CONFIG migrate`
+   and `cvebeacon --config CONFIG doctor --allow-watch-only --local-state`.
+   They migrate and check local databases without contacting sources.
+   `doctor` also validates an inventory when configured.
+6. With scheduling still off, run the new `cvebeacon --config CONFIG doctor`
+   in the service’s notification environment. This full check also finds missing
+   notification settings, which the local check in step 5 skips.
+7. Select the new installation and restart the dashboard. Verify the version at
+   the loopback `/healthz` endpoint, then re-enable scheduling. For cron, use
+   the new version to install the saved times and job type. The saved entry
+   itself can still point to the old installation.
+
+If a check in steps 5 to 7 fails, leave scheduling off and stop writers. Follow
+**Going back** in the section for your installed version. If it has none, restore
+all copies with their original ownership and run the old version's `doctor`
+before restarting the previous release. Restore the schedule last.
 
 A watch-only schedule or service that invokes `watch run` continues to run watch
 jobs only after an upload. For a dashboard-managed schedule, choose **Both** on
@@ -584,9 +694,6 @@ is on or an inventory source is configured; a monitoring timer's editor changes
 timing only. Alternatively, update the managed service command to
 `cvebeacon --config CONFIG run`. The combined command runs watch jobs before the
 first upload and includes scans once an inventory is available.
-
-Expand YAML aliases and merge keys into individual values before upgrading.
-The inventory loader now requires explicit values in configured YAML files.
 
 ## Adopt an existing single-venv install
 
@@ -810,9 +917,10 @@ Recovery skips both checks.
 
 Add **100 MiB or 10%, whichever is larger**, once per file system. A 20 MiB
 download, 69 MiB environment and 5 MiB database on one disk need about
-**232 MiB** free. Updates and `cvebeacon update check` show the last counts
-of snapshots with manifests and release directories with environments,
-including partial installations. Retention is unchanged.
+**232 MiB** free. Once an updater running 0.5.0 or later records the counts,
+Updates and `cvebeacon update check` show the last counts of snapshots with
+manifests and release directories with environments, including partial
+installations. Retention is unchanged.
 
 ### When an update is refused
 
@@ -846,6 +954,7 @@ update, the Updates page works again.
 | `preflight-crontab-unreadable` | The crontab could not be read inside the update service. |
 | `preflight-managed-crontab` | A managed schedule must be removed before updating. |
 | `preflight-unfinished-client-archive` | An unfinished client delete or restore must be finished with `cvebeacon inventory restore-client` before updating. |
+| `preflight-invalid-client-archive` | The folder with client lists or its archive could not be checked. Ask an administrator to inspect it. |
 | `preflight-doctor` | The installed version did not pass its health check. Nothing was stopped or changed. Run `cvebeacon doctor`. |
 | `preflight-failed` | An access or storage preflight check failed. |
 | `check-network` | The release service could not be reached. |
@@ -906,9 +1015,10 @@ environment variables are loaded by the restarted service units and are not
 passed through the privileged updater. This health check sends no test alerts.
 It lists client lists and saved web detections that cannot be read, but they do not
 stop an update, or a rollback to 0.5.0 or later. Scans stay incomplete until you
-repair them. A missing configured inventory, a folder that cannot be read or
-duplicate asset IDs do stop it. From 0.5.0 on, the updater runs this check once
-before it stops anything and refuses the update with `preflight-doctor`. A
+repair them. A missing configured inventory, an inventory without a valid record,
+a folder that cannot be read or duplicate asset IDs do stop it. From 0.5.0 on, the
+updater runs this check once before it stops anything and refuses the update with
+`preflight-doctor`, or with another `preflight` reason for an unreadable folder. A
 `doctor` that you run yourself also lists the damaged files and ends with code `2`.
 
 `dashboard_unit` explicitly names the persistent web unit and must be included
@@ -1044,7 +1154,8 @@ include password hashes. The policy's `retention` overrides that count. A pendin
 transaction's snapshot is never pruned. Retained venvs are not deleted
 automatically. A new apply refuses an existing staging release directory;
 recover and inspect it before removing only that failed staging directory.
-For a deliberate later rollback, stop every writer. Move the live inventory, Web
+For a deliberate later rollback, stop every writer. For 0.6.0 to 0.5.0, follow
+[Going back to 0.5.0](#going-back-to-050). For older releases, move the live inventory, Web
 assets and data folders aside and put back the complete pre-upgrade copies
 taken from the same point in time. Do not overlay them: 0.3.0 cannot read
 `*.web-sync` files written by 0.4.0, and leftover 0.3.0 inventory journals or No

@@ -96,7 +96,7 @@ def test_clients_label_saved_counts_and_warn_like_home(results, state, warning):
         attempt = store.start_scan()
         if state == "failed":
             store.finish_scan(attempt, successful=False)
-    assert warning in client.get("/").text
+    assert ("No scan result was saved." if state == "failed" else warning) in client.get("/").text
     for url in ("/watch/clients", DETAIL):
         page = client.get(url).text
         assert warning in page and "At last successful scan" in page
@@ -799,3 +799,34 @@ def test_archived_only_client_keeps_last_scan_without_asset_link(deployment):
     missing = client.get(_link_for(page, "CVE-2026-0001")).text
     saved = client.get(_link_for(missing, "View stored findings")).text
     assert _finding_cves(saved) == ["CVE-2026-0001"] and "Historical observation" in saved
+
+
+def test_scan_only_cve_counts_retained_aliases_and_distinct_clients(results):
+    _, store, client = results
+    cve = "CVE-2026-0999"
+    for asset_id, owner in (("a1", "ClientA"), ("a2", "ClientA"), ("b1", "ClientB"), ("nc", "")):
+        asset = Asset(asset_id, "Acme", "Widget", "1", client=owner)
+        vuln = Vulnerability(advisory_id="GHSA-AAAA-BBBB-CCCC", aliases=(cve.lower(),))
+        store.record_scan([QueryResult(asset, (Finding(asset, vuln, A.AFFECTED, "high", "Match"),), ())])
+    for url in (f"/watch/cves?header=1&q={cve}", f"/watch/cves?q={cve}", f"/watch/cve/{cve}"):
+        text = client.get(url).text
+        assert text.index("4 stored findings") < text.index(f"No Watch record for {cve}")
+        assert "2 clients" in text and "1 unassigned" in text
+        assert "0 CVEs" not in text and "Not in our database" not in text
+        link = _link_for(text, "View stored findings")
+        assert link == f"/findings?exact_cve={cve}"
+        assert "of 4 matching findings" in client.get(link).text
+
+
+def test_client_finding_links_count_rows_in_each_scope(results):
+    _, store, client = results
+    assets = [Asset(key, "Acme", "Widget", "1", client="ClientA") for key in ("a1", "a2")]
+    store.record_scan([QueryResult(a, (Finding(a, Vulnerability("CVE-2026-0100"),
+                                              A.AFFECTED, "high", "Match"),), ()) for a in assets])
+    text = client.get(DETAIL).text
+    first = _link_for(text, "Last successful scan · 2 findings")
+    wider = _link_for(text, "Include older findings · 6 findings")
+    assert text.index(first) < text.index(wider)
+    assert first == "/findings?scan_client=ClientA" and wider == "/findings?client=ClientA"
+    assert "of 2 matching findings" in client.get(first).text
+    assert "of 6 matching findings" in client.get(wider).text

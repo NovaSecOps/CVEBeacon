@@ -1124,7 +1124,7 @@ class StateStore:
                     JOIN events e ON e.event_id=d.event_id
                     {visible} ORDER BY d.updated_at DESC,d.event_id DESC,d.channel LIMIT ?"""),
                 "delivery_counts": [dict(row) for row in read("deliveries", f"""
-                    SELECT channel,state,COUNT(*) AS count FROM deliveries d
+                    SELECT channel,state,COUNT(*) AS count,MAX(updated_at) AS updated_at FROM deliveries d
                     {counts_filter} GROUP BY channel,state""", params)],
             }
             if include_coverage_weeks:

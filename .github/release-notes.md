@@ -2,64 +2,36 @@
 
 Released {{DATE}}.
 
-## What's new in 0.4.0
+## What's new in 0.6.0
 
-### Daily work
+### Home and schedule
 
-- **Home, Findings and Alerts.** Home starts with the last successful scan and what needs attention. A zero that the last scan could not confirm says "Not known". Findings shows totals for all pages of the current filters. Alerts shows the delivery status and the highest known CVSS score.
-- **One summary per product without a version.** Such a product can match hundreds of CVEs, and each one used to send its own alert. When the missing version is the only reason for review, each product and client now gets one summary with the number of possible and known exploited CVEs. Confirmed findings come first, one line each. This applies to email, Teams and all Automation channels. When many alerts are waiting, Automation can send more than one summary for the same product, each with only part of the count.
-- **Large findings no longer block alerts.** In 0.3.0, a finding for a product with hundreds of affected versions, such as a router or processor family, could stop every later alert on the Automation channels. After the upgrade, Automation continues with the waiting alerts.
-- **Separated advisories no longer stop scans.** In 0.3.0, two linked package advisories that a source later separated could stop this and every later scan for all assets. Scans now finish and keep the known findings, also on an installation where this already happened.
-- **Links and filters.** Linked counts on Home and Clients open the entries they count. Alerts can be filtered by exact client, delivery state and channel. Current findings follow an asset when it moves to another client.
-- **Unknown is not "No".** When an exploitation catalog has not been checked, CVE pages and written statements say "Unknown".
-- **Client pages.** Findings and dates come first, inventory tasks after them. The upload preview says how many rows a replacement would add, change and remove.
-- **Settings.** Settings are grouped by topic and work without JavaScript.
-- **Phones.** Findings and alert tables stack into labeled rows on narrow screens.
+- **Home** shows the latest scan attempt, the last Watch sync and the latest unresolved alert failure on an enabled channel.
+- On **Schedule**, choose **Pause** to keep your times and commands during maintenance. You can still scan by hand. Choose **Resume** when ready.
+- If another run is in progress, the timer check (`run --if-due`) exits `0`. It tries again at the next check.
 
-### Clients, backups and restore
+### Clients and monthly reports
 
-- **Backups include client data.** New backups also hold managed inventories, Web assets data and archived clients, so they are larger and more sensitive. Use `backup create --no-managed` or the checkbox on the Backups page to leave them out.
-- **Safer restore.** Restore shows what it will replace, makes a safety backup first and keeps the previous client data folders. An interrupted restore blocks changes until it is finished or undone.
-- **Client deletion.** Deleting a client moves its managed inventory files into a private archive. An administrator can list archives with `cvebeacon inventory archives` and bring a client back with `cvebeacon inventory restore-client ARCHIVE`.
+- **Client progress** warns when the month is still open. For a finished month, download a client's Excel workbook with products and versions from the saved scans.
+- **`client-reports`** puts one workbook per named client in a single ZIP. Keep the ZIP private and share only the intended workbook.
+- On a client page, **Last successful scan** opens findings from that scan. **Include older findings** adds retained results.
+- The technology report now counts **Detections**. One product on four sites counts as four detections.
 
-### Web assets
+### Looking up a CVE
 
-- **Opening a page never changes inventory.** This covers the Web assets pages, the Technology report and its exports. Automatic changes apply after a detection or during a background check while the dashboard runs.
-- **Automatic removal.** Only complete site results from detections run through CVEBeacon count as misses. Automatic removals wait for a complete run.
-- **Known limit: edited rows in Auto mode.** As in 0.3.0, Auto can replace or remove a web inventory row that somebody edited by hand. Use Review mode for those clients.
-- **Technology report.** Counts belong to the client, site, product and version in the inventory. A product without a result in the latest scan says "Awaiting scan". Known findings still count when a scan is incomplete. The printable report shows one card per technology.
-- **Optional host exposure.** Shodan InternetDB lookups are off by default. They need `sources.shodan_internetdb_enabled` and an acknowledgement per client. Only public IP addresses resolved locally from that client's allowlist are sent to `internetdb.shodan.io`. Host names, client names and inventory are not. Results are informational and never create findings or alerts.
+- Enter a complete CVE ID in the header to open its Watch record. If Watch has no record, you can still see matching stored findings.
+- **First stored in Watch** dates the Watch record. Check the scan date and follow **History** to see whether a scan found the CVE earlier.
 
-### Speed with large inventories
+### Everyday steps
 
-- With 100,000 assets and findings, the first Home load took about 3 seconds instead of 20.
-- With 100,000 findings, saving a scan took about 40% less time. An Excel report took about a third of the time and a fifth of the memory. STIX export took about 30% less time.
-- Processing 200,000 NVD records takes about 30% less time on the first load and about half as long when every record changes.
+- Start a scan from a client's inventory or after updating a version in **Web assets**. The scan checks all clients and links to that client's results.
+- **Alerts** shows when a delivery last failed. Open **Recent deliveries** to check the channels involved.
+- **Nothing changed** means saving settings left the file and its comments intact, without creating another backup.
 
-These are measurements with synthetic data.
+### Speed
 
-### Smaller changes
-
-- `cvebeacon --version` shows the installed version.
-- Inventory column headings that look like credentials or private links are hidden in Settings.
-- Marking a CVE as reported to all clients and requesting an update both ask for confirmation.
-- Pasted inventory rows can be edited again after an error, and forms keep what you entered.
-- Reviews of configuration changes show unusual line separators.
-- Known exploited counts on Home skip findings without a CVE number.
-
-## Before you upgrade from 0.3.x
-
-1. **Back up and copy the data folders.** A 0.3.x backup does not include managed inventories or Web assets data. The [0.4.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040) lists what to copy.
-2. **Check two settings.** An `[inventory].path` inside `inventories/.archive/` must move out, and `sources.shodan_internetdb_enabled` must be `true` or `false` if it is present.
-3. **Update all installed packages together.** Extensions and Automation require core `>=0.4.0,<0.5`. Automation also requires Extensions `>=0.4.0,<0.5`. The native updater updates the installed packages together.
-
-After the upgrade:
-
-- **Run one new detection per client** that uses automatic inventory changes. Results saved by 0.3.x are shown but not applied.
-- **Scan alerts** can arrive in up to five messages per run on each built-in scan channel. If more alerts are waiting, the fifth message gives only a number for the ones it does not list. **History** has all of them.
-- **Client archives.** Accounts with `view` and `manage_inventory` can now archive clients.
-
-The state and watch databases need no migration. **Going back to 0.3.0** by hand has extra steps. Version 0.3.0 cannot read the new Web sync files (`*.web-sync`) or backups that include client data, and it can delete those backups as expired. Follow the [upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040). The native updater attempts to restore the previous release and data after a failed update. Starting a backup restore resets consent for host exposure lookups. A user with `view` and `manage_web_assets` can enable them again per client. See the [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md).
+- In our test with 100,000 CVEs, searching for a word in every description took 0.21 seconds, down from 2.34 seconds.
+- In our test with 100,000 findings, peak memory fell from 321 to 141 MiB for JSON and from 1,381 to 882 MiB for STIX.
 
 ## Artifacts
 
@@ -127,6 +99,15 @@ instead of replacing it.
 
 ## Upgrade notes
 
+- **Upgrading from 0.5.x to 0.6.0.** Update Core and all installed companion packages together. See the
+  [0.6.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-05x-to-060)
+  before going back with a paused schedule.
+
+- **Upgrading from 0.4.x to 0.5.0.** Follow the
+  [0.5.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050)
+  and [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md),
+  and keep a verified backup copy outside the data directory.
+
 - **Upgrading from 0.3.x to 0.4.0.** Follow the
   [0.4.0 upgrade guide](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040)
   and [backup guide](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md),
@@ -150,8 +131,8 @@ instead of replacing it.
   [upgrading](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md);
   after that, the updater verifies and installs later releases normally.
 - Stop running scans and back up the SQLite state before upgrading.
-- Roll back with the matching release and database backup, not an in-place
-  database downgrade.
+- Roll back with the matching release and database backup, unless the upgrade
+  guide says that the databases can stay.
 - Read the [container guide](https://github.com/novasecops/cvebeacon/blob/main/docs/CONTAINERS.md)
   and [user guide](https://github.com/novasecops/cvebeacon/blob/main/docs/USER_GUIDE.md)
   for configuration changes.
