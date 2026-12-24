@@ -45,10 +45,10 @@ class Maintenance:
             if self.stop.wait(INTERVAL):
                 break
 
-    def _warn(self):
+    def _warn(self, message=WARNING):
         now = monotonic()
         if now >= self.next_warning:
-            LOG.warning(WARNING)
+            LOG.warning(message)
             self.next_warning = now + 300
 
     def _close(self):
@@ -86,7 +86,8 @@ class Maintenance:
             # A root-owned file is supported. Anyone else who can write it could change what applies.
             if info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
                 self._close()
-                self._warn()
+                self._warn(f"Web inventory maintenance is off. {config.config_path.name} must belong to the "
+                           "dashboard account or root, and no one else may write it.")
                 return
         revision = web_inventory_sync.settled_revision(config)
         if not revision:

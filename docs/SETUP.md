@@ -109,8 +109,8 @@ Copy `inventory.csv` and `hook-url` separately to protected storage.
 See [backup and restore](BACKUP.md) for what is included.
 
 On Linux, run `chmod 600 cvebeacon.toml` after editing it. If other users can
-write the file, the dashboard warns that Web inventory maintenance could
-not finish. Restart the dashboard after fixing the permissions.
+write the file, the dashboard log says that Web inventory maintenance is off
+and names the file.
 
 ```console
 cvebeacon serve
