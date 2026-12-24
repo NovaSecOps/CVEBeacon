@@ -121,6 +121,8 @@ def _parser() -> argparse.ArgumentParser:
              "a backup without managed data also counts for retention")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
+    backup_import = backup_sub.add_parser("import", help="copy a backup into the store using this configuration and its paths")
+    backup_import.add_argument("folder", type=Path, help="private backup ID folder or unpacked dashboard download")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")
     backup_verify.add_argument("backup_id")
     backup_restore = backup_sub.add_parser("restore", help="restore databases, configuration, included keys and managed files")
