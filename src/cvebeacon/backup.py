@@ -972,7 +972,7 @@ def _valid_hash(value) -> bool:
     return isinstance(value, str) and HASH.fullmatch(value) is not None
 
 
-def _require_space(*costs):
+def _require_space(*costs, restoring_managed=False):
     disks = {}
     for directory, size in costs:
         device, free = _volume(directory)
@@ -981,7 +981,8 @@ def _require_space(*costs):
         previous, needed = disks.get(device, (free, 0))
         disks[device] = min(previous, free), needed + size
         if disks[device][0] < needed + size:
-            raise BackupError(f"Not enough free space in {directory}. At least {needed + size} bytes must be free.")
+            hint = " To keep the current managed folders, retry with --no-managed." if restoring_managed else ""
+            raise BackupError(f"Not enough free space in {directory}. At least {needed + size} bytes must be free.{hint}")
 
 
 def _decode(stream, row, output):
@@ -1656,7 +1657,7 @@ def _snapshot_size(path):
 
 
 def _restore_space(config, manifest, section, databases, secrets, skip):
-    """The expanded stage already occupies space. Allow for safety, other stages and journals."""
+    """Allow for the safety copy, staging and SQLite writes on each disk."""
     data, store = config.database_path.parent, backup_root(config)
     configured = {p.resolve(): role for p, role in _configured_databases(config)}
     current = databases | configured.keys() | _sqlite_files(data, store.resolve())
@@ -1677,12 +1678,14 @@ def _restore_space(config, manifest, section, databases, secrets, skip):
         if row["exists"] and row["role"] not in skip:
             path = Path(row["path"])
             size = row.get("uncompressed_size", row["size"])
-            stage = 0 if "encoding" in row else size
-            costs.append((path.parent, stage + 2 * max(size, sizes.pop(path))))
+            # Undo removes the forward stages first. Budget one stage and one
+            # SQLite write, crediting any expansion already occupying the disk.
+            expanded = size if "encoding" in row else 0
+            costs.append((path.parent, 2 * max(size, sizes.pop(path)) - expanded))
     # Undo stages every database in the safety copy, including live-only databases.
     costs.extend((p.parent, 2 * size) for p, size in sizes.items() if size and configured.get(p) not in skip)
     managed_size = sum(row["size"] for row in section["files"]) if section else 0
-    _require_space((store, safety), (data, managed_size), *costs)
+    _require_space((store, safety), (data, managed_size), *costs, restoring_managed=bool(section))
     return costs
 
 
@@ -1705,10 +1708,11 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
         databases.add(restored.watch.database)
     secrets = {Path(row["path"]) for row in manifest["secrets"]}
     expanded = progress.expanded
+    if expanded and (expanded.target != restored.database_path.resolve()
+                     or expanded.target.parent != expanded.temporary.parent.resolve()):
+        raise BackupError("compressed state database path does not match the saved configuration")
+    remaining = _restore_space(config, manifest, section, databases, secrets, skip)
     if expanded:
-        if expanded.target != restored.database_path.resolve() or expanded.target.parent != expanded.temporary.parent.resolve():
-            raise BackupError("compressed state database path does not match the saved configuration")
-        remaining = _restore_space(config, manifest, section, databases, secrets, skip)
         _check_staging(expanded.temporary, expanded.identity)
         _unchanged(*progress.encoded)
     shodan_internetdb.reset_restore_generation(config)
@@ -1723,9 +1727,9 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
     cleanup.callback(plan.cleanup)
     plan.prepare()
     try:
+        # Local files carried into the new folders can take additional space.
+        _require_space(*remaining, restoring_managed=bool(section))
         if expanded:
-            # Local files carried into the new folders can take additional space.
-            _require_space(*remaining)
             _unchanged(*progress.encoded)
         _at(plan.marker, plan.mark)
         _require_idle(config, own_job)

@@ -393,21 +393,34 @@ def test_automatic_undo_of_compressed_restore(tmp_path, monkeypatch):
     assert not list(tmp_path.rglob(".backup-db-*"))
 
 
-def test_restore_needs_room_to_undo_a_live_only_database(encoded, tmp_path, monkeypatch):
-    config, saved, _ = encoded
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_needs_room_to_undo_a_live_only_database(tmp_path, monkeypatch, compressed):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    saved = backup.create(config, compress_state=compressed)
     with closing(sqlite3.connect(tmp_path / "extra.db")) as db, db:
         db.execute("CREATE TABLE extra AS SELECT zeroblob(4000000)")
     monkeypatch.setattr(backup, "_volume", lambda p: (2, 20_000_000) if p == saved.path.parent else (1, 3_000_000))
-    with pytest.raises(backup.BackupError, match="space"):
+    stage = backup._stage_file
+
+    def limited(source, target, *args, **kwargs):
+        if source.stat().st_size > 3_000_000:
+            raise OSError(errno.ENOSPC, "no space for undo")
+        return stage(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(backup, "_stage_file", limited)
+    monkeypatch.setattr(update_state, "migrate", lambda *_: pytest.fail("reached migration"))
+    with pytest.raises(backup.BackupError, match="Not enough free space"):
         backup.restore(config, saved.id)
     assert not shodan_internetdb.restore_generation_path(config).exists()
     assert not backup_restore.pending_restore(config)
 
 
-def test_restore_needs_room_to_undo_a_live_only_key(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_needs_room_to_undo_a_live_only_key(tmp_path, monkeypatch, compressed):
     config = secret_config(tmp_path)
     seed(config)
-    saved = backup.create(config, compress_state=True, include_secrets=True)
+    saved = backup.create(config, compress_state=compressed, include_secrets=True)
     directory = tmp_path / "keys"
     directory.mkdir(mode=0o700)
     key = directory / "current.txt"
@@ -419,9 +432,11 @@ def test_restore_needs_room_to_undo_a_live_only_key(tmp_path, monkeypatch):
     assert not shodan_internetdb.restore_generation_path(config).exists()
 
 
-def test_restore_rechecks_room_after_carrying_local_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_rechecks_room_after_carrying_local_files(tmp_path, monkeypatch, compressed):
     config, saved = example(tmp_path)
-    encode(saved)
+    if compressed:
+        encode(saved)
     (config.inventory_directory / "local.csv").write_bytes(b"x" * 3_000_000)
     kept = tmp_path / backup_restore.KEPT
 
@@ -430,11 +445,44 @@ def test_restore_rechecks_room_after_carrying_local_files(tmp_path, monkeypatch)
         return (2, 10_000_000) if directory == saved.path.parent else (1, 3_010_000 - used)
 
     monkeypatch.setattr(backup, "_volume", volume)
-    monkeypatch.setattr(backup_restore.Folders, "mark", lambda plan: pytest.fail("started publication"))
-    with pytest.raises(backup.BackupError, match="space"):
-        backup.restore(config, saved.id)
+    with monkeypatch.context() as patch:
+        patch.setattr(backup_restore.Folders, "mark", lambda plan: pytest.fail("started publication"))
+        with pytest.raises(backup.BackupError, match="space.*--no-managed"):
+            backup.restore(config, saved.id)
     check(config, False)
     assert not backup_restore.pending_restore(config)
+    assert backup.restore(config, saved.id, include_managed=False)["managed"] == "left in place"
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("saved_size,live_size,shared,free_mb", [
+    (4, 4, False, 10), (4, 1, False, 10), (1, 4, False, 10), (4, 4, True, 15),
+])
+def test_restore_reuses_stage_space_for_undo(tmp_path, monkeypatch, compressed, saved_size, live_size, shared, free_mb):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+
+    def resize(mb):
+        with closing(sqlite3.connect(config.database_path)) as db:
+            db.execute("UPDATE backup_sentinel SET value=zeroblob(?)", (mb * 1_000_000,))
+            db.commit()
+            db.execute("VACUUM")
+
+    resize(saved_size)
+    saved = backup.create(config, compress_state=compressed, include_managed=False)
+    resize(live_size)
+
+    def volume(directory):
+        if not shared and directory == saved.path.parent:
+            return 2, 20_000_000
+        used = sum(p.stat().st_size for p in tmp_path.glob(".backup-db-*"))
+        if shared:
+            used += sum(p.stat().st_size for p in saved.path.parent.glob("*/*.db") if p.parent != saved.path)
+        return 1, free_mb * 1_000_000 - used
+
+    monkeypatch.setattr(backup, "_volume", volume)
+    assert backup.restore(config, saved.id)["restored"] == saved.id
+    assert len(values(config.database_path)[0]) == saved_size * 1_000_000
 
 
 @pytest.mark.parametrize("operation", ["create", "restore"])
