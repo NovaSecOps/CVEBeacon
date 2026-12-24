@@ -411,6 +411,8 @@ of the pre-upgrade backup outside the data directory.
 
 ## Dashboard
 
+**Backups → Status** estimates monthly growth from the oldest matching backup in the last 30 days and today’s scan history. Keep two backups at least seven days apart after a restore. The database log (WAL) is shown separately. A full backup needs room for at least the history, plus the other files. Check the warning before you start.
+
 The **Backups** page is available to signed-in users with `view`. It shows the
 retained count and the last backup time. Administrators can create a backup
 (leave **Leave out managed inventories, Web assets data and archived clients**

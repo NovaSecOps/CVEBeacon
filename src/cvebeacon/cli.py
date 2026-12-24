@@ -1944,6 +1944,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 print(f"{channel}: accepted by remote service")
         return 0
     if args.command == "doctor":
+        from .backup import space_forecast
         from .update_state import migrate
         migrate(config)
         inventory_config = _inventory_config(config)
@@ -1965,6 +1966,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             checks["teams_secret"] = checks["email_secrets"] = "not checked (local state only)"
         if args.live:
             checks["live_sources"] = _live_source_checks(config)
+        checks["space"] = space_forecast(config)
         print(json.dumps(checks, indent=2))
         failed_live = any(value != "ok" for value in checks.get("live_sources", {}).values())
         return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not args.updating) else 0
