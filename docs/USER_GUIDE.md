@@ -161,9 +161,13 @@ to use.
 Save the address to print the same month again. The month in the address,
 such as `?month=2026-12`, stays with client pages and print views.
 You can use any past or current month. The current month can still change.
-A finished month excludes later scans. Monthly reports leave out links to
-current Findings and today's inventory and scan warnings. Both scans use
-saved history. Missing details, including VulnCheck status, appear as
+On screen and in print, it shows the last successful scan for the month
+and warns if the latest attempt failed or is still running.
+Finished months exclude later scans and warnings about the latest attempt.
+Monthly reports omit today's inventory labels and links to current Findings.
+Both scans use saved history. After a search returns no results, a lower
+score or a removed KEV listing is not saved as a change, so the month can
+show the earlier value. Missing details, including VulnCheck status, appear as
 **not recorded**. Today's VulnCheck and Shodan CVEDB settings still apply.
 
 Each advisory counts once per
@@ -269,8 +273,12 @@ contact is for reference and receives no automatic notifications.
    Review the preview, then choose **Save inventory**. The saved list appears on
    the Inventory page. You can download its JSON, restore one of the five
    previous versions, or remove it there.
-5. Choose **Run a scan now for all clients** if you have the `run` permission. Scheduled
-   scans pick up saved changes automatically. If your schedule runs only
+5. Choose **Run a scan now for all clients** if you have the `run` permission.
+   The scan checks the whole inventory. If you started it from a named
+   client's page, choose **Results for** that client when the scan succeeds.
+   Choose **View latest findings** for the whole inventory.
+
+   Scheduled scans pick up saved changes automatically. If your schedule runs only
    watch jobs, use **Operations → Schedule** and choose a schedule that includes
    scans when the **Install or update** form is shown; a monitoring timer's
    editor changes timing only. Every saved inventory is included in normal
@@ -479,6 +487,8 @@ dismissal sooner for a new KEV listing, ransomware evidence, a first or higher
 CVSS score, rejection or a changed or disputed assessment. A conclusive
 **Not affected** result also ends it. The comparison uses the previous
 stored observation. Open the decision details to see why and when it ended.
+For a new KEV listing or ransomware report, the reason names the source.
+**Cannot dismiss** names the source too. Older reasons keep their original wording.
 To end it yourself, choose **Reopen finding**.
 
 If a scan sees a different version or identity, the old dismissal ends
@@ -515,6 +525,9 @@ cvebeacon export --format json --output report.json
 XLSX reports contain Summary, Findings, Uncertainty, Evidence, Source Health, Identities, and Advisory Details sheets. They are generated on demand rather than maintained as a vulnerability mirror.
 Each sheet records its row and column counts for read-only readers, including
 `inventory inspect`. Row counts include the header.
+
+JSON reports write one asset at a time to a temporary file. The finished
+report replaces the previous file only after all assets have been written.
 
 A missing or invalid CVSS score is unknown, even with a CVSS version or vector.
 If the score was already unknown, this alone does not trigger a new alert.
@@ -573,8 +586,11 @@ See [how to read the observation](DASHBOARD.md#check-when-a-finding-was-observed
 channel. Scan totals count findings, including those grouped into one row.
 Open **Alerts** to see each alert's delivery status. Mixed outcomes show
 channel counts. **Waiting** means queued and **Sending** means delivery is
-underway. A report mark records a separate action. Open the CVE for recent
-channel details or expand its highest score to compare versions and vectors.
+underway. A report mark records a separate action. For waiting or failed
+deliveries, select **Recent deliveries** to open the CVE's **Events** section.
+**Latest recorded failure** shows the most recent failure time still recorded for
+the matching channels. A retry can replace that time.
+Expand the highest score to compare versions and vectors.
 Select a filter chip to remove it.
 
 Source health is recorded per asset and source. Home summarises observations by source and result with counts and oldest and newest check times; the asset page shows its per-asset rows. For generic product targets, an NVD failure degrades discovery coverage while independent evidence remains available. For exact packages, OSV alone decides applicability, so an outage of NVD, CVE List or EUVD does not invalidate it. The scan still counts as failed while one of these enabled sources does not answer. If EPSS fails, applicability can remain valid while the score is unavailable. KEV outages degrade prioritization enrichment. Notification channels do not depend on one another.

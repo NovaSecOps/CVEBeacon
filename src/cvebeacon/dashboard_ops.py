@@ -32,6 +32,7 @@ from .dashboard_jobs import (
     full_history_confirmation_required,
 )
 from .errors import CVEBeaconError, ConfigurationError, SchedulingError
+from .identity import validate_client_name
 from .locking import OperationLock, RunInProgress
 from .launching import command_prefix
 
@@ -248,11 +249,20 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
     }
 
 
+def _scan_client(values) -> str | None:
+    names = values.getlist("client")
+    try:
+        return validate_client_name(names[0]) if len(names) == 1 and names[0].strip() else None
+    except ValueError:
+        return None
+
+
 def _scan_since(config: AppConfig, job):
     """A combined job can fail after its scan has stored findings."""
     if job.operation not in {"scan", "run"} or job.status not in {"succeeded", "failed"}:
         return None
-    scan = latest_recorded_scan(config.database_path)
+    client = _scan_client(request.args) if job.operation == "scan" else None
+    scan = latest_recorded_scan(config.database_path, client)
     try:
         if scan:
             completed = datetime.fromisoformat(scan["completed_at"])
@@ -634,7 +644,8 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             return _render_operations(config, error=str(exc), status=409)
         except ConfigurationError as exc:
             return _render_operations(config, error=str(exc), status=400)
-        return redirect(url_for("operations.job_detail", job_id=job.id), code=303)
+        client = _scan_client(request.form) if operation == "scan" else None
+        return redirect(url_for("operations.job_detail", job_id=job.id, client=client), code=303)
 
     @blueprint.post("/retry")
     @requires("retry")

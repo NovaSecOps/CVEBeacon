@@ -60,7 +60,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
 from .watch.sync import euvd_progress
 
 STATE_KEY = "dashboard_watch"
@@ -421,6 +421,15 @@ def _delivery_summary(bundle: EventDeliveries) -> str:
     )
 
 
+def _alert_delivery(bundle: EventDeliveries):
+    # Each channel keeps only its current state. An explicit retry resets its timestamp.
+    failed = [row for row in bundle.rows if row.status == "failed"]
+    latest = max((row.updated_at for row in failed if row.updated_at and row.updated_at != DELIVERY_RETRY_FLOOR),
+                 default=None)
+    return dict(summary=_delivery_summary(bundle), latest=latest, truncated=bundle.truncated,
+                details=bool(failed) or any(row.status == "pending" for row in bundle.rows))
+
+
 @bp.get("/events")
 @requires("view")
 def events():
@@ -529,7 +538,7 @@ def events():
     active = {key: value for key, value in filters.items() if value}
     return render_template(
         "watch_events.html",
-        delivery={row.id: _delivery_summary(deliveries[row.id]) for row in rows},
+        delivery={row.id: _alert_delivery(deliveries[row.id]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
             for key in active
@@ -572,7 +581,9 @@ def client_progress():
         abort(400)
     page = _page_number()
     vulncheck = config.vulncheck_active()
+    in_progress = month == current_month
     report = compare(config.database_path, day=day, days=int(days), oldest=bool(oldest), month=month,
+                     current_month=in_progress,
                      client=client, page=page, printable=bool(printing),
                      cvedb=config.cvedb_active(), vulncheck=vulncheck)
     if client and report == {}:
@@ -582,7 +593,7 @@ def client_progress():
     else:
         selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
     return render_template("client_progress.html", report=report, selection=selection,
-                           month_name=f"{month:%B %Y}" if month else "",
+                           month_name=f"{month:%B %Y}" if month else "", in_progress=in_progress,
                            last_month=(current_month - timedelta(days=1)).isoformat()[:7],
                            current_counts=current_client_counts(config) if report and not month else None,
                            page=page, client=client, printable=bool(printing), vulncheck=vulncheck)

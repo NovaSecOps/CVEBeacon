@@ -13,6 +13,7 @@
 <form method="post" id="scan-inventory" action="{{ url_for('operations.run_job') }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="operation" value="scan">
+  {% if not is_unassigned %}<input type="hidden" name="client" value="{{ profile.name }}">{% endif %}
   {{ button('Run a scan now for all clients') }}
 </form>
 {% endif %}

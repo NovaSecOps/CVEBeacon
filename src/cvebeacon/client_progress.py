@@ -538,20 +538,28 @@ def _known_client(db, client):
     ).fetchone()
 
 
+def _attempt_status(db):
+    run = db.execute("SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1").fetchone()
+    attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC,rowid DESC LIMIT 1").fetchone()
+    return dict(failed=bool((run and run[0] == "failed") or (attempt and attempt[0] == "failed")),
+                running=bool(attempt and attempt[0] == "running"))
+
+
 def client_progress(path: Path, *, day: date | None = None, days: int = 30, month: date | None = None,
+                    current_month: bool = False,
                     oldest: bool = False, client: str = "", page: int = 1,
                     printable: bool = False, cvedb: bool = False, vulncheck: bool = False):
     """Return bounded display rows and full counts from the selected scans."""
     def read(db: sqlite3.Connection):
         if month:
+            status = _attempt_status(db) if current_month else dict(failed=False, running=False)
             earlier, latest, fallback = _month_scans(db, month)
             if not earlier:
                 if client and not _known_client(db, client):
                     return {}
-                return dict(no_pair=True, latest=latest, clients=[])
+                return dict(no_pair=True, latest=latest, clients=[], **status)
             target = month
-            first = attempt = None
-            failed = False
+            first = None
         else:
             fallback = False
             latest = _latest_successful_scan(db)
@@ -570,10 +578,7 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
             earlier = ScanInfo(*row) if row else None
             if oldest and earlier:
                 target = date.fromisoformat(earlier.completed_at[:10])
-            failed = db.execute(
-                "SELECT status FROM runs ORDER BY completed_at DESC,rowid DESC LIMIT 1"
-            ).fetchone()[0] == "failed"
-            attempt = db.execute("SELECT status FROM scan_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1").fetchone()
+            status = _attempt_status(db)
         old, new = _inventory(db, earlier), _inventory(db, latest)
         _settle_gaps(old, new)
         lists = {source for side in (old, new) for source, enabled in side.lists.items() if enabled}
@@ -613,8 +618,7 @@ def client_progress(path: Path, *, day: date | None = None, days: int = 30, mont
         return dict(latest=latest, earlier=earlier, target=target.isoformat(), fallback=fallback,
                     lists=[name for source, name in LISTS.items() if source in lists],
                     oldest=first[1] if first else None, total=len(names),
-                    failed=failed or (attempt and attempt[0] == "failed"),
-                    running=attempt and attempt[0] == "running",
+                    **status,
                     more=start + PAGE_SIZE < len(names), single=single, totals=totals, clients=rows)
 
     return _read(path, read, None if Path(path).exists() else {})

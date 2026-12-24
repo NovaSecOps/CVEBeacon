@@ -64,7 +64,11 @@
 <tbody role="rowgroup">{% for row in rows %}<tr role="row">
   <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
-  <td role="cell" data-label="Delivery">{{ delivery[row.id] }}</td>
+  {% set outcome = delivery[row.id] %}
+  <td role="cell" data-label="Delivery">{{ outcome.summary }}
+    {% if outcome.latest %}<div>Latest recorded failure{% if outcome.truncated %} in partial results{% endif %} {{ stamp(outcome.latest) }}</div>{% endif %}
+    {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
+  </td>
   <td role="cell" data-label="Reported for all clients">{% set item = marks.get(row.cve_id) %}{% if item %}{{ badge('Reported by ' ~ watch_identity(item.by, item.username), 'info') }}{% else %}<span class="muted">not reported</span>{% endif %}</td>
   <td role="cell" data-label="Time">{{ stamp(row.created_at) }}</td>
   <td role="cell" data-label="CVSS scores">{% if row.cvss_scores %}

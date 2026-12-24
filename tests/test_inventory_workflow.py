@@ -1,11 +1,14 @@
 """Outcomes of dashboard inventory imports, archive restores and related navigation."""
 
+from html import unescape
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from cvebeacon import backup, dashboard_inventory
 from cvebeacon.dashboard import ACCOUNT_COOKIE
+from cvebeacon.inventory import load_inventory
 from cvebeacon.managed_inventory import client_key
 from cvebeacon.models import Applicability, Finding, QueryResult, Vulnerability
 from cvebeacon.state import StateStore
@@ -21,6 +24,133 @@ from test_web_assets_inventory import (
 
 
 NAME = "Maple House"
+
+
+@pytest.fixture
+def import_scans(deployment, monkeypatch):
+    config, _, app, _ = deployment
+    browser = app.test_client()
+    login(browser)
+    manager = app.extensions["dashboard_jobs"]
+    monkeypatch.setattr(manager, "start_thread", lambda: None)
+    stamps = (f"2026-02-01T10:00:{second:02d}+00:00" for second in range(60))
+    monkeypatch.setattr("cvebeacon.dashboard_jobs._utc_now", lambda: next(stamps))
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: next(stamps))
+    reader = app.test_client()
+    login(reader, "reader")
+    return config, browser, reader, manager.store
+
+
+def scan_form(browser, location):
+    form = browser.get(location).text.split('id="scan-inventory"', 1)[1].split("</form>", 1)[0]
+    assert "Run a scan now for all clients" in form
+    return {key: unescape(value) for key, value in re.findall(r'name="([^"]+)" value="([^"]*)"', form)}
+
+
+def start_scan(browser, form):
+    response = browser.post("/operations/run", data=form)
+    assert response.status_code == 303
+    queued = browser.get(response.location).text
+    assert '<meta http-equiv="refresh" content="2">' in queued and "Results for " not in queued
+    return response.location
+
+
+def finish_scan(config, store, path, *, empty=False, failed=False, undelivered=False):
+    job = int(urlsplit(path).path.rsplit("/", 1)[1])
+    assert store.mark_running(job)
+    results = []
+    for asset in load_inventory(config.effective_inventory):
+        finding = Finding(asset, Vulnerability("CVE-2026-1200"), Applicability.AFFECTED, "high", "Saved")
+        results.append(QueryResult(asset, () if empty else (finding,), ()))
+    StateStore(config.database_path).record_scan(results, inventory_incomplete=failed)
+    failed = failed or undelivered
+    store.finish(job, "failed" if failed else "succeeded", exit_code=2 if failed else 0)
+
+
+def result_link(page, label):
+    link = re.search(r'<a [^>]*href="([^"]+)">' + re.escape(label) + "</a>", unescape(page))
+    assert link
+    return link[1]
+
+
+def test_client_scan_address_works_after_import_and_from_client_page(import_scans):
+    config, browser, reader, store = import_scans
+    first = general_submit(browser, general_upload(browser, rows("", "").encode(), new_client=NAME))
+    form = scan_form(browser, first.location)
+    second = general_submit(browser, general_upload(
+        browser, rows("").replace("asset-0", "oak").encode(), new_client="Oak & Elm"))
+    oak = scan_form(browser, urlsplit(second.location).path)
+    path = start_scan(browser, form)
+    assert parse_qs(urlsplit(path).query) == {"client": [NAME]}
+    finish_scan(config, store, path)
+    page = reader.get(path).text
+    assert "Client progress" not in page and 'href="/findings?current=yes"' in page
+    link = result_link(page, "Results for " + NAME)
+    assert parse_qs(urlsplit(link).query) == {"scan_client": [NAME]}
+    findings = reader.get(link).text
+    assert "asset-0" in findings and "asset-1" in findings and "oak" not in findings
+    assert "oak" in reader.get("/findings?current=yes").text
+
+    latest = start_scan(browser, oak)
+    assert parse_qs(urlsplit(latest).query) == {"client": ["Oak & Elm"]}
+    finish_scan(config, store, latest)
+    assert "Results for " not in reader.get(path).text
+    page = reader.get(latest).text
+    findings = reader.get(result_link(page, "Results for Oak & Elm")).text
+    assert "oak" in findings and "asset-0" not in findings
+    progress = reader.get(result_link(page, "Client progress"))
+    assert progress.status_code == 200 and "Oak &amp; Elm" in progress.text
+    assert NAME not in progress.text and "No earlier successful scan" not in progress.text
+    assert store.get(2).argv == store.get(1).argv and "Oak & Elm" not in str(store.get(2))
+    assert "scan-inventory" not in reader.get(second.location).text
+
+
+def test_job_client_must_be_named_and_in_the_scan(import_scans):
+    config, browser, reader, store = import_scans
+    first = general_submit(browser, general_upload(browser, rows("").encode(), new_client=NAME))
+    blank = general_submit(browser, general_upload(browser, rows("").replace("asset-0", "blank").encode()))
+    path = start_scan(browser, scan_form(browser, blank.location))
+    assert not urlsplit(path).query
+    finish_scan(config, store, path)
+    assert "Results for " not in browser.get(path).text
+    for name in (None, "", "Unknown", NAME.upper(), NAME + "\n", "x" * 121, "bad\u200fname", [NAME, NAME]):
+        response = reader.get(path, query_string={"client": name} if name is not None else {})
+        assert response.status_code == 200 and "View latest findings" in response.text
+        assert "Results for " not in response.text and "Client progress" not in response.text
+        assert "Unknown" not in response.text and "bad\u200fname" not in response.text
+    assert "Results for " + NAME in reader.get(path, query_string={"client": NAME}).text
+    pending = start_scan(browser, scan_form(browser, first.location))
+    removed = browser.post(path_for(first.location, "delete"), data={
+        "csrf": csrf(browser, "/account"), "confirm_name": NAME,
+    })
+    assert removed.status_code == 303
+    finish_scan(config, store, pending)
+    page = browser.get(pending).text
+    assert "View latest findings" in page and "Results for " not in page and "Client progress" not in page
+
+
+def test_failed_cancelled_and_empty_client_scans(import_scans):
+    config, browser, _, store = import_scans
+    detail = add(browser, NAME)
+    submit(browser, detail, upload(browser, detail, rows(NAME).encode()), mode="replace")
+    form = scan_form(browser, detail)
+    failed = start_scan(browser, form)
+    finish_scan(config, store, failed, failed=True)
+    assert "Results for " not in browser.get(failed).text
+    cancelled = start_scan(browser, form)
+    browser.post(urlsplit(cancelled).path + "/cancel", data={"csrf": form["csrf"]})
+    page = browser.get(cancelled).text
+    assert "Cancelled" in page and "Results for " not in page
+    path = start_scan(browser, form)
+    finish_scan(config, store, path, empty=True)
+    page = browser.get(path).text
+    assert "Client progress" not in page
+    link = result_link(page, "Results for " + NAME)
+    assert "No findings match these filters" in browser.get(link).text
+    undelivered = start_scan(browser, form)
+    finish_scan(config, store, undelivered, undelivered=True)
+    page = browser.get(undelivered).text
+    assert "Failed" in page and result_link(page, "Results for " + NAME)
 
 
 @pytest.mark.parametrize("destination", ["general", "client", "unassigned"])

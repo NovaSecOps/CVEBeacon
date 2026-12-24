@@ -1629,9 +1629,9 @@ affected clients. Filter state is included in the page URL. See the
 Search accepts an exact case-insensitive CVE ID or description keywords and
 aliases. All active descriptions share the original FTS5 word-prefix, order-independent
 semantics when FTS5 is available, including Unicode/diacritic tokenization and
-terms spanning providers. Existing NVD text stays in place: a bounded in-memory
-FTS candidate verifies each row without a copying migration or persistent write.
-This requires a scan for legacy text and can be slower on large databases.
+terms spanning providers. For a single word, the explorer can recognize clear
+prefix matches directly. SQLite checks uncertain matches in memory. Search
+still scans older NVD descriptions in place and leaves the database unchanged.
 Without FTS5, search retains the original literal LIKE substring fallback;
 queries are limited to 256 characters and results to 100 per storage request
 (50 per dashboard page). FTS search uses word prefixes; fallback search uses a
