@@ -176,7 +176,7 @@ def test_findings_severity_labels_match_route_boundaries(setup):
 @pytest.mark.parametrize(("score", "version", "display"), [
     (9.1, "3.1", '<span class="num">9.1</span> <span class="badge badge-neutral">CVSS 3.1</span>'),
     (0, "4.0", '<span class="num">0</span> <span class="badge badge-neutral">CVSS 4.0</span>'),
-    (9.1, None, '<span class="num">9.1</span> <span class="badge badge-neutral">Version unknown</span>'),
+    (9.1, None, '<span class="num">9.1</span> <span class="badge badge-neutral">CVSS version unknown</span>'),
 ])
 def test_findings_severity_cell_keeps_score_version(setup, score, version, display):
     _, store, client = setup
@@ -574,7 +574,7 @@ def test_recent_alert_summaries_link_to_exact_version_review_group(setup):
         QueryResult(unassigned, (replace(reviews[0], asset=unassigned),), ())], channels=("teams",))
     store.mark_delivery("teams", ids, accepted=True)
     home = client.get("/").text
-    assert home.count("30 possible CVEs, 1 known exploited") == 2
+    assert home.count("30 possible CVEs, 1 on CISA / EU KEV") == 2
     assert "Totals count individual findings. A recent row can group several findings." in home
     assert home.count("CVE-2026-1234") == 2 and home.count("CVE-2026-7000") == 2
     assert "CVE-2026-8000" not in home and "North &amp; South" in home

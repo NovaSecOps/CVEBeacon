@@ -138,7 +138,7 @@ def test_decision_round_trip_and_privacy(ready, caplog):
     assert client.post(URL, data=data).status_code == 409
     for url in (ASSET, "/findings", "/findings?work=dismissed&severity=critical"):
         text = client.get(url).text
-        assert all(value in text for value in ("Dismissed by admin", day(30), ">Dismissal</a>", "Affected", "Critical", "CISA: No"))
+        assert all(value in text for value in ("Dismissed by admin", day(30), ">Dismissal</a>", "Affected", "Critical", "CISA: Not listed"))
         assert not re.search(r'href="[^"]*Private', text)
     assert "1 dismissed" in client.get("/").text
     for query in ("work=open", "q=other", "work=dismissed&severity=low"):
@@ -209,7 +209,7 @@ def test_local_and_shared_cannot_decide(setup, shared, monkeypatch):
     assert "named account" in client.get("/findings").text
     assert "Cannot dismiss" not in detail(client).text
     store.record_scan([observation(cisa_kev=True)])
-    assert "Cannot dismiss. The advisory is listed as exploited." in detail(client).text
+    assert "Cannot dismiss. A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal." in detail(client).text
     with client.session_transaction() as session:
         token = session["csrf"]
     assert client.post(URL, data={"csrf": token}).status_code == 403
@@ -299,7 +299,7 @@ def test_decision_and_filters_use_the_same_full_finding(ready, old, new, query):
     ("version", "identity"), ("client", "identity"),
     ("system", "identity"), ("stale", "confirmed"),
     ("rejected", "rejected"),
-    ("conflicts", "disagree"), ("cisa_kev", "exploited"), ("eu_kev", "exploited"),
+    ("conflicts", "disagree"), ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"),
     ("score", "higher"), ("inventory", "inventory"), ("unreadable", "unavailable"),
 ])
 def test_open_and_return(ready, case, why):
@@ -666,7 +666,7 @@ def test_private_decisions_do_not_change_version_summaries_or_client_impacts(rea
     assert "Example" in str(before[2:]) and set(ids) <= set(before[1])
     dismiss(client)
     assert before == outputs() and "Private" not in str(outputs())
-    assert "2 possible CVEs, 1 known exploited" in client.get("/").text
+    assert "2 possible CVEs, 1 on CISA / EU KEV" in client.get("/").text
     page = client.get("/findings?review_event=" + str(ids[0])).text
     assert "2 matching findings" in page and "Dismissed by admin" in page
     assert "Private" not in page
@@ -830,7 +830,7 @@ def test_unknown_enabled_catalog_cannot_hide_a_finding(ready):
     other = dashboard.create_app(config).test_client()
     login(other, "admin")
     assert not active(other)
-    assert "exploitation status" in other.get(ASSET).text
+    assert "KEV status" in other.get(ASSET).text
 
 
 def test_first_watch_score_and_source_recovery(ready):
@@ -1115,7 +1115,7 @@ def test_undetermined_vulncheck_cannot_be_dismissed(ready, monkeypatch):
     client = signed_in(replace(config, sources=replace(config.sources, vulncheck_enabled=True)))
     value = catalog_result("vulncheck")
     store.record_scan([replace(value, findings=observation().findings)])
-    assert "exploitation status" in detail(client).text and 'value="preview"' not in detail(client).text
+    assert "KEV status" in detail(client).text and 'value="preview"' not in detail(client).text
     store.record_scan([value])
     dismiss(client)
 
@@ -1682,9 +1682,9 @@ def run_scan(config, monkeypatch, *results):
 
 
 @pytest.mark.parametrize("field,reason", [
-    ("cisa_kev", "exploited"), ("eu_kev", "exploited"), ("vulncheck_kev", "exploited"),
-    ("vulncheck_ransomware", "exploited"), ("shodan_cvedb_kev", "exploited"),
-    ("shodan_cvedb_ransomware", "exploited"), ("rejected", "rejected"),
+    ("cisa_kev", "KEV listing"), ("eu_kev", "KEV listing"), ("vulncheck_kev", "KEV listing"),
+    ("vulncheck_ransomware", "reported ransomware use"), ("shodan_cvedb_kev", "KEV listing"),
+    ("shodan_cvedb_ransomware", "reported ransomware use"), ("rejected", "rejected"),
     ("higher", "higher"), ("first", "first"), ("affected", "affected"),
     ("needs_review", "review"), ("conflicts", "disagree"),
 ])

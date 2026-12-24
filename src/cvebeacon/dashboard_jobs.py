@@ -32,7 +32,7 @@ from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .private_storage import private_directory, private_file, validate_file
 from .launching import command_prefix, child_environment
-from .state import ASSET_WARNINGS, STORED_FINDING_ERROR
+from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR
 from .watch.users import _pin_database
 
 LOG = logging.getLogger(__name__)
@@ -1221,9 +1221,9 @@ class JobManager(_JobLane):
             status = "succeeded"
             message = None
         elif (code == 4 and job.operation in {"scan", "run"}
-              and self.store.log_tail(job).splitlines()[-1:] == [ASSET_WARNINGS]):
+              and (last := self.store.log_tail(job).splitlines()[-1:]) in ([ASSET_WARNINGS], [OPTIONAL_WARNINGS])):
             status = "succeeded"
-            message = ASSET_WARNINGS
+            message = last[0]
         else:
             status = "failed"
             message = exit_meaning(code, job.operation)

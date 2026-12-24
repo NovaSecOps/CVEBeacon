@@ -4,29 +4,42 @@
 {% block title %}Client progress · CVEBeacon{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='client_progress.css') }}">{% endblock %}
 
+{% set month = selection.get('month') %}
+{% set end_label = 'Later' if month else 'Latest' %}
+{% if report and report.latest and not report.no_pair %}
+{% set list_label = (report.lists[:-1]|join(', ') ~ ' or ' if report.lists|length > 1 else '') ~ report.lists[-1] ~ ' KEV' if report.lists else 'KEV lists' %}
+{% set stamps = scan_stamps([report.latest.completed_at, report.earlier.completed_at if report.earlier else report.oldest]) %}
+{% endif %}
 {% macro times() %}
 <div class="progress-times">
-  <span>Earlier scan <strong>{{ watch_stamp(report.earlier.completed_at) if report.earlier else 'Unavailable' }}</strong></span>
-  <span>Latest scan <strong>{{ watch_stamp(report.latest.completed_at) }}</strong></span>
+  {% if month %}<strong>{{ month_name }} (UTC)</strong>{% endif %}
+  <span>Earlier scan <strong>{{ stamps[report.earlier.completed_at] if report.earlier else 'Unavailable' }}</strong></span>
+  <span>{{ end_label }} scan <strong>{{ stamps[report.latest.completed_at] }}</strong></span>
 </div>
+{% if report.fallback %}<p>No earlier scan was available, so the comparison starts with the first successful scan of the month.</p>{% endif %}
+{% endmacro %}
+
+{% macro inventory_status(row) %}
+{% if current_counts is not none and not current_counts[row.name.casefold()] %}<br><span class="muted">No longer in the inventory</span>{% endif %}
 {% endmacro %}
 
 {% macro notes() %}
 <p class="muted">
 {% if report.lists %}
-Known exploited counts affected advisories on the {% if report.lists|length > 1 %}{{ report.lists[:-1]|join(', ') }} or {% endif %}{{ report.lists[-1] }} list.
-{% else %}No exploitation lists enabled.{% endif %}
+{{ list_label }} counts affected advisories listed there. Other sources can report active exploitation.
+{% else %}No KEV lists enabled.{% endif %}
 Dismissed findings are included.</p>
+{% if month and vulncheck %}<p class="muted">Saved history cannot confirm VulnCheck listings.</p>{% endif %}
 <details class="progress-terms"{% if printable %} open{% endif %}>
   <summary>How to read this page</summary>
   <ul>
-    <li>An advisory is a published security problem, usually a CVE. Each counts once per client.</li>
-    <li>Assets without a client are excluded.{% if report.totals %} All clients can count an advisory for several clients.{% endif %}</li>
-    <li>If any asset is affected, the advisory counts as affected. Other assets can still need review.</li>
+    <li>An advisory is a published security problem, usually a CVE. Each counts once per client. Assets without a client are excluded.{% if report.totals %} All clients can count an advisory for several clients.{% endif %}</li>
+    <li>If any asset is affected, the advisory counts as affected. Each asset with a finding needing review still counts once under Assets needing review.</li>
     <li>CVSS rates severity from 0 to 10.</li>
     <li>New includes only comparable advisories absent from the earlier scan. Those needing review count too. An advisory that returns keeps its first seen date.</li>
-    <li>No longer found is not proof of a repair. An asset may have been removed or moved. Products missing from the latest web detection are not compared.</li>
-    <li>Inconclusive assets include checks needing review and searches with no results. Incomplete checks can mean a missing source, version or scan detail in one or both scans. A dash means no comparison.</li>
+    <li>No longer found is not proof of a repair. An asset may have moved or been removed by hand. Products included automatically from a web detection go under Not compared if they disappear.</li>
+    <li>Inconclusive assets have missing or unknown coverage, or coverage needing review. No results covers empty searches with complete checks in that scan.</li>
+    <li>Assets with incomplete checks count once across both scans for a missing source, version or scan detail. A dash means no comparison.</li>
     <li>Not recorded means the scan did not check or save that value. An advisory without a CVE cannot be looked up on these lists.</li>
   </ul>
 </details>
@@ -43,40 +56,41 @@ Dismissed findings are included.</p>
 {% set coverage %}<span>{{ count(row.then, 4) }} → {{ count(row.now, 4) }}
 {%- if row.then and row.then[5] or row.now and row.now[5] %}<br><span class="muted">No results <span class="progress-pair">{{ count(row.then, 5) }} → {{ count(row.now, 5) }}</span></span>{% endif %}</span>{% endset %}
 {{ caller(3, coverage) }}
-{{ caller(4, row.added if row.comparable else '—') }}
-{{ caller(5, row.gone if row.comparable else '—') }}
-{{ caller(6, row.gaps) }}
+{{ caller(4, count(row.then, 6) ~ ' → ' ~ count(row.now, 6)) }}
+{{ caller(5, row.added if row.comparable else '—') }}
+{{ caller(6, row.gone if row.comparable else '—') }}
+{{ caller(7, row.gaps) }}
 {% endmacro %}
 
 {% macro identifier(value, owner, entry) -%}
 {% set item = entry.finding -%}
 {# The saved alias may have disappeared from the latest payload. Link by its primary. #}
-{% if printable or entry.earlier %}{{ value }}{% else -%}
+{% if printable or month or entry.earlier %}{{ value }}{% else -%}
 {% set advisory = item.original_id if item.advisory != item.cve else none -%}
 <a href="{{ url_for('findings', client=owner, exact_advisory=advisory) if advisory else url_for('findings', client=owner, exact_cve=item.advisory) }}">{{ value }}</a>
 {%- endif %}
 {%- endmacro %}
 
 {% macro kev(value) -%}
-{{ kev_badge('Yes') if value else 'No' if value is false else 'not recorded' }}
+{{ kev_badge('Yes') if value else 'Not listed' if value is false else 'not recorded' }}
 {%- endmacro %}
 
 {% macro finding(entry, owner, held) %}
 {% set item = entry.finding %}
 {% set previous = entry.previous %}
 {% set before = 'earlier ' if held else '' %}
-{% set separator = ' · latest ' if held else ' → ' %}
+{% set separator = ' · ' ~ end_label|lower ~ ' ' if held else ' → ' %}
 <li>
   <div><strong>{{ identifier(item.cve or item.advisory, owner, entry) }}</strong>
     {% if item.cve and item.cve != item.advisory %}<span class="muted"> · {{ identifier(item.advisory, owner, entry) }}</span>{% endif %}
-    {% if report.lists %}<div>Known exploited {% if previous %}{{ before }}{{ kev(previous.exploited) }}{{ separator }}{% endif %}{{ kev(item.exploited) }}</div>{% endif %}
+    {% if report.lists %}<div>{{ list_label }} {% if previous %}{{ before }}{{ kev(previous.exploited) }}{{ separator }}{% endif %}{{ kev(item.exploited) }}</div>{% endif %}
   </div>
   <div>
     {% if entry.earlier %}Earlier only · {% elif previous and previous.affected != item.affected %}{{ before|capitalize }}{{ 'Affected' if previous.affected else 'Needs review' }}{{ separator }}{% endif %}
-    {{ 'Affected' if item.affected else 'Needs review' }}{% if item.affected and 'needs_review' in item.assets.values() %} · Also needs review on other assets{% endif %}
-    {% if entry.reasons %}{% for line in entry.reasons %}<br>{{ line }}{% endfor %}
-    {% else %} · {{ entry.assets|join(', ') }}{% endif %}
-    {% if item.assets|length > entry.assets|length %} ({{ entry.assets|length }} of {{ item.assets|length }} assets shown){% endif %}
+    {% for label, total, assets in entry.groups %}
+      {% if not loop.first %}<br>{% endif %}{{ label }} ({{ total }}) · {{ assets|join(', ') }}
+      {% if total > assets|length %} ({{ assets|length }} of {{ total }} assets shown){% endif %}
+    {% endfor %}
     {% if entry.missing %}<br>{{ entry.missing }}{% endif %}
     {% if entry.excluded %}<br>An optional source is hidden. The two scans cannot be compared.{% endif %}
     {% if entry.ambiguous %}<br>Advisory identifiers overlap. The match is uncertain.{% endif %}
@@ -88,7 +102,7 @@ Dismissed findings are included.</p>
 {% endmacro %}
 
 {% block content %}
-{% set labels = ['Affected advisories', 'Known exploited', 'Advisories needing review', 'Inconclusive assets', 'New', 'No longer found', 'Assets with incomplete checks'] %}
+{% set labels = ['Affected advisories', list_label, 'Advisories needing review', 'Inconclusive assets', 'Assets needing review', 'New', 'No longer found', 'Assets with incomplete checks'] %}
 {% set endpoint = 'watch.client_progress' %}
 <div class="progress-screen">
 {% if printable %}
@@ -99,22 +113,26 @@ Dismissed findings are included.</p>
 {% if client and report %}{{ link_button('All clients', url_for(endpoint, **selection), 'secondary') }}{% endif %}
 {% if report and report.clients %}{{ link_button('Print this client' if report.single else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
 {% endcall %}
-{% if report and report.latest %}
+{% if report is not none and (month or report.latest) %}
 <form class="filters progress-filter" method="get" action="{{ url_for(endpoint) }}">
   {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
-  {{ field('Compare on or before (UTC)', 'date', type='date', value=report.target, required=true) }}
+  {% set date_help = 'Dates and day shortcuts use the last successful scan.' if month else 'A date or day shortcut always ends at the latest successful scan.' %}
+  {{ field('Compare on or before (UTC)', 'date', type='date', value='' if month else report.target, required=true, help=date_help) }}
   {{ button('Compare') }}
   <div class="form-actions">
     {% for days in (7, 30, 90) %}{{ link_button(days ~ ' days', url_for(endpoint, days=days, client=client or none), 'secondary') }}{% endfor %}
+    {{ link_button('Last month', url_for(endpoint, month=last_month, client=client or none), 'secondary') }}
   </div>
 </form>
-{{ times() }}
+{% if report.latest and not report.no_pair %}{{ times() }}{% endif %}
 {% endif %}
 {% endif %}
 </div>
 
 {% if report is none %}
 {% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
+{% elif month and (not report or report.no_pair) %}
+{{ empty_state('Nothing to compare for ' ~ month_name, 'Only one scan succeeded in the selected month and none succeeded before it.' if report.latest else 'No scan succeeded in the selected month. Choose another period.') }}
 {% elif not report.latest %}
 {{ empty_state('No successful scan yet', 'A completed inventory scan is needed to show client findings.') }}
 {% else %}
@@ -124,7 +142,7 @@ Dismissed findings are included.</p>
 {% endif %}
 {% if not report.earlier %}
 {% call callout('info', 'No earlier successful scan on or before ' ~ report.target) %}
-{% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ watch_stamp(report.oldest) }}</a>
+{% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ stamps[report.oldest] }}</a>
 {% else %}A second successful scan is needed to compare findings.{% endif %}
 {% endcall %}
 {% endif %}
@@ -139,7 +157,7 @@ Dismissed findings are included.</p>
 <header class="progress-running">
 <div{% if not printable %} class="progress-paper"{% endif %}><h2 class="progress-paper">Client progress · All clients</h2>{{ times() }}</div>
 </header>
-<h2>{{ report.total }} clients · Earlier → Latest</h2>
+<h2>{{ report.total }} clients · Earlier → {{ end_label }}</h2>
 {% if report.totals.gaps %}
 {% call callout('warning') %}Incomplete checks can lower counts.{% if not printable %} Select a client to see which checks were incomplete.{% endif %}{% endcall %}
 {% endif %}
@@ -149,7 +167,7 @@ Dismissed findings are included.</p>
 {% if report.earlier and report.totals.one_scan %}
 <p>{{ report.totals.one_scan }} client{{ '' if report.totals.one_scan == 1 else 's' }} in only one scan. The All clients row does not compare the same clients.</p>
 {% endif %}
-{% call table_wrap('Advisories by client, earlier to latest') %}
+{% call table_wrap('Advisories by client, earlier to ' ~ end_label|lower) %}
 <table class="table-dense review-table progress-table" role="table">
   <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Client</th>{% for label in labels %}<th scope="col" role="columnheader" class="num">{{ label }}</th>{% endfor %}</tr></thead>
   <tbody role="rowgroup">
@@ -158,6 +176,7 @@ Dismissed findings are included.</p>
       <td role="cell" data-label="Client">
         {% if loop.last or printable %}{{ row.name }}
         {% else %}<a href="{{ url_for(endpoint, client=row.name, **selection) }}">{{ row.name }}</a>{% endif %}
+        {% if not loop.last %}{{ inventory_status(row) }}{% endif %}
         {% if row.gaps and not loop.last %}<br><span class="muted">Partial checks</span>{% endif %}
         {% if row.held and not loop.last %}<br><span class="muted">{{ row.held }} not compared</span>{% endif %}
       </td>
@@ -178,13 +197,13 @@ Dismissed findings are included.</p>
 <article class="card progress-client break" id="client-{{ loop.index }}">
   <header class="progress-running">
   <div class="progress-heading">
-    <h2><span class="progress-paper">Client progress · </span>{{ row.name }}</h2>
-    <span class="muted">Earlier → Latest</span>
+    <h2><span class="progress-paper">Client progress · </span>{{ row.name }}{{ inventory_status(row) }}</h2>
+    <span class="muted">Earlier → {{ end_label }}</span>
   </div>
   <div{% if not printable %} class="progress-paper"{% endif %}>{{ times() }}</div>
   </header>
   {% if not row.then %}<p>No earlier results for this client. Changes cannot be measured.</p>
-  {% elif not row.now %}<p>No latest results for this client. Changes cannot be measured.</p>{% endif %}
+  {% elif not row.now %}<p>No {{ end_label|lower }} results for this client. Changes cannot be measured.</p>{% endif %}
   <dl class="progress-numbers">
     {% call(index, value) numbers(row) %}<div><dt>{{ labels[index] }}</dt><dd>{{ value }}</dd></div>{% endcall %}
   </dl>

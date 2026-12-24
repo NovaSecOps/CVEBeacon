@@ -533,6 +533,7 @@ summary.break .badge-kev { white-space: normal; }
   min-width: 0; max-width: 100%;
 }
 .table-wrap:focus-visible { outline-offset: -3px; scroll-margin-top: 9rem; }
+.job-result { min-width: 10rem; }
 .backups th, .backups details { white-space: normal; overflow-wrap: normal; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .93rem; font-variant-numeric: tabular-nums; }
 th, td { padding: 12px 14px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }

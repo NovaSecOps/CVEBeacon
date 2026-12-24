@@ -2264,7 +2264,10 @@ def test_products_count_every_detection_across_pages(seeded, count):
                          for i in range(count)])
     for view in ("site", "category", "tech"):
         text = browser.get("/web-assets/products", query_string={"client": CLIENT, "view": view}).text
-        assert f"Showing {count} of {count} products." in text
+        if view == "tech":
+            assert f"{count} detections · {count} technologies · 1 site." in text
+        else:
+            assert f"Showing {count} of {count} products." in text
         assert "only the first 1,000" not in text
 
 
@@ -2310,3 +2313,42 @@ def test_matched_group_keeps_only_scanned_versions_with_its_results(seeded):
     assert row["coverage"] == "coverage_unknown" and not row["inventory_versions"]
     assert row["versions"] == ["1.25.3"] and [c["cve_id"] for c in row["cves"]] == [id_for(50)]
     assert "detected 2.6, inventory 1.4" in products_page(seeded)
+
+
+def test_by_technology_pages_keep_cve_details_filters_and_totals(seeded, monkeypatch):
+    from cvebeacon import dashboard_web
+
+    monkeypatch.setattr(dashboard_web, "_ROW_LIMIT", 2)
+    query = dict(view="tech", window="all", show_empty="1")
+    text = page(seeded, **query).text
+    rows = []
+    totals = []
+    for number in range(1, 7):
+        visible = re.findall(r'<th scope="row" class="tech-report-name"[^>]*>(.*?)</th>', text)
+        noun = "technology" if len(visible) == 1 else "technologies"
+        totals.append(int(re.search(rf"Page {number} of (\d+) · {len(visible)} {noun} on this page", text)[1]))
+        assert 'Showing 6 of 6 technologies' not in text and '6 technologies at 3 sites' in text
+        rows.extend(visible)
+        link = re.search(r'href="([^"]+)">Next</a>', text)
+        if not link:
+            break
+        url = unescape(link[1])
+        values = parse_qs(urlsplit(url).query)
+        assert values["view"] == ["tech"] and values["window"] == ["all"]
+        assert values["client"] == [CLIENT] and values["page"] == [str(number + 1)]
+        text = seeded[1].get(url).text
+        assert ">Previous</a>" in text
+    assert len(totals) > 1 and set(totals) == {len(totals)}
+    exported = export(seeded, **query).json["technologies"]
+    assert [unescape(row) for row in rows] == [item["technology"] for item in exported]
+    assert page(seeded, **query, print="1").text.count('class="report-tech-card"') == len(rows)
+
+
+def test_confidence_uses_product_colours_and_whole_heading(seeded):
+    assert "badge-conf-high" in page(seeded).text
+    css = seeded[1].get("/static/tech_report.css").text
+    for view in ("site", "flat"):
+        rule = re.search(rf"\.tech-report-{view}-table thead th\.tech-report-confidence-col {{([^}}]+)}}", css)
+        assert rule and "white-space: nowrap" in rule[1]
+    badges = re.search(r"\.tech-report-table \.badge \{([^}]+)\}", css)
+    assert badges and "max-width: 100%" in badges[1] and "white-space: normal" in badges[1]

@@ -80,12 +80,12 @@ def blocked(data, row, asset, *, confirm_in=None):
     if reason := end_reason(finding):
         return reason
     if data["catalogs"] and not vuln["cve_id"]:
-        return "Unknown exploitation status. An enabled list requires a CVE, and this advisory has none."
+        return "Unknown KEV status. An enabled list requires a CVE, and this advisory has none."
     missing = [name for field, name in data["catalogs"]
                if vuln.get(field) is not False or field in row["unanswered"]]
     if missing:
         row["missing"] = missing
-        return f"Unknown exploitation status. No answer from {', '.join(missing)} when this finding was last confirmed."
+        return f"Unknown KEV status. No answer from {', '.join(missing)} when this finding was last confirmed."
     if confirm_in is not None:
         latest = data["latest"]
         if (not latest or row.get("retained") or row["last_seen"] != latest["completed_at"]

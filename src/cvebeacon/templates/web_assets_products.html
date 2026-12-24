@@ -2,12 +2,11 @@
 {% set nav_active = 'web.products' %}
 {% block head %}<script src="{{ url_for('static', filename='web-assets.js') }}" defer></script>{% endblock %}
 {% block title %}Products · Web assets · CVEBeacon{% endblock %}
-{% from 'ui.html' import card, callout, empty_state, stat_grid, stat, bulk_select_controls, severity_badge %}
+{% from 'ui.html' import conf_badge, card, callout, empty_state, stat_grid, stat, bulk_select_controls, severity_badge %}
 {% from '_web_assets_chooser.html' import client_chooser with context %}
 {% set section = {'page': 'products', 'endpoint': 'web.products', 'description': section_description,
                   'primary_action': section_primary_action, 'primary_url': section_primary_url,
                   'primary_label': section_primary_label} %}
-{% macro conf_badge(klass, label) %}<span class="badge badge-{{ 'conf-' ~ klass if klass in ['high', 'medium', 'low'] else 'neutral' }}">{{ label }}</span>{% endmacro %}
 {% macro inventory_badge(row) %}
 {% if row.cve.state == 'version_change_pending' %}<span class="badge badge-warning">Version change pending</span>
 {% elif row.get('partial') %}<span class="badge badge-warning">Partially monitored</span>
@@ -108,11 +107,11 @@
 </form>
 </details>
 
-<p class="summary-line">Showing {{ matched_count }} of {{ total_products }} products.{% if product_groups %} {{ group_count }} {{ groups_label }} group{{ '' if group_count == 1 else 's' }}{% if groups_collapsed %}, all collapsed{% endif %}.{% endif %}{% if flt['active'] %} <a href="{{ clear_filters_url }}">Clear filters</a>{% endif %}</p>
+<p class="summary-line">{% if flt['view'] == 'tech' %}{{ matched_count }} detection{{ '' if matched_count == 1 else 's' }} · {{ group_count }} {{ 'technology' if group_count == 1 else 'technologies' }} · {{ matched_sites }} site{{ '' if matched_sites == 1 else 's' }}.{% else %}Showing {{ matched_count }} of {{ total_products }} products.{% endif %}{% if product_groups %} {{ group_count }} {{ groups_label }} group{{ '' if group_count == 1 else 's' }}{% if groups_collapsed %}, all collapsed{% endif %}.{% endif %}{% if flt['active'] %} <a href="{{ clear_filters_url }}">Clear filters</a>{% endif %}</p>
 {% if product_pages > 1 %}
 <nav class="pagination" aria-label="Product pages">
 {% if product_page > 1 %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page-1) }}">Previous</a>{% endif %}
-<span>Page {{ product_page }} of {{ product_pages }} · {{ row_limit }} rows per page</span>
+<span>Page {{ product_page }} of {{ product_pages }} · {% if tech_rows %}{{ visible_count }} product{{ '' if visible_count == 1 else 's' }} on this page{% else %}{{ row_limit }} rows per page{% endif %}</span>
 {% if product_page < product_pages %}<a class="btn btn-secondary btn-small" href="{{ product_url(client, flt, page=product_page+1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}

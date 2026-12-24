@@ -274,3 +274,28 @@ def test_inventory_path_outside_managed_storage_is_accepted(tmp_path):
     config = load_config(path)
     assert config.inventory.path == (tmp_path / "inventory.csv").resolve()
     assert not config.inventory_directory.exists()
+
+
+@pytest.mark.parametrize("filename", ["cvebeacon.example.toml", "examples/json.toml", "examples/yaml.toml", "examples/xlsx.toml"])
+def test_example_inventories_include_a_client(filename):
+    from cvebeacon.inventory import load_inventory
+
+    config = load_config(Path(__file__).parents[1] / filename)
+    asset, = load_inventory(config.inventory)
+    assert asset.client == "Example Client"
+
+
+@pytest.mark.parametrize("agent", [None, "CVEBeacon/0.1", "Example client"])
+def test_http_user_agent_follows_version_unless_configured(tmp_path, agent):
+    from cvebeacon import __version__
+    from cvebeacon.config import HttpConfig
+    from cvebeacon.http import HttpClient
+
+    path = tmp_path / "config.toml"
+    setting = f'[http]\nuser_agent = "{agent}"\n' if agent else ""
+    path.write_text(BASE + setting, encoding="utf-8", newline="\n")
+    with HttpClient(load_config(path).http) as client:
+        request = client._client.build_request("GET", "https://example.com/")
+        assert request.headers["User-Agent"] == (agent or f"CVEBeacon/{__version__}")
+    if not agent:
+        assert HttpConfig().user_agent == f"CVEBeacon/{__version__}"

@@ -165,12 +165,14 @@ def test_create_from_file_requires_choice_review_and_name_confirmation(deploymen
     preview = general_upload(browser, rows(NAME).replace("product", "app").encode())
     assert "Create client “Maple House”" in preview.text
     assert "Clients in the file are not used" not in preview.text
-    assert "Rows will be saved under No client" in text_of(preview.text)
+    assert "Choose where to save these rows" in text_of(preview.text)
+    assert 'value="save" disabled' in preview.text
     selected = general_submit(browser, preview, action="create", product="2")
     assert "Preview inventory for Maple House" in selected.text and "1 ready to import" in selected.text
     assert not (config.inventory_directory / f"{client_key(NAME)}.client").exists()
     back = general_submit(browser, selected, action="switch")
     assert "Create client “Maple House”" in back.text
+    assert "Rows will be saved under No client" in text_of(back.text)
     result = general_submit(browser, selected, review=False)
     if archived:
         assert not saved(config, NAME)

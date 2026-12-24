@@ -38,7 +38,7 @@ from .managed_inventory import (
     read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
-from .web_inventory import MAX_BYTES, read_bytes, read_web_snapshot
+from .web_inventory import MAX_BYTES, _unreadable_snapshot, read_bytes, read_web_snapshot
 from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
@@ -65,6 +65,11 @@ class PendingUpload:
     new_client: str = ""
     file_client: str = ""
     proposed: str = ""
+    chose_unassigned: bool = False
+
+    @property
+    def needs_choice(self):
+        return self.key == UNASSIGNED_KEY and bool(self.proposed) and not self.chose_unassigned
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,10 +261,16 @@ def client_results(config, **selection):
         config.database_path, include_cvedb_only=config.cvedb_active(), scan_status=status, **selection,
     )
     status["stale"] = bool(scan and _old(scan.completed_at, datetime.now(timezone.utc)))
+    counts = current_client_counts(config)
+    status["inventory_error"] = counts is None
+    return scan, summaries, total, status, counts
+
+
+def current_client_counts(config):
     try:
         inventory = config.effective_inventory
         if inventory is None:
-            counts = Counter()
+            return Counter()
         else:
             snapshots = config.database_path.parent / "web-inventory"
             stamp = _report_inventory_stamp(inventory, snapshots)
@@ -269,11 +280,9 @@ def client_results(config, **selection):
                 assets = load_inventory(inventory, snapshot_directory=snapshots, managed_warnings=warnings)
                 return None if warnings else Counter(asset.client.casefold() for asset in assets)
 
-            counts = current_app.extensions["client_asset_counts"].get(stamp, read_counts)
-    except (OSError, CVEBeaconError, UnicodeError):
-        counts = None
-    status["inventory_error"] = counts is None
-    return scan, summaries, total, status, counts
+            return current_app.extensions["client_asset_counts"].get(stamp, read_counts)
+    except (OSError, CVEBeaconError, ValueError, RecursionError):
+        return None
 
 
 def create_blueprint(config):
@@ -479,21 +488,26 @@ def create_blueprint(config):
         directory = config.database_path.parent / "web-inventory"
         total = 0
         last_saved = None
+        warnings = []
         try:
-            for path in sorted(directory.glob("*.json")):
-                if path.name.endswith(".manifest.json"):
+            for path in sorted(directory.iterdir()):
+                if not path.match("*.json") or path.name.endswith((".manifest.json", ".review.json", ".reported.json")):
                     continue
                 try:
                     assets, _ = read_web_snapshot(path)
                 except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
+                    if config.inventory and config.inventory.web_snapshots:
+                        warnings.append(_unreadable_snapshot(path))
                     continue
                 total += len(assets)
                 saved = _saved_at(path)
                 if saved and (not last_saved or saved > last_saved):
                     last_saved = saved
-        except OSError:
+        except FileNotFoundError:
             pass
-        return total, last_saved
+        except OSError:
+            warnings.append("The folder with saved web detections could not be read. Check its permissions.")
+        return total, last_saved, warnings
 
     @bp.get("/inventory")
     @requires("view")
@@ -562,8 +576,8 @@ def create_blueprint(config):
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 configured = {"count": None, "readable": False}
             configured["last_saved"] = _saved_at(config.inventory.path)
-        web_count, web_saved = web_results()
-        has_inventory = bool(no_client or clients or configured or web_count or storage_warning)
+        web_count, web_saved, web_warnings = web_results()
+        has_inventory = bool(no_client or clients or configured or web_count or storage_warning or web_warnings)
         can_manage = bool(
             config.managed_inventory and g.accounts and {"view", "manage_inventory"} <= g.permissions
         )
@@ -571,7 +585,7 @@ def create_blueprint(config):
             "inventory.html", no_client=no_client,
             clients=sorted(clients, key=lambda item: item["name"].casefold()),
             configured=configured, web_count=web_count, web_saved=web_saved, has_inventory=has_inventory,
-            can_manage=can_manage, storage_warning=storage_warning,
+            can_manage=can_manage, storage_warning=storage_warning, web_warnings=web_warnings,
         )
 
     def inventory_client_names():
@@ -964,7 +978,7 @@ def create_blueprint(config):
             review_url=review_url, general=general, is_unassigned=unassigned,
             token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
             pasted=pending and pending.pasted, conflict=status == 409,
-            proposed=pending.proposed if pending else "",
+            proposed=pending.proposed if pending else "", needs_choice=pending and pending.needs_choice,
             file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
 
@@ -1050,6 +1064,8 @@ def create_blueprint(config):
         pending = pending_uploads.get(token, key)
         if pending is None:
             return render_template("inventory.html", save_notice="This preview has expired."), 409
+        if action == "save" and pending.needs_choice:
+            abort(400)
         if action == "edit" and pending.pasted:
             pending_uploads.remove(token)
             paste = dict(pasted_text=pending.data.decode("utf-8"), paste_format=pending.suffix[1:])
@@ -1181,7 +1197,12 @@ def create_blueprint(config):
         pending = pending_uploads.get(token)
         if pending is None:
             return render_template("inventory.html", save_notice="This preview has expired."), 409
-        if action in {"switch", "create"}:
+        if action == "unassigned":
+            if not pending.needs_choice:
+                abort(400)
+            token = pending_uploads.add(replace(pending, chose_unassigned=True))
+            action = "preview"
+        elif action in {"switch", "create"}:
             create = action == "create"
             if not (pending.file_client or pending.proposed):
                 abort(400)
@@ -1199,6 +1220,7 @@ def create_blueprint(config):
             except (OSError, StateError):
                 return render_inventory_add(error="The upload could not be read. Check storage and retry.", status=503)
             pending = replace(pending, key=target[0], client=client, profile=profile, new_client=client if create else "",
+                              chose_unassigned=target[0] == UNASSIGNED_KEY,
                               previous=_revision(previous_data), profile_revision=revision, expires=monotonic() + PREVIEW_TTL)
             token = pending_uploads.add(pending)
         profile = pending.profile or {"name": "No client", "notes": "", "contact": ""}

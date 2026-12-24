@@ -17,8 +17,9 @@
 {% call table_wrap('Finding history') %}
 <table>
 <thead><tr><th>Recorded</th><th>Asset</th><th>Advisory</th><th>Change</th></tr></thead>
+{% set event_times = scan_stamps(rows|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 <tbody>{% for row in rows %}<tr>
-<td>{{ watch_stamp(row.occurred_at) if row.occurred_at else 'Not recorded' }}</td>
+<td>{{ event_times[row.occurred_at] if row.occurred_at else 'Not recorded' }}</td>
 <td>{{ row.asset_id }}</td>
 <td>{{ row.cve_id }}</td>
 <td>{% set change_label = 'New finding' if row.event_type == 'new' else 'Finding changed' if row.event_type == 'changed' else row.event_type %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_label }}</a></td>

@@ -191,7 +191,7 @@ def test_a_package_that_was_never_sent_is_not_an_empty_search(mixed):
     assert cli._run_scan(config) == 4
     assert states(store) == ("completed", "completed", 1)
     row, = client_progress(config.database_path)["clients"]
-    assert row["now"][-2:] == (1, 0)
+    assert row["now"][4:] == (1, 0, 0)
     assert row["gaps"] == 1
 
 
@@ -313,3 +313,22 @@ def test_an_unreadable_web_snapshot_names_its_client(mixed):
     named, unknown = sorted(warnings, key=lambda text: "other.json" in text)
     assert "'Acme'" in named and "remove all its sites" in named and client_key("Acme") not in named
     assert "other.json" in unknown and "administrator" in unknown
+
+
+def test_inventory_warns_about_damaged_detections_but_skips_sidecars(tmp_path):
+    from html import unescape
+    from cvebeacon import dashboard
+    from test_scan_refresh_gaps import damaged_detection
+
+    config = config_file(tmp_path, enabled=True)
+    damaged_detection(config)
+    directory = config.database_path.parent / "web-inventory"
+    snapshot(directory)
+    (directory / "acme.json.reported.json").write_text("{}", encoding="utf-8", newline="\n")
+    app = dashboard.create_app(config)
+    try:
+        text = unescape(app.test_client().get("/inventory").text)
+    finally:
+        app.extensions["dashboard_jobs"].shutdown()
+    assert "saved web detection for 'Example'" in text and "run detection again" in text
+    assert "review.json" not in text and "reported.json" not in text and text.count(">1</td>") == 2

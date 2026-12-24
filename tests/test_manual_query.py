@@ -310,10 +310,10 @@ def test_watch_only_modes(watch_only_client, monkeypatch, mode, fields):
     if not expected.version:
         assert "Compare the installed version" in response.text
         assert ">Affected<" not in response.text
-        totals(response.text, "1 needs review · Exploitation unknown", "Unknown · 1 unscored")
+        totals(response.text, "1 needs review · KEV status unknown", "Unknown · 1 unscored")
     else:
         assert ">Affected<" in response.text and expected.version in response.text
-        totals(response.text, "1 applies · 0 need review · Exploitation unknown", "Unknown · 1 unscored")
+        totals(response.text, "1 applies · 0 need review · KEV status unknown", "Unknown · 1 unscored")
 
 
 @pytest.mark.parametrize("fields,key", [
@@ -490,7 +490,7 @@ def test_distinct_summary_and_partial_sources(setup, monkeypatch):
     page = post(setup[2], "/query", **PRODUCT, version="1")
     assert page.status_code == 200 and "NO-CVE" in page.text
     summary = page.text.split("Query results")[-1].split("Advisories")[0]
-    totals(summary, "2 apply · 2 need review · 1 known exploited", "9.7 Critical · 1 unscored")
+    totals(summary, "2 apply · 2 need review · 1 on KEV lists", "9.7 Critical · 1 unscored")
     assert "1 advisory without a CVE · 1 affected · 0 need review" in lines(summary)
     for part in ("Example", "Widget", "Version 1", "Checked", "<time",
                  "Partial results", "Failed", "euvd", "Cut off", "nvd"):
@@ -612,7 +612,7 @@ def test_package_aliases_keep_individual_score_and_exploitation(watch_only, monk
         other: Evidence("vulncheck", "known_exploitation", "Listed")})
     response = post(dashboard.create_app(config).test_client(), "/query", mode="purl", purl="pkg:pypi/example@1")
     assert response.status_code == 200 and "1–1 of 1" in response.text
-    totals(response.text, "2 apply · 0 need review · 1 known exploited", "8.5 High · 1 unscored")
+    totals(response.text, "2 apply · 0 need review · 1 on KEV lists", "8.5 High · 1 unscored")
     assert any(other + " · VulnCheck" in row for row in lines(response.text, "summary"))
     monkeypatch.setattr(cli, "load_config", lambda *args, **kwargs: config)
     assert cli.main(["query", "--purl", "pkg:pypi/example@1"]) == 0
@@ -636,7 +636,7 @@ def package_page(config, monkeypatch, *records, **enabled):
 def test_disputed_alias_and_negative_only(watch_only, monkeypatch):
     excluded = record(id="OTHER", aliases=[CVE, OTHER], events=[{"introduced": "2"}])
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower()]), excluded)
-    totals(page, "0 apply · 1 needs review · Exploitation unknown", "Unknown · 1 unscored")
+    totals(page, "0 apply · 1 needs review · KEV status unknown", "Unknown · 1 unscored")
     assert lines(page, "summary").count("1–2 of 2") == 1
     assert ">Affected<" not in page and ">Not affected<" not in page
     assert "Sources disagree" in page
@@ -669,7 +669,7 @@ def test_duplicate_cve_with_opposite_decisions(setup, monkeypatch, listed):
 
     monkeypatch.setattr(cli, "_run_query", query)
     page = post(setup[2], "/query", **PRODUCT, version="1").text
-    totals(page, f"0 apply · 1 needs review · {int(listed)} known exploited", "7 High · 0 unscored")
+    totals(page, f"0 apply · 1 needs review · {int(listed)} on KEV lists", "7 High · 0 unscored")
     assert sum("Needs review" in row for row in lines(page, "summary")) == 2
 
 
@@ -686,10 +686,11 @@ def test_only_listed_alias_has_catalogue_label(watch_only, monkeypatch, source, 
     monkeypatch.setattr("cvebeacon.optional_sources.ShodanCVEDBSource.lookup",
                         lambda self, key: CVEDBRecord(key.upper(), kev=key.upper() == OTHER))
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE, OTHER.lower()]), **flags)
-    totals(page, "2 apply · 0 need review · 1 known exploited", "Unknown · 2 unscored")
+    totals(page, "2 apply · 0 need review · 1 on KEV lists", "Unknown · 2 unscored")
     heading, = [line for line in lines(page, "summary") if line.startswith(CVE)]
     assert OTHER + " · " + label in heading and CVE + " · " + label not in heading
-    assert label in page.split("<dt>Known exploitation</dt>")[1].split("</dd>")[0]
+    assert "KEV lists enabled · " + label in page
+    assert label in page.split("<dt>KEV lists</dt>")[1].split("</dd>")[0]
 
 
 @pytest.mark.parametrize("answer", ["absent", "failed", "unknown", False, True])
@@ -707,10 +708,10 @@ def test_query_requires_a_shodan_answer_for_every_alias(watch_only, monkeypatch,
     monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", lambda self: {})
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower(), OTHER]),
                         shodan_cvedb_enabled=True, cisa_kev_enabled=True)
-    summary, flag = {True: ("1 known exploited", "Yes"), False: ("0 known exploited", "No")}.get(
-        answer, ("Exploitation unknown", "Unknown"))
+    summary, flag = {True: ("1 on KEV lists", "Yes"), False: ("0 on KEV lists", "Not listed")}.get(
+        answer, ("KEV status unknown", "Unknown"))
     totals(page, "2 apply · 0 need review · " + summary, "Unknown · 2 unscored")
-    assert "Shodan CVEDB: " + flag in lines(page, "dd")[lines(page, "dt").index("Known exploitation")]
+    assert "Shodan CVEDB: " + flag in lines(page, "dd")[lines(page, "dt").index("KEV lists")]
     assert ("Partial results" in page) == (answer == "failed")
 
 
@@ -721,7 +722,7 @@ def test_query_failed_list_cannot_be_cleared_by_another_list(watch_only, monkeyp
     monkeypatch.setattr("cvebeacon.engine.KEVSource.cisa", unavailable)
     monkeypatch.setattr("cvebeacon.engine.KEVSource.eu", lambda self: {})
     page = package_page(watch_only, monkeypatch, record(), cisa_kev_enabled=True, eu_kev_enabled=True)
-    totals(page, "1 applies · 0 need review · Exploitation unknown", "Unknown · 1 unscored")
+    totals(page, "1 applies · 0 need review · KEV status unknown", "Unknown · 1 unscored")
     assert "Partial results" in page and "cisa_kev" in page
 
 
@@ -732,7 +733,7 @@ def test_best_valid_alias_score_and_order(watch_only, monkeypatch):
          Evidence("nvd", "metadata", "Score"))])
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE, OTHER]),
                         record(id="OTHER", aliases=["CVE-2026-1236"]), nvd_enabled=True)
-    totals(page, "3 apply · 0 need review · Exploitation unknown", "8.7 High · 1 unscored")
+    totals(page, "3 apply · 0 need review · KEV status unknown", "8.7 High · 1 unscored")
     headings = [row for row in lines(page, "summary") if row.startswith("CVE-")]
     assert "CVSS 8.7" in headings[0] and "CVSS 7.0" in headings[1]
     assert "vector-8.7" in page and "vector-11" not in page
@@ -746,7 +747,7 @@ def test_official_scores_case_and_range(watch_only, monkeypatch, scores):
     monkeypatch.setattr("cvebeacon.engine.HttpClient.get_json", lambda self, url, **kwargs: payload)
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE.lower()]), cve_enabled=True)
     expected = "8.6 High" if scores[0] else "0.0 None"
-    totals(page, "1 applies · 0 need review · Exploitation unknown", expected + " · 0 unscored")
+    totals(page, "1 applies · 0 need review · KEV status unknown", expected + " · 0 unscored")
     assert any(row.startswith(CVE + " · Affected") for row in lines(page, "summary"))
 
 
@@ -759,7 +760,7 @@ def test_official_record_keeps_first_tied_score_and_state(watch_only, monkeypatc
     monkeypatch.setattr("cvebeacon.engine.HttpClient.get_json", lambda self, url, **kwargs: payload)
     page = package_page(watch_only, monkeypatch, record(aliases=[CVE]), cve_enabled=True)
     decision = "1 applies · 0 need review" if state == "PUBLISHED" else "0 apply · 1 needs review"
-    totals(page, decision + " · Exploitation unknown", "9.8 Critical · 0 unscored")
+    totals(page, decision + " · KEV status unknown", "9.8 Critical · 0 unscored")
     assert "9.8 · 3.1 · vector-3.1" in page
 
 
@@ -771,7 +772,7 @@ def test_product_preserves_valid_score_before_merge(watch_only, monkeypatch):
     monkeypatch.setattr("cvebeacon.engine.EUVDSource.search", lambda *args: [
         (Vulnerability(CVE, cvss_score=9.6), Evidence("euvd", "metadata", "Example"))])
     page = post(dashboard.create_app(config).test_client(), "/query", mode="cpe", cpe=CPE).text
-    totals(page, "1 needs review · Exploitation unknown", "9.6 Critical · 0 unscored")
+    totals(page, "1 needs review · KEV status unknown", "9.6 Critical · 0 unscored")
     assert any("CVSS 9.6" in row for row in lines(page, "summary"))
 
 
@@ -782,7 +783,7 @@ def test_advisory_without_cve(watch_only, monkeypatch, withdrawn, counts):
     if withdrawn:
         item["withdrawn"] = withdrawn
     page = package_page(watch_only, monkeypatch, item)
-    totals(page, "0 apply · 0 need review · Exploitation unknown", "Unknown · 0 unscored")
+    totals(page, "0 apply · 0 need review · KEV status unknown", "Unknown · 0 unscored")
     assert "1 advisory without a CVE · " + counts in lines(page)
     if withdrawn:
         assert "one or more package assessments require review" in page.split("Advisories")[0]

@@ -472,3 +472,11 @@ def test_installer_discards_password_bearing_diagnostics_before_rendering(tmp_pa
         scheduling.install(plan, password="two  spaces", run=lambda *a, **kw: _Result(returncode=1, stderr=output))
     assert output[:40] not in str(error.value)
     assert "[redacted]" in str(error.value)
+
+
+def test_optional_source_warning_completes_dashboard_scan(tmp_path):
+    manager = manager_for(tmp_path)
+    message = "Scan completed with optional source warnings."
+    job = manager.submit("scan", started_by="admin", argv=fake_job(f"print({message!r}); raise SystemExit(4)"))
+    result = manager.wait(job.id)
+    assert (result.status, result.exit_code, result.message) == ("succeeded", 4, message)

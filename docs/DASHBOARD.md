@@ -70,6 +70,8 @@ destination.
 ## Home
 
 Home starts with the last successful full scan, its age and the latest attempt.
+When two scans share a minute, their times include seconds in the same view.
+This also applies to Recent changes, History, Job history and Client progress.
 Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
@@ -85,13 +87,17 @@ for a product with no known release needs review.
 coverage, including assets with no matching scan observation. Select that card
 to open **Coverage** filtered to **Coverage unknown**.
 
-A compact row below the cards also shows **Assets**, **Assets to check**,
+A compact row below the cards also shows **Assets**, **Assets needing coverage review**,
 **CISA KEV CVEs**, and **EU KEV CVEs**, plus **VulnCheck KEV CVEs** when that
 source is on. The KEV counts cover findings for the current inventory. Each
 primary CVE ID counts once. A match can come from an alias. The asset count
-includes each affected asset once per list. Open a positive CVE count to see
-all matches, including those needing review. Assets to check is the separate count of
-inventory assets marked for coverage review. The link below the main cards adds
+includes each affected asset once per list. **Listed** describes list membership.
+If the latest scan did not confirm every affected finding, a breakdown shows how
+many are **latest**, **retained** from earlier scans or **incomplete**. One asset
+can have several findings.
+Open a positive CVE count to see all matches, including those needing review.
+**Assets needing coverage review** counts only assets whose coverage was
+marked Needs review, independently of any findings needing review. The link below the main cards adds
 these to **Assets with unknown coverage** and opens both groups in Coverage.
 Scan-dependent counts say **Not known** before the first
 scan. When the result is over 24 hours old, its time is unreliable, or the
@@ -103,7 +109,8 @@ no match was recorded for the current inventory. It cannot prove full coverage.
 Reload Home if the inventory changes while the page loads. Home flags
 incomplete totals if it cannot read a finding's summary.
 
-**Recent changes** shows the recorded client and flags known exploitation.
+**Recent changes** shows the recorded client and flags KEV listings from
+CISA and EU, plus VulnCheck and Shodan CVEDB when enabled.
 **Notification delivery** follows. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure total links to **Recent scan deliveries** only when the table
@@ -159,9 +166,9 @@ asset page.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
 - **Manual query** checks one product or package, even in watch-only mode. It uses the same engine as the CLI. It saves no results and does not change alerts.
 - **Reports:** query the current inventory and download an XLSX or JSON report using the existing reporting functions. Exports do not commit monitoring state. Check the report's coverage and source-health fields even when the download succeeds.
-- **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. Opening this page does not contact the sources.
-- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage.
-- **Backups:** view the retained backup count and last backup time. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
+- **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. **Answered** with **Product not identified** means NVD responded but could not identify a unique product. Check the product name or supply a product mapping. Opening this page does not contact the sources.
+- **Operations** runs scans, Watch tasks, retries and channel tests. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage. If only an optional source fails, the job succeeds with an optional source warning. Check the job log for the source name.
+- **Backups:** view the retained backup count and the time and age of the last backup. Administrators can create, verify, download, prune and restore backups; create, verify and restore use the same background job and run-lock rules as other data-changing work. See [backup and restore](BACKUP.md).
 
 ### Check when a finding was observed
 
@@ -203,15 +210,16 @@ Viewers and people looking at an ineligible finding see **Decision details**.
 
 To start a dismissal, the latest scan must have confirmed the finding as
 Affected or Needs review. The observation must be at most eight days old.
-Every enabled exploitation list must have answered no for that finding
-in the same observation. Shodan CVEDB must answer no for every CVE on the
-advisory. A CVE it does not know yet has no answer. One yes is enough to
-confirm exploitation. An advisory without a CVE stays open while any enabled
+Every enabled KEV list (CISA, EU, VulnCheck and Shodan CVEDB) must have
+answered **Not listed** for that finding in the same observation. Shodan
+CVEDB must answer for every CVE on the advisory. A CVE it does not know
+yet has no answer. An advisory without a CVE stays open while any enabled
 list requires a CVE.
-Known exploitation, rejection or disagreement about applicability prevents
-dismissal. Different CVSS ratings alone are fine. You review the highest score.
+A listing, ransomware use reported by VulnCheck or Shodan CVEDB, rejection
+or disagreement about applicability prevents dismissal. Active exploitation
+reported by SSVC alone does not block dismissal. Different CVSS ratings alone are fine. You review the highest score.
 
-A scan ends a dismissal when it finds exploitation or ransomware evidence,
+A scan ends a dismissal when it finds a new KEV listing or ransomware evidence,
 a first or higher CVSS score, rejection, disagreement about applicability,
 a change between Affected and Needs review, or a conclusive Not affected result.
 Each scan compares the fresh result with the previous stored observation.
@@ -377,10 +385,12 @@ summary entry, in the same transaction that rechecks your permission.
 
 The Detected products list on **Products** groups results by site by default and
 sorts each site by category and display name. **Previous** and **Next** keep
-your filters and show up to 500 rows per page. Counts and group totals cover
-all matching products across pages. The By category view groups a
-product once under its primary category, and By technology aggregates the same
-filtered rows into one row per technology. By site and By category show
+your filters. Counts and group totals cover all matching products across pages.
+By site and By category show up to 500 rows per page. By category lists each
+product once under its primary category. **By technology** counts matching detections,
+distinct technologies and distinct sites across all pages. Several sites
+can share one technology. All sites for a technology stay together. Each page covers up to 500 products, with a
+larger technology on a page of its own. By site and By category show
 **Version unknown** when no version was observed. Evidence labels include
 response header, page markup, linked file, script file and stylesheet. An
 **Evidence** disclosure shows the source and a short matched excerpt as text;
@@ -478,7 +488,8 @@ selected as reported** or **Withdraw report mark**. Each mark stores the date
 later differs from the marked one, the row shows **Changed since reported**.
 **By technology** shows how many of the technology's sites were reported and the
 latest date. The **Reported** filter selects reported, not reported, or changed
-since reported, and the summary chips count them. Users without the permission
+since reported. The count on each link keeps all other filters and replaces
+only the Reported filter. Users without the permission
 see the column but no actions. Each action enters the chained audit with the
 client, the action, the count and the user, without the note.
 
@@ -683,7 +694,9 @@ failed and leaves client pages on the last successful scan. If no other asset
 can be read, it stops with code `2`. Reports wait until every snapshot can be
 read. STIX exports keep using the last successful scan. Run detection again to
 repair it. If the site no longer answers, use **Remove all sites and results**
-for that client.
+for that client. When web snapshots are enabled, **Inventory** names each unreadable
+detection by client or file and counts only readable results. Restoring a client also stops and
+identifies the damaged detection if it prevents a check for duplicate assets.
 Saved snapshots are retained observations with their original timestamps; they
 are not refreshed automatically or removed by an age limit. Review their age and
 rerun detection as needed. Removing one asset retains observations and shows
@@ -807,6 +820,10 @@ as the primary action, with **Export CSV**, **Export JSON** and **Printable
 view** as secondary links. An account without `manage_web_assets` gets
 **Printable view** as its primary action and the exports as secondary links.
 
+In **By technology**, the page number includes the total number of pages
+and the number of technologies on this page. Each technology stays with
+its CVEs, so pages can have different numbers of rows.
+
 **Awaiting scan** means the latest scan has no result for the matching inventory
 entry. After updating the inventory, run a scan that includes the new entry.
 A partial scan can leave other entries awaiting results. **Coverage unknown**
@@ -863,8 +880,10 @@ and filter header and three sheets:
 
 CSV includes a status row with empty CVE fields for each exported technology
 without matching findings. JSON nests CVEs under each technology and includes
-the window and filters. The page shows up to 1,000 technologies and 200 CVEs per
-technology. Exports include up to 50,000 CVE entries across all technologies.
+the window and filters. The report displays up to 1,000 technologies and 200 CVEs per
+technology. **By technology** splits long tables into pages and keeps each row's
+CVE details together. **Previous** and **Next** preserve the filters. Summary
+counts cover all matching rows. Exports include up to 50,000 CVE entries across all technologies.
 
 **Printable view** shows a card for each displayed technology and the same
 site totals as the report. Use the browser's Print command and choose **Save
@@ -981,10 +1000,28 @@ record a client report because there is no CVEBeacon account identity.
 ### Client progress
 
 Open **Client progress** from Home or Clients with the `view` permission.
-The page reads saved scans only. **Earlier** is the last successful scan on
-or before the selected UTC day, excluding the latest successful scan itself.
-The shortcuts count back 7, 30 (default) or 90 days from that latest scan.
-If the date is too early, choose the oldest available scan. A scan can finish
+For a date or a day shortcut, **Latest** is the latest successful scan.
+**Earlier** is the last successful scan on or before the selected UTC day,
+excluding **Latest**. The shortcuts count back 7, 30 (default) or 90 days
+from **Latest**. If the date is too early, choose the oldest available scan.
+These views mark a client with no current assets **No longer in the inventory**
+when the inventory can be read. The counts still come from saved scans.
+
+**Last month** compares the previous calendar month in UTC. **Earlier** is
+the last successful scan before the month began. **Later** is the last
+successful scan in the month. If there was no earlier scan, the first
+successful scan in the month serves as the starting point. Without two
+distinct scans or a successful scan in the month, there is nothing to compare.
+The month and both scan times appear on screen and in print.
+
+Save the link to reopen the same month. For example,
+`/watch/clients/progress?month=2026-12` selects December 2026.
+Use a past or current month, without `days`, `date` or `oldest`. The current
+month can change as scans finish. Later months' scans do not change a
+finished month. Monthly reports omit today's inventory labels, links to
+current Findings and warnings about the latest attempt.
+
+A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
 required sources answered. The dashboard job then succeeds with code `4`.
 The same applies when CVEBeacon reaches its own result limit or OSV no longer
@@ -1003,19 +1040,28 @@ Another line and a note under each client count the advisories that could
 not be compared. These can change the counts without being new or no longer
 found.
 
-Select a client name for details. A single client opens directly. Follow
-an identifier seen in the latest scan to open Findings for that client.
+Select a client name for details. A single client opens directly. In date
+and day views, follow an identifier from **Latest** to open Findings for that client.
 **Still found** means both scans reported the advisory as affected or needing
 review. A returning advisory counts as new and keeps its first seen date.
 **No longer found** can follow an asset move or removal and does not prove a
-repair. **Inconclusive assets** counts unknown coverage and coverage needing
-review in each scan. **No results** counts assets whose searches returned nothing.
+repair. Each advisory shows separate asset counts and IDs for **Affected**
+and **Needs review**. **Assets needing review** counts distinct assets with
+a finding needing review, even if another asset is affected by the same
+advisory. **Inconclusive assets** counts missing or unknown coverage and
+coverage needing review in each scan. **No results** counts empty searches
+without a gap in that scan.
 An earlier finding followed by an empty search is **Not compared** if the
 asset still has the same version or the product could not be identified. After a
-version or commit change it is **No longer found**. A package stays **Not
-compared**, because its search covers all versions. A product missing from the
-latest saved web detection is **Not compared** too, because a site can block a
-request or hide a product. Packages that OSV cannot look up count as incomplete
+version or commit change it can be **No longer found**. OSV searches all versions
+of a package. An earlier advisory stays **Not compared** if
+the search omits it, even when other advisories return. A returned withdrawal
+needs review. An explicit exclusion can count as **No longer found**.
+If an automatically included product disappears from the later web detection,
+its advisories are **Not compared**. Removing a manual entry can put its
+advisories under **No longer found**. A site that starts answering can add
+**New** advisories because scans do not record earlier blocked requests.
+Packages that OSV cannot look up count as incomplete
 checks. **Assets with incomplete checks** counts each asset once per client
 across both scans. A source, version or scan detail may be missing. **Not compared** also covers incomplete
 checks and ambiguous matches, including overlapping identifiers after a
@@ -1024,19 +1070,25 @@ packages checked by OSV. An optional source outage only holds back findings
 that depend on that source. With Shodan CVEDB off, findings reported
 only by Shodan are hidden on both sides.
 
-**Known exploited** counts affected advisories on any list named below
-the numbers. CISA and EU each count if enabled in either scan. VulnCheck
+**CISA or EU KEV** counts affected advisories on either list. The label
+names the lists used in the comparison. CISA and EU each count if enabled in either scan. VulnCheck
 counts when currently enabled. With no lists, a dash replaces the count.
-Saved scan details take priority. For missing earlier details, the last
-matching event up to that scan can supply CVSS and CISA or EU status,
-but cannot establish VulnCheck status. A saved positive can still count
-when a list was unavailable. A **No** requires evidence for every included
-list on every asset. Uncertain values appear as **not recorded**.
+Only the latest successful scan keeps full details. Monthly reports use
+saved events for both scans so the next scan cannot change the comparison.
+Other views use events when earlier details are missing. The last matching
+event up to each scan can supply CVSS and CISA or EU status, but cannot
+establish VulnCheck status. Changes to today's VulnCheck and Shodan CVEDB
+settings can affect all views, including saved month links. A saved positive can still count
+when a list was unavailable. **Not listed** requires a negative answer
+from every included list on every matching asset. Uncertain values appear
+as **not recorded**. A CVE can still have **Actively exploited** evidence
+from another source. **CVSS version unknown** refers to the scoring system.
+It says nothing about the installed software version.
 
 The overview shows 50 clients per page. **Printable view · all clients**
 starts with the full table and totals, then starts each client on a new
 page with up to 20 entries per section. Opening or printing one client
-shows up to 100. Each finding shows up to three assets. Counts include
+shows up to 100. Each advisory shows up to three asset IDs per status. Counts include
 entries beyond these limits. **How to read this page** expands in print.
 
 ### Inventory and clients
@@ -1067,8 +1119,8 @@ inventory. Choose one or enter a new name to assign the whole list. If you
 leave **No client** selected, the preview can select a client from the file.
 Every row must name the same client from the list. The **Client** heading
 can use any letter case. For a single new name, choose **Create client**
-to preview that destination or keep **No client**. Only **Save inventory**
-creates the client. A removed name requires confirmation.
+or **Use No client** to enable Save. Either choice returns you to the save
+options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
 The preview warns you if it ignores names in the file. Check the destination
 beside **Save inventory**. Choose **Use No client instead** to turn off the
@@ -1787,13 +1839,13 @@ The version is optional. A PURL or CPE can supply it. If you enter a separate
 version, it must agree. Without a version the search spans versions within source limits.
 Compare the installed version with each advisory.
 
-Manual queries never read or change dismissals. A confirmed exploitation
+Manual queries never read or change dismissals. A KEV
 listing counts even if another list fails. A missing answer from an enabled
 list, including a Shodan CVEDB lookup without a record, cannot confirm a
 negative result.
 
-The summary counts distinct CVEs that apply or need review. It shows known
-exploitation, the highest score and how many CVEs lack a score. A single
+The summary counts distinct CVEs that apply or need review. It shows the enabled KEV lists,
+the count on those lists, the highest score and how many CVEs lack a score. A single
 advisory may cover several CVEs. Disputed CVEs count once under review.
 Advisories without a CVE have separate counts. Check for failed or cut-off
 sources. An empty list cannot rule out vulnerabilities. Open groups of 50

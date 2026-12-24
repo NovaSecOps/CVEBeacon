@@ -144,20 +144,46 @@ value directly. Aliases and merge keys are refused.
 ### Compare client scans
 
 From **Home** or **Clients**, open **Client progress**. Check both scan times.
+Scans in the same minute show seconds.
 The default looks back 30 days from the latest successful scan. Choose **7
 days**, **90 days** or a date to use the last earlier successful scan on or
-before that day in UTC. Select a client name to open its lists. A single
-client opens directly. Select a current identifier to see its findings
-for that client.
+before that day in UTC. Read these pairs from **Earlier** to **Latest**.
+Select a client name to open its lists. A single client opens directly.
+Select a current identifier to see its findings for that client.
 
-Read paired values from earlier to latest. Each advisory counts once per
+Choose **Last month** to report on the previous calendar month in UTC.
+**Earlier** is the last successful scan before the month began. **Later**
+is the last successful scan in the month. If there was no earlier scan,
+the report starts with the month's first successful scan. It shows no
+comparison if the month has no successful scan or there is only one scan
+to use.
+
+Save the address to print the same month again. The month in the address,
+such as `?month=2026-12`, stays with client pages and print views.
+You can use any past or current month. The current month can still change.
+A finished month excludes later scans. Monthly reports leave out links to
+current Findings and today's inventory and scan warnings. Both scans use
+saved history. Missing details, including VulnCheck status, appear as
+**not recorded**. Today's VulnCheck and Shodan CVEDB settings still apply.
+
+Each advisory counts once per
 client, including dismissed findings. Assets without a client are excluded.
 **All clients** can count the same advisory for several clients. Check the
 warning above the table before comparing totals if clients joined or left.
 
-**Known exploited** counts affected advisories on the lists named below
-the numbers. These include CISA and EU if enabled in either scan, and
-VulnCheck if enabled now. A list checked in just one scan can leave the
+In date and day views, **No longer in the inventory** marks a client with no current assets.
+Its historical counts stay in the report. An advisory with both **Affected**
+and **Needs review** assets counts once as affected. Check the asset IDs
+under each status. **Assets needing review** counts distinct assets with a
+finding needing review. **Inconclusive assets** counts assets whose scan
+coverage is missing, unknown or marked Needs review. **Assets with incomplete checks** counts distinct
+assets with gaps in either scan.
+
+**CISA or EU KEV** counts affected advisories on either list. The label
+names the lists used, including CISA and EU if enabled in either scan, and
+VulnCheck if enabled now. **Not listed** means all those lists answered
+negatively. Other sources can still report active exploitation. A list
+checked in just one scan can leave the
 other scan's answer **not recorded**. A dash replaces the count if no
 lists apply.
 
@@ -168,8 +194,17 @@ An asset may have moved or been removed. This does not confirm a repair.
 Check **Assets with incomplete checks** and **Not compared** before interpreting a
 lower count. **No results** means the searches returned nothing. An earlier
 finding followed by an empty answer goes under **Not compared**, unless the
-product has a new version or commit. Packages stay under **Not compared**, and so
-do products missing from the latest saved web detection. Expand **How to read this page** for the column definitions.
+product has a new version or commit.
+OSV searches all versions of a package. An advisory missing from its answer
+stays under **Not compared** even if other advisories return. A returned
+withdrawal needs review. The scan must rule out the advisory for the installed
+version to count it as **No longer found**.
+
+Products included automatically from a web detection can disappear when a
+site blocks a request. Their advisories go under **Not compared**. A product
+removed by hand from a client list can count as **No longer found**. When a
+site starts answering, its advisories can count as **New**. Expand **How to
+read this page** for the column definitions.
 
 Choose **Print this client** or **Printable view · all clients**. The latter
 starts with the full table and totals, then gives each client a fresh page.
@@ -219,9 +254,9 @@ contact is for reference and receives no automatic notifications.
    If you selected none, the preview checks the **Client** column. It selects
    a client from the list if every row names that client. Check **Rows will be
    saved under** beside **Save inventory**. If every row names one new client,
-   choose **Create client** to review that destination before saving, or keep
-   **No client**. You can switch without uploading again. Other names are not
-   used, and the preview says so. Upload one file per client to keep several
+   choose **Create client** or **Use No client** before you can save.
+   Both return to the save options. You can switch without uploading again.
+   Other names are ignored, and the preview says so. Upload one file per client to keep several
    clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
@@ -381,6 +416,10 @@ The run shares discovery for identical software targets. Each asset keeps its ow
 
 The first scan may be slow without an NVD API key because the default respects NVD’s public-client pacing guidance. Set the configured API-key environment variable to use a key; never put the key in TOML.
 
+The scan summary counts assets without a conclusive result and names failed or
+incomplete sources separately. An optional source can fail even when every
+asset has a result.
+
 Exit codes are `0` for a successful operation, `1` for a cancelled operation, a refused confirmation or a backup saved without its managed data, `2` for validation/operational failure, `3` for notification failure, and `4` for a scan with uncertain coverage or degraded sources. A completed scan can contain useful findings and still exit `4`; review its report and `source-status`. Notification failure takes precedence if both occur. `cvebeacon run` uses the same codes across its parts: any part failing gives `2`, otherwise a notification or delivery failure gives `3`, otherwise coverage warnings or degraded sources give `4`.
 
 If a stored finding cannot be read, the scan continues with the other findings.
@@ -431,8 +470,12 @@ and choose a date. Confirm, then use **Open work** to hide dismissed findings.
 Without a known version or exact commit, you can dismiss a finding for up to
 seven days. This also applies to products detected on websites.
 
+A listing on CISA, EU, VulnCheck or Shodan CVEDB KEV prevents dismissal,
+as does ransomware use reported by VulnCheck or Shodan CVEDB. Every enabled
+list must have answered **Not listed**. SSVC alone does not block dismissal.
+
 The finding returns at midnight UTC on the chosen date. A scan ends the
-dismissal sooner for exploitation, ransomware evidence, a first or higher
+dismissal sooner for a new KEV listing, ransomware evidence, a first or higher
 CVSS score, rejection or a changed or disputed assessment. A conclusive
 **Not affected** result also ends it. The comparison uses the previous
 stored observation. Open the decision details to see why and when it ended.
@@ -444,7 +487,7 @@ findings. Restoring a removed client reopens findings for the assets in its
 restored inventory. Scan again before making a new decision.
 
 A changed asset or product mapping also puts the finding on Open work, as do
-eight days without confirmation. If an enabled exploitation list had no answer
+eight days without confirmation. If an enabled KEV list had no answer
 for the finding when it was last confirmed, it returns to Open work at once.
 If EUVD has no record of a product, its findings can reopen after eight days.
 Package advisories without a CVE cannot be dismissed while an enabled list
@@ -558,6 +601,8 @@ cvebeacon source-status
 
 Common failures:
 
+- If `doctor` or `scan` cannot open the folder with client lists, it exits with
+  code `2`. Check that the service account can enter and list the folder.
 - `coverage_unknown`: verify vendor/product spelling and add a verified product mapping if CPE resolution is ambiguous.
 - HTTP 429: keep default pacing, reduce concurrent external use, or configure an NVD API key.
 - certificate errors: verify the host trust store, corporate proxy, and TLS-inspection CA; do not disable TLS verification.

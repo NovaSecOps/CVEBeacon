@@ -35,7 +35,7 @@ _INVENTORY_CARDS = (
     (
         "Assets with unknown coverage",
         "Coverage unknown assets",
-        "Includes searches with no results. Assets needing review are counted separately.",
+        "Includes searches with no results. Coverage marked Needs review counts separately.",
         "coverage",
     ),
 )
@@ -44,7 +44,8 @@ _KEV_UNIT = "Each primary CVE ID counts once. A match can come from an alias."
 _KEV_FILTERS = {"CISA KEV CVEs": "cisa", "EU KEV CVEs": "eu", "VulnCheck KEV CVEs": "vulncheck"}
 _SECONDARY_CARDS = (
     ("Assets", "Assets", "Software and systems in your inventory."),
-    ("Assets to check", "Assets needing coverage review", "Assets whose scan result is unclear and should be checked."),
+    ("Assets needing coverage review", "Assets needing coverage review",
+     "Counts assets whose scan coverage needs review. Individual findings can also need review."),
     ("CISA KEV CVEs", "CISA KEV CVEs", "On the US government list of known exploited flaws. " + _KEV_UNIT),
     ("EU KEV CVEs", "EU KEV CVEs", "On the European list of known exploited flaws. " + _KEV_UNIT),
 )
@@ -189,7 +190,7 @@ def home_cache_key(config) -> tuple:
     )
 
 
-def _age(timestamp: str, now: datetime) -> str | None:
+def age(timestamp: str, now: datetime) -> str | None:
     try:
         parsed = datetime.fromisoformat(timestamp)
     except (TypeError, ValueError):
@@ -248,9 +249,14 @@ def _secondary_metrics(data: dict, inventory_state: str) -> list[dict]:
             if value == 1:
                 title = title.removesuffix("s")
             assets = data["kev_assets"][linked]
-            description = f"{assets} affected asset{'s' if assets != 1 else ''}. {description}"
+            observations = data["kev_observations"][linked]
+            # The split only matters when the latest scan did not confirm every finding.
+            split = " · ".join(f"{observations[name]} {name}" for name in ("latest", "retained", "incomplete")
+                               if observations[name]) if observations["retained"] or observations["incomplete"] else ""
+            description = (f"{assets} affected asset{'s' if assets != 1 else ''}. "
+                           f"{f'Affected findings · {split}. ' if split else ''}{description}")
         if isinstance(value, int) and count_key in data.get("kev_unknown", {}):
-            description = f"confirmed · {data['kev_unknown'][count_key]} unknown. {description}"
+            description = f"listed · {data['kev_unknown'][count_key]} unknown. {description}"
         result.append({"title": title, "help": description, "value": value, "filter": linked})
     return result
 
@@ -584,7 +590,7 @@ def build_home_context(
     success = data.get("successful")
     return {
         "cards": cards,
-        "success_age": _age(success["completed_at"], now) if success else None,
+        "success_age": age(success["completed_at"], now) if success else None,
         "secondary": _secondary_metrics(data, inventory_state),
         "severity_chart": _severity_chart(data, inventory_state),
         "coverage_chart": _coverage_chart(

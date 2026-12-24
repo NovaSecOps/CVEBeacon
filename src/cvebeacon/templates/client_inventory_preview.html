@@ -16,8 +16,8 @@
 {{ steps(['Choose a file', 'Review and save'], current=2) }}
 {% if not conflict %}
 {% if preview.non_text_client %}{% call callout('warning') %}<p>Some Client values are not text and were ignored. Paste client names as text.</p>{% endcall %}{% endif %}
-{% if proposed and is_unassigned %}
-<p class="inventory-client-name">The Client column names {{ proposed }}. <a href="#destination">Choose whether to create this client</a> before saving.</p>
+{% if needs_choice %}
+<p class="inventory-client-name">The Client column names {{ proposed }}. <a href="#destination">Choose this client or No client</a> before saving.</p>
 {% elif file_names %}
 {% call callout('warning', 'Clients in the file are not used') %}
 <p class="inventory-client-name">The Client column names {{ file_names[:3]|join(', ') }}{% if file_names|length > 3 %} and {{ file_names|length - 3 }} more{% endif %}. It is not used: all rows will be saved under <strong>{{ target_name }}</strong>.</p>
@@ -120,17 +120,23 @@
   </fieldset>
   {{ replacement_summary() }}
   <div class="form-actions" id="destination">
+    {% set return_to_save = review_url ~ '#save-options' %}
+    {% if needs_choice %}
+    <strong>Choose where to save these rows.</strong>
+    {{ button('Use No client', kind='secondary', name='action', value='unassigned', formaction=return_to_save) }}
+    {% else %}
     <span>Rows will be saved under <strong>{{ 'No client' if is_unassigned else 'client “' ~ client ~ '”' }}</strong>.</span>
-    {% if proposed and is_unassigned %}{{ button('Create client “' ~ proposed ~ '”', kind='secondary', name='action', value='create') }}
-    {% elif file_client or proposed %}{{ button('Use ' ~ ('client “' ~ file_client ~ '”' if is_unassigned else 'No client') ~ ' instead', kind='secondary', name='action', value='switch') }}{% endif %}
+    {% endif %}
+    {% if proposed and is_unassigned %}{{ button('Create client “' ~ proposed ~ '”', kind='secondary', name='action', value='create', formaction=return_to_save) }}
+    {% elif file_client or proposed %}{{ button('Use ' ~ ('client “' ~ file_client ~ '”' if is_unassigned else 'No client') ~ ' instead', kind='secondary', name='action', value='switch', formaction=return_to_save) }}{% endif %}
   </div>
   <div class="form-actions">
-    {% if not preview.assets or preview.errors %}
+    {% if needs_choice or not preview.assets or preview.errors %}
     <button class="btn" type="submit" name="action" value="save" disabled>Save inventory</button>
     {% else %}
     {{ button('Save inventory', name='action', value='save') }}
     {% endif %}
-    <span class="help">Save becomes available when at least one row is ready and no row has an error.</span>
+    <span class="help">Save becomes available when the destination is chosen, at least one row is ready and no row has an error.</span>
   </div>
   {% endif %}
 </form>
