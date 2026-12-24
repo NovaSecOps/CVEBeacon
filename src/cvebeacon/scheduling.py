@@ -30,6 +30,7 @@ WINDOWS_TASK = "CVEBeacon Monitor"
 CRON_BEGIN = "# BEGIN CVEBEACON MANAGED"
 CRON_END = "# END CVEBEACON MANAGED"
 CRON_SEPARATOR = "# CVEBEACON SEPARATOR ADDED"
+CRON_PAUSED = "# CVEBEACON PAUSED "
 SCHEDULE_COMMANDS = ("scan", "watch", "both")
 TASK_NAMESPACE = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 TIME_PATTERN = re.compile(r"(\d{2}):(\d{2})")
@@ -141,6 +142,7 @@ class TimerSchedule:
     times: tuple[str, ...] = ()
     last_start: datetime | None = None
     eligible_since: datetime | None = None
+    paused_at: datetime | None = None
 
     @property
     def mode(self) -> str:
@@ -293,6 +295,9 @@ def _schedule_payload(schedule: TimerSchedule) -> bytes:
         "last_start": validated.last_start.isoformat() if validated.last_start is not None else None,
         "eligible_since": schedule.eligible_since.isoformat() if schedule.eligible_since is not None else None,
     }
+    if schedule.paused_at is not None:
+        _history_instant(schedule.paused_at)
+        payload["paused_at"] = schedule.paused_at.isoformat()
     return (json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
@@ -309,7 +314,7 @@ def _read_timer_schedule(directory) -> tuple[TimerSchedule, bool]:
         required = {"version", "every_hours", "times", "last_start"}
         if (
             not isinstance(payload, dict)
-            or set(payload) not in (required, required | {"eligible_since"})
+            or set(payload) - {"paused_at"} not in (required, required | {"eligible_since"})
             or type(payload["version"]) is not int
             or payload["version"] != 1
         ):
@@ -328,7 +333,10 @@ def _read_timer_schedule(directory) -> tuple[TimerSchedule, bool]:
         if baseline is not None:
             baseline = datetime.fromisoformat(baseline)
             _history_instant(baseline)
-        return replace(schedule, eligible_since=baseline), True
+        paused = datetime.fromisoformat(payload["paused_at"]) if "paused_at" in payload else None
+        if paused is not None:
+            _history_instant(paused)
+        return replace(schedule, eligible_since=baseline, paused_at=paused), True
     except (TypeError, ValueError, RecursionError) as exc:
         raise SchedulingError("schedule data file is invalid") from exc
 
@@ -491,7 +499,7 @@ def _schedule_window(schedule: TimerSchedule, now: datetime) -> datetime:
 def schedule_due(schedule: TimerSchedule, now: datetime) -> bool:
     """Return whether one scheduled window has elapsed since the last start."""
     now = _aware_now(now)
-    return _schedule_window(schedule, now) <= _history_instant(now)
+    return schedule.paused_at is None and _schedule_window(schedule, now) <= _history_instant(now)
 
 
 def schedule_next_run(schedule: TimerSchedule, now: datetime | None = None) -> datetime:
@@ -516,6 +524,8 @@ def should_run_scheduled(data_directory: str | Path, now: datetime | None = None
     current = _aware_now(now)
     with _schedule_directory(data_directory) as directory, _schedule_lock(directory):
         schedule, exists = _read_timer_schedule(directory)
+        if schedule.paused_at is not None:
+            return False
         baseline = schedule.eligible_since
         if schedule.every_hours is None and schedule.last_start is None and baseline is None:
             baseline = _start_of_local_day(current)
@@ -894,6 +904,8 @@ def _describe_windows_xml(
     else:
         schedule = None
     lines = ["Task: " + WINDOWS_TASK]
+    if root.findtext(f"{_tag('Settings')}/{_tag('Enabled')}") in {"false", "0"}:
+        lines.insert(0, "Paused")
     principal = root.find(f".//{_tag('Principal')}")
     if principal is not None:
         account = principal.findtext(_tag("UserId"))
@@ -1230,6 +1242,20 @@ def _command_text(value) -> str:
     return value or ""
 
 
+def _cron_status(text):
+    _without_managed_block(text)
+    match = re.search(rf"^{CRON_BEGIN}\r?\n.*?^{CRON_END}\r?$", text, re.M | re.S)
+    if not match:
+        return "not installed", None
+    block = match.group()
+    paused = "\n" + CRON_PAUSED in block
+    if paused and re.search(r"^[ \t]*[^#\s]", block, re.M):
+        raise SchedulingError("managed cron block is only partly paused")
+    summary = _describe_cron_block(re.sub("^" + CRON_PAUSED, "", block, flags=re.M))
+    label = "Paused\n" if paused else ""
+    return (f"{label}{summary}\n\nManaged cron block:\n{block}" if summary else block), match
+
+
 def status(*, system: str = "auto", run=subprocess.run) -> str:
     resolved = _host_system(system)
     if resolved == "windows":
@@ -1245,17 +1271,10 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
             summary = _describe_windows_xml(stdout)
             return summary or stdout.strip()
         message = f"{stdout}\n{stderr}".casefold()
-        if any(value in message for value in ("cannot find", "not found", "does not exist")):
+        if any(value in message for value in ("cannot find", "not found", "does not exist", "nicht finden")):
             return "not installed"
         raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
-    text = _read_crontab(run)
-    _without_managed_block(text)
-    if CRON_BEGIN not in text: return "not installed"
-    start, end = text.find(CRON_BEGIN), text.find(CRON_END)
-    if end < start: raise SchedulingError("managed cron block is malformed")
-    block = text[start:end + len(CRON_END)]
-    summary = _describe_cron_block(block)
-    return f"{summary}\n\nManaged cron block:\n{block}" if summary else block
+    return _cron_status(_read_crontab(run))[0]
 
 
 
@@ -1273,10 +1292,12 @@ def installed_scan_state(summary: str, config_path: Path, *, windows: bool = Fal
         try:
             parts = shlex.split(line, posix=not windows)
         except ValueError:
-            continue
-        action = _argv_scan_action(parts, config_path)
-        if action in {"scan", "watch"}:
-            known.add(action)
+            return "unknown"
+        known.add(_argv_scan_action(parts, config_path))
+    if "unknown" in known:
+        return "unknown"
+    if known and summary.startswith("Paused\n"):
+        return "paused"
     return "scan" if "scan" in known else "watch" if "watch" in known else "unknown"
 
 
@@ -1298,6 +1319,43 @@ def _argv_scan_action(parts: list[str], config_path: Path) -> str:
     if tail in {("watch", "run"), ("watch", "run", "--yes")}:
         return "watch"
     return "unknown"
+
+
+def set_paused(config, paused: bool, *, timer=False, system="auto", run=subprocess.run, dry_run=False) -> bool:
+    """Return whether the requested state differs. Keep the original schedule in place."""
+    windows = _host_system(system) == "windows"
+    if timer:
+        with _schedule_directory(config.database_path.parent) as directory, _schedule_lock(directory):
+            saved, _ = _read_timer_schedule(directory)
+            if bool(saved.paused_at) == paused:
+                return False
+            if not dry_run:
+                _write_timer_schedule(directory, replace(saved, paused_at=local_now() if paused else None))
+            return True
+    if windows:
+        summary = status(system=system, run=run)
+    else:
+        text = _read_crontab(run)
+        summary, match = _cron_status(text)
+    state = installed_scan_state(summary, config.config_path, windows=windows)
+    if state in {"none", "unknown"}:
+        raise SchedulingError("no matching schedule for this configuration")
+    if (state == "paused") == paused:
+        return False
+    if dry_run:
+        return True
+    if windows:
+        result = run(["schtasks", "/Change", "/TN", WINDOWS_TASK, "/Disable" if paused else "/Enable"],
+                     capture_output=True, check=False, stdin=subprocess.DEVNULL)
+    else:
+        pattern, prefix = (r"^(?=[ \t]*\d)", CRON_PAUSED) if paused else ("^" + CRON_PAUSED, "")
+        block = re.sub(pattern, prefix, match.group(), flags=re.M)
+        text = text[:match.start()] + block + text[match.end():]
+        result = run(["crontab", "-"], input=text.encode("utf-8", "surrogateescape"),
+                     capture_output=True, check=False)
+    if result.returncode:
+        raise SchedulingError("could not change the schedule. Check scheduler permissions.")
+    return True
 
 
 _SYSTEMD_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
@@ -1549,19 +1607,21 @@ def _timer_has_extra_triggers(timer):
 def _timer_control_state(timer, command, config_path=None, *, data_directory=None, root=Path("/")):
     calendar = _calendar_entries(timer["TimersCalendar"])
     argv = _timer_run_command(command, config_path)
+    direct = _timer_command(command, config_path)
     matches = bool(
         timer["LoadState"] == "loaded" and timer["Unit"] == _SERVICE_UNIT
-        and timer["Triggers"] == _SERVICE_UNIT and argv
+        and timer["Triggers"] == _SERVICE_UNIT and direct
+        and (argv or direct[3:] in (["scan"], ["watch", "run"], ["watch", "run", "--yes"]))
     )
     schedule = _calendar_schedule(calendar) if calendar and not _timer_has_extra_triggers(timer) else None
     enabled = bool(
         matches and not _timer_has_extra_triggers(timer)
         and calendar == (_TICK_NORMALIZED,) and timer["Persistent"] == "yes"
-        and "--if-due" in argv
+        and argv and "--if-due" in argv
     )
     enable_command = None
     if (
-        matches and calendar is not None and not enabled
+        matches and argv and calendar is not None and not enabled
         and timer["OnClockChange"] == timer["OnTimezoneChange"] == "no"
         and _trusted_executable(argv[0], root)
     ):
@@ -1572,6 +1632,7 @@ def _timer_control_state(timer, command, config_path=None, *, data_directory=Non
     return {
         "enabled": enabled,
         "matches": matches,
+        "command": shlex.join(direct) if matches else None,
         "calendar_words": _calendar_words(schedule),
         "timer_tick": "Every 15 minutes" if enabled else "15-minute tick when enabled",
         "enable_command": enable_command,

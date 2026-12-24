@@ -138,6 +138,18 @@ def _bounded_schedule_runner(runner):
 
 
 def _schedule_snapshot(config: AppConfig) -> dict:
+    snapshot = _scheduler_probe(config)
+    if (snapshot["timer_control"] or {}).get("enabled"):
+        try:
+            saved = scheduling.load_timer_schedule(config.database_path.parent)
+        except (CVEBeaconError, OSError):
+            return snapshot
+        if saved.paused_at:
+            return dict(snapshot, summary="Paused", scan_state="paused", paused_at=saved.paused_at)
+    return snapshot
+
+
+def _scheduler_probe(config: AppConfig) -> dict:
     """Cache mapped scheduler labels only; never retain scheduler output."""
     app = current_app
     guard = app.extensions.setdefault("operations_schedule_guard", threading.Lock())
@@ -158,6 +170,7 @@ def _schedule_snapshot(config: AppConfig) -> dict:
                 *REFERENCE_UPDATE_UNITS, config.config_path, run=bounded_run
             )
             timer_control.pop("enable_command", None)
+            timer_control.pop("command", None)
             if timer_control["matches"]:
                 managed, timer_units = True, REFERENCE_UPDATE_UNITS
         if managed:
@@ -192,7 +205,7 @@ def _schedule_snapshot(config: AppConfig) -> dict:
             except (CVEBeaconError, OSError, subprocess.SubprocessError):
                 summary, scan_state = "Unknown", "unknown"
         result = {
-            "summary": summary,
+            "summary": "Paused" if scan_state == "paused" else summary,
             "scan_state": scan_state,
             "timer_managed": managed,
             "timer_status": timer_status,
@@ -446,6 +459,10 @@ def _schedule_context(
     return {
         "error": error,
         "status_text": status_text,
+        "paused": snapshot.get("scan_state") == "paused",
+        "can_pause": timer_control_enabled if snapshot["timer_managed"] else (
+            not status_error and snapshot["scan_state"] in {"scan", "watch", "paused"} and not _install_block_reason()
+        ),
         "status_error": status_error,
         "platform_name": scheduling.platform.system(),
         "fallback_command": fallback_command or _fallback_install_command(config),
@@ -453,6 +470,7 @@ def _schedule_context(
         "timer_managed": snapshot["timer_managed"],
         "timer_status": snapshot["timer_status"],
         "timer_control_enabled": timer_control_enabled,
+        "timer_control_matches": timer_control.get("matches"),
         "timer_calendar_words": timer_control.get(
             "calendar_words", "The current timer schedule is unavailable"
         ),
@@ -839,17 +857,29 @@ def create_blueprint(config: AppConfig, *, job_manager=None) -> Blueprint:
             password = None
         return redirect(url_for("operations.schedule"), code=303)
 
-    @blueprint.post("/schedule/remove")
+    @blueprint.post("/schedule/pause", defaults={"action": "pause"}, endpoint="schedule_pause")
+    @blueprint.post("/schedule/resume", defaults={"action": "resume"}, endpoint="schedule_pause")
+    @blueprint.post("/schedule/remove", endpoint="schedule_remove")
     @requires("manage_schedule")
-    def schedule_remove():
+    def schedule_change(action="remove"):
         require_accounts()
-        if _text(request.form, "confirm", required=True, limit=16) != "remove":
+        if action == "remove" and _text(request.form, "confirm", required=True, limit=16) != "remove":
             abort(400)
         try:
-            _record("schedule_remove_requested")
-            removed = scheduling.remove(run=_runner())
+            _record(f"schedule_{action}_requested")
+            if action == "remove":
+                changed = scheduling.remove(run=_runner())
+            else:
+                current_app.extensions.pop("operations_schedule_summary", None)
+                snapshot = _schedule_snapshot(config)
+                timer = snapshot["timer_managed"]
+                if timer and not snapshot["timer_control"]["enabled"]:
+                    raise SchedulingError("Ask an administrator to stop or start the timer.")
+                if not timer and (reason := _install_block_reason()):
+                    raise SchedulingError(reason)
+                changed = scheduling.set_paused(config, action == "pause", timer=timer, run=_runner())
             current_app.extensions.pop("operations_schedule_summary", None)
-            _record("schedule_removed" if removed else "schedule_remove_skipped")
+            _record(f"schedule_{action}d" if changed else f"schedule_{action}_skipped")
         except (CVEBeaconError, OSError) as exc:
             return _render_schedule(config, error=str(exc), status=400)
         return redirect(url_for("operations.schedule"), code=303)

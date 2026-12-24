@@ -501,6 +501,7 @@ def test_watch_output_is_ascii_under_cp1252(tmp_path, monkeypatch):
 
 
 def test_watch_only_config_can_schedule_watch_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_schedule_timer", lambda args: None)
     config = write_config(tmp_path, inventory=False)
     installed = []
     monkeypatch.setattr("cvebeacon.scheduling.platform.system", lambda: "Linux")

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import struct
+import subprocess
 from threading import Event
 from zoneinfo import ZoneInfo
 
@@ -792,3 +793,184 @@ def test_timer_read_and_dashboard_write_hold_the_same_directory_lock(tmp_path, m
     saved = scheduling.load_timer_schedule(tmp_path)
     assert saved.every_hours == 5
     assert saved.last_start == current
+
+
+@pytest.mark.parametrize("interval", [False, True])
+def test_pause_timer_preserves_history_and_catches_up_once(tmp_path, monkeypatch, capsys, interval):
+    config = write_config(tmp_path, inventory=False)
+    runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    now = datetime(2026, 11, 26, 21, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    start = now - timedelta(days=2)
+    saved = scheduling.build_timer_schedule(4, last_start=start) if interval else (
+        scheduling.build_timer_schedule(times="07:00,19:00", last_start=start)
+    )
+    path = scheduling.save_timer_schedule(tmp_path, saved)
+    original = path.read_bytes()
+    args = ["--config", str(config.config_path), "schedule"]
+    assert cli.main([*args, "pause", "--dry-run"]) == 0
+    assert path.read_bytes() == original
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli.main([*args, "pause"]) == 1
+    assert path.read_bytes() == original
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert scheduling.load_timer_schedule(tmp_path) == replace(saved, paused_at=now)
+    paused = path.read_bytes()
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert "already paused" in capsys.readouterr().out
+    assert cli.main([*args, "status"]) == 0
+    summary = capsys.readouterr().out
+    assert "Paused" in summary and "run --if-due" in summary
+    assert ("4 hours" if interval else "07:00") in summary
+    runs = []
+    monkeypatch.setattr(cli, "_run_all", lambda *a, **kw: runs.append(True) or 0)
+    assert cli.main([*args[:-1], "run", "--if-due"]) == 0
+    assert not runs and paused == path.read_bytes()
+    assert cli.main([*args[:-1], "run"]) == 0 and len(runs) == 1
+    assert cli.main([*args, "resume", "--yes"]) == 0
+    assert path.read_bytes() == original
+    assert cli.main([*args, "resume", "--yes"]) == 0
+    assert "already active" in capsys.readouterr().out
+    assert scheduling.should_run_scheduled(tmp_path, now=now)
+    assert not scheduling.should_run_scheduled(tmp_path, now=now + timedelta(minutes=15))
+    assert not runner.actions
+
+
+@pytest.mark.parametrize(("action", "command"), [("pause", "stop"), ("resume", "start")])
+def test_pause_direct_timer_only_prints_admin_command(tmp_path, monkeypatch, capsys, action, command):
+    config = write_config(tmp_path, inventory=False)
+    runner = FakeSystemd(config.config_path)
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    assert cli.main(["--config", str(config.config_path), "schedule", action, "--yes"]) == 2
+    assert f"sudo systemctl {command} cvebeacon.timer" in capsys.readouterr().err
+    assert not runner.actions and not (tmp_path / "schedule.json").exists()
+
+
+def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
+    config = write_config(tmp_path, inventory=False)
+    plan = scheduling.make_plan(config.config_path, times="07:00,19:15", command="watch")
+    other = b"# note # BEGIN CVEBEACON MANAGED\r\n1 2 * * * other  \xff\r\n# last "
+    writes = [other]
+
+    def runner(args, **kw):
+        if args == ["crontab", "-"]:
+            writes.append(kw["input"])
+        elif args[0] == "systemctl":
+            return subprocess.CompletedProcess(args, 1)
+        else:
+            assert args == ["crontab", "-l"]
+        return subprocess.CompletedProcess(args, 0, writes[-1])
+
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    scheduling.install(plan, run=runner)
+    original = writes[-1]
+    args = ["--config", str(config.config_path), "schedule"]
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert writes[-1].startswith(other + b"\n")
+    assert all(line.startswith(b"#") for line in writes[-1][len(other) + 1:].splitlines())
+    assert cli.main([*args, "status"]) == 0
+    summary = capsys.readouterr().out
+    assert "Paused" in summary and "07:00, 19:15" in summary and "watch run" in summary
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert len(writes) == 3 and "already paused" in capsys.readouterr().out
+    assert cli.main([*args, "resume", "--dry-run"]) == 0 and len(writes) == 3
+    assert cli.main([*args, "resume", "--yes"]) == 0 and writes[-1] == original
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    scheduling.install(plan, run=runner)
+    assert writes[-1] == original
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert scheduling.remove(run=runner) and writes[-1] == other
+    assert cli.main([*args, "pause", "--yes"]) == 2 and writes[-1] == other
+
+
+@pytest.mark.parametrize("reply", ["SUCCESS", "ERFOLGREICH"])
+def test_pause_windows_changes_task_only(tmp_path, monkeypatch, reply):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+    site = tmp_path / "Site settings"
+    site.mkdir()
+    config = write_config(site, inventory=False)
+    plan = scheduling.make_plan(config.config_path, times="08:30", command="watch",
+                                executable=tmp_path / "Program Files" / "monitor.exe")
+    xml = scheduling._windows_xml(plan, now=datetime(2026, 11, 26)).decode("utf-16")
+    changes = []
+
+    def runner(args, **kw):
+        nonlocal xml
+        if args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]:
+            return subprocess.CompletedProcess(args, 0, xml.encode("utf-16"))
+        assert args[:-1] == ["schtasks", "/Change", "/TN", scheduling.WINDOWS_TASK]
+        changes.append(args[-1])
+        before, settings = xml.split("<Settings>")
+        xml = before + "<Settings>" + settings.replace(
+            "<Enabled>true" if args[-1] == "/Disable" else "<Enabled>false",
+            "<Enabled>false" if args[-1] == "/Disable" else "<Enabled>true",
+        )
+        return subprocess.CompletedProcess(args, 0, reply)
+
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    args = ["--config", str(config.config_path), "schedule"]
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    summary = scheduling.status(run=runner)
+    assert "Paused" in summary and "08:30" in summary and "watch run" in summary
+    assert cli.main([*args, "pause", "--yes"]) == 0
+    assert cli.main([*args, "resume", "--yes"]) == 0
+    assert cli.main([*args, "resume", "--yes"]) == 0
+    assert changes == ["/Disable", "/Enable"]
+    assert "Paused" not in scheduling.status(run=runner)
+
+
+@pytest.mark.parametrize("detail", [
+    "ERROR: The system cannot find the file specified.",
+    "FEHLER: Das System kann die angegebene Datei nicht finden.",
+])
+def test_pause_missing_windows_task_never_changes_it(tmp_path, monkeypatch, detail):
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Windows")
+
+    def missing(args, **kw):
+        assert args == ["schtasks", "/Query", "/TN", scheduling.WINDOWS_TASK, "/XML"]
+        return subprocess.CompletedProcess(args, 1, b"", detail.encode("utf-8"))
+
+    assert scheduling.status(run=missing) == "not installed"
+    with pytest.raises(SchedulingError, match="no matching schedule"):
+        scheduling.set_paused(write_config(tmp_path), True, run=missing)
+
+
+def test_pause_timer_install_replaces_schedule_without_cron(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    monkeypatch.setattr(scheduling.subprocess, "run", runner)
+    monkeypatch.setattr(cli, "install", lambda *a, **kw: pytest.fail("must not create cron"))
+    now = datetime(2026, 11, 26, 21, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    scheduling.save_timer_schedule(tmp_path, replace(scheduling.build_timer_schedule(4), paused_at=now))
+    assert cli.main(["--config", str(config.config_path), "schedule", "install",
+                     "--times", "08:00", "--yes"]) == 0
+    saved = scheduling.load_timer_schedule(tmp_path)
+    assert saved.times == ("08:00",) and saved.paused_at is None
+    assert not runner.actions
+
+
+def test_pause_default_timer_allows_manual_scan_and_rejects_bad_state(tmp_path, monkeypatch):
+    config = write_config(tmp_path)
+    runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    monkeypatch.setattr(subprocess, "run", runner)
+    now = datetime(2026, 11, 26, 21, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    args = ["--config", str(config.config_path)]
+    assert cli.main([*args, "schedule", "pause", "--yes"]) == 0
+    path = tmp_path / "schedule.json"
+    original = path.read_bytes()
+    assert not scheduling.should_run_scheduled(tmp_path, now=now)
+    assert not scheduling.schedule_due(scheduling.load_timer_schedule(tmp_path), now)
+    calls = []
+    monkeypatch.setattr(cli, "_run_scan", lambda config, **kw: calls.append(config.config_path) or 0)
+    assert cli.main([*args, "scan"]) == 0 and calls == [config.config_path]
+    assert path.read_bytes() == original
+    data = json.loads(original)
+    data["paused_at"] = "invalid"
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+    with pytest.raises(SchedulingError):
+        scheduling.should_run_scheduled(tmp_path, now=now)
+    assert cli.main([*args, "schedule", "resume", "--yes"]) == 2
+    assert json.loads(path.read_bytes()) == data
