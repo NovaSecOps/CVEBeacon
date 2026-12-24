@@ -1333,3 +1333,76 @@ def test_direct_timer_exit_four_keeps_the_scan_result(ops, monkeypatch, path):
     head = client.get("/").text.split('id="home-kpis"')[0]
     assert 'role="alert"' in head and "Latest attempt</a> Failed" in head
     assert "Finished with warnings" in head and "Check schedule" not in head
+
+
+@pytest.mark.parametrize("timer", [False, True])
+def test_pause_schedule_permission_audit_and_home(ops, monkeypatch, timer):
+    config, users, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(dashboard_ops, "UPDATE_POLICY_PATH", config.config_path.with_name("absent"))
+    now = datetime(2026, 11, 26, 13, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    if timer:
+        runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+        scheduling.save_timer_schedule(config.database_path.parent,
+                                       scheduling.build_timer_schedule(4, last_start=now.replace(hour=1)))
+    else:
+        runner, _ = fake_scheduler({})
+        scheduling.install(scheduling.make_plan(config.config_path, 4), run=runner)
+    app.extensions["dashboard_schedule_runner"] = runner
+    url = "/operations/schedule"
+    login(client, "viewer")
+    assert submit(client, url + "/pause").status_code == 403
+    login(client, "scheduler")
+    assert client.post(url + "/pause").status_code == 400
+    page = client.get(url).text
+    assert ">Pause</button>" in page and 'action="/operations/schedule/pause"' in page
+    assert submit(client, url + "/pause").status_code == 303
+    home = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Schedule is paused" in home and 'href="/operations/schedule"' in home
+    assert ("2026-11-26 13:00 UTC" in home) is timer
+    assert "No scheduled scan" not in home and "Next scheduled run" not in home
+    assert "Paused" in client.get("/operations/").text
+    page = client.get(url).text
+    assert ">Resume</button>" in page and ">Pause</button>" not in page
+    assert 'action="/operations/schedule/resume"' in page
+    assert "Next scheduled run" not in page
+    login(client, "viewer")
+    home = client.get("/").text
+    assert "Schedule is paused" in home and "/operations/schedule" not in home
+    assert submit(client, url + "/resume").status_code == 403
+    login(client, "scheduler")
+    assert submit(client, url + "/resume").status_code == 303
+    assert "Schedule is paused" not in client.get("/").text
+    assert ">Pause</button>" in client.get(url).text
+    assert {"schedule_pause_requested", "schedule_paused", "schedule_resume_requested",
+            "schedule_resumed"} <= {event.action for event in users.audit_entries()}
+    login(client)
+    audit = client.get("/audit").text
+    assert "Schedule paused" in audit and "Schedule resumed" in audit
+    if timer:
+        # A command-line pause can happen while the dashboard has a cached timer probe.
+        scheduling.set_paused(config, True, timer=True, run=runner)
+        home = client.get("/").text
+        assert "Schedule is paused" in home and "No scheduled scan" not in home
+
+
+def test_pause_wrong_configuration_or_direct_timer_is_refused(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    state = {}
+    runner, _ = fake_scheduler(state)
+    scheduling.install(scheduling.make_plan(config.config_path.with_name("other.toml"), 4), run=runner)
+    app.extensions["dashboard_schedule_runner"] = runner
+    login(client, "scheduler")
+    original = state.copy()
+    url = "/operations/schedule"
+    assert ">Pause</button>" not in client.get(url).text
+    assert submit(client, url + "/pause").status_code == 400 and state == original
+    direct = FakeSystemd(config.config_path)
+    app.extensions["dashboard_schedule_runner"] = direct
+    page = client.get(url).text
+    assert "sudo systemctl stop cvebeacon.timer" in page and "sudo systemctl start cvebeacon.timer" in page
+    assert ">Pause</button>" not in page
+    assert submit(client, url + "/pause").status_code == 400
+    assert not direct.actions and not (config.database_path.parent / "schedule.json").exists()

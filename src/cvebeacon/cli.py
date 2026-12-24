@@ -11,6 +11,7 @@ import secrets
 import signal
 import sqlite3
 import stat
+import subprocess
 import threading
 import sys
 import warnings
@@ -158,6 +159,11 @@ def _parser() -> argparse.ArgumentParser:
     schedule_sub = schedule.add_subparsers(dest="schedule_command", required=True)
     add = schedule_sub.add_parser("install"); add.add_argument("--every", "--hours", dest="every"); add.add_argument("--times", help="comma-separated local times such as 07:00,19:00"); add.add_argument("--command", dest="schedule_target", choices=("scan", "watch", "both"), help="what the schedule runs"); add.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); add.add_argument("--run-logged-out", action="store_true", help="Windows: run whether the account is logged on (stored password)"); add.add_argument("--account", help="Windows: account for the stored-password task; requires --run-logged-out"); add.add_argument("--password-stdin", action="store_true", help="read the Windows account password from one stdin line"); add.add_argument("--dry-run", action="store_true"); add.add_argument("--yes", action="store_true")
     schedule_status = schedule_sub.add_parser("status"); schedule_status.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto")
+    for action in ("pause", "resume"):
+        change = schedule_sub.add_parser(action)
+        change.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto")
+        change.add_argument("--yes", action="store_true")
+        change.add_argument("--dry-run", action="store_true")
     delete = schedule_sub.add_parser("remove"); delete.add_argument("--platform", choices=("auto", "windows", "linux"), default="auto"); delete.add_argument("--yes", action="store_true")
     timer_control = schedule_sub.add_parser("timer-control", help="enable or inspect dashboard control of a systemd timer")
     timer_control.add_argument("action", choices=("enable", "disable", "status"))
@@ -1452,6 +1458,19 @@ def _restore_reader(args, config):
     return args.command in {"doctor", "serve", "history", "source-status"}
 
 
+def _schedule_timer(args):
+    if args.platform != "windows" and scheduling.platform.system().casefold() == "linux":
+        timer = scheduling.systemd_timer_control_status(
+            "cvebeacon.timer", "cvebeacon.service", args.config, run=subprocess.run,
+        )
+        if timer["matches"]:
+            if not timer["enabled"] and args.schedule_command != "status":
+                verb = "start" if args.schedule_command == "resume" else "stop"
+                raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
+            return timer
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
     from . import restore_marker
 
@@ -1501,7 +1520,18 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(inspect_inventory(args.path), indent=2))
         return 0
     if args.command == "schedule" and args.schedule_command == "status":
-        print(status(system=args.platform))
+        timer = _schedule_timer(args)
+        if timer:
+            if timer["enabled"]:
+                saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+                if saved.paused_at:
+                    print("Paused since", saved.paused_at.isoformat())
+                print(scheduling._calendar_words(saved))
+            else:
+                print(timer["calendar_words"])
+            print("Commands:\n  " + timer["command"])
+        else:
+            print(status(system=args.platform, run=subprocess.run))
         return 0
     if args.command == "schedule" and args.schedule_command == "remove":
         if not args.yes and input("Remove the CVEBeacon schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
@@ -1914,9 +1944,29 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
         return 2 if "missing" in checks.values() or failed_live or (managed_warnings and not args.updating) else 0
     if args.command == "source-status": print(json.dumps(_source_status(store), indent=2)); return 0
     if args.command == "schedule":
-        target = args.schedule_target or default_command(
+        action = args.schedule_command
+        if action in {"pause", "resume"}:
+            if args.dry_run and args.platform not in {"auto", scheduling.platform.system().casefold()}:
+                print(f"would {action} the {args.platform} schedule for {config.config_path}")
+                return 0
+            timer = _schedule_timer(args)
+            if not args.dry_run and not args.yes and input(
+                f"{action.title()} the CVEBeacon schedule? [y/N] "
+            ).strip().casefold() not in {"y", "yes"}:
+                print("cancelled")
+                return 1
+            try:
+                changed = scheduling.set_paused(config, action == "pause", timer=bool(timer), system=args.platform,
+                                                run=subprocess.run, dry_run=args.dry_run)
+            except OSError as exc:
+                raise SchedulingError("cannot access the scheduler. Check the account and permissions") from exc
+            state = "paused" if action == "pause" else "active"
+            print(f"already {state}" if not changed else f"would {action}" if args.dry_run else action + "d")
+            return 0
+        default = default_command(
             inventory=config.effective_inventory is not None, watch=config.watch.enabled
         )
+        target = args.schedule_target or default
         if target in {"watch", "both"} and not config.watch.enabled:
             raise CVEBeaconError("watch mode is disabled; set [watch] enabled = true")
         if config.effective_inventory is None and (target == "scan" or (
@@ -1933,9 +1983,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 raise CVEBeaconError(
                     "--password-stdin requires --times or --every"
                 )
-        if args.times is not None:
-            plan = make_plan(config.config_path, times=args.times, command=target, system=args.platform, allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
-        else:
+        every = None
+        if args.times is None:
             if args.every is None:
                 selected = input("Interval in hours [2/4/6/12/24, default 4]: ").strip() or "4"
             else:
@@ -1946,10 +1995,22 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 every = int(selected)
             except ValueError as exc:
                 raise CVEBeaconError("schedule interval must look like 4 or 4h") from exc
-            plan = make_plan(config.config_path, every, command=target, system=args.platform, allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
-        print(describe(plan))
+        timer = _schedule_timer(args)
+        if timer:
+            if target != default or args.run_logged_out or args.account is not None:
+                raise SchedulingError("the systemd service sets the command and account. Specify only the times or interval")
+            cadence = scheduling.build_timer_schedule(every, times=args.times)
+            print(scheduling._calendar_words(cadence), timer["command"], sep="\n")
+        else:
+            plan = make_plan(config.config_path, every, times=args.times, command=target, system=args.platform,
+                             allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
+            print(describe(plan))
         if args.dry_run: return 0
         if not args.yes and input("Install this schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
+        if timer:
+            scheduling.change_timer_schedule(config.database_path.parent, cadence)
+            print("installed")
+            return 0
         password = None
         try:
             if plan.run_logged_out:

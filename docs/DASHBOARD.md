@@ -93,6 +93,10 @@ another attempt. If Watch shows **Gave up**, fix the channel first. Someone
 with retry permission can then choose **Retry failed deliveries**. This
 retries all failed Watch deliveries on enabled channels.
 
+When a schedule is paused, Home shows the pause time if the timer saved it.
+Home skips missed-start warnings while paused. Anyone with `manage_schedule`
+can follow **Open Schedule** to resume automatic runs.
+
 With dashboard timer control, check **Last scheduled start** and the estimated
 **Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
 overdue. Home flags failed timer checks separately. An idle check can
@@ -324,7 +328,7 @@ Configurations sharing either storage location therefore coordinate even when th
 
 Windows operational storage must support protected owner-only ACLs, such as NTFS. The hard-link fallback does not relax ACL validation; storage without those privacy guarantees is unsupported.
 
-Operations observes existing lock files without creating storage. Missing locks are omitted; an unsafe or inaccessible lock is shown as unavailable without hiding the page. Kernel contention always means an active run, even when its identity is unavailable. A free lock's record for a dead local PID is labelled stale. Windows and remote-host PID liveness can remain unknown. Operations shows whether monitoring is “Scheduled automatically”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache; the Operations overview does not predict the next execution time.
+Operations observes existing lock files without creating storage. Missing locks are omitted; an unsafe or inaccessible lock is shown as unavailable without hiding the page. Kernel contention always means an active run, even when its identity is unavailable. A free lock's record for a dead local PID is labelled stale. Windows and remote-host PID liveness can remain unknown. Operations shows whether monitoring is “Scheduled automatically”, “Paused”, “Unknown” or “Not scheduled”. This label covers managed cron, Windows Task Scheduler and a matching systemd timer. Status is cached for 30 seconds with a two-second command timeout. Full scheduler details remain on the Schedule page behind `manage_schedule`. Dashboard schedule changes invalidate the cache; the Operations overview does not predict the next execution time.
 
 **Queues and channel tests.** Manual jobs that need a held storage lock remain queued and show “waiting for &lt;holder&gt; to finish”. They wait up to six hours from submission before failing with the holder conflict message, and can be cancelled while waiting. If another run acquires the lock between the dashboard probe and child launch, the job returns to waiting within its original deadline. Only the child's explicit lock-contention outcome is retried; validation failures remain failures. Queued jobs show their position within their lane and the job ahead of them on Operations, job history and job detail pages. State-changing jobs run serially. Watch channel tests use a separate lane with one test at a time, so they can complete during a long scan or watch run. They retain the same job history, cancellation and audit behavior. Channel tests are offered only when watch is enabled. Web detection, including `--plan`, still takes the inventory lock and uses the main lane.
 
@@ -923,6 +927,12 @@ as PDF** to keep a copy for the client.
 
 ## Native schedule
 
+Choose **Pause** to keep the times and commands during maintenance. A run in
+progress continues and you can still start a scan by hand. **Resume** or saving
+a new schedule turns automatic runs back on. Operations and the client inventory
+page also show when the schedule is paused. See [Pause and resume](SCHEDULING.md#pause-and-resume)
+for missed runs and administrator commands.
+
 The **Schedule** page requires `manage_schedule`. The Linux dashboard checks
 whether the loaded reference `cvebeacon.timer` targets `cvebeacon.service` and
 whether that service runs monitoring for this configuration. Both standalone
@@ -951,7 +961,7 @@ Leave an unreadable `update-request.json` in place and check the updater log.
 Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
-Schedule changes require an audited intent before installation, update or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
+Schedule changes require an audited intent before installation, update, pause, resume or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
 Operation storage accepts existing shared POSIX and Windows parent directories; the path itself and each ancestor must be a directory, not a link or reparse point. New directories use 0700 on POSIX and a protected owner-only ACL on Windows. The `dashboard-jobs/` directory is always private even under a shared parent: on POSIX it must be owned by the service account and have no group or other permission bits, and on Windows it must have a protected owner-only ACL. The run-lock file carries no state and may be owned by another service account, so only its regular-file shape, link count and non-truncating open are checked. A new POSIX lock file is created under the process umask instead of a forced mode, so in a cross-account setup both accounts need write access to the lock file. Job history and log files still require service-account ownership, private permissions and no links; new POSIX files use 0600. Use a single dashboard process per state directory. Every account that can write the state directory is trusted with the SQLite databases in it and their sidecar files; keep it writable only by trusted accounts.
 
@@ -1370,7 +1380,7 @@ logout, even if its role has no permissions.
 | `edit_system` | View state database and report output paths; changes are administrator-only |
 | `manage_inventory` | With `view`, manage inventories and remove or restore clients. Restoring a client's inventory ends its dismissals. |
 | `manage_web_assets` | Add, change and remove attested client web assets |
-| `manage_schedule` | View, install, edit and remove the native schedule, including the Windows logged-out password prompt |
+| `manage_schedule` | View, install, edit, pause, resume and remove the native schedule, including the Windows logged-out password prompt |
 | `manage_secrets` | Change any credential-bearing channel, add/change/remove environment references, and stage file-secret contents; `*_file` paths are administrator-only |
 | `manage_users` | Manage non-admin accounts and role assignments within the acting permissions; administrators can manage all accounts |
 | `view_audit` | View account activity and hash-chain verification status, export the full reported audit trail and, with `view`, read private dismissal explanations |

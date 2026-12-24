@@ -157,6 +157,41 @@ original unit configuration. It restarts a previously active timer and keeps
 an inactive timer stopped. If a switch is interrupted, repeat the command to
 recover the previous unit configuration before retrying the change.
 
+## Pause and resume
+
+Use **Schedule → Pause** before maintenance. Choose **Resume** when you are
+ready. You can also use the command line with the same configuration and
+account that own the schedule.
+
+```console
+cvebeacon --config CONFIG schedule pause
+cvebeacon --config CONFIG schedule status
+cvebeacon --config CONFIG schedule resume
+```
+
+Pause and resume ask for confirmation. Use `--yes` to skip the prompt or
+`--dry-run` to preview the change. Repeating either action leaves the schedule
+unchanged. A run in progress continues. You can still start a scan by hand.
+Status keeps showing the times and commands. Installing a replacement makes it
+active. You can also remove a paused cron block or Windows task.
+
+Cron skips missed times. Windows keeps the task and its missed-start policy.
+With dashboard timer control, checks continue every 15 minutes. After you
+resume, the next check catches up at most one missed run. The service still
+sets the command. Change its times with **Schedule** or `schedule install`.
+Removing a cron block leaves the systemd timer alone.
+
+For a direct systemd timer, ask an administrator to run
+`sudo systemctl stop cvebeacon.timer` and later
+`sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start
+again after a restart.
+
+**Going back to 0.5.0.** Cron entries stay commented and the Windows task
+stays disabled, although 0.5.0 does not label them paused.
+For dashboard timer control, stop the timer and run `schedule resume` with
+the newer release before switching back, because 0.5.0 rejects `paused_at`
+in `schedule.json` and skips the run with `schedule data file is invalid`.
+
 ## Single-flight lock
 
 `scan` locks the inventory state storage beside `[state] database`. `run` locks

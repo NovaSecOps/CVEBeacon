@@ -383,6 +383,10 @@ def _inventory_step(
 
 
 def _schedule_step(state: str, viewer: Viewer) -> Step:
+    if state == "paused":
+        return _step("schedule", SCHEDULE_TITLE, "attention", "The schedule is paused.",
+                     _link(viewer, "manage_schedule", "operations.schedule", "Open Schedule",
+                           "Ask an administrator to resume the schedule."))
     if state in {"scan", "watch"}:
         return _step(
             "schedule", SCHEDULE_TITLE, "done",
@@ -587,6 +591,9 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     meta = _watch_metadata(config)
     state = _schedule_state(config)
     timer = _timer_status(config) if state in {"scan", "watch"} else None
+    if state == "paused":
+        paused_at = _schedule_snapshot(config).get("paused_at")
+        timer = {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
     steps = build_setup(
         config,
         meta=meta,

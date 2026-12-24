@@ -558,7 +558,7 @@ def test_corrupt_version_gives_recovery_guidance(deployment):
     assert "private-corrupt-version" not in response.text
 
 
-@pytest.mark.parametrize("installed", ("watch", "none", "both"))
+@pytest.mark.parametrize("installed", ("watch", "none", "both", "paused"))
 def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, installed):
     from types import SimpleNamespace
     from cvebeacon import scheduling
@@ -568,10 +568,12 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
     if installed == "none":
         output = b""
     else:
-        plan = scheduling.make_plan(config.config_path, 4, system="linux", command=installed)
+        plan = scheduling.make_plan(config.config_path, 4, system="linux",
+                                    command="both" if installed == "paused" else installed)
         expected = ["watch", "run"] if installed == "watch" else ["run"]
         assert plan.command[-len(expected):] == expected
-        lines = [scheduling.CRON_BEGIN, *scheduling._cron_lines(plan), scheduling.CRON_END]
+        prefix = scheduling.CRON_PAUSED if installed == "paused" else ""
+        lines = [scheduling.CRON_BEGIN, *(prefix + job for job in scheduling._cron_lines(plan)), scheduling.CRON_END]
         output = "\n".join(lines).encode()
 
     def fake_scheduler(argv, **kwargs):
@@ -587,7 +589,9 @@ def test_client_page_explains_the_installed_schedule(deployment, monkeypatch, in
     if installed == "both":
         assert "Your next scheduled scan will include this inventory." in page.text
     else:
-        assert "runs watch jobs only" in page.text if installed == "watch" else "no installed native schedule" in page.text
+        expected = {"watch": "runs watch jobs only", "none": "no installed native schedule",
+                    "paused": "The schedule is paused."}
+        assert expected[installed] in page.text
         # Only link to the schedule for users who may open it.
         assert 'href="/operations/schedule">Schedule</a>' not in page.text
         assert "Ask an administrator to change the schedule." in page.text

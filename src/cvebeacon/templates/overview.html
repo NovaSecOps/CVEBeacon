@@ -56,7 +56,9 @@
 <div class="home-run"><strong>Last delivery failure</strong> {{ kind }} {{ 'retries stopped' if state == 'given_up' else 'alert not sent' }} · {{ watch_stamp(stamp) }}
 {% if kind == 'Watch' %} · <a href="{{ url_for('watch.events', state=state) }}">Check alerts</a>{% elif nav_can.view %} · <a href="{{ url_for('operations.index') }}">Check operations</a>{% endif %}</div>
 {% endif %}
-{% if timer %}
+{% if timer and timer.paused %}
+<div class="home-run"><strong>Schedule is paused</strong>{% if timer.since %} since {{ timer.since }}{% endif %} · {% if nav_can.schedule %}<a href="{{ url_for('operations.schedule') }}">Open Schedule</a>{% else %}Ask an administrator to resume it.{% endif %}</div>
+{% elif timer %}
 <div class="home-run">{% if timer.overdue %}<strong>No scheduled {{ 'scan' if inventory_configured else 'run' }}{{ ' recorded' if timer.start == 'Never' }} since {{ timer.overdue }}</strong>
 {% elif timer.start %}<strong>Last scheduled start</strong> {{ timer.start }}
 {% else %}<strong>Last timer start</strong> {{ timer.last_trigger }} (server time){% endif %}

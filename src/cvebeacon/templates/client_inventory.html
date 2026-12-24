@@ -61,6 +61,7 @@
   <dd>{% if scan_schedule == 'scan' and count is none %}Scans are scheduled.
     {% elif scan_schedule == 'scan' %}Your next scheduled scan will include this inventory.
     {% elif scan_schedule == 'watch' %}Your schedule runs watch jobs only.
+    {% elif scan_schedule == 'paused' %}The schedule is paused.
     {% elif scan_schedule == 'none' %}There is no installed native schedule.
     {% else %}Unknown.{% endif %}
     {% if scan_schedule != 'scan' %}{% if accounts and 'manage_schedule' in permissions %}<a href="{{ url_for('operations.schedule') }}">Schedule</a>{% else %}Ask an administrator to change the schedule.{% endif %}{% endif %}

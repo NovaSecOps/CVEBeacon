@@ -543,9 +543,11 @@ else
 fi
 ```
 
-1. Disable the scheduler you actually use. Remove a managed cron schedule with
-   `cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml schedule remove --yes`,
-   or stop the systemd timer. Then wait for every running CVEBeacon process and
+1. Pause a managed cron block or Windows task with
+   `cvebeacon --config CONFIG schedule pause --yes`. On older releases, record
+   the times and command first, then use `schedule remove --yes`.
+   For systemd, stop the systemd timer with `sudo systemctl stop cvebeacon.timer`
+   so even the 15-minute checks stop. Then wait for every running CVEBeacon process and
    queued dashboard job to finish; do not terminate a sync or start a new job:
 
    ```console
@@ -618,7 +620,10 @@ fi
    They migrate and check local databases without contacting sources.
    `doctor` also validates an inventory when configured.
 6. Select the new installation, restart the dashboard and re-enable
-   scheduling only after both checks pass. Check `doctor` by running
+   scheduling only after both checks pass. Use `cvebeacon --config CONFIG schedule resume --yes`
+   for a paused schedule, reinstall a removed schedule or restart the timer.
+   See [Pause and resume](SCHEDULING.md#pause-and-resume) before going back to 0.5.0.
+   Check `doctor` by running
    `cvebeacon --config CONFIG doctor` with the service’s notification environment.
    Verify the version at the loopback `/healthz` endpoint. If either check fails,
    stop writers and restore all copies with their original ownership before
