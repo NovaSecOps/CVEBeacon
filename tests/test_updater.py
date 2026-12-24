@@ -88,6 +88,26 @@ def test_valid_signature_and_every_artifact_are_verified(signed, tmp_path):
     assert calls[0] == "https://api.github.com/repos/NovaSecOps/CVEBeacon/releases?per_page=10"
 
 
+def test_upgrade_guide_checks_the_key_even_with_a_public_key_comment(signed, tmp_path):
+    guide = (Path(__file__).parents[1] / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    function = guide[guide.index("verify_signer_preflight() {"):guide.index("\nSIGNER_PREFLIGHT_OK=0")]
+    fingerprint = subprocess.check_output(
+        ["ssh-keygen", "-lf", tmp_path / "key.pub"], text=True
+    ).split()[1]
+    signers = signed[3]
+    signers.write_text(signers.read_text(encoding="utf-8").rstrip() + " release key\n",
+                       encoding="utf-8", newline="\n")
+
+    def check(expected):
+        return subprocess.run(
+            ["sh", "-c", function + "\nverify_signer_preflight"], cwd=tmp_path,
+            env={**os.environ, "SIGNERS_FILE": str(signers), "TRUSTED_FINGERPRINT": expected},
+        ).returncode
+
+    assert check(fingerprint) == 0
+    assert check("SHA256:wrong") != 0
+
+
 
 def _published_list(newest, count, assets):
     """A release list shaped like GitHub's: each asset carries about 2 KB of metadata."""
