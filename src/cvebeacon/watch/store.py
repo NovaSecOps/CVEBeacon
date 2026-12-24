@@ -2073,6 +2073,7 @@ class WatchStore:
         )
         close_initial = (
             initial_pending and "initial_sync_completed_at" in metadata
+            and not metadata.get("sync_nvd_error")
         )
         evaluated = 0
         created: dict[str, int] = {}

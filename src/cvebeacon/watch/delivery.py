@@ -916,6 +916,12 @@ def deliver_pending(
     deadline = started + max(1.0, budget_seconds)
     names = rule_display_names(config.watch.rules)
     metadata = store.metadata()
+    # An earlier sync or manual evaluation may already have queued the first digest.
+    hold_initial = (
+        metadata.get("initial_mode", config.watch.initial) in ("backfill", "full")
+        and "initial_evaluated_at" not in metadata
+        and bool(metadata.get("sync_nvd_error"))
+    )
     since = (
         metadata.get("initial_window_start")
         or metadata.get("initialized_at")
@@ -1033,7 +1039,7 @@ def deliver_pending(
                 pace = True
             return delivered, sent, failure, expired, pace
 
-        if selected_events is None and monotonic() < deadline:
+        if selected_events is None and not hold_initial and monotonic() < deadline:
             if channel.type == "webhook":
                 # Initial events are JSON documents of at most 1,000 rows.
                 while (

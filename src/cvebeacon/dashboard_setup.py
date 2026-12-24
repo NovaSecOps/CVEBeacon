@@ -105,6 +105,7 @@ class Setup:
     open: bool
     sync_at: str | None = None
     sync_failures: tuple[str, ...] | None = None
+    sync_updated: tuple[str, ...] = ()
     timer: dict | None = None
 
     @classmethod
@@ -628,6 +629,12 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     )
     sync_at = (meta or {}).get("last_sync_at")
     failures = (meta or {}).get("last_sync_failures")
+    updated = tuple(
+        name for name in config.watch.sources
+        if sync_at and meta.get(f"sync_{name}_success_at") == sync_at
+        and not meta.get(f"sync_{name}_error")
+    )
     return replace(Setup.from_steps(steps), timer=timer,
                    sync_at=sync_at if _age(sync_at, now) is not None else None,
+                   sync_updated=updated,
                    sync_failures=_failure_names(failures) if failures is not None else None)
