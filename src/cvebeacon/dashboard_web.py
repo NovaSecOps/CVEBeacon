@@ -1087,7 +1087,7 @@ def create_web_blueprint(config):
                     matched.append(item)
         active_filters = _filter_params(flt)
         flt["active"] = bool(active_filters)
-        can_add = bool(not managed_warning and g.accounts and config.managed_inventory
+        can_add = bool(not (managed_warning and page == "products") and g.accounts and config.managed_inventory
                        and {"view", "manage_inventory"} <= g.permissions)
         can_report = bool(g.accounts and "report" in g.permissions)
         ready_total = chips["ready"] = 0 if managed_warning else actions.ready_count(products)

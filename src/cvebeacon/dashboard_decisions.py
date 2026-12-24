@@ -132,8 +132,8 @@ def assess(config, data, decisions, now, inventory, db, *, detail=False):
     data["identities"] = {k: asset_key(a) for k, a in inventory.items()}
     for item in data["assets"]:
         asset = Asset(**item["asset"])
-        if data["identities"].get(asset.asset_id) != asset_key(asset):
-            data["identities"].pop(asset.asset_id, None)
+        if data["identities"].get(asset.asset_id, asset_key(asset)) != asset_key(asset):
+            data["identities"][asset.asset_id] = None
     mappings = {}
     try:
         current = load_config(config.config_path, allow_state_only=True)

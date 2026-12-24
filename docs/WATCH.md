@@ -1484,7 +1484,7 @@ date, **Stored CVEs**, EUVD items, KEV catalog entries, **Stored CVEs in KEV**, 
 SSVC exploitation, EPSS rows, pending/backing-off lookups, and the number of
 CVEs marked as reported to clients. **Stored CVEs** includes CVEs that match
 no rule. The KEV count includes known matches from enabled sources. With a
-list off, missing evidence shows as **Unknown**. Positive CISA evidence from
+list off or not synced yet, missing evidence shows as **Unknown**. Positive CISA evidence from
 NVD still counts. When a large EUVD window is still being
 read, the EUVD cursor line also names the window, whether it is being scanned
 or verified, and the next page, so a throttled full-history catch-up shows its

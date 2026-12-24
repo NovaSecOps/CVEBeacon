@@ -503,6 +503,8 @@ def test_unreadable_managed_inventory_warns_and_page_still_renders(blank):
     assert "ready to add" not in overview and "Add 2 products" not in overview
     steps = overview.split("Next steps", 1)[1]
     assert "No outstanding work" not in steps and "products to review" not in steps
+    changes = client.get("/web-assets/changes?client=Acme").text
+    assert "Save sync settings" in changes and "You need permission" not in changes
 
 
 def test_inventory_status_filter_values(blank):

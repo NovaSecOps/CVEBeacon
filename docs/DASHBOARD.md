@@ -1031,7 +1031,7 @@ change scan or delivery state.
   reported-to-clients count and initial mode.
   **Stored CVEs** counts every CVE in Watch. A rule can match now without
   an earlier alert. **Stored CVEs in KEV** counts known matches from enabled
-  sources. A disabled list shows **Unknown** unless NVD supplies positive
+  sources. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive
   CISA evidence. Missing CISA details stay unknown when membership is unknown.
   **Alert and report notice delivery** includes both kinds of messages.
   **Waiting** means queued. Home and Alerts exclude report notices.
