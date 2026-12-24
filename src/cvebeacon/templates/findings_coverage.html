@@ -11,7 +11,6 @@
 <p class="summary-line">{% if total_coverage %}Showing {{ page_start }}–{{ page_end }} of {{ total_coverage }} coverage record{{ '' if total_coverage == 1 else 's' }} for current inventory assets.{% else %}0 coverage records for current inventory assets.{% endif %}</p>
 {% if rows %}
 {% call table_wrap('Coverage by asset') %}
-<table>
 <thead><tr><th scope="col">Asset</th><th scope="col">Version</th><th scope="col">Coverage</th><th scope="col">Reason</th></tr></thead>
 <tbody>{% for row in rows %}<tr>
 <td><a href="{{ url_for('asset', asset_id=row.asset.asset_id) }}">{{ row.asset.asset_id }}</a>{% if row.asset.vendor or row.asset.product %}<br><span class="muted">{{ row.asset.vendor }}{% if row.asset.vendor and row.asset.product %} · {% endif %}{{ row.asset.product }}</span>{% endif %}</td>
@@ -19,7 +18,6 @@
 <td>{{ applicability_badge(row.coverage) }}</td>
 <td>{{ row.reason or 'Unresolved coverage' }}</td>
 </tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% if previous_url or next_url %}{{ pagination(page, previous_url, next_url, 'coverage records') }}{% endif %}
 {% else %}

@@ -103,7 +103,7 @@
       {% if errors.get('criteria') %}<p class="field-error" id="b{{ index }}_criteria-error">{{ errors.get('criteria') }}</p>{% endif %}
     </div>
     <div class="table-wrap" role="region" aria-label="Criteria for rule {{ index + 1 }}">
-    <table class="criteria-table">
+    <table class="criteria-table" aria-label="Criteria for rule {{ index + 1 }}">
       <thead><tr><th scope="col">Criterion</th><th scope="col">Use</th><th scope="col">Value</th></tr></thead>
       <tbody>
       {% for criterion in criteria %}

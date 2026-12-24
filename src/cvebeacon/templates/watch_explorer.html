@@ -127,7 +127,6 @@
 {% endif %}
 {% if result.records %}
 {% call table_wrap('Matching CVEs and scores') %}
-<table>
 <thead><tr><th scope="col">CVE</th><th scope="col">Description</th><th scope="col">Published</th><th scope="col">Modified</th><th scope="col" class="num">CVSS</th><th scope="col" class="num">EPSS</th><th scope="col">KEV</th><th scope="col">Exploitation</th></tr></thead>
 <tbody>
 {% for item in result.records %}
@@ -144,7 +143,7 @@
   <td>{{ exploitation(item) }}</td>
 </tr>
 {% endfor %}
-</tbody></table>
+</tbody>
 {% endcall %}
 {% elif not missing %}
 {{ empty_state('No CVEs match these filters.', 'Change or clear the filters to see other stored CVEs.') }}

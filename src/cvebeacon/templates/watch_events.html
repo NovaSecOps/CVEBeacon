@@ -9,7 +9,7 @@
 {{ page_header('Alerts', 'Open a CVE for recent channel details and reporting history.') }}
 <p class="help">Alerts exclude report and unreport notices. The first scan finding can predate the Watch record. Open the highest {{ term('CVSS', 'a 0-10 severity score') }} score for all versions and vectors.</p>
 
-{% if error %}{% call callout('danger', 'Check the filters') %}{{ error }}{% endcall %}{% endif %}
+{% if error %}{% call callout('danger', 'Check the filters', focus=true) %}<span id="filter-error">{{ error }}</span>{% endcall %}{% endif %}
 <details class="disclosure"{% if error %} open{% endif %}>
 <summary>Filter</summary>
 <form method="get" class="stack explorer-filters">
@@ -20,9 +20,9 @@
     <div class="field"><label for="event-client">Client</label><select id="event-client" name="client"><option value="">Any</option>{% for name in client_names %}<option value="{{ name }}" {% if filters.client == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
     <div class="field"><label for="event-state">Delivery state</label><select id="event-state" name="state"><option value="">Any</option>{% for value, label in states.items() %}<option value="{{ value }}" {% if filters.state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
     {{ field('Channel', 'channel', value=filters.channel, maxlength=256) }}
-    {{ field('CVE', 'cve', value=filters.cve, maxlength=32, placeholder='CVE-2026-1234') }}
-    {{ field('From date', 'since', type='text' if error else 'date', value=filters.since) }}
-    {{ field('To date', 'until', type='text' if error else 'date', value=filters.until) }}
+    {{ field('CVE', 'cve', error_id='filter-error' if error_field == 'cve' else none, value=filters.cve, maxlength=32, placeholder='CVE-2026-1234') }}
+    {{ field('From date', 'since', type='text' if error else 'date', error_id='filter-error' if error_field == 'since' else none, value=filters.since) }}
+    {{ field('To date', 'until', type='text' if error else 'date', error_id='filter-error' if error_field == 'until' else none, value=filters.until) }}
     {% for name, label in [('initial','From the first check'),('pending','Queued delivery')] %}
     <div class="field"><label for="event-{{ name }}">{{ label }}</label><select id="event-{{ name }}" name="{{ name }}"><option value="">Any</option><option value="yes" {% if filters[name] == 'yes' %}selected{% endif %}>Yes</option><option value="no" {% if filters[name] == 'no' %}selected{% endif %}>No</option></select></div>
     {% endfor %}
@@ -54,8 +54,7 @@
 
 {% if rows %}
 <p class="help">Newest alerts are shown first.{% if filters.state or filters.channel %} Each alert shows only matching deliveries. Several deliveries can share one alert.{% endif %}</p>
-{% call table_wrap('Matching alerts') %}
-<table class="table-dense review-table alert-table" role="table">
+{% call table_wrap('Matching alerts', 'table-dense review-table alert-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
 {% for label in ['CVE', 'Rule', 'Delivery', 'Reported for all clients', 'Time', 'CVSS scores', 'Type of alert', 'From the first check', 'Published', 'First stored in Watch'] %}
 <th role="columnheader" scope="col">{{ label }}</th>
@@ -81,7 +80,6 @@
   <td role="cell" data-label="Published">{{ day(row.published) }}</td>
   <td role="cell" data-label="First stored in Watch">{{ day(row.first_seen) }}</td>
 </tr>{% endfor %}</tbody>
-</table>
 {% endcall %}
 {% else %}
 {% if has_previous %}

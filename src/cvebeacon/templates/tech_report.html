@@ -95,8 +95,7 @@ Unavailable
 
 {% macro site_table(group) %}
 <div class="tech-report-site-table-wrap">
-{% call table_wrap('Technology exposure for ' ~ group['site']) %}
-<table class="tech-report-table tech-report-site-table">
+{% call table_wrap('Technology exposure for ' ~ group['site'], 'tech-report-table tech-report-site-table') %}
   <thead>
     <tr>
       <th scope="col" class="tech-report-name">Technology</th>
@@ -125,7 +124,6 @@ Unavailable
     </tr>
     {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 </div>
 {% endmacro %}
@@ -154,8 +152,7 @@ Unavailable
 {% endmacro %}
 
 {% macro flat_table() %}
-{% call table_wrap('Technology exposure') %}
-<table class="tech-report-table tech-report-flat-table">
+{% call table_wrap('Technology exposure', 'tech-report-table tech-report-flat-table') %}
   <thead>
     <tr>
       <th scope="col" class="tech-report-site">Site</th>
@@ -194,7 +191,6 @@ Unavailable
     </tr>
     {% endfor %}
   </tbody>
-</table>
 {% endcall %}
 {% endmacro %}
 
