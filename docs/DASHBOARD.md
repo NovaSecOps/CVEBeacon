@@ -35,7 +35,8 @@ The inventory step is Done when a configured file exists, an enabled
 managed inventory file exists, or an enabled web snapshot directory contains a
 snapshot file. Its detail reads “An inventory is set up.” The check does not
 read the inventory. If a snapshot folder cannot be listed, Home shows Unknown;
-individual snapshots that fail validation are skipped and make the scan incomplete. Home shows scan status first and details under **Scan activity**. A client is optional; a no-client-only inventory can complete
+individual snapshots that fail validation are skipped and make the scan incomplete.
+Check scan status at the top of Home. A client is optional. A no-client-only inventory can complete
 the step. With no inventory, the step stays To do and links to the
 **Add inventory** page. When managed inventories are disabled, it instead
 links to Inventory settings; viewers without permission see a hint to ask
@@ -78,6 +79,32 @@ This also applies to Recent changes, History, Job history and Client progress.
 Before the first scan, **Run a scan** opens **Operations** if you have an
 account with run permission. Otherwise the link says **View operations**. In watch-only mode,
 Home offers an inventory link and keeps the Watch counts visible.
+
+**Latest attempt** shows when the scan started. It includes scans run outside
+the dashboard. A scan can save a full result before a later step fails.
+Follow the link to **Sources** for incomplete coverage or **Operations**
+to check jobs and run the scan again.
+
+**Last Watch sync** shows when the last recorded sync started and which
+sources failed. **Last delivery failure** shows the newest unresolved scan
+or Watch alert failure on an enabled channel. Removed or disabled channels
+still count in the delivery totals below. A successful retry clears the failure.
+
+Open **Operations** to retry. With run permission, choose **Scan inventory**
+to retry scan alerts or **Deliver pending alerts** for Watch alerts due for
+another attempt. If Watch shows **Gave up**, fix the channel first. Someone
+with retry permission can then choose **Retry failed deliveries**. This
+retries all failed Watch deliveries on enabled channels.
+
+With dashboard timer control, check **Last scheduled start** and the estimated
+**Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
+overdue. Home flags failed timer checks separately. An idle check can
+succeed without starting a scan. Check the
+scan and Watch results separately. For a direct systemd timer, Home shows
+the timer start, service result and next run in server time.
+**Finished with warnings** means the service returned exit code 4. Check
+**Latest attempt** to see whether the scan finished or coverage was incomplete.
+Cron provides no run history. A manual scan cannot confirm that a schedule ran.
 
 **Affected findings** and **Findings needing review** count one finding per
 asset and advisory. The same advisory on two assets counts twice. Both the
@@ -122,7 +149,7 @@ count individual findings even when a recent row groups several together.
 Watch totals open **Alerts** with **Channel** and **Delivery state** selected.
 Report and withdrawal notices are excluded.
 **Watch deliveries needing attention** counts each waiting, sending, failed,
-abandoned or uncertain delivery once. **Gave up** means retries have stopped.
+abandoned or uncertain delivery once. **Gave up** means automatic retries have stopped.
 Service acceptance does not confirm that a person received the message.
 
 After a scan, **Affected findings by severity** shows the current CVSS

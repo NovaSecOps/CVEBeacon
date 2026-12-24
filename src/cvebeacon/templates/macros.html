@@ -11,9 +11,9 @@ path = "inventory.csv"</pre>
 {% endcall %}
 {% endmacro %}
 
-{% macro scan_warning(data) %}
+{% macro scan_warning(data, show_failure=true) %}
 {% if data.stale %}Stale scan data. The result is over 24 hours old or its time is unknown. {% endif %}
-{% if data.unfinished %}The scan may be running or interrupted. {% elif data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}
+{% if data.unfinished %}The scan may be running or interrupted. {% elif show_failure and data.failed %}The latest scan or delivery failed, or coverage was incomplete. {% endif %}
 {% endmacro %}
 
 {% macro client_warning(data) %}

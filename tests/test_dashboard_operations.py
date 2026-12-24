@@ -31,6 +31,8 @@ from cvebeacon.dashboard_jobs import (
 )
 from cvebeacon.errors import ConfigurationError, StateError
 from cvebeacon.locking import RunLock, run_lock_path
+from cvebeacon.models import Applicability, Asset, QueryResult
+from cvebeacon.state import StateStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from systemd_support import EXECUTABLE, SERVICE, TICK, TIMER, FakeSystemd
 from watch_support import write_config
@@ -176,6 +178,7 @@ def test_systemd_timer_probe_maps_active_enabled_status_and_scan(tmp_path, monke
         "boot": "Yes",
         "next_run": "2026-11-26 07:00",
         "last_run": "2026-11-25 07:04",
+        "last_trigger": "2026-11-25 07:00",
         "last_result": "Succeeded",
         "scan_state": "scan",
     }
@@ -982,6 +985,10 @@ def test_schedule_page_installs_and_removes_with_fake_runners(ops, monkeypatch):
     assert scheduling.CRON_BEGIN in state["text"]
     assert scheduling.CRON_END in state["text"]
     assert "0 7,19 * * *" in state["text"]
+    home = client.get("/").text
+    assert "A schedule is installed for this configuration" in home
+    assert "Last scheduled start" not in home and "No scheduled scan" not in home
+    assert "Next scheduled run" not in home and str(config.config_path) not in home
     page = client.get("/operations/schedule")
     assert "CVEBeacon" in page.text
     assert submit(
@@ -1237,3 +1244,92 @@ def test_scan_job_times_distinguish_only_same_minute_scans(ops, monkeypatch):
     text = client.get("/operations/jobs").text
     assert "12:15:31 UTC" in text and "12:15:03 UTC" in text
     assert text.count("12:14 UTC") == 2
+
+
+def test_home_timer_distinguishes_idle_checks_from_monitoring(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    runner = FakeSystemd(config.config_path, command=("run", "--if-due"), calendar=TICK)
+    app.extensions["dashboard_schedule_runner"] = runner
+    start = datetime(2026, 11, 25, 3, tzinfo=timezone.utc)
+    now = start.replace(hour=7, minute=10)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    schedule = scheduling.build_timer_schedule(4, last_start=start)
+    monkeypatch.setattr(scheduling, "load_timer_schedule", lambda directory: schedule)
+    login(client, "viewer")
+
+    def status():
+        return client.get("/").text.split('id="home-kpis"')[0]
+
+    head = status()
+    assert "Last scheduled start" in head and "2026-11-25 03:00 UTC" in head
+    assert "Next scheduled run" in head and "2026-11-25 07:15 UTC" in head
+    assert "Succeeded" not in head and "No scheduled" not in head
+    assert len(runner.calls) == 5
+    now = now.replace(hour=8)
+    assert "No scheduled scan since 2026-11-25 03:00 UTC" in status()
+    assert '/operations/schedule' not in status()
+    login(client, "scheduler")
+    assert 'href="/operations/schedule">Check schedule</a>' in status()
+    schedule = scheduling.build_timer_schedule(times=("03:00", "09:00"), last_start=start)
+    assert "No scheduled scan" not in status() and "2026-11-25 09:00 UTC" in status()
+    now = now.replace(hour=11)
+    assert "No scheduled scan since" in status()
+    schedule = scheduling.build_timer_schedule(times=("03:00",))
+    assert "No scheduled scan" not in status()
+    schedule = replace(schedule, eligible_since=start.replace(hour=0))
+    assert "No scheduled scan recorded since 2026-11-25 03:00 UTC" in status()
+
+    def unreadable(directory):
+        raise OSError("/private/path")
+
+    monkeypatch.setattr(scheduling, "load_timer_schedule", unreadable)
+    head = status()
+    assert "No scheduled scan" not in head and "/private/path" not in head
+    assert "07:00" not in head and "Succeeded" not in head
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, result="timeout",
+    )
+    assert "Last timer check" in status() and "Timed out · 2026-11-25 07:00" in status()
+    assert "Last timer run" not in status() and "No scheduled scan" not in status()
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK, timer_state="inactive",
+    )
+    assert "Last scheduled start" not in status() and "Next scheduled run" not in status()
+
+
+def test_home_direct_timer_shows_service_outcome_and_next_tick(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(config.config_path, result="timeout")
+    login(client, "scheduler")
+    head = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Last timer start" in head and "2026-11-25 07:00" in head
+    assert "Last timer run" in head and "Timed out · 2026-11-25 07:04" in head
+    assert "Next scheduled run" in head and "2026-11-26 07:00" in head
+    assert 'href="/operations/schedule">Check schedule</a>' in head
+    assert "No scheduled scan" not in head and EXECUTABLE not in head
+
+
+@pytest.mark.parametrize("path", ["/", "/operations/schedule"])
+def test_direct_timer_exit_four_keeps_the_scan_result(ops, monkeypatch, path):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, result="exit-code", exit_status=4,
+    )
+    login(client, "scheduler")
+    store = StateStore(config.database_path)
+    result = QueryResult(Asset("a", "Acme", "Widget", "1"), (), (), Applicability.NEEDS_REVIEW)
+    store.record_scan([result])
+    page = client.get(path).text
+    if path == "/operations/schedule":
+        assert "Last result: Finished with warnings" in page
+        return
+    head = page.split('id="home-kpis"')[0]
+    assert "Finished with warnings" in head and "Latest attempt</a> Finished" in head
+    assert 'role="alert"' not in head and "Check schedule" not in head
+    store.record_scan([result], inventory_incomplete=True)
+    head = client.get("/").text.split('id="home-kpis"')[0]
+    assert 'role="alert"' in head and "Latest attempt</a> Failed" in head
+    assert "Finished with warnings" in head and "Check schedule" not in head

@@ -311,6 +311,11 @@ one-time root command for eligible installations. With control enabled, the
 dashboard edits the private data-directory schedule and shows the last
 scheduled monitoring start separately from the last timer check.
 
+For a direct systemd timer, **Schedule** and **Home** show **Finished with
+warnings** for exit code 4. The scan may have finished with inconclusive
+results for some assets, or it may be incomplete. Check **Latest attempt**
+on **Home** for the scan result.
+
 Other standalone installs use the native Windows task or managed Linux
 crontab editor. When an administrator update policy is present and the
 reference units are unavailable, the page reports Unknown. The separate
