@@ -217,9 +217,10 @@ def _read_technologies(config, client, notices, output):
         try:
             _, managed_assets = _read_managed(config, client)
         except ConfigurationError:
+            managed_assets = None
             notices.append("The managed inventory could not be read. Managed inventory coverage is unavailable.")
-    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets)
-    ready = actions.ready_count(products)
+    targets = match_products(client, products, snapshots if snapshots_on else {}, managed_assets or [])
+    ready = None if managed_assets is None else actions.ready_count(products)
     return _group_products(products), targets, ready, reviews
 
 
@@ -545,8 +546,10 @@ def build_report(config, client, args, *, export=False, now=None):
     categories = sorted({category for row in technologies for category in row["categories"]}, key=str.casefold)
     vulncheck_on = bool(getattr(config, "vulncheck_active", lambda: False)())
     filters = read_filters(args, sites, categories, vulncheck=vulncheck_on)
+    if ready is None:
+        filters["status"] = "any"
     selected = [row for row in technologies if _technology_matches(row, filters)]
-    unmonitored = sum(row["status"] != "monitored" for row in selected)
+    unmonitored = None if ready is None else sum(row["status"] != "monitored" for row in selected)
     by_asset, findings_capped = read_results(config, selected, targets, vulncheck=vulncheck_on)
     if by_asset is None:
         notices.append("Current CVE findings could not be read. Counts for monitored technologies are unavailable.")
@@ -566,6 +569,8 @@ def build_report(config, client, args, *, export=False, now=None):
             return exploitation_cache.get(identifier) or lookup(identifier)
 
         for row in selected:
+            if ready is None and not row["covered_ids"]:
+                row["coverage"] = row["status"] = "unavailable"
             coverage = row["coverage"]
             current = _current_cves(row, by_asset) if coverage in {"monitored", "coverage_unknown"} else ()
             if current:
@@ -629,6 +634,8 @@ def build_report(config, client, args, *, export=False, now=None):
     if vulncheck_on:
         summary_keys = ("sites", "cisa_kev", "eu_kev", "vulncheck_kev", "active")
     for site, group in site_totals.items():
+        if ready is None:
+            group["monitored"] = None
         group["technologies"] = sorted(group["technologies"], key=str.casefold)
         entries = site_cves[site].values()
         group["severity"] = SEVERITIES[max((entry["severity"] for entry in entries), default=0)]
@@ -646,6 +653,8 @@ def build_report(config, client, args, *, export=False, now=None):
         "high": sum(rank == SEVERITIES.index("high") for rank in severities.values()),
         "technologies": matched_rows, "monitored": monitored, "unmonitored": matched_rows - monitored,
     }
+    if ready is None:
+        summary["monitored"] = summary["unmonitored"] = None
     if incomplete_sites:
         for key in ("cves", "critical", "high", *summary_keys[1:]):
             summary[key] = summary[key] or "—"
@@ -655,7 +664,7 @@ def build_report(config, client, args, *, export=False, now=None):
         "sites": sites, "categories": categories, "unmonitored": unmonitored,
         "total_technologies": len(technologies), "site_totals": site_totals,
         "tab_counts": {} if export else section_tab_counts(
-            config, client, output=output, document=document, ready_count=ready, reviews=reviews),
+            config, client, output=output, document=document, ready_count=ready or 0, reviews=reviews),
         "show_changes": show_changes,
         "rows_capped": matched_rows > len(rows), "cves_capped": cves_capped, "findings_capped": findings_capped,
     }

@@ -334,7 +334,8 @@ contact is for reference and receives no automatic notifications.
 
 The Inventory page lists the dashboard-managed **No client** inventory,
 client-assigned inventories, the configured shared file and the count of saved
-web asset results. **Saved** shows the last save or file modification time
+web asset results. **Automatic inclusion off** means saved web results do
+not automatically join the scan. **Saved** shows the last save or file modification time
 in UTC when available. For web results it shows when the newest file was
 written.
 Choose **Browse assets** to search the current inventory.
@@ -626,8 +627,9 @@ in the severity breakdown. Asset coverage warnings alone do not hide zeros.
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,
 including retained results. In **Findings**, totals cover every page matching
-your filters. Use **Show these** to change the selection. Coverage links count assets
-with unresolved coverage separately.
+your filters. On a zero count, **Switch to Needs review** changes the filter.
+Coverage links count assets without a conclusive result, including new assets
+that have yet to be scanned.
 
 Check **Last observed** for the date and any reason the result was retained.
 Use **Filters → Observation** to choose **Latest scan**, **Retained**

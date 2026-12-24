@@ -27,7 +27,7 @@
 {% call stat_grid() %}
 {% for item in summary %}
 {% if active_filter_count and not item.value %}
-{% set switch %}{% if item.url == current_url or item.label == 'CISA KEV findings' %}{{ item.help }}{% endif %}{% if item.url != current_url %} <a href="{{ item.url }}" aria-label="Show these · {{ item.label }}">Show these</a>{% endif %}{% endset %}
+{% set switch %}{% if item.url == current_url or item.label == 'CISA KEV findings' %}{{ item.help }}{% endif %}{% if item.url != current_url %} <a href="{{ item.url }}">Switch to {{ item.filter_label }}</a>{% endif %}{% endset %}
 {{ stat(item.value, item.label, switch, item.tone) }}
 {% else %}
 {{ stat(item.value, item.label, item.help, item.tone, item.url) }}
@@ -60,7 +60,7 @@
 {% if not inventory_configured %}<p>No current inventory. Only stored observations are available.</p>
 {% elif data.inventory_error %}<p>Could not check coverage.</p>
 {% elif coverage_total %}
-<p><strong>{{ coverage_total }} asset{{ ' has' if coverage_total == 1 else 's have' }} unresolved coverage.</strong> The latest scan could not fully check {{ 'it' if coverage_total == 1 else 'them' }}, so {{ 'its' if coverage_total == 1 else 'their' }} status is not known. This is not a complete list of assets, and unknown coverage is not the same as no vulnerabilities.</p>
+<p><strong>{{ coverage_total }} asset{{ ' has' if coverage_total == 1 else 's have' }} unresolved coverage.</strong> {{ 'This asset has' if coverage_total == 1 else 'These assets have' }} no conclusive scan result yet. This is not a complete list of assets, and unknown coverage is not the same as no vulnerabilities.</p>
 {% if coverage_unknown or coverage_review %}<p>{% if coverage_unknown %}<a href="{{ coverage_url_unknown }}">Review {{ coverage_unknown }} asset{{ '' if coverage_unknown == 1 else 's' }} with unknown coverage</a>{% endif %}{% if coverage_unknown and coverage_review %} · {% endif %}{% if coverage_review %}<a href="{{ coverage_url_review }}">Review {{ coverage_review }} asset{{ '' if coverage_review == 1 else 's' }} with coverage needing review</a>{% endif %}</p>{% endif %}
 {% else %}
 <p>No coverage warnings for this view. Check scan age, source status, and inventory availability above. This is not proof that every asset was fully checked.</p>

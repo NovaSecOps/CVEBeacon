@@ -63,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="scan the configured inventory and commit monitoring state")
     scan.add_argument("--report", choices=("xlsx", "json"), help="write this scan's report, including dismissed findings")
-    run_all = commands.add_parser("run", help="run scan and watch run in one ordered command")
+    run_all = commands.add_parser("run", help="scan configured inventory, then run Watch if enabled")
     run_all.add_argument("--yes", action="store_true", help="skip the full-history confirmation")
     run_all.add_argument("--if-due", action="store_true", help="run only when the saved schedule is due")
     query = commands.add_parser(

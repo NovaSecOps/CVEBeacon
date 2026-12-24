@@ -73,7 +73,7 @@
 {% call table_wrap('Tasks available to run') %}<table class="asset-table" role="table">
 <thead role="rowgroup"><tr role="row"><th role="columnheader">Task</th><th role="columnheader">What it does</th><th role="columnheader">Start it</th></tr></thead>
 <tbody role="rowgroup">
-{% for operation, label in operation_labels.items() %}{% if operation in ['scan', 'run'] or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr role="row">
+{% for operation, label in operation_labels.items() %}{% if operation == 'scan' or watch_enabled %}{% set available = has_inventory if operation in ['scan', 'run'] else watch_enabled %}<tr role="row">
 <td role="cell" data-label="Task">{{ label }}</td>
 <td role="cell" data-label="What it does" class="muted">{{ operation_help.get(operation, '') }}</td>
 <td role="cell" data-label="Start it">

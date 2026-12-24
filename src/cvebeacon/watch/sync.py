@@ -981,11 +981,26 @@ def euvd_progress(metadata: Mapping[str, str]) -> str:
     return ""
 
 
+def kev_counts(status, sources):
+    """Keep positive NVD evidence when the CISA list is off."""
+    def count(name):
+        matches = status[f"{name}_watched"]
+        if f"{name}_kev" not in sources:
+            return f"{matches or 'Unknown'} (list off)"
+        return matches
+
+    total = status["any_watched"]
+    if not total and not {"cisa_kev", "eu_kev"}.issubset(sources):
+        total = "Unknown"
+    return total, f"CISA {count('cisa')}, EU {count('eu')}"
+
+
 def watch_status(watch: WatchConfig) -> str:
     _require_enabled(watch)
     store = WatchStore(watch.database)
     status = store.status(catalogs=watch.sources)
     meta = status["meta"]
+    total, lists = kev_counts(status, watch.sources)
     euvd_cursor = f"euvd cursor: {meta.get('euvd_cursor', 'not set')}"
     if "euvd" in watch.sources:
         progress = euvd_progress(meta)
@@ -1005,11 +1020,10 @@ def watch_status(watch: WatchConfig) -> str:
         euvd_cursor,
         cve_list_cursor,
         f"epss score date: {status['epss_date'] or 'not set'}",
-        f"rows: {status['rows']}",
+        f"Stored CVEs: {status['rows']}",
         f"euvd items: {status['euvd_items']}",
         f"KEV catalog entries: CISA {status['cisa_kev']}, EU {status['eu_kev']}",
-        f"watched CVEs in KEV: {status['any_watched']} "
-        f"(CISA {status['cisa_watched']}, EU {status['eu_watched']})",
+        f"Stored CVEs in KEV: {total} ({lists})",
         f"with active SSVC: {status['active_ssvc']}",
         f"with EPSS: {status['epss_rows']}",
         f"lookups pending/backing off: {status['lookups']}",
