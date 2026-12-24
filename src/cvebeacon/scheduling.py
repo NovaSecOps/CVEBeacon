@@ -1355,7 +1355,7 @@ def set_paused(config, paused: bool, *, timer=False, system="auto", run=subproce
         if not windows and match and shlex.join(["--config", str(config.config_path)]) + " " in match.group():
             raise SchedulingError(
                 "The managed cron block was changed by hand. "
-                "Restore the original lines with crontab -e and try again."
+                "Restore the original lines with crontab -e, or replace the block with schedule install."
             )
         raise SchedulingError("no matching schedule for this configuration")
     if (state == "paused") == paused:

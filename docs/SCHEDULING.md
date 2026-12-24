@@ -157,10 +157,12 @@ sudo cvebeacon schedule timer-control disable
 
 `disable` removes the two `dashboard-schedule.conf` drop-ins and reloads the
 original unit configuration. It restarts a previously active timer and keeps
-an inactive timer stopped. The direct timer ignores a saved pause. If you
-enable dashboard control again, the pause still applies. Use `schedule resume`
-to restart automatic runs. If a switch is interrupted, repeat the command to
-recover the previous unit configuration before retrying the change.
+an inactive timer stopped. The current reference service runs `run --if-due`,
+so it still follows the saved schedule and pause. A service without `--if-due`
+ignores a saved pause until you enable dashboard control again. Use
+`schedule resume` to restart automatic runs. If a switch is interrupted,
+repeat the command to recover the previous unit configuration before retrying
+the change.
 
 ## Pause and resume
 
@@ -182,7 +184,8 @@ active. You can also remove a paused cron block or Windows task.
 The native updater refuses a paused cron block too, so remove it before an update.
 
 If CVEBeacon cannot pause a cron block you edited by hand, it leaves the
-block unchanged. Use `crontab -e` to restore the original lines and try again.
+block unchanged. Use `crontab -e` to restore the original lines, or replace
+the block with `schedule install`. Then try again.
 
 Cron skips missed times. Windows keeps the task and its missed-start policy.
 With dashboard timer control, checks continue every 15 minutes and log that

@@ -38,7 +38,7 @@
 {% endcall %}
 
 {% call card('Clients with matching assets', 'Includes affected assets and assets needing review in the latest successful inventory scan.' if affected_clients else '') %}
-{% if nav_can.view %}<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a></p>{% endif %}
+{% if nav_can.view and (inventory_configured or affected_clients) %}<p><a href="{{ url_for('findings', exact_cve=cve_id) }}">View stored findings for all clients</a></p>{% endif %}
 {% if inventory_scan %}<p>Last successful scan · {{ stamp(inventory_scan.completed_at) }}</p>{% endif %}
 {% if scan_attempt and scan_attempt.status in ('running', 'failed') %}
 <p class="warning">{{ 'Scan or delivery failed' if scan_attempt.status == 'failed' else 'Scan may still be running' }} · {{ stamp(scan_attempt.stamp) }}</p>

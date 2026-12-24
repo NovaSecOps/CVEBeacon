@@ -570,6 +570,7 @@ def test_database_discovery_ignores_managed_entries_and_limits(tmp_path, monkeyp
     bulk.mkdir()
     assert backup.MAX_ENTRIES == 20_000
     monkeypatch.setattr(backup, "MAX_ENTRIES", 64)
+    monkeypatch.setattr(backup_managed, "MAX_ENTRIES", 64)
     for index in range(backup.MAX_ENTRIES + 1):
         (bulk / f"f{index:05d}").write_bytes(b"")
     # Scanning the same files directly would exceed the discovery budget.

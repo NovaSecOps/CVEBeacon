@@ -898,8 +898,21 @@ def test_pause_explains_hand_edited_cron_without_writing(tmp_path, line):
         assert args == ["crontab", "-l"]
         return subprocess.CompletedProcess(args, 0, block)
 
-    with pytest.raises(SchedulingError, match="changed by hand.*crontab -e"):
+    with pytest.raises(SchedulingError, match="changed by hand.*crontab -e.*schedule install"):
         scheduling.set_paused(config, True, run=read)
+
+
+@posix_only
+def test_disable_says_that_the_reference_service_keeps_the_pause(fake_switch, monkeypatch, capsys):
+    root, config, runner = fake_switch
+    runner.argv += ["--if-due"]
+    runner.calendar = (TICK,)
+    monkeypatch.setattr(scheduling, "timer_control", lambda action, control=scheduling.timer_control: control(
+        action, run=runner, root_directory=root, geteuid=lambda: 0))
+    assert scheduling.set_paused(config, True, timer=True)
+    assert cli.main(["--config", str(config.config_path), "schedule", "timer-control", "disable"]) == 0
+    assert not scheduling.should_run_scheduled(config.database_path.parent)
+    assert "--if-due still follows the saved schedule and any pause" in capsys.readouterr().out
 
 
 def test_pause_cron_only_changes_owned_jobs(tmp_path, monkeypatch, capsys):
