@@ -35,7 +35,7 @@ from cvebeacon.models import Applicability, Asset, QueryResult
 from cvebeacon.state import StateStore
 from cvebeacon.watch.users import BOOTSTRAP, UserStore
 from systemd_support import EXECUTABLE, SERVICE, TICK, TIMER, FakeSystemd
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 PASSWORD = "Synthetic operations password 123"
 CHANNELS = """
@@ -83,7 +83,7 @@ def make_config(tmp_path, *, initial="baseline", channels=CHANNELS):
 
 
 def new_accounts(config):
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     for name in ("viewer", "runner", "retrier", "tester", "scheduler", "empty"):
         users.add(name, password=PASSWORD)
@@ -1145,7 +1145,17 @@ def test_job_history_store_retains_only_the_latest_jobs(tmp_path):
     first = store.create("scan", "admin", ["scan"])
     store.finish(first.id, "succeeded", exit_code=0)
     store.clear_audit(first.id)
-    for _ in range(205):
+    # Seed completed history in one transaction, then cross the real pruning
+    # boundary through the public create, finish and audit operations.
+    with closing(store._connect()) as db, db:
+        db.executemany(
+            """INSERT INTO dashboard_job(operation,status,started_by,created_at,ended_at,exit_code,log_path,argv)
+               SELECT operation,status,started_by,created_at,ended_at,exit_code,?,argv
+               FROM dashboard_job WHERE id=?""",
+            [(str(store.directory / f"job-{i}.log"), first.id) for i in range(2, 201)],
+        )
+    assert store.get(first.id) is not None
+    for _ in range(6):
         job = store.create("scan", "admin", ["scan"])
         store.finish(job.id, "succeeded", exit_code=0)
         store.clear_audit(job.id)

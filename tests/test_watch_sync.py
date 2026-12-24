@@ -110,12 +110,13 @@ class EUVDFake:
     def __init__(self, items: list[dict], *, limit: int | None = None) -> None:
         self.items = items
         self.limit = limit
-        self.requests = 0
-        self.pages: list[int] = []
+        self.start_run()
 
     def start_run(self) -> None:
         self.requests = 0
-        self.pages = []
+        self.pages: list[int] = []
+        # The index is static within a run. Tests can reorder or replace rows between runs.
+        self.window = None
 
     def __call__(self, request):
         self.requests += 1
@@ -124,11 +125,13 @@ class EUVDFake:
         params = dict(request.url.params)
         start = date.fromisoformat(params["fromUpdatedDate"])
         end = date.fromisoformat(params["toUpdatedDate"])
-        matching = [
-            item
-            for item in self.items
-            if start <= date.fromisoformat(item["dateUpdated"][:10]) < end
-        ]
+        if self.window != (start, end):
+            self.matching = [
+                item for item in self.items
+                if start <= date.fromisoformat(item["dateUpdated"][:10]) < end
+            ]
+            self.window = start, end
+        matching = self.matching
         page = int(params["page"])
         size = int(params["size"])
         self.pages.append(page)
@@ -804,7 +807,7 @@ def test_a_long_gap_prints_a_warning_and_still_syncs(tmp_path, capsys):
 
 def test_nvd_sync_splits_a_large_window_before_one_hour(monkeypatch, tmp_path):
     monkeypatch.setattr(feeds, "NVD_PAGE_SIZE", 4)
-    config = write_config(tmp_path, initial="backfill")
+    config = write_config(tmp_path, initial="backfill", backfill_days=1)
     windows: list[tuple[datetime, datetime]] = []
 
     def nvd_request(request):
@@ -823,6 +826,7 @@ def test_nvd_sync_splits_a_large_window_before_one_hour(monkeypatch, tmp_path):
 
     report = run(config, handler_for(nvd=nvd_request))
     assert not report.failures
+    assert windows[0][1] - windows[0][0] > timedelta(hours=1)
     assert any(end - start <= timedelta(hours=1) for start, end in windows)
     assert metadata(config)["nvd_cursor"] == NOW.isoformat()
 

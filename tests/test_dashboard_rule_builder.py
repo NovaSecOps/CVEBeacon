@@ -25,7 +25,8 @@ from cvebeacon.rule_builder import (
 )
 from cvebeacon.watch.records import CVSSEntry, KEVFields, Product, WatchRecord
 from cvebeacon.watch.rules import CONDITION_SCHEMA, parse_condition, rule_hash
-from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from cvebeacon.watch.users import BOOTSTRAP
+from watch_support import dashboard_users
 
 PASSWORD = "Synthetic rule builder password"
 CHANNEL = {
@@ -70,7 +71,7 @@ def write_app(tmp_path, rules=(), channels=None, sources=None, watch_enabled=Tru
         "asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8", newline="\n"
     )
     config = load_config(path)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     app = dashboard.create_app(config)
     client = app.test_client()

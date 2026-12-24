@@ -18,12 +18,12 @@ from cvebeacon.models import (Applicability as A, Asset, Evidence, Finding, Heal
                               QueryResult, SourceHealth, Vulnerability, utc_now)
 from cvebeacon.state import StateStore
 from cvebeacon.web_assets import paths
-from cvebeacon.watch.users import BOOTSTRAP, UserStore
+from cvebeacon.watch.users import BOOTSTRAP
 
 from test_dashboard_accounts import PASSWORD, csrf, login
 from test_dashboard_web import save
 from test_web_inventory import snapshot
-from watch_support import write_config
+from watch_support import dashboard_users, write_config
 
 PRODUCTS = [
     dict(asset_id="w-nginx", hostname="a.example", vendor="nginx", product="nginx", name="nginx",
@@ -54,7 +54,7 @@ def _dashboard(tmp_path, *, snapshots=False):
         config.config_path.write_text("[inventory]\nweb_snapshots = true\n\n" + text,
                                       encoding="utf-8", newline="\n")
         config = load_config(config.config_path)
-    users = UserStore(config.watch.users_database)
+    users = dashboard_users(config)
     users.add("admin", password=PASSWORD, is_admin=True, authorization=BOOTSTRAP)
     admin = users.authenticate("admin", PASSWORD)
     users.save_role("web-only", {"view", "manage_web_assets"}, authorization=admin)

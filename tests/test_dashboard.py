@@ -16,13 +16,17 @@ from cvebeacon.models import Applicability as A, Asset, Evidence, Finding, Healt
 from cvebeacon.state import StateStore
 
 
-@pytest.fixture
-def setup(tmp_path):
+def dashboard_config(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text("[inventory]\npath='inventory.csv'\n[state]\ndatabase='state.db'\n[output]\ndirectory='reports'\n[sources]\n" +
                     "\n".join(f"{name}_enabled=false" for name in ("nvd", "cve", "euvd", "cisa_kev", "eu_kev", "epss")), encoding="utf-8")
     (tmp_path / "inventory.csv").write_text("asset_id,vendor,product,version\na,Acme,Widget,1\n", encoding="utf-8")
-    config = load_config(path)
+    return load_config(path)
+
+
+@pytest.fixture
+def setup(tmp_path):
+    config = dashboard_config(tmp_path)
     store = StateStore(config.database_path)
     app = dashboard.create_app(config)
     return config, store, app.test_client()
