@@ -1557,19 +1557,26 @@ def run(args: argparse.Namespace) -> int:
         timer = _schedule_timer(args)
         if timer:
             print(f"Systemd timer: {timer['state']}. Starts at boot: {timer['boot']}.")
+            cron, text = scheduling.timer_cron(args.config, subprocess.run)
             paused = False
-            if timer["enabled"]:
-                saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+            if timer.get("uses_saved_schedule"):
+                try:
+                    saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+                except (CVEBeaconError, OSError):
+                    if cron in {"scan", "watch"}:
+                        print(scheduling.cron_notice(cron, timer["state"], False, unreadable=True))
+                        print(text)
+                    raise
                 if saved.paused_at:
                     paused = True
                     print("Paused since", saved.paused_at.isoformat())
                 print(scheduling._calendar_words(saved))
-            else:
+            if not timer["enabled"]:
                 print(timer["calendar_words"])
             print("Commands:\n  " + timer["command"])
-            cron, text = scheduling.timer_cron(args.config, subprocess.run)
+            if notice := scheduling.cron_notice(cron, timer["state"], paused):
+                print(notice)
             if cron in {"scan", "watch"}:
-                print(scheduling.cron_notice(timer["state"], paused))
                 print(text)
         else:
             summary = status(system=args.platform, run=subprocess.run)

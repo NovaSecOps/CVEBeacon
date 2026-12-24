@@ -1655,6 +1655,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 payload = export_audit(users, start, end, kind, actor=g.user.username)
             except ConfigurationError as exc:
                 return render_template("error.html", code=400, message=str(exc)), 400
+            except StateError:
+                return render_template("error.html", code=503, message=(
+                    "No audit file was sent. Run cvebeacon users verify and check that the export can be recorded."
+                )), 503
             return send_file(payload, as_attachment=True, download_name=f"audit-{start}-{end}.{kind}",
                              mimetype="text/csv" if kind == "csv" else "application/json")
         page = _page_number(request.args)

@@ -485,6 +485,70 @@ def test_restore_reuses_stage_space_for_undo(tmp_path, monkeypatch, compressed, 
     assert len(values(config.database_path)[0]) == saved_size * 1_000_000
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_needs_both_wal_writes_while_a_reader_holds_the_old_state(tmp_path, monkeypatch, compressed):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    with closing(sqlite3.connect(config.database_path)) as db, db:
+        db.execute("UPDATE backup_sentinel SET value=zeroblob(4000000)")
+    saved = backup.create(config, compress_state=compressed, include_managed=False)
+    store = saved.path.parent
+
+    def volume(directory):
+        if directory == store:
+            return 2, 20_000_000
+        staged = sum(p.stat().st_size for p in tmp_path.glob(".backup-db-*"))
+        return 1, 10_000_000 - staged
+
+    monkeypatch.setattr(backup, "_volume", volume)
+    with closing(sqlite3.connect(config.database_path)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM backup_sentinel").fetchone()
+        with pytest.raises(backup.BackupError, match="free space"):
+            backup.restore(config, saved.id)
+    assert not shodan_internetdb.restore_generation_path(config).exists()
+    assert not backup_restore.pending_restore(config)
+    assert backup.restore(config, saved.id)["restored"] == saved.id
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_restore_reuses_journal_space_between_databases(tmp_path, monkeypatch, shared):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    for path in (config.database_path, config.watch.database):
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE backup_sentinel SET value=zeroblob(4000000)")
+    saved = backup.create(config, include_managed=False)
+
+    def volume(directory):
+        if not shared and directory == saved.path.parent:
+            return 2, 20_000_000
+        safety = sum(p.stat().st_size for p in saved.path.parent.glob("*/*.db") if p.parent != saved.path)
+        return 1, 23_000_000 - safety if shared else 14_000_000
+
+    monkeypatch.setattr(backup, "_volume", volume)
+    assert backup.restore(config, saved.id)["restored"] == saved.id
+
+
+def test_refused_restore_does_not_checkpoint_a_pending_wal(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    seed(config)
+    saved = backup.create(config)
+    state = config.database_path
+    wal = Path(str(state) + "-wal")
+    with closing(sqlite3.connect(state)) as db:
+        db.execute("UPDATE backup_sentinel SET value=zeroblob(700000)")
+        db.commit()
+        original, pending = state.read_bytes(), wal.read_bytes()
+    # Recreate the committed pair as it was before the last connection closed.
+    state.write_bytes(original)
+    wal.write_bytes(pending)
+    monkeypatch.setattr(backup, "_volume", lambda _: (1, 0))
+    with pytest.raises(backup.BackupError, match="free space"):
+        backup.restore(config, saved.id)
+    assert state.read_bytes() == original and wal.read_bytes() == pending
+
+
 @pytest.mark.parametrize("operation", ["create", "restore"])
 def test_snapshot_space_counts_committed_pages_once(encoded, monkeypatch, operation):
     config, saved, _ = encoded
