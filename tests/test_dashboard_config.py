@@ -264,6 +264,17 @@ def test_unchanged_save_preserves_file_backups_and_audit(accounts, comment):
     assert confirm(client, response).status_code == 400
 
 
+def test_untouched_save_loads_settings_edited_in_the_file(accounts):
+    config, _, app, client = accounts
+    login(client, "admin")
+    document = tomllib.loads(config.config_path.read_text(encoding="utf-8"))
+    document.setdefault("http", {})["retries"] = 4
+    config.config_path.write_text(dumps(document), encoding="utf-8", newline="\n")
+    assert confirm(client, preview(client)).location.endswith("saved=1")
+    assert app.extensions["dashboard_config"].config.http.retries == 4
+    assert confirm(client, preview(client)).location.endswith("saved=0")
+
+
 def test_restoring_identical_settings_does_not_create_another_backup(accounts):
     config, users, app, client = accounts
     login(client, "admin")

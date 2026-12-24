@@ -17,6 +17,7 @@ import pytest
 
 from cvebeacon import cli, scheduling
 from cvebeacon.errors import SchedulingError
+from cvebeacon.locking import OperationLock
 from systemd_support import DROPIN, EXECUTABLE, SERVICE, TICK, TIMER, FakeSystemd, posix_path
 from watch_support import write_config
 
@@ -347,6 +348,25 @@ def test_run_if_due_records_start_before_starting_monitoring(tmp_path, monkeypat
     assert len(starts) == 1
     assert starts[0] is not None
     assert starts[0].tzinfo is not None
+
+
+def test_run_if_due_waits_for_the_next_check_while_another_run_is_active(tmp_path, monkeypatch):
+    config = write_config(tmp_path, inventory=False)
+    directory = config.database_path.parent
+    scheduling.save_timer_schedule(directory, scheduling.build_timer_schedule(every_hours=4))
+    runs = []
+    monkeypatch.setattr(cli, "_run_all", lambda *args, **kwargs: runs.append(1) or 0)
+    command = ["--config", str(config.config_path), "run"]
+    lock = OperationLock(config, "run")
+    assert lock.acquire()
+    try:
+        assert cli.main([*command, "--if-due"]) == 0
+        assert cli.main(command) == 2
+        assert not runs and scheduling.load_timer_schedule(directory).last_start is None
+    finally:
+        lock.release()
+    assert cli.main([*command, "--if-due"]) == 0
+    assert runs and scheduling.load_timer_schedule(directory).last_start is not None
 
 
 def test_first_late_appointment_catches_up_across_midnight(tmp_path):

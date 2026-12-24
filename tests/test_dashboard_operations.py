@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
 import os
 import re
@@ -1296,6 +1296,24 @@ def test_home_timer_distinguishes_idle_checks_from_monitoring(ops, monkeypatch):
         config.config_path, command=("run", "--if-due"), calendar=TICK, timer_state="inactive",
     )
     assert "Last scheduled start" not in status() and "Next scheduled run" not in status()
+
+
+def test_home_waits_for_the_first_check_after_saving_an_earlier_time(ops, monkeypatch):
+    config, _, app, client = ops
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    app.extensions["dashboard_schedule_runner"] = FakeSystemd(
+        config.config_path, command=("run", "--if-due"), calendar=TICK)
+    saved = datetime(2026, 11, 25, 10, 2, tzinfo=timezone.utc)
+    now = saved
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    path = scheduling.save_timer_schedule(config.database_path.parent, replace(
+        scheduling.build_timer_schedule(times=("08:00",), last_start=saved.replace(hour=7)),
+        eligible_since=saved.replace(hour=0, minute=0)))
+    os.utime(path, (saved.timestamp(), saved.timestamp()))
+    login(client, "viewer")
+    assert "No scheduled scan" not in client.get("/").text
+    now = saved + timedelta(minutes=31)
+    assert "No scheduled scan since" in client.get("/").text
 
 
 def test_home_direct_timer_shows_service_outcome_and_next_tick(ops, monkeypatch):

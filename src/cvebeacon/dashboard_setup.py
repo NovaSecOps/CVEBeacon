@@ -526,7 +526,10 @@ def _timer_status(config: AppConfig):
         start = saved.last_start
         # Allow a full timer tick after the first eligible quarter-hour.
         due = scheduling._schedule_window(saved, now)
-        overdue = (start or saved.eligible_since) and due + timedelta(minutes=30) <= now
+        path = config.database_path.parent / scheduling.TIMER_SCHEDULE_FILENAME
+        # A schedule saved after its time has passed starts at the next check.
+        changed = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc) if path.exists() else due
+        overdue = (start or saved.eligible_since) and max(due, changed) + timedelta(minutes=30) <= now
         timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
                      next_run=format_timestamp(upcoming.isoformat()),
                      overdue=format_timestamp((start or due).isoformat()) if overdue else None)

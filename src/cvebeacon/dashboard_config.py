@@ -1782,8 +1782,9 @@ class Editor:
             if not destination_users.has_admin():
                 raise ConfigurationError("The destination account database needs an enabled administrator")
             # Compare the same TOML serialization used by the preview. A secret
-            # replacement or a live access change can still require a commit.
-            unchanged = (content == current_content and not end_sessions
+            # replacement, a live access change or a file edited outside the
+            # dashboard can still require a commit.
+            unchanged = (content == current_content and updated == self.config and not end_sessions
                          and not pending.staged and not prepared)
             if self.jobs is not None and not unchanged:
                 transition = self.jobs.reserve_reconfigure(updated, destination_users)

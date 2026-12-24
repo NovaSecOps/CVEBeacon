@@ -98,7 +98,7 @@ retries all failed Watch deliveries on enabled channels.
 
 With dashboard timer control, check **Last scheduled start** and the estimated
 **Next scheduled run**. Home warns when a scheduled start is at least 30 minutes
-overdue. Home flags failed timer checks separately. An idle check can
+overdue. After you save a schedule, it allows 30 minutes for the first check. Home flags failed timer checks separately. An idle check can
 succeed without starting a scan. Check the
 scan and Watch results separately. For a direct systemd timer, Home shows
 the timer start, service result and next run in server time.
@@ -1682,7 +1682,8 @@ full documents, so a session's pending count is also a memory bound.
 If you confirm unchanged settings or restore identical settings, the dashboard
 says **Nothing changed**. It keeps the original file, including comments and
 formatting. It makes no backup and records no save in the audit log. Replacing
-a secret or applying a pending change to session access still counts as a change.
+a secret, applying a pending change to session access or loading settings edited
+directly in the file still counts as a change.
 
 Saving changes removes hand-written **comments and formatting**. Before replacement,
 the original bytes are kept in an owner-only sibling directory named

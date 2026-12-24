@@ -1559,6 +1559,10 @@ def run(args: argparse.Namespace) -> int:
         )
         lock = OperationLock(config, label.replace(" ", "-"))
         if not lock.acquire():
+            if getattr(args, "if_due", False):
+                # The start is not recorded, so the next timer check tries again.
+                LOG.info("scheduled run waits for the next check: %s", RunInProgress(lock.holder))
+                return 0
             print(f"error: {RunInProgress(lock.holder)}", file=sys.stderr)
             # A supervised child distinguishes contention from validation errors
             # so its manager can preserve the original queued wait budget.

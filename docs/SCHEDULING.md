@@ -164,6 +164,8 @@ Run it on day 1 after midnight UTC, away from scans. The examples use
 05:30 UTC. Adjust local times for the time zone and daylight saving.
 Use absolute paths and an account that can read the configuration and
 scan history and write private files in the output directory. Keep logs private.
+If your installation has no `/opt/cvebeacon/current` folder, use
+`/opt/cvebeacon/.venv/bin/cvebeacon` in the Linux examples.
 **The ZIP contains data for all clients.** Check the exit code and the
 list of clients to review. A repeat run leaves the existing ZIP in place.
 
@@ -284,6 +286,7 @@ The generated command uses absolute executable and configuration paths. A packag
 Cron, Task Scheduler, interactive commands and dashboard jobs share storage locks.
 If a scheduled or interactive command encounters a held lock, it exits `2` with
 the holder's account, host, PID, UTC start and short command label when readable.
+With dashboard timer control, the check exits `0` instead and the next check tries again.
 Wait for that run to finish; cancellation from Operations is offered only when
 the holder is a dashboard job. The dashboard shows external holders in its
 **Active run** panel without a cancel button. Its manual jobs wait in the queue
