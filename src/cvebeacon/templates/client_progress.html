@@ -129,6 +129,12 @@ Dismissed findings are included.</p>
 {% endif %}
 </div>
 
+{% if in_progress and report is not none %}
+<p>This month is still in progress.{% if report.latest %} The last successful scan was {{ watch_stamp(report.latest.completed_at) if report.no_pair else stamps[report.latest.completed_at] }}.{% endif %}</p>
+{% endif %}
+{% if report and (report.failed or report.running) %}
+{% call callout('warning') %}The latest attempt {{ 'is still running' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
+{% endif %}
 {% if report is none %}
 {% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
 {% elif month and (not report or report.no_pair) %}
@@ -137,9 +143,6 @@ Dismissed findings are included.</p>
 {{ empty_state('No successful scan yet', 'A completed inventory scan is needed to show client findings.') }}
 {% else %}
 {% if printable and not report.clients %}{{ times() }}{% endif %}
-{% if report.failed or report.running %}
-{% call callout('warning') %}The latest attempt {{ 'is still running' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
-{% endif %}
 {% if not report.earlier %}
 {% call callout('info', 'No earlier successful scan on or before ' ~ report.target) %}
 {% if report.oldest %}<a class="progress-screen" href="{{ url_for(endpoint, oldest='yes', client=client or none) }}">Compare with the oldest scan · {{ stamps[report.oldest] }}</a>

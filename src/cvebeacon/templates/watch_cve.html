@@ -114,7 +114,7 @@
 <ul>{% for item in rule_matches %}<li>{{ item.name }} · {{ 'Matches' if item.matched else 'Does not match' }}{% if not item.enabled %} · disabled{% endif %}</li>{% else %}<li>No watch rules are configured.</li>{% endfor %}</ul>
 {% endcall %}
 
-{% call card('Events', 'Alerts stored for this CVE, newest first.') %}
+{% call card('Events', 'Alerts stored for this CVE, newest first.', id='events') %}
 {% call table_wrap('Stored events and delivery outcomes') %}
 <table class="table-dense review-table" role="table">
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Rule</th><th role="columnheader" scope="col">Kind</th><th role="columnheader" scope="col">First check</th><th role="columnheader" scope="col">Reasons</th><th role="columnheader" scope="col">Published</th><th role="columnheader" scope="col">First seen</th><th role="columnheader" scope="col">Deliveries</th></tr></thead>

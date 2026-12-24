@@ -11,7 +11,14 @@ from .watch.reported import validate_note
 
 REASONS = ("Feature unused", "Wrong product match", "Risk accepted", "Vendor fix in this build")
 KEV = ("cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
-FLAGS = KEV + ("vulncheck_ransomware", "shodan_cvedb_ransomware")
+FLAGS = {
+    "cisa_kev": "Listed in CISA KEV.",
+    "eu_kev": "Listed in EU KEV.",
+    "vulncheck_kev": "Listed in VulnCheck KEV.",
+    "shodan_cvedb_kev": "Listed in Shodan CVEDB KEV.",
+    "vulncheck_ransomware": "Ransomware use reported by VulnCheck.",
+    "shodan_cvedb_ransomware": "Ransomware use reported by Shodan CVEDB.",
+}
 UNAVAILABLE = "Decision history unavailable. Findings stay open."
 
 
@@ -61,8 +68,9 @@ def end_reason(finding, prior=None, *, incomplete=False, previous=None):
     """Only positive changes count. A missing or lower score is inconclusive."""
     vuln = finding["vulnerability"]
     before = previous["vulnerability"] if previous else {}
-    if any(vuln.get(name) and not before.get(name) for name in FLAGS):
-        return "A KEV listing (CISA, EU, VulnCheck or Shodan CVEDB) or reported ransomware use prevents dismissal."
+    reasons = [reason for name, reason in FLAGS.items() if vuln.get(name) and not before.get(name)]
+    if reasons:
+        return " ".join(reasons)
     if vuln.get("rejected") and not before.get("rejected"):
         return "The advisory was rejected or withdrawn."
     if any(not str(c).startswith("CVSS claims differ;") and (not previous or c not in previous["conflicts"])

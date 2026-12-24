@@ -1023,6 +1023,67 @@ def test_last_month_link_and_validation(page, monkeypatch):
         assert browser.get(URL + "?month=" + query).status_code == 400
 
 
+def test_current_month_shows_last_success_and_attempt_until_january(page, monkeypatch):
+    class Clock(datetime):
+        instant = "2024-12-30T12:00:00+00:00"
+
+        @classmethod
+        def now(cls, tz):
+            return cls.fromisoformat(cls.instant).astimezone(tz)
+
+    monkeypatch.setattr("cvebeacon.dashboard_watch.datetime", Clock)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: Clock.instant)
+    path, browser = page
+    store = StateStore(path)
+    views = [{}, {"print": "yes"}, {"client": "Alder"}, {"client": "Alder", "print": "yes"}]
+
+    def december(**options):
+        return body(browser, month="2024-12", **options)
+
+    attempt = store.start_scan()
+    for view in views[:2]:
+        text = plain(december(**view))
+        assert "This month is still in progress." in text and "Nothing to compare" in text
+        assert "No scan succeeded" in text and "The latest attempt is still running." in text
+    store.finish_scan(attempt, successful=False)
+    assert "The latest attempt failed." in december()
+    attempt = store.start_scan()
+    scan(store, "2024-12-02T10:00:00+00:00", risk(score=8.5, cisa=True), result("b", client="Birch"))
+    store.finish_scan(attempt, successful=True)
+    text = plain(december(print="yes"))
+    assert "Only one scan succeeded" in text and "2024-12-02 10:00 UTC" in text
+    assert "latest attempt" not in text
+    lower = replace(risk(score=5.0), discovery_inconclusive=True)
+    scan(store, "2024-12-29T11:30:00+00:00", lower, result("b", client="Birch"))
+    attempt = store.start_scan()
+    for status in ("is still running", "failed"):
+        if status == "failed":
+            store.finish_scan(attempt, successful=False)
+        for view in views:
+            text = plain(december(**view))
+            assert "This month is still in progress." in text
+            assert "The last successful scan was 2024-12-29 11:30 UTC." in text
+            assert f"The latest attempt {status}. Current coverage is unknown." in text
+            assert "first successful scan of the month" in text
+    text = plain(december(client="Alder"))
+    assert "CVSS earlier 8.5 · later 8.5" in text
+    assert "KEV earlier Yes · later Yes" in text
+    assert "This month is still in progress" not in body(browser)
+    Clock.instant = "2025-01-01T00:00:00+00:00"
+    saved = [december(**view) for view in views]
+    assert all("in progress" not in text and "latest attempt" not in text for text in saved)
+    attempt = store.start_scan()
+    scan(store, Clock.instant, risk(score=1.0))
+    store.finish_scan(attempt, successful=True)
+    Clock.instant = "2025-01-02T12:00:00+00:00"
+    scan(store, Clock.instant, risk(), failed=True)
+    january = plain(body(browser, month="2025-01"))
+    assert "Earlier scan 2024-12-29 11:30 UTC" in january
+    assert "The last successful scan was 2025-01-01 00:00 UTC." in january
+    assert "The latest attempt failed." in january
+    assert saved == [december(**view) for view in views]
+
+
 def test_month_needs_two_scans_and_uses_first_success_in_leap_february(page):
     path, browser = page
     store = StateStore(path)

@@ -159,7 +159,10 @@ asset page.
 
 ## Views and investigation
 
-- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success. Open the CVE for channel details. Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
+- **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes show channel counts. Missing or truncated records cannot establish success.
+  For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. Older alerts may be outside that list.
+  **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. Partial results cover only the channels shown. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
+  Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. On a zero card, **Show these** changes the selection to that category. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
 - **Coverage** lists current assets with unresolved coverage. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
@@ -235,7 +238,9 @@ restore, a gap in scan history or a scan by an older release that cannot
 track these answers, run a new scan and make a new decision.
 
 Home and Findings link to dismissals ended in the last scan. The finding
-shows the most recent relevant change and its time. The same listing on
+shows the most recent relevant change and its time. New reasons name the
+KEV list or the source reporting ransomware use. **Cannot dismiss** shows
+the same details for current findings. Older reasons stay as recorded. The same listing on
 consecutive scans counts once. The account history shows the latest 50 decisions
 by people and the total for the matching identity.
 
@@ -1017,9 +1022,10 @@ The month and both scan times appear on screen and in print.
 Save the link to reopen the same month. For example,
 `/watch/clients/progress?month=2026-12` selects December 2026.
 Use a past or current month, without `days`, `date` or `oldest`. The current
-month can change as scans finish. Later months' scans do not change a
-finished month. Monthly reports omit today's inventory labels, links to
-current Findings and warnings about the latest attempt.
+month can change as scans finish. On screen and in print, it shows the last
+successful scan for the month and warns if the latest attempt failed or is still running.
+Finished months exclude later scans and warnings about the latest attempt.
+Monthly reports omit today's inventory labels and links to current Findings.
 
 A scan can finish
 with coverage warnings when the whole inventory was read and all enabled
@@ -1075,6 +1081,8 @@ names the lists used in the comparison. CISA and EU each count if enabled in eit
 counts when currently enabled. With no lists, a dash replaces the count.
 Only the latest successful scan keeps full details. Monthly reports use
 saved events for both scans so the next scan cannot change the comparison.
+After a search returns no results, a lower score or a removed KEV listing
+is not saved as a change, so the month can show the earlier value.
 Other views use events when earlier details are missing. The last matching
 event up to each scan can supply CVSS and CISA or EU status, but cannot
 establish VulnCheck status. Changes to today's VulnCheck and Shodan CVEDB
