@@ -713,7 +713,7 @@ def test_watch_only_doctor_rejects_a_missing_watch_schema_column(
     os.name != "posix" or os.geteuid() == 0,
     reason="POSIX file modes for a non-root account",
 )
-def test_watch_only_doctor_unwritable_database_has_no_traceback(tmp_path):
+def test_watch_only_doctor_unwritable_database_has_no_traceback(tmp_path, empty_child_crontab):
     config = write_config(tmp_path, inventory=False)
     WatchStore(config.watch.database).initialize()
     config.watch.database.chmod(0o400)
@@ -902,7 +902,7 @@ def test_watch_only_doctor_reports_unwritable_new_watch_directory(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory modes")
-def test_watch_only_doctor_unwritable_directory_has_no_traceback(tmp_path):
+def test_watch_only_doctor_unwritable_directory_has_no_traceback(tmp_path, empty_child_crontab):
     blocked = tmp_path / "blocked"
     blocked.mkdir()
     blocked.chmod(0o500)
