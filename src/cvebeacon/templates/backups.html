@@ -17,6 +17,7 @@
 {% else %}<dt>Free disk space</dt><dd>{{ space.free }}</dd>{% endif %}
 </dl>
 <p>{{ space.estimate }}</p>
+{% if space.next_backup %}<p>{{ space.next_backup }}</p>{% endif %}
 <dl><dt>Retained backups</dt><dd>{{ stats.count }}</dd><dt>Last backup</dt><dd>{{ watch_stamp(stats.last) or 'Never' }}{% if last_age %} · {{ last_age }} ago{% endif %}</dd>{% if can_admin %}<dt>Retention</dt><dd>{{ duration }}, minimum {{ keep_min }} backup{{ '' if keep_min == 1 else 's' }}</dd>{% endif %}</dl>
 {% if not can_admin %}<p class="muted">Backups are managed by an administrator.</p>{% endif %}
 {% endcall %}
@@ -35,6 +36,8 @@
 <p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks every file in the manifest, including managed data, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="f-compress-state"><input id="f-compress-state" type="checkbox" name="compress_state" value="yes" aria-describedby="f-compress-state-help"> Compress scan history for this backup</label>
+<p class="help" id="f-compress-state-help">Compression can save space after the backup finishes. Keep an uncompressed backup for CVEBeacon 0.7.0 or earlier.</p></div>
 <div class="field"><label for="f-omit-managed"><input id="f-omit-managed" type="checkbox" name="omit_managed" value="yes" aria-describedby="f-omit-managed-help"> Leave out managed inventories, Web assets data and archived clients</label>
 <p class="help" id="f-omit-managed-help">Leave this unticked to include managed data. It is included by default. A backup without managed data also counts for retention.</p></div>
 <div class="field"><label for="f-include-secrets"><input id="f-include-secrets" type="checkbox" name="include_secrets" value="yes" aria-describedby="f-include-secrets-help"> Include referenced password and key files</label>
@@ -68,6 +71,7 @@
 {% for backup in backups %}
 <tr>
 <td><code>{{ backup.id }}</code>
+{% if backup.compressed %}<br><small class="nowrap">Compressed scan history</small>{% endif %}
 <details><summary>Details</summary><strong>Database versions</strong>
 {% for name, value in backup.schema_versions.items()|sort %}{{ {'state': 'Monitoring data', 'watch': 'Watch data'}.get(name, 'Other data') }} version {{ value }}{% if not loop.last %}, {% endif %}{% else %}{{ 'unknown' if backup.databases else 'no files' }}{% endfor %}</details></td>
 <td class="nowrap">

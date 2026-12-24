@@ -589,6 +589,7 @@ def build_command(
     backup_id: str | None = None,
     include_secrets: bool = False,
     include_managed: bool = True,
+    compress_state: bool = False,
     created_by: str | None = None,
     cve_id: str | None = None,
     actor: str | None = None,
@@ -617,6 +618,8 @@ def build_command(
             args = [*base, "backup", "create"]
             if include_secrets:
                 args.append("--include-secrets")
+            if compress_state:
+                args.append("--compress-state")
             if not include_managed:
                 args.append("--no-managed")
             if created_by:

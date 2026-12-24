@@ -8,6 +8,7 @@ about to write. Downloads are built on demand from the verified directory.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -62,6 +63,7 @@ STAGING_FILE = re.compile(r"\.backup-(?:db|config|secret)-[a-z0-9_]{8}")
 HASH = re.compile(r"[0-9a-f]{64}")
 DATABASE_FILE = re.compile(r"[0-9]{1,4}\.db")
 COMPRESSED_FILE = re.compile(r"[0-9]{1,4}\.db\.gz")
+ENCODING_FIELDS = {"encoding", "uncompressed_size", "uncompressed_sha256"}
 MANAGED_BASELINE_REASON = "the managed files were not copied before the backup ended"
 MANAGED_FAILED_REASON = "the managed files could not be copied"
 RESIDUAL_HINT = "some managed files could not be removed and remain in the backup folder"
@@ -413,9 +415,36 @@ def _check_old_validation_folders(config):
             _private_backup_directory(path, create=False)
 
 
+def _gzip_budget(size):
+    # Allow for incompressible data, deflate blocks and the gzip wrapper.
+    return size + size // 100 + 1024
+
+
+def _compress_state(plain, row):
+    if not row["schema"]:
+        raise BackupError("Cannot compress scan history without a database schema version.")
+    path = plain.with_suffix(".db.gz")
+    _require_space((path.parent, _gzip_budget(row["size"])))
+    with os.fdopen(private_file(path, create=True, exclusive=True), "wb") as output:
+        identity = _file_identity(output.fileno())
+        with gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=1, mtime=0) as writer:
+            with os.fdopen(_open_copy_source(plain), "rb") as stream:
+                shutil.copyfileobj(stream, writer, 1024 * 1024)
+        output.flush()
+        os.fsync(output.fileno())
+    _check_staging(path, identity)
+    signature = managed_payload._signature(path.lstat())
+    row.update(backup=path.name, encoding="gzip", uncompressed_size=row["size"],
+               uncompressed_sha256=row["sha256"], size=signature[2], sha256=digest(path))
+    with _gzip_input(path, row, signature) as stream:
+        _decode(stream, row, None)
+    plain.unlink()
+    return path, signature
+
+
 def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
             extra_databases=(), extra_secret_paths=(),
-            include_managed: bool = True, publication=None) -> Backup:
+            include_managed: bool = True, compress_state=False, publication=None) -> Backup:
     root = backup_root(config)
     _private_backup_directory(root, create=True)
     destination = _reserve(config, root)
@@ -425,6 +454,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
     entries: list[dict] = []
     files: list[dict] = []
     schema_versions: dict[str, int | None] = {}
+    encoded = None
     saved = None
     configured = _configured_databases(config)
     seen: set[Path] = set()
@@ -451,6 +481,13 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
         targets.sort(key=lambda item: str(item[0]))
         if len(targets) > MAX_DATABASES:
             raise BackupError("data directory has too many databases for one backup")
+        if compress_state and config.database_path.is_file():
+            _, size = _history_size(config.database_path)
+            other = sum(_live_size(p) + _live_size(Path(str(p) + "-wal"))
+                        for p, role in targets if role != "state")
+            if include_secrets:
+                other += sum(_live_size(p) for p in _secret_files(config) if not p.is_symlink())
+            _require_space((root, size + _gzip_budget(size) + other + _live_size(config.config_path)))
         for index, (path, role) in enumerate(targets):
             exists = path.is_file() and not path.is_symlink()
             entry = {
@@ -476,7 +513,11 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                 )
                 if role is not None:
                     schema_versions[role] = schema
-                files.append(_file_row(name, target))
+                if compress_state and role == "state":
+                    encoded = _compress_state(target, entry)
+                    files.append(dict(name=entry["backup"], size=entry["size"], sha256=entry["sha256"]))
+                else:
+                    files.append(_file_row(name, target))
             elif path.exists():
                 raise BackupError("a configured state database is not a regular file")
             entries.append(entry)
@@ -524,7 +565,7 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
         def build_manifest(version, managed_section=None, manifest_files=None):
             rows = list(files if manifest_files is None else manifest_files)
             value = {
-                "version": version,
+                "version": 3 if encoded else version,
                 "id": identifier,
                 "created_at": created_at,
                 "created_by": created_by,
@@ -548,6 +589,8 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
         if secrets_directory:
             _sync_directory(destination / "secrets")
         _sync_directory(destination)
+        if encoded:
+            _unchanged(*encoded)
         manifest_error = None
         if not include_managed:
             _write_manifest(destination, build_manifest(1))
@@ -557,6 +600,8 @@ def _create(config: AppConfig, *, include_secrets: bool, created_by: str,
                 2, {"status": "failed", "reason": MANAGED_BASELINE_REASON}))
             sync()
             try:
+                if encoded:
+                    _require_space((root, sum(item.size for item in managed.enumerate_sources(config).files)))
                 section = managed_payload.stage(config, destination)
                 managed_payload.verify(config, destination, section)
                 manifest = build_manifest(2, section, [*files, *(
@@ -706,7 +751,11 @@ def list_backups(config: AppConfig, *, page=False, preview_id=None) -> list[Back
         raise BackupError("cannot read the backup directory") from None
     for name in names:
         try:
+            # A process can stop after reserving the ID but before publishing any manifest.
+            (root / name / BACKUP_MANIFEST).lstat()
             manifest = _load_manifest(root / name, summary_only=page and name != preview_id)
+        except FileNotFoundError:
+            continue
         except (BackupError, OSError) as exc:
             error = str(exc) if isinstance(exc, BackupError) else "backup manifest is unreadable"
             result.append(Backup(name, root / name, created_at=_backup_id_time(name),
@@ -805,13 +854,13 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
             raise BackupError("invalid backup database schema")
         encoded = version == 3 and role == "state"
         if encoded:
-            if (compressed or not row["exists"] or row.get("encoding") != "gzip" or not schema
+            if (compressed or not row["exists"] or row.get("encoding") != "gzip" or not schema or not row.get("size")
                     or not _valid_size(row.get("uncompressed_size")) or not row["uncompressed_size"]
                     or not _valid_hash(row.get("uncompressed_sha256"))
                     or type(row.get("mode")) is not int or not 0 <= row["mode"] <= 0o7777):
                 raise BackupError("invalid compressed state database entry")
             compressed = True
-        elif {"encoding", "uncompressed_size", "uncompressed_sha256"}.intersection(row):
+        elif ENCODING_FIELDS.intersection(row):
             raise BackupError("unexpected backup database encoding")
         if row["exists"]:
             name = row.get("backup")
@@ -863,6 +912,12 @@ def _load_manifest(source: Path, *, summary_only=False) -> dict:
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         raise BackupError("invalid backup file list")
+    if compressed:
+        if type(manifest["schema_versions"]["state"]) is not int:
+            raise BackupError("invalid compressed state schema version")
+        if any(isinstance(item, dict) and ENCODING_FIELDS.intersection(item)
+               for item in (config_row, *secrets, *files)):
+            raise BackupError("unexpected backup file encoding")
     if summary_only and version == 2:
         section = manifest["managed"]
         if isinstance(section, dict) and section.get("status") == "included":
@@ -939,7 +994,8 @@ def _decode(stream, row, output):
             if remaining < 0:
                 raise BackupError("expanded state database exceeds the recorded size")
             checksum.update(plain)
-            output.write(plain)
+            if output is not None:
+                output.write(plain)
     except zlib.error:
         raise BackupError("damaged gzip state database") from None
     if not decoder.eof:
@@ -955,16 +1011,29 @@ def _unchanged(path, signature):
         raise BackupError(f"compressed state database changed: {path.name}")
 
 
+@contextmanager
+def _gzip_input(path, row, signature=None):
+    try:
+        descriptor = _open_copy_source(path)
+    except StateError:
+        raise BackupError("compressed state database must be a regular file with owner-only permissions") from None
+    with os.fdopen(descriptor, "rb") as stream:
+        details = os.fstat(descriptor)
+        current = managed_payload._signature(details)
+        if signature and current != signature:
+            raise BackupError("compressed state database changed before verification")
+        if details.st_size != row["size"] or hashlib.file_digest(stream, "sha256").hexdigest() != row["sha256"]:
+            raise BackupError("compressed state database checksum differs")
+        _unchanged(path, current)
+        stream.seek(0)
+        yield stream
+        _unchanged(path, current)
+
+
 def _expand_state(path, row, signature, directory, cleanup):
     private_directory(directory, create=False)
     _require_space((directory, row["uncompressed_size"]))
-    with os.fdopen(_open_copy_source(path), "rb") as stream:
-        if managed_payload._signature(os.fstat(stream.fileno())) != signature:
-            raise BackupError("compressed state database changed before expansion")
-        if hashlib.file_digest(stream, "sha256").hexdigest() != row["sha256"]:
-            raise BackupError("compressed state database checksum differs")
-        _unchanged(path, signature)
-        stream.seek(0)
+    with _gzip_input(path, row, signature) as stream:
         descriptor, temporary = _staging_file(directory, ".backup-db-")
         with os.fdopen(descriptor, "wb") as output:
             identity = _file_identity(descriptor)
@@ -984,7 +1053,16 @@ def _verify_database(path, row):
         raise BackupError(f"backup database is not a valid SQLite snapshot: {path} ({type(exc).__name__})") from None
     if logical != row["logical_sha256"]:
         raise BackupError(f"backup database content differs: {row['backup']}")
-    if _schema_version(path, row["role"]) != row["schema"]:
+    if "encoding" in row:
+        try:
+            schema, size = _history_size(path)
+        except (sqlite3.Error, ValueError):
+            raise BackupError("invalid scan history schema in the compressed backup") from None
+        if size != row["uncompressed_size"]:
+            raise BackupError("scan history page count differs from the recorded size")
+    else:
+        schema = _schema_version(path, row["role"])
+    if schema != row["schema"]:
         raise BackupError(f"backup database schema differs: {row['backup']}")
 
 
@@ -1101,7 +1179,7 @@ def _failure(operation: str, exc: BaseException) -> BackupError:
 
 
 def create(config: AppConfig, *, include_secrets: bool = False, created_by: str = "cli",
-           include_managed: bool = True) -> Backup:
+           include_managed: bool = True, compress_state: bool = False) -> Backup:
     publication = _Publication()
     try:
         with _locked(config, "backup-create"):
@@ -1109,7 +1187,7 @@ def create(config: AppConfig, *, include_secrets: bool = False, created_by: str 
                 raise BackupError(warning)
             _check_old_validation_folders(config)
             return _create(config, include_secrets=include_secrets, created_by=created_by,
-                           include_managed=include_managed, publication=publication)
+                           include_managed=include_managed, compress_state=compress_state, publication=publication)
     except BaseException as exc:
         if publication.saved:
             why = "the backup was interrupted" if isinstance(exc, KeyboardInterrupt) else (
@@ -1820,16 +1898,10 @@ def _build_archive(config: AppConfig, backup_id: str, *, compress: bool | None =
         with tarfile.open(fileobj=buffer, mode="w:gz" if gzip else "w") as archive:
             for row in manifest["files"]:
                 if COMPRESSED_FILE.fullmatch(row["name"]):
-                    path = backup.path / row["name"]
-                    with os.fdopen(_open_copy_source(path), "rb") as stream:
-                        signature = managed_payload._signature(os.fstat(stream.fileno()))
-                        if signature[2] != row["size"] or hashlib.file_digest(stream, "sha256").hexdigest() != row["sha256"]:
-                            raise BackupError("compressed state database checksum differs during download")
-                        stream.seek(0)
+                    with _gzip_input(backup.path / row["name"], row) as stream:
                         info = tarfile.TarInfo(f"{backup.id}/{row['name']}")
                         info.mode, info.size = 0o600, row["size"]
                         archive.addfile(info, stream)
-                        _unchanged(path, signature)
                     continue
                 archive.add(backup.path / row["name"], arcname=f"{backup.id}/{row['name']}",
                             filter=_archive_member_filter)
@@ -1945,6 +2017,14 @@ def _growth(backups, path, schema, size, free):
     return estimate, months
 
 
+def _history_size(path):
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        (schema,), = db.execute("SELECT version FROM schema_info LIMIT 2")
+        size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+        return schema, size
+
+
 def space_forecast(config: AppConfig, *, backups=None) -> dict:
     """Estimate history growth from manifest summaries without opening a writer."""
     path = config.database_path
@@ -1967,13 +2047,16 @@ def space_forecast(config: AppConfig, *, backups=None) -> dict:
         wal = None
     result["wal"] = _space_label(wal)
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            (schema,), = db.execute("SELECT version FROM schema_info LIMIT 2")
-            size = db.execute("PRAGMA page_count").fetchone()[0] * db.execute("PRAGMA page_size").fetchone()[0]
+        schema, size = _history_size(path)
     except (sqlite3.Error, OSError, ValueError):
         return dict(result, history="Unavailable", estimate="No estimate yet. Scan history is unavailable.")
     result["history"] = _space_label(size)
+    peak = size + _gzip_budget(size)
+    result["next_backup"] = (f"The next backup needs about {result['history']} for scan history alone. "
+                             f"With compression, allow about {_space_label(peak)} while both copies are on disk. "
+                             "Other files need extra space.")
+    if available is not None and size <= available < peak:
+        result["next_backup"] += " Free up space before choosing compression."
     try:
         if backups is None:
             backups = list_backups(config, page=True)
@@ -2038,7 +2121,7 @@ def _cli(args, config: AppConfig) -> int:
                 managed += f"; {backup.excluded} skipped ({SKIPPED_HINT})"
             print(f"{backup.id}  {created}  {backup.size_label}  "
                   f"{backup.databases} database(s)  {backup.created_by or 'unknown'}  "
-                  f"{schema}  managed {managed}  {state}")
+                  f"{schema}  managed {managed}  {state}" + ("  compressed state" if backup.compressed else ""))
         return 0
     if command == "create":
         created_by = getattr(args, "created_by", None) or "cli"
@@ -2046,7 +2129,8 @@ def _cli(args, config: AppConfig) -> int:
             raise BackupError("invalid backup creator")
         include_managed = not getattr(args, "no_managed", False)
         backup = create(config, include_secrets=getattr(args, "include_secrets", False),
-                        created_by=created_by, include_managed=include_managed)
+                        created_by=created_by, include_managed=include_managed,
+                        compress_state=getattr(args, "compress_state", False))
         try:
             return _print_create(backup, include_managed)
         except (OSError, KeyboardInterrupt) as exc:

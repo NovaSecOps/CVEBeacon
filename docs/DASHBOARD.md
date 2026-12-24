@@ -242,6 +242,11 @@ its result.
 - **Sources:** view cached observations from the latest recorded scan, including check result, retrieval time and available source timestamp. **Answered** with **Product not identified** means NVD responded but could not identify a unique product. Check the product name or supply a product mapping. Opening this page does not contact the sources.
 - **Operations** runs scans, Watch tasks, retries and channel tests. Turning Watch off hides the combined job, Watch jobs, channel tests and CVE refresh and delivery actions. **Current and recent jobs** shows the last failure of each kind in the retained job history until that task succeeds. Cancellation leaves the failure visible. Finished scan jobs link to the latest findings when results were stored during or after the job. The link identifies later scans and flags incomplete coverage. If only an optional source fails, the job succeeds with an optional source warning. Check the job log for the source name.
 - **Backups** shows the backup count, last backup time and age, scan history size and free space on each disk. After two backups at least seven days apart, **Status** estimates how many months of history alone will fit. Ask an administrator to free up space if a warning appears. Administrators can [create, verify, download, prune and restore backups](BACKUP.md). Creation, verification and restore follow the usual background job and run-lock rules.
+  **Compress scan history for this backup** is off by default. It affects only
+  the selected copy. **Status** compares uncompressed sizes and shows the
+  temporary space needed for both choices. The table shows the stored size
+  and marks compressed copies. Keep a verified uncompressed backup for
+  CVEBeacon 0.7.0 or earlier. See [space and compatibility](BACKUP.md#compress-scan-history).
 
 ### Check when a finding was observed
 
@@ -1725,7 +1730,7 @@ settings unchanged.
 
 **Configuration → Backups** offers **7 days**, **30 days** and **90 days**
 presets for retention. They change only `backup.retention_days`, keeping the
-minimum retained count, compression setting and backup directory. Presets show
+minimum retained count, download compression setting and backup directory. Presets show
 the normal preview diff and require confirmation before saving.
 
 Alert rules open in the builder when their condition fits its fixed criteria.

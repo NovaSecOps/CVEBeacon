@@ -58,9 +58,9 @@ changed.
 Managed data is part of every new backup, including backups taken by existing
 scheduled commands with no command change. To leave it out, pass `--no-managed`
 to `backup create` or tick **Leave out managed inventories, Web assets data and
-archived clients** on the dashboard create form. A backup taken with managed
-data left out keeps the version 1 manifest and can still count toward the
-minimum number of usable backups.
+archived clients** on the dashboard create form. An uncompressed backup without
+managed data keeps the version 1 manifest. Backups without managed data can
+still count toward the minimum number of usable backups.
 
 If managed data cannot be captured, for example because an inventory change is
 unfinished, a client archive is unfinished or invalid, or a managed file changed
@@ -70,6 +70,39 @@ prints a clear reason naming the saved backup and `--no-managed`, and the proces
 exits with status 1 so a job or schedule shows a failure. A backup never resolves
 an inventory change or changes live files; see
 [Unfinished inventory changes](#unfinished-inventory-changes).
+
+### Compress scan history
+
+Run `cvebeacon backup create --compress-state` or select **Compress scan history
+for this backup** on **Backups**. Only this copy of the monitoring database
+uses gzip. The live database, other files and future backups stay as they were.
+If there is no scan history database, the backup uses the ordinary format.
+Compression is off by default. Safety copies before restore always stay uncompressed.
+
+**Keep a verified uncompressed backup for CVEBeacon 0.7.0 or earlier.** Those
+versions cannot read compressed backups. Save the whole backup folder outside
+the store so pruning cannot remove your fallback. See [returning to a previous
+release](UPGRADING.md#return-to-the-previous-release).
+
+Check **Backups → Status** or the `space` result from inventory `doctor`.
+Growth compares the original sizes of scan history. The list shows stored sizes.
+
+- Creation temporarily needs both the uncompressed snapshot and the gzip file
+  on the backup disk. Allow just over twice the history size, plus other files.
+  Some data compresses very little.
+- Verification, including checks during pruning and download, needs temporary
+  room for the original history size on the backup disk. A download also needs
+  space for the archive in temporary storage.
+- Restore expands once beside the live database. Allow room there for the full
+  replacement and SQLite journals, plus the other databases, managed files
+  and any folders kept during restore. The backup disk also needs room for
+  a full uncompressed safety copy. Add these amounts on a shared disk.
+
+If a space check fails, free space on the named disk and try again. A check
+cannot reserve space against other writers. After a forced stop, keep any
+restore marker and follow [the recovery steps](#finishing-an-interrupted-restore).
+Folders without a published manifest stay out of the list. Inspect them and
+any private `.backup-db-*` files after recovery and before removing them.
 
 ### Unfinished inventory changes
 
@@ -200,10 +233,14 @@ versions. Format version 2 adds a `managed` section with the included roots,
 each managed file's role, archive, original basename, blob name, size and
 SHA-256 digest, and the count of excluded entries, or a failed status and a
 fixed reason. Managed blobs count in `files` and `total_size` with unique names
-across all roles. A backup that left managed data out keeps version 1, which
-has no `managed` section. The loader accepts only version 1 or 2 and refuses a
-version 1 manifest that contains a managed section or a version 2 manifest that
-omits it.
+across all roles. Format 1 omits the `managed` section. Format 2 requires it.
+
+Format 3 stores one numbered `.db.gz` file for scan history. Its database row
+and file list record the stored size and SHA-256. The row also records the
+uncompressed size and SHA-256. The same managed section is present unless you
+chose to leave managed data out. Verification checks the stored file first,
+limits expansion to the recorded size and rejects incomplete or extra gzip
+data. It checks the uncompressed file, database schema and contents before restore.
 
 Verification ties every database, configuration, secret and managed row to its
 file-list entry, checks every size and hash, re-runs SQLite integrity checks and
@@ -211,9 +248,9 @@ compares the stored logical content digests. Verification also checks the
 managed section, its exact blob membership and client archive membership. Web
 snapshot and manifest files are hashed and copied like any other managed file.
 
-New backups use format version 2. Older CVEBeacon versions cannot read these
-backups and may remove them as expired, so keep a verified copy elsewhere
-before going back to an older version. See [upgrading](UPGRADING.md).
+Ordinary backups with managed data use format version 2. Releases before
+0.4.0 cannot read these backups and may remove them as expired. Keep a
+verified copy elsewhere before going back. See [upgrading](UPGRADING.md).
 
 Hashes detect corruption; they are not a signature. An attacker who can rewrite
 a backup directory can also rewrite its manifest. Treat copied or downloaded
@@ -279,7 +316,8 @@ compress = true            # applies to dashboard downloads only
   safety backup even with a zero minimum. Keep both until recovery is confirmed.
   If verification fails, check owner-only permissions on the saved files and
   directories before assuming data is damaged.
-- `compress` selects gzip for downloads. Stored backups are always plain files.
+- `compress` selects gzip for the download archive only. A compressed scan
+  history file stays compressed inside either kind of archive.
 
 Old configurations without a `[backup]` section keep working with these
 defaults.
@@ -288,6 +326,7 @@ defaults.
 
 ```console
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --compress-state
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --no-managed
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --include-secrets
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup list
@@ -299,7 +338,7 @@ cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 
 `restore` asks for confirmation unless `--yes` is supplied and mentions included
 password and key files when the backup contains them. `list` shows the
-identifier, creation time, size, database count, creator, schema versions,
+identifier, creation time, stored size, any scan history compression, database count, creator, schema versions,
 managed-data status (`included`, `not included` or `failed` with its reason),
 the count of skipped entries with a reminder to copy separate inputs when it is
 not zero, and whether the manifest is structurally valid. `verify` checks every
