@@ -1853,14 +1853,19 @@ def test_invalid_identifiers(ready, field, value):
     assert "1 dismissed" not in client.get("/").text
 
 
-def test_exposure_links_clear_only_work(ready):
+def test_exposure_counts_clear_work_but_list_switches_keep_it(ready):
     _, _, _, client = ready
     dismiss(client)
     page = client.get("/findings?work=open&q=widget").text
     for target in ("applicability=affected", "applicability=needs_review", "applicability=coverage_unknown",
                    "applicability=not_affected", "cisa=yes"):
         link, = [unescape(h) for h in re.findall(r'href="([^"]+)"', page) if target in h]
-        assert "work=" not in link and "q=widget" in link
+        assert "q=widget" in link
+        if target == "applicability=affected":
+            assert "work=" not in link
+            assert CVE in client.get(link).text
+        else:
+            assert "work=open" in link
 
 
 @pytest.mark.parametrize("case", ["not requested", "future", "two assets"])

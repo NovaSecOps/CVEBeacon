@@ -36,6 +36,7 @@
 
 {% call card('Last sync by source', 'What each data source returned on its last run.') %}
 {% if last_sync_at %}<p class="muted">Last sync started {{ last_sync_at }}.</p>{% else %}<p class="muted">No sync summary has been recorded yet.</p>{% endif %}
+{% if baseline_message %}<p>{{ baseline_message }}</p>{% endif %}
 {% call table_wrap('Last sync by source') %}
 <table>
 <thead><tr><th scope="col">Source</th><th scope="col">Last sync</th><th scope="col" class="num">Requests</th><th scope="col" class="num">Records</th><th scope="col" class="num">New</th><th scope="col" class="num">Changed</th><th scope="col">Result</th></tr></thead>
@@ -46,7 +47,7 @@
   <td class="num">{{ value(row.records) }}</td>
   <td class="num">{{ value(row.new) }}</td>
   <td class="num">{{ value(row.changed) }}</td>
-  <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
+  <td>{% if row.error %}{{ badge('Failed', 'danger') }} <span class="break">{{ row.error }}</span>{% elif baseline_message and row.requests == '0' %}{{ badge('Starting point set', 'info') }}{% elif row.at %}{{ badge('OK', 'success') }}{% else %}{{ badge('Not synced yet') }}{% endif %}</td>
 </tr>{% else %}<tr><td colspan="7">No sources are configured.</td></tr>{% endfor %}</tbody>
 </table>
 {% endcall %}
@@ -73,7 +74,7 @@
 
 {% call card('First load', 'How the first history window was filled when this instance started.') %}
 {% set first_load_labels = {
-  'baseline': 'Existing flaws recorded silently',
+  'baseline': 'Set a starting point for later checks',
   'backfill': 'Alerts for flaws in the window shown above',
   'full': 'Everything stored',
   'not initialized': 'Not started yet',
@@ -82,11 +83,13 @@
   <dt>What the first load did</dt><dd>{{ first_load_labels.get(initial.mode, 'Not known') }}</dd>
   <dt>Window start</dt><dd>{{ value(initial.window_start, 'not set') }}</dd>
   <dt>First load started</dt><dd>{{ stamp(initial.initialized_at) }}</dd>
+  {% if initial.mode != 'baseline' %}
   <dt>Data download finished</dt><dd>{{ stamp(initial.sync_completed_at) }}{% if initial.sync_pending %} {{ badge('Pending', 'warning') }}{% endif %}</dd>
   <dt>First alert check finished</dt><dd>{{ stamp(initial.evaluated_at) }}{% if initial.evaluation_pending %} {{ badge('Pending', 'warning') }}{% endif %}</dd>
+  {% endif %}
 </dl>
 {% call explain('What do the first-load modes mean?') %}
-<p><strong>Baseline</strong> records existing flaws silently, so the first load does not raise alerts for old flaws. <strong>Backfill</strong> sends alerts for flaws published in the window shown above. <strong>Full</strong> stores everything and can alert on it.</p>
+<p><strong>Baseline</strong> sets a starting point without raising alerts for old flaws. <strong>Backfill</strong> sends alerts for flaws published in the window shown above. <strong>Full</strong> stores everything and can alert on it.</p>
 {% endcall %}
 {% endcall %}
 

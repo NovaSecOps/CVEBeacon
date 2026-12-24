@@ -291,7 +291,9 @@ def _notify_pending(config: AppConfig, store: StateStore, http: HttpClient, chan
 
 def _print_sync_report(report) -> None:
     if report.baseline:
-        print("baseline mode stores no history; the next sync starts from now")
+        from .watch.sync import BASELINE_MESSAGE
+
+        print(BASELINE_MESSAGE)
     for summary in report.summaries:
         line = (
             f"{summary.source}: {summary.requests} request(s), "
@@ -596,7 +598,7 @@ def _csv_cell(value: object) -> object:
 def _run_watch(args, config: AppConfig) -> int:
     import csv
 
-    from .watch.delivery import deliver_pending, send_test
+    from .watch.delivery import deliver_pending, delivery_label, send_test
     from .watch.reported import (
         format_timestamp,
         identity_label,
@@ -747,7 +749,7 @@ def _run_watch(args, config: AppConfig) -> int:
                 states = notice_states.get((entry.action, entry.id), ())
                 if states:
                     line += "  notices: " + ", ".join(
-                        f"{state.channel} {state.status}" for state in states
+                        f"{state.channel} {delivery_label(state.status)}" for state in states
                     )
                 else:
                     line += "  notices: none"
@@ -882,11 +884,11 @@ def _print_notice_hint(states) -> None:
         )
     elif "ambiguous" in statuses:
         print(
-            "notice delivery outcome is unknown; run "
+            "notice delivery: Unsure. Check the destination before running "
             "`cvebeacon watch notify --retry-ambiguous`"
         )
     elif "pending" in statuses:
-        print("notice delivery is still pending; run `cvebeacon watch notify`")
+        print("notice delivery: Waiting. Run `cvebeacon watch notify`")
 
 
 def _deliver_report_notice(config: AppConfig, store, outcome) -> int:
@@ -911,7 +913,7 @@ def _print_delivery(report, *, only_selected: bool = False) -> None:
 
     if report.recovered:
         print(
-            f"recovery: {report.recovered} sending delivery row(s) marked ambiguous"
+            f"recovery: {report.recovered} sending delivery row(s) marked Unsure"
         )
     for summary in report.channels:
         if summary.skipped:
@@ -1543,7 +1545,13 @@ def run(args: argparse.Namespace) -> int:
                 print(timer["calendar_words"])
             print("Commands:\n  " + timer["command"])
         else:
-            print(status(system=args.platform, run=subprocess.run))
+            summary = status(system=args.platform, run=subprocess.run)
+            _, other = scheduling.native_schedule(
+                summary, Path(args.config).expanduser(), windows=scheduling.platform.system() == "Windows"
+            )
+            if other:
+                print(f"The current schedule uses {other}.")
+            print(summary)
         return 0
     if args.command == "schedule" and args.schedule_command == "remove":
         if not args.yes and input("Remove the CVEBeacon schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
@@ -2014,6 +2022,7 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             except ValueError as exc:
                 raise CVEBeaconError("schedule interval must look like 4 or 4h") from exc
         timer = _schedule_timer(args)
+        prompt = "Install this schedule?"
         if timer:
             if target != default or args.run_logged_out or args.account is not None:
                 raise SchedulingError("the systemd service sets the command and account. Specify only the times or interval")
@@ -2023,8 +2032,22 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             plan = make_plan(config.config_path, every, times=args.times, command=target, system=args.platform,
                              allow_incompatible=args.dry_run, run_logged_out=args.run_logged_out, account=args.account)
             print(describe(plan))
+            if args.dry_run and plan.system != scheduling.platform.system().casefold():
+                return 0
+            try:
+                current = status(system=plan.system)
+            except (SchedulingError, OSError):
+                if not args.dry_run:
+                    raise
+                print("The current schedule could not be checked.")
+                return 0
+            _, other = scheduling.native_schedule(current, plan.config_path, windows=plan.system == "windows")
+            if other:
+                prompt = f"Replace the schedule that uses {other}?"
+                if args.yes or args.dry_run:
+                    print(f"Installing will replace the schedule that uses {other}.")
         if args.dry_run: return 0
-        if not args.yes and input("Install this schedule? [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
+        if not args.yes and input(prompt + " [y/N] ").strip().casefold() not in {"y", "yes"}: print("cancelled"); return 1
         if timer:
             scheduling.change_timer_schedule(config.database_path.parent, cadence)
             print("installed")
@@ -2035,6 +2058,11 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
                 password = _read_schedule_password(
                     plan.user_id, from_stdin=args.password_stdin
                 )
+            if plan.system == "linux":
+                plan = replace(plan, expected_cron=current)
+            elif not args.yes and status(system=plan.system) != current:
+                raise SchedulingError("The schedule changed. Review it and try again.")
+            if plan.run_logged_out:
                 install(plan, password=password)
             else:
                 install(plan)

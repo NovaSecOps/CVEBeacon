@@ -11,8 +11,10 @@ from cvebeacon.models import (
     QueryResult,
     Vulnerability,
 )
+from cvebeacon.state import StateStore
 
 from test_dashboard import setup  # noqa: F401
+from test_dashboard_accounts import accounts, login  # noqa: F401
 
 
 def write_inventory(config, rows):
@@ -160,8 +162,8 @@ def test_summary_tiles_count_only_rows_that_pass_active_filters(setup):
     assert "0 matching findings in 0 assets" in text
     assert stat_value(client, text, "Affected findings") == "0"
     assert stat_value(client, text, "CISA KEV findings") == "0"
-    assert 'href="/findings?applicability=affected&amp;cisa=no"' in text
-    assert 'href="/findings?applicability=not_affected&amp;cisa=yes"' in text
+    assert link_for(text, "Switch to Affected") == "/findings?applicability=affected"
+    assert link_for(text, "Switch to CISA KEV") == "/findings?cisa=yes"
 
 
 def test_empty_client_group_uses_the_no_client_label(setup):
@@ -271,6 +273,23 @@ def test_filtered_counts_do_not_link_to_replacement_filters(setup):
     switched = client.get(html.unescape(switch[1]))
     assert "of 2 matching findings" in switched.text and "CVE-2026-0002" in switched.text
     assert "CVE-2026-0001" not in switched.text
+
+
+def test_switch_replaces_the_list_and_keeps_other_filters(accounts):
+    config, _, _, client = accounts
+    store = StateStore(config.database_path)
+    login(client, "admin")
+    write_inventory(config, ["a,Acme,Widget,1,", "b,Acme,Gadget,1,"])
+    add_finding(store, Asset("a", "Acme", "Widget", "1"), "CVE-2026-0001", cisa_kev=False)
+    add_finding(store, Asset("b", "Acme", "Gadget", "1"), "CVE-2026-0002",
+                applicability=A.NEEDS_REVIEW, cisa_kev=True)
+    page = client.get("/findings?vendor=Acme&work=open&applicability=affected").text
+    for label, key, value, cve in (("CISA KEV", "cisa", "yes", "CVE-2026-0002"),
+                                   ("Affected", "applicability", "affected", "CVE-2026-0001")):
+        target = link_for(page, "Switch to " + label)
+        assert parse_qs(urlparse(target).query) == {"vendor": ["Acme"], "work": ["open"], key: [value]}
+        page = client.get(target).text
+        assert cve in page and "of 1 matching finding" in page
 
 
 def test_zero_count_switches_omit_already_selected_filters(setup):

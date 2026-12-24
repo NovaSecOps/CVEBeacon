@@ -59,7 +59,7 @@ from .watch.statements import (
     write_statement,
 )
 from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
-from .watch.sync import euvd_progress, kev_counts
+from .watch.sync import BASELINE_MESSAGE, euvd_progress, kev_counts, last_sync_was_baseline
 
 STATE_KEY = "dashboard_watch"
 # The 262,014-byte quote-heavy TOML fixture posts 1,461,491 URL-encoded bytes.
@@ -385,6 +385,7 @@ def overview():
             "evaluation_pending": bool(initial_mode and not meta.get("initial_evaluated_at")),
         },
         last_sync_at=_stamp(meta.get("last_sync_at")),
+        baseline_message=BASELINE_MESSAGE if last_sync_was_baseline(meta) else None,
         failures=meta.get("last_sync_failures", ""),
         kev=kev_counts(status, config.watch.sources),
     )
