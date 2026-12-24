@@ -617,12 +617,13 @@ fi
    and `cvebeacon --config CONFIG doctor --allow-watch-only --local-state`.
    They migrate and check local databases without contacting sources.
    `doctor` also validates an inventory when configured.
-6. Select the new installation, restart the dashboard and re-enable
-   scheduling only after both checks pass. Check `doctor` by running
-   `cvebeacon --config CONFIG doctor` with the service’s notification environment.
-   Verify the version at the loopback `/healthz` endpoint. If either check fails,
-   stop writers and restore all copies with their original ownership before
-   restarting the previous release.
+6. With scheduling still off, run the new `cvebeacon --config CONFIG doctor`
+   in the service’s notification environment. This full check also finds missing
+   notification settings, which the local check in step 5 skips.
+7. Select the new installation and restart the dashboard. Verify the version at
+   the loopback `/healthz` endpoint, then re-enable scheduling. If a check in
+   steps 5 to 7 fails, stop writers and restore all copies with their original
+   ownership before restarting the previous release.
 
 A watch-only schedule or service that invokes `watch run` continues to run watch
 jobs only after an upload. For a dashboard-managed schedule, choose **Both** on

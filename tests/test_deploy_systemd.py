@@ -78,8 +78,10 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
     backup = manual.index("SQLite's online backup")
     install_packages = manual.index("pip --isolated install")
     migrate = manual.index("cvebeacon --config CONFIG migrate")
-    restart = manual.index("restart the dashboard and re-enable")
-    check = manual.index("Check `doctor`")
+    full_check = manual.index("run the new `cvebeacon --config CONFIG doctor`")
+    restart = manual.index("Select the new installation and restart the dashboard")
+    version = manual.index("Verify the version at")
+    schedule = manual.index("then re-enable scheduling")
     assert (
         disable_scheduler
         < wait_for_processes
@@ -87,8 +89,10 @@ def test_upgrading_guide_drains_jobs_before_stopping_services():
         < backup
         < install_packages
         < migrate
+        < full_check
         < restart
-        < check
+        < version
+        < schedule
     )
     assert disable_timer < wait_for_processes
 
