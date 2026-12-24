@@ -36,13 +36,13 @@ For optional Teams bot direct messages and existing team conversations, see
 [Teams bot setup](TEAMS.md). The existing Teams Workflow webhook channel remains
 available with its current configuration.
 
-Watch mode is disabled by default. Add a `[watch]` table to the existing
-configuration:
+Watch is off by default. To turn it on, edit the existing `[watch]` table
+or add this one. For a first rule and test, see [setup](SETUP.md#test-a-watch-alert).
 
 ```toml
 [watch]
-enabled = false
-database = "cvebeacon-watch.db"
+enabled = true
+# Keep any existing database path. Omit it on a new install.
 sources = ["nvd", "euvd", "cisa_kev", "eu_kev", "epss", "cve_list"]
 initial = "baseline"
 backfill_days = 7
@@ -1421,9 +1421,8 @@ threshold crossings even when the score stays inside the same band.
 
 The first sync chooses what history to build:
 
-- `baseline` (default): reads nothing, stores no CVE history, and sets the NVD
-  cursor to the current time. Later syncs start from there. This is the
-  cheapest and safest choice for a new deployment.
+- `baseline` (default) stores no CVE history and sets the NVD cursor to the
+  current time. CVE List checks release metadata. Later syncs look for changes.
 - `backfill`: reads NVD changes from the last `backfill_days` days and EUVD
   changes from the same date range.
 - `full`: reads NVD history from 1999-01-01 and EUVD history from 1999-01-01.
