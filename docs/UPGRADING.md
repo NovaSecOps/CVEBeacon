@@ -194,6 +194,15 @@ settings and inventory files now, with writers stopped. On 0.4.0 run the
 to 0.7.0. After repairs stop writers again and take a fresh verified set.
 For rollback keep the original set with its matching code and config.
 
+### Compressed backups
+
+Choosing `--compress-state` or **Compress scan history for this backup**
+creates a format 3 backup if the scan history database exists. CVEBeacon
+0.7.0 and earlier refuse this format. Use a newer version to restore it.
+To stop creating compressed backups, leave the box clear and remove the flag
+from any scheduled command. Keep existing copies. See
+[backup space and recovery](BACKUP.md#compress-scan-history).
+
 ## Release signing key
 
 Before downloading, check the ED25519 release fingerprint `SHA256:Pe4UwQlazZWtwypCbAKnaoewMnTalXe1n+LceV/xdbE`.
@@ -313,6 +322,15 @@ summary](#going-back-to-060) before stopping jobs.
    [archives and sync files](#going-back-to-030) now. Then stop the dashboard.
    Finish any pending restore with the current release before switching. Keep a private
    copy of the newer data. Restoring older copies loses edits and can resend alerts.
+
+   **Keep an uncompressed backup for 0.7.0 or earlier.** While the newer
+   version is still installed, run `cvebeacon --config CONFIG backup create`
+   without `--compress-state`, then `cvebeacon --config CONFIG backup verify BACKUP_ID`.
+   Check for missing managed files and copy the whole ID folder to private
+   storage outside the backup store. This command leaves out password and key
+   files. Save them and the [other separate files](#back-up) from the same
+   point in time. Keep the matching pre-upgrade recovery set too. A new copy
+   cannot make an older release read a newer database schema.
 2. **0.6.0** — Keep the current data and skip the backup restore.
 
    **0.5.0** — [clear any timer pause](#going-back-to-050) before switching.
@@ -590,8 +608,9 @@ State and Watch schemas are unchanged from 0.3.0. Opening accounts adds an empty
 ### Backup format version 2
 
 New backups include managed inventories, Web assets data and archived clients by default.
-They contain client data and need more space. `backup create --no-managed` or the dashboard
-opt-out keeps format 1. Check that a backup shows managed data `included`. Format 2 alone
+They contain client data and need more space. For uncompressed backups,
+`backup create --no-managed` or the dashboard opt-out keeps format 1.
+Check that a backup shows managed data `included`. Format 2 alone
 does not prove it. You can list, verify, download and prune these backups.
 
 Earlier CVEBeacon versions cannot read version 2 backups and may remove them as expired.

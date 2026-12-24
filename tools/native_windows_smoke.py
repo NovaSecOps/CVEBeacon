@@ -574,7 +574,7 @@ def smoke() -> None:
         step("watch notify test through the loopback sink")
 
         baseline = checked([*base, "watch", "run"], timeout=180, env=env)
-        assert "baseline" in baseline.stdout.casefold(), baseline.stdout
+        assert "Starting point set." in baseline.stdout, baseline.stdout
         assert database.exists(), "watch run did not create the database"
         status = checked([*base, "watch", "status"], timeout=120, env=env)
         assert str(database).casefold() in status.stdout.casefold(), (
