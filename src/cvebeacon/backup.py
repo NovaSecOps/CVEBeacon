@@ -366,6 +366,8 @@ class _Publication:
     result: dict = field(default_factory=dict)
     temporary: list[Path] = field(default_factory=list)
     undone: str = ""
+    expanded: _StagedFile | None = None
+    encoded: tuple | None = None
 
 
 def _exclusive_directory(path):
@@ -911,10 +913,16 @@ def _valid_hash(value) -> bool:
     return isinstance(value, str) and HASH.fullmatch(value) is not None
 
 
-def _require_space(directory, size):
-    _, free = _volume(directory)
-    if free is None or free < size:
-        raise BackupError(f"Cannot confirm enough free space in {directory}. At least {size} bytes must be free.")
+def _require_space(*costs):
+    disks = {}
+    for directory, size in costs:
+        device, free = _volume(directory)
+        if free is None:
+            raise BackupError(f"Cannot check free space in {directory}. Check the folder permissions.")
+        previous, needed = disks.get(device, (free, 0))
+        disks[device] = min(previous, free), needed + size
+        if disks[device][0] < needed + size:
+            raise BackupError(f"Not enough free space in {directory}. At least {needed + size} bytes must be free.")
 
 
 def _decode(stream, row, output):
@@ -948,8 +956,8 @@ def _unchanged(path, signature):
 
 
 def _expand_state(path, row, signature, directory, cleanup):
-    _private_backup_directory(directory, create=False)
-    _require_space(directory, row["uncompressed_size"])
+    private_directory(directory, create=False)
+    _require_space((directory, row["uncompressed_size"]))
     with os.fdopen(_open_copy_source(path), "rb") as stream:
         if managed_payload._signature(os.fstat(stream.fileno())) != signature:
             raise BackupError("compressed state database changed before expansion")
@@ -966,8 +974,6 @@ def _expand_state(path, row, signature, directory, cleanup):
             os.fsync(descriptor)
     _check_staging(temporary, identity)
     _sync_directory(directory)
-    if _file_size(temporary) != row["uncompressed_size"] or digest(temporary) != row["uncompressed_sha256"]:
-        raise BackupError("staged state database size or checksum differs")
     return temporary, identity
 
 
@@ -982,7 +988,7 @@ def _verify_database(path, row):
         raise BackupError(f"backup database schema differs: {row['backup']}")
 
 
-def _verify(config: AppConfig, backup_id: str, *, include_managed=True) -> tuple[Backup, dict]:
+def _verify(config: AppConfig, backup_id: str, *, include_managed=True, restore=None) -> tuple[Backup, dict]:
     source = backup_path(config, backup_id)
     manifest = _load_manifest(source)
     managed_section = manifest.get("managed")
@@ -1018,11 +1024,19 @@ def _verify(config: AppConfig, backup_id: str, *, include_managed=True) -> tuple
     if encoded:
         path, signature = encoded
         row = next(row for row in manifest["databases"] if row["role"] == "state")
-        with ExitStack() as cleanup:
-            plain, identity = _expand_state(path, row, signature, source.parent, cleanup)
+        directory = config.database_path.parent if restore else source.parent
+        with ExitStack() as scratch:
+            plain, identity = _expand_state(path, row, signature, directory, scratch)
             _verify_database(plain, row)
             _check_staging(plain, identity)
+            if _file_size(plain) != row["uncompressed_size"] or digest(plain) != row["uncompressed_sha256"]:
+                raise BackupError("staged state database size or checksum differs")
             _unchanged(path, signature)
+            if restore:
+                progress, cleanup = restore
+                progress.expanded = _StagedFile("database", Path(row["path"]), plain, identity, "state")
+                progress.encoded = encoded
+                cleanup.enter_context(scratch.pop_all())
     return _backup(backup_id, source, manifest), manifest
 
 
@@ -1147,6 +1161,7 @@ class _StagedFile:
     temporary: Path
     identity: tuple[int, int]
     reference: str | None = None
+    checksum: str | None = None
 
 
 def _rewrite_secret_paths(node, base: Path, copies: dict[Path, Path]) -> None:
@@ -1361,6 +1376,8 @@ def _restore_database_content(source: Path, target: Path) -> None:
 
 def _replace_staged(item: _StagedFile) -> None:
     _check_staging(item.temporary, item.identity)
+    if item.checksum and digest(item.temporary) != item.checksum:
+        raise BackupError("staged state database changed before restore")
     if item.kind == "database":
         _restore_database_content(item.temporary, item.target)
         return
@@ -1368,9 +1385,10 @@ def _replace_staged(item: _StagedFile) -> None:
     _sync_directory(item.target.parent)
 
 
-def _stage_restore(source, manifest, config, record, cleanup, *, undo=False):
+def _stage_restore(source, manifest, config, record, cleanup, *, undo=False, expanded=None):
     items = []
-    record["staged"] = {}
+    if not expanded:
+        record["staged"] = {}
 
     def remember(target, temporary, identity):
         record["staged"][str(target)] = [temporary.name, *identity]
@@ -1385,11 +1403,19 @@ def _stage_restore(source, manifest, config, record, cleanup, *, undo=False):
 
     for row in manifest["databases"]:
         if row["exists"] and row["role"] not in record["skip"]:
-            stage("database", row["backup"], Path(row["path"]), row, row["role"])
+            if expanded and row["role"] == "state":
+                _check_staging(expanded.temporary, expanded.identity)
+                if digest(expanded.temporary) != row["uncompressed_sha256"]:
+                    raise BackupError("staged state database checksum differs")
+                items.append(expanded)
+            else:
+                stage("database", row["backup"], Path(row["path"]), row, row["role"])
             if row["role"] == "state" and not undo:
                 with closing(sqlite3.connect(items[-1].temporary)) as db, db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_changes'").fetchone():
                         db.execute("DELETE FROM review_changes")
+                if expanded:
+                    items[-1] = replace(expanded, checksum=digest(expanded.temporary))
             if row["role"] == "jobs":
                 from .dashboard_jobs import restore_history
                 restore_history(items[-1].temporary, items[-1].target, undo=undo)
@@ -1531,10 +1557,41 @@ def _require_idle(config, own_job):
         )
 
 
+def _live_size(path):
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
+def _restore_space(config, manifest, section, databases, secrets, skip):
+    """The expanded stage already occupies space. Allow for safety, other stages and journals."""
+    data, store = config.database_path.parent, backup_root(config)
+    current = databases | {p.resolve() for p, _ in _configured_databases(config)} | _sqlite_files(data, store.resolve())
+    sizes = {p: _live_size(p) + _live_size(Path(str(p) + "-wal")) for p in current}
+    safety = sum(sizes.values()) + _live_size(config.config_path)
+    if secrets:
+        safety += sum(_live_size(p) for p in _secret_files(config, secrets))
+    try:
+        safety += sum(item.size for item in managed.enumerate_sources(config).files)
+    except (OSError, CVEBeaconError):
+        pass  # The safety copy can still save the databases without managed files.
+    costs = [(store, safety), (config.config_path.parent, manifest["config"]["size"])]
+    if section:
+        costs.append((data, sum(row["size"] for row in section["files"])))
+    for row in manifest["secrets"]:
+        costs.append((Path(row["path"]).parent, row["size"]))
+    for row in manifest["databases"]:
+        if row["exists"] and row["role"] not in skip:
+            path = Path(row["path"])
+            size = row.get("uncompressed_size", row["size"])
+            stage = 0 if "encoding" in row else size
+            costs.append((path.parent, stage + 2 * max(size, sizes[path])))
+    _require_space(*costs)
+
+
 def _restore_locked(config, backup_id, include_managed, cleanup, progress):
-    backup, manifest = _verify(config, backup_id, include_managed=include_managed)
-    if backup.compressed:
-        raise BackupError("restoring compressed backups is not supported")
+    backup, manifest = _verify(config, backup_id, include_managed=include_managed, restore=(progress, cleanup))
     _refuse_newer(manifest)
     section = manifest.get("managed") if include_managed and backup.managed == "included" else None
     with ExitStack() as validation:
@@ -1545,26 +1602,37 @@ def _restore_locked(config, backup_id, include_managed, cleanup, progress):
     own_job = dashboard_job_id()
     _require_idle(config, own_job)
     skip = ["jobs", "users"] if own_job is not None else []
-    shodan_internetdb.reset_restore_generation(config)
     preserved = _preserved_absent(manifest)
     databases = {Path(row["path"]) for row in manifest["databases"] if row["exists"] and row["role"] not in skip}
     databases.add(restored.database_path)
     if restored.watch.enabled:
         databases.add(restored.watch.database)
     secrets = {Path(row["path"]) for row in manifest["secrets"]}
+    expanded = progress.expanded
+    if expanded:
+        if expanded.target != restored.database_path.resolve() or expanded.target.parent != expanded.temporary.parent.resolve():
+            raise BackupError("compressed state database path does not match the saved configuration")
+        _restore_space(config, manifest, section, databases, secrets, skip)
+        _check_staging(expanded.temporary, expanded.identity)
+        _unchanged(*progress.encoded)
+    shodan_internetdb.reset_restore_generation(config)
     safety = _create(config, include_secrets=bool(secrets), created_by="pre-restore",
                      publication=progress,
                      extra_databases=databases, extra_secret_paths=secrets)
     plan = folders.Folders(config, backup, safety, section)
     plan.record.update(skip=skip, absent=[str(p) for p in databases | secrets if not p.exists()])
+    if expanded:
+        plan.record["staged"] = {str(expanded.target): [expanded.temporary.name, *expanded.identity]}
     progress.temporary.append(plan.stage)
     cleanup.callback(plan.cleanup)
     plan.prepare()
     try:
+        if expanded:
+            _unchanged(*progress.encoded)
         _at(plan.marker, plan.mark)
         _require_idle(config, own_job)
         plan.swap()
-        items = _stage_restore(backup.path, manifest, config, plan.record, cleanup)
+        items = _stage_restore(backup.path, manifest, config, plan.record, cleanup, expanded=expanded)
         progress.temporary.extend(item.temporary for item in items)
         progress.stage = "publishing"
         for item in items:
@@ -1656,7 +1724,7 @@ def _prune(config: AppConfig) -> dict:
                 _refuse_newer(manifest)
             except (CVEBeaconError, OSError, sqlite3.Error, ValueError) as exc:
                 unverified.append(item.id)
-                if isinstance(exc, (OSError, sqlite3.OperationalError)):
+                if item.compressed or isinstance(exc, (OSError, sqlite3.OperationalError)):
                     expired.discard(item.id)
                 if item.managed == "included":
                     uncertain.add(item.id)
@@ -1751,6 +1819,18 @@ def _build_archive(config: AppConfig, backup_id: str, *, compress: bool | None =
     try:
         with tarfile.open(fileobj=buffer, mode="w:gz" if gzip else "w") as archive:
             for row in manifest["files"]:
+                if COMPRESSED_FILE.fullmatch(row["name"]):
+                    path = backup.path / row["name"]
+                    with os.fdopen(_open_copy_source(path), "rb") as stream:
+                        signature = managed_payload._signature(os.fstat(stream.fileno()))
+                        if signature[2] != row["size"] or hashlib.file_digest(stream, "sha256").hexdigest() != row["sha256"]:
+                            raise BackupError("compressed state database checksum differs during download")
+                        stream.seek(0)
+                        info = tarfile.TarInfo(f"{backup.id}/{row['name']}")
+                        info.mode, info.size = 0o600, row["size"]
+                        archive.addfile(info, stream)
+                        _unchanged(path, signature)
+                    continue
                 archive.add(backup.path / row["name"], arcname=f"{backup.id}/{row['name']}",
                             filter=_archive_member_filter)
             raw = json.dumps(_archive_manifest(manifest), ensure_ascii=True,
