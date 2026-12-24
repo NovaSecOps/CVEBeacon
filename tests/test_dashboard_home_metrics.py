@@ -1,7 +1,7 @@
 """Home KPI cards use honest, current inventory and delivery state."""
 
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 import hashlib
 import json
 import os
@@ -16,6 +16,8 @@ from cvebeacon.managed_inventory import client_key
 from cvebeacon.models import Applicability as A, Asset, Finding, QueryResult, Vulnerability, utc_now
 from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
+from cvebeacon.watch.channels import ChannelConfig
+from cvebeacon.watch.reported import format_timestamp
 from cvebeacon.web_assets import replace_bytes, save_allowlist
 
 
@@ -101,7 +103,7 @@ def inventory_categories(page):
     start = page.find("Inventory categories")
     if start < 0:
         return ""
-    end = page.find("Scan activity", start)
+    end = page.find("</section>", start)
     return page[start:end] if end >= 0 else page[start:]
 
 
@@ -514,15 +516,18 @@ def test_home_delivery_read_error_shows_unknown(tmp_path, monkeypatch):
     assert "private Watch database detail" not in client.get("/").text
 
 
-def test_home_shows_latest_scan_and_a_distinct_later_attempt(tmp_path):
+def test_home_shows_latest_scan_and_a_distinct_later_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-02-02T09:00:10+00:00")
     config, _, client = make_home(tmp_path)
     asset = Asset("a", "Acme", "Widget", "1")
     store = StateStore(config.database_path)
     store.record_scan([QueryResult(asset, (finding(asset, "CVE-2026-3333", A.AFFECTED),), ())])
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-02-02T09:00:40+00:00")
     attempt = store.start_scan()
     store.finish_scan(attempt, successful=False)
     page = client.get("/").text
-    assert "Latest stored scan result: Finished" in page
+    assert 'Last successful full scan</strong> 2026-02-02 09:00:10 UTC' in page
+    assert '09:00:40 UTC' in page
     assert 'Latest attempt</a> Failed' in page
 
 
@@ -555,7 +560,8 @@ def test_home_does_not_repeat_an_attempt_that_matches_the_latest_scan(tmp_path):
     )
     store.finish_scan(attempt, successful=True)
     page = client.get("/").text
-    assert "Latest stored scan result: Finished" in page
+    stamp = format_timestamp(store.dashboard_snapshot()["successful"]["completed_at"])
+    assert f'Last successful full scan</strong> {stamp}' in page
     assert page.count("Latest attempt") == 1
 
 
@@ -833,7 +839,7 @@ def test_home_status_and_next_step_precede_counts_and_setup_follows_results(tmp_
     order = ["Last successful full scan", "Latest attempt", 'href="#getting-started"',
              'id="home-kpis"', "Recent changes", "Notification delivery",
              'id="home-severity-chart-card"', 'id="home-coverage-chart-card"',
-             'id="scan-activity"', "Source observations", "Inventory categories",
+             "Source observations", "Inventory categories",
              'id="getting-started"']
     positions = [page.index(label) for label in order]
     assert positions == sorted(positions)
@@ -873,7 +879,7 @@ def test_home_one_warning_and_no_false_zeroes(tmp_path, reason):
     page = client.get("/").text
     assert page.count('role="alert"') == 1
     assert page.count("Stale scan data") == int(reason != "failed")
-    assert page.count("latest scan or delivery failed") == int(reason != "old")
+    assert page.count("No scan result was saved.") == int(reason != "old")
     assert home_kpis(page).count('class="stat-value">Not known<') == 3
     assert home_secondary(page).count('class="home-secondary-value">Not known<') == 3
     assert 'class="home-secondary-value">1<' in home_secondary(page)
@@ -934,3 +940,109 @@ def test_unknown_catalog_totals(tmp_path):
     ])
     assert client.get("/").text.count("listed · 1 unknown") >= 2
     assert "listed · 1 unknown" in client.get("/findings").text
+
+
+def test_home_latest_attempt_explains_missing_result_and_incomplete_scan(tmp_path):
+    config, _, client = make_home(tmp_path)
+    store = StateStore(config.database_path)
+    store.finish_scan(store.start_scan(), successful=False)
+    with store.transaction() as db:
+        db.execute("UPDATE scan_attempts SET message='/private/path alerts@example.com'")
+    page = client.get("/").text
+    status = page.split('id="home-kpis"')[0]
+    assert "No scan result was saved." in status
+    assert "or coverage was incomplete" not in status
+    assert 'href="/operations/">Latest attempt</a> Failed' in status
+    assert "/private/path" not in page and "alerts@example.com" not in page
+    assert "Scan activity" not in page
+    attempt = store.start_scan()
+    store.record_scan([], inventory_incomplete=True, attempt_id=attempt)
+    store.finish_scan(attempt, successful=False)
+    status = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Scan coverage was incomplete." in status
+    assert 'href="/sources">Latest attempt</a> Failed' in status
+    assert "No scan result was saved." not in status
+    attempt = store.start_scan()
+    store.record_scan([], attempt_id=attempt)
+    store.finish_scan(attempt, successful=False)
+    status = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Scan saved. A later step failed." in status
+    assert "coverage was incomplete" not in status
+
+
+@pytest.fixture
+def fixed_home_clock(monkeypatch):
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 2, 2, 14, tzinfo=tz)
+
+    for module in (dashboard_setup, dashboard):
+        monkeypatch.setattr(module, "datetime", FixedClock)
+    monkeypatch.setattr("cvebeacon.state._timestamp", lambda: "2026-02-02T11:00:00+00:00")
+
+
+def test_home_watch_only_sync_and_failure_are_safe(tmp_path, fixed_home_clock):
+    _, app, client = make_home(tmp_path, inventory=False, watch_enabled=True)
+    watch = app.extensions["dashboard_watch"]["store"]
+    watch.initialize()
+    watch.set_metadata({"last_sync_at": "2026-02-02T09:05:00+00:00"})
+    assert "Result unknown · 2026-02-02 09:05 UTC" in client.get("/").text
+    watch.set_metadata({"last_sync_failures": "",
+                        "sync_nvd_error": "alerts@example.com"})
+    status = client.get("/").text.split('id="home-kpis"')[0]
+    assert "Last Watch sync" in status and "Finished · 2026-02-02 09:05 UTC" in status
+    watch.set_metadata({"last_sync_failures": "nvd,/private/path"})
+    page = client.get("/").text
+    status = page.split('id="home-kpis"')[0]
+    assert "Failed · 2026-02-02 09:05 UTC" in status and "Could not update NVD" in status
+    assert 'href="/watch"' in status
+    assert "alerts@example.com" not in page and "/private/path" not in page
+    watch.set_metadata({"last_sync_at": "/private/time"})
+    assert "/private/time" not in client.get("/").text
+
+
+def test_home_last_delivery_failure_only_counts_outstanding_alerts(tmp_path, fixed_home_clock):
+    config, app, _ = make_home(tmp_path, watch_enabled=True)
+    store = StateStore(config.database_path)
+    asset = Asset("a", "Acme", "Widget", "1")
+    _, ids = store.record_scan([QueryResult(asset, (finding(asset, "CVE-2026-1111", A.AFFECTED),), ())],
+                               channels=("teams",))
+    store.mark_delivery("teams", ids, accepted=False, error="alerts@example.com")
+    watch = app.extensions["dashboard_watch"]["store"]
+    watch.initialize()
+    with watch.transaction() as db:
+        for i, kind in enumerate(("match", "reported"), 1):
+            db.execute("INSERT INTO watch_event(id,rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+                       "VALUES(?, 'all', 'CVE-2026-1111', ?, '[]', ?, 0, '2026-02-01T10:00:00+00:00')",
+                       (i, kind, str(i)))
+            db.execute("INSERT INTO watch_delivery(event_id,channel,status,attempts,last_error,updated_at) "
+                       "VALUES(?,'teams','failed',10,'/private/path',?)", (i, f"2026-02-02T1{i+1}:00:00+00:00"))
+
+    def configured(scan, watch):
+        channels = () if watch is None else (ChannelConfig("teams", "webhook", enabled=watch),)
+        current = replace(config, teams=replace(config.teams, enabled=scan),
+                          watch=replace(config.watch, channels=channels))
+        return dashboard.create_app(current).test_client()
+
+    for enabled in (False, None):
+        page = configured(scan=False, watch=enabled).get("/").text
+        assert "Last delivery failure" not in page and 'role="alert"' not in page.split('id="home-kpis"')[0]
+        assert "teams · Failed: 1" in page and "teams · Gave up: 1" in page
+        assert "Scan alert not sent · 2026-02-02 11:00 UTC" in configured(scan=True, watch=enabled).get("/").text
+    client = configured(scan=True, watch=True)
+
+    def status():
+        page = client.get("/").text
+        assert "/private/path" not in page and "alerts@example.com" not in page
+        return page.split('id="home-kpis"')[0]
+
+    assert "Last delivery failure" in status() and "Watch retries stopped · 2026-02-02 12:00 UTC" in status()
+    assert 'href="/watch/events?state=given_up"' in status()
+    with watch.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='sent' WHERE event_id=1")
+    assert "Scan alert not sent · 2026-02-02 11:00 UTC" in status()
+    assert 'href="/operations/"' in status()
+    assert "Last delivery failure" not in configured(scan=False, watch=True).get("/").text
+    store.mark_delivery("teams", ids, accepted=True)
+    assert "Last delivery failure" not in status()

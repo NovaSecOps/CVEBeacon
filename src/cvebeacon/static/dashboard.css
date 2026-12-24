@@ -440,6 +440,7 @@ a.stat:hover { border-color: var(--accent); }
 .stat-critical { border-left: 4px solid var(--critical-text); }
 .stat-warning { border-left: 4px solid var(--warning-text); }
 .stat-success { border-left: 4px solid var(--success-text); }
+.home-run { text-wrap: balance; }
 .home-kpis .stat:only-child { grid-column: 1 / -1; }
 .home-kpis .stat-value, .home-kpis .stat-help { overflow-wrap: anywhere; }
 .home-kpis .stat > a { color: inherit; text-decoration: none; }

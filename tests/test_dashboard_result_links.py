@@ -96,7 +96,7 @@ def test_clients_label_saved_counts_and_warn_like_home(results, state, warning):
         attempt = store.start_scan()
         if state == "failed":
             store.finish_scan(attempt, successful=False)
-    assert warning in client.get("/").text
+    assert ("No scan result was saved." if state == "failed" else warning) in client.get("/").text
     for url in ("/watch/clients", DETAIL):
         page = client.get(url).text
         assert warning in page and "At last successful scan" in page

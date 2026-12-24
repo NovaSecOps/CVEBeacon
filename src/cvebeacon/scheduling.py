@@ -2112,6 +2112,8 @@ def _service_result(result: str, status: str) -> str:
     if state == "success":
         return "Succeeded" if code == 0 else "Unknown"
     if state == "exit-code":
+        if code == 4:
+            return "Finished with warnings"
         return "Failed" if code != 0 else "Unknown"
     return {
         "timeout": "Timed out",
@@ -2225,6 +2227,7 @@ def systemd_timer_status(
         last_run, last_result = service_last_run, service_result
     return {
         **timer_labels,
+        "last_trigger": None if "--if-due" in argv[4:] else _time_label(last_trigger, empty="Never"),
         "last_run": last_run,
         "last_result": last_result,
         "scan_state": scan_state if scan_state in {"scan", "watch"} else "unknown",

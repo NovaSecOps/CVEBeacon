@@ -566,6 +566,9 @@ Watch alerts, initial digests, `watch events` output, webhook documents and stat
 ## 10. Degraded sources and diagnostics
 
 On **Home**, check the last successful scan and the latest attempt first.
+Follow **Latest attempt** to investigate a failure. Check the last Watch
+sync and any unresolved alert delivery failure on an enabled channel. For a systemd
+timer, compare the [scheduled times and results](DASHBOARD.md#home).
 If the scan is old or the latest attempt failed or is unfinished, Home shows
 a warning and the last known counts. A zero says **Not known**, including
 in the severity breakdown. Asset coverage warnings alone do not hide zeros.

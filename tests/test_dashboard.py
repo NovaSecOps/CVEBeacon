@@ -287,7 +287,7 @@ def test_unfinished_or_failed_attempt_overrides_old_success(setup):
     identifier = store.start_scan()
     assert "may be running or interrupted" in client.get("/").text
     store.finish_scan(identifier, successful=False)
-    assert "latest scan or delivery failed" in client.get("/").text
+    assert "No scan result was saved." in client.get("/").text
 
 
 @pytest.mark.parametrize("query,expected", [("q=widget", True), ("asset=a&vendor=Acme&product=Widget&version=1&cve=1234", True),
