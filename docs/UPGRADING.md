@@ -6,12 +6,13 @@ On Windows use `.\cvebeacon.exe --version`. For Compose run `docker compose run 
 beside the deployed `compose.yml`. First confirm that the local image matches
 the one used by the running services. A reused tag can point to another release.
 
-0.3.0 has no top-level `--version`. Match the executable to your verified release records.
+0.2.x and 0.3.0 have no top-level `--version`. Match the executable to your verified release records.
 If you use the dashboard, also check its version and PID on the host. In PowerShell run
 `Invoke-RestMethod http://127.0.0.1:8787/healthz`. Resolve any mismatch before continuing.
 
-**Before downtime**, read from your installed version through each later row, working
-up the table. Plan changes now. Follow the upgrade steps below before editing files.
+From 0.2.6 onward you can go straight to 0.7.0. **Before downtime**, read
+from your installed version through each later row, working up the table.
+Plan changes now. Follow the upgrade steps below before editing files.
 Skip the “Going back” sections unless you are returning to an older release.
 
 | Installed version | Start here |
@@ -42,10 +43,10 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    and the [policy and runtime settings](#enable-checking-and-applying). Read only for now.
    Hold new requests. Do not start the path unit yet. Check for pending requests,
    an active updater or an unfinished transaction. Resolve these before proceeding.
-   For 0.2.6 or earlier see the [older updater instructions](#upgrading-from-02x-to-030) if checking fails.
    With runtime `[update] enabled = true` run `cvebeacon --config CONFIG update check`.
    With checks off the result can be cached. Look for `"available": "0.7.0"`.
    Stop if the target differs. An advertised version still needs signature verification.
+   If the release list is too large on 0.2.6, use the [single-release check](#upgrading-from-02x-to-030) instead.
 2. [Stop jobs](#stop-jobs) and [back up](#back-up). Restart only the old dashboard
    for apply. Keep it idle and leave timers and external jobs stopped.
 3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
@@ -213,7 +214,12 @@ Never take it from an unverified archive. Keep this shell open.
 TRUSTED_FINGERPRINT='SHA256:Pe4UwQlazZWtwypCbAKnaoewMnTalXe1n+LceV/xdbE'
 verify_signer_preflight() {
   test -r "$SIGNERS_FILE" &&
-  awk 'NF && $1 !~ /^#/ {print $(NF-1), $NF}' "$SIGNERS_FILE" > release-signing-public-key.pub &&
+  awk 'NF && $1 !~ /^#/ {
+    if (++keys > 1) exit 1
+    if ($2 == "ssh-ed25519") print $2, $3
+    else if ($3 == "ssh-ed25519") print $3, $4
+    else exit 1
+  }' "$SIGNERS_FILE" > release-signing-public-key.pub &&
   test -s release-signing-public-key.pub &&
   FINGERPRINT_OUTPUT=$(ssh-keygen -lf release-signing-public-key.pub) &&
   test "$(printf '%s\n' "$FINGERPRINT_OUTPUT" | awk '{print $2}')" = "$TRUSTED_FINGERPRINT"
@@ -325,20 +331,21 @@ summary](#going-back-to-060) before stopping jobs.
    following order. Recreate private directories and put back the old config,
    required inputs and complete backup ID directory in the configured store.
    Keep newer backup stores separate. Use only the matching old CLI for the restore
-   in step 3. For [0.2.9](#upgrading-from-02x-to-030) check its extra precautions.
+   in step 3. For [0.2.x](#upgrading-from-02x-to-030) check its extra precautions.
 3. Select the saved matching code and companions, image or Windows folder.
    For Python restore service paths, reload changed units and use the saved executable. For Compose
    restore the old image references and use the [Docker commands](#docker).
    For Windows restore the old task action while disabled. Verify the retained
    release as at the [start of this guide](#upgrading-cvebeacon). Restore
-   [0.4.0](#going-back-to-040) or [0.3.0](#going-back-to-030) data now if applicable.
+   [0.4.0](#going-back-to-040), [0.3.0](#going-back-to-030) or [0.2.x](#going-back-to-02x) data now if applicable.
    Keep every other writer stopped.
 
 For a native updater installation, verify the saved release before switching.
 This example returns to 0.6.0.
 Substitute the release you are returning to in both commands.
-Check that `/opt/cvebeacon/releases/0.6.0/.venv/bin/cvebeacon --version`
-reports the expected release. Use an unused temporary link name.
+From 0.4.0 check that `/opt/cvebeacon/releases/0.6.0/.venv/bin/cvebeacon --version`
+reports the expected release. For earlier versions use the verified release records.
+Use an unused temporary link name.
 
 ```sh
 sudo ln -sT releases/0.6.0 /opt/cvebeacon/previous-link &&
@@ -638,23 +645,57 @@ For this step the state and watch schemas are unchanged from 0.2.x.
 Extensions requires `cvebeacon>=0.3.0,<0.4`. Automation also requires the matching Extensions package.
 Check [reserved filenames](#inventory-files-in-the-managed-folder). Move any `inventories/unassigned.json`
 out first. 0.2.9 never creates that file. 0.3.0 reads it as the No client inventory.
-From 0.3.0 remove or correct four `[sources]` keys that 0.2.9 ignored.
-Check `vulncheck_enabled`, `vulncheck_api_key_env`, `vulncheck_api_key_file` and `shodan_cvedb_enabled`.
+Remove or correct four `[sources]` keys that 0.2.6 and 0.2.9 ignored.
+Use unquoted booleans for `vulncheck_enabled` and `shodan_cvedb_enabled`.
+If set, `vulncheck_api_key_env` cannot be blank.
 `vulncheck_api_key_file` must name an existing, readable, owner-only file.
 
 Keep the [backup](#back-up) outside the data directory because the installed 0.2.9 updater can rewrite backups
-stored inside it during a rollback. Verification can then fail despite intact contents.
-For [return to 0.2.9](#return-to-the-previous-release), leftover journals and No client
-files from 0.3.0 can break validation or leave unreadable state.
+stored inside it during a rollback. This also affects 0.2.6. If you see
+`backup file checksum differs`, check [recovery](#transaction-and-rollback) first.
+Move the affected backup aside. Put the complete saved ID directory back in the store
+and run `cvebeacon --config CONFIG backup verify BACKUP_ID` with the old release.
+
+On 0.2.6, 0.2.9 and 0.3.0, `update failed; previous release and state restored`
+can hide a settings error. If `update-result.json` says `migrate-failed`, check
+the paths and keys above and the [InternetDB setting](#check-your-settings-before-stopping-cvebeacon)
+before retrying. On return, leftover journals and No client files from newer
+versions can break validation or leave unreadable state.
 
 **Upgrading from 0.2.0.** After the native preparation steps, run
 `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply` as administrator.
 The update service cannot read the service account's crontab in 0.2.0.
 Dashboard-triggered upgrades work from 0.2.1 onward.
 
-On 0.2.6 or earlier lists over 512 KiB break Updates and daily checks. After native preparation,
-`sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.2.7`
+On releases before 0.2.6, lists over 512 KiB can also break daily checks and Updates.
+After native preparation, `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.2.7`
 installs the larger-list reader. Verify before continuing.
+
+**0.2.6 release list limit.** If `update check` exits `2` with
+`release response exceeds the size limit`, the list exceeded 512 KiB.
+Confirm the target version independently from the trusted release notes.
+Complete [native preparation and backup](#native-updater) through step 2.
+In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
+This requests just that release and still verifies its signature. If that reply
+is also too large, check recovery before using the [manual upgrade](#manual-upgrades).
+
+### Going back to 0.2.x
+
+At [return step 3](#return-to-the-previous-release), use the matching old CLI.
+Run the first command and wait for `verified`. Then run the second, check the
+ID, confirm and wait for `restored`.
+
+```console
+cvebeacon --config CONFIG backup verify BACKUP_ID
+cvebeacon --config CONFIG backup restore BACKUP_ID
+```
+
+Put back the separate `inventories/`, `web-inventory/` and `web-assets/` copies,
+including hidden files, with their original permissions. Check the asset count
+with `cvebeacon --config CONFIG inventory validate`. If used, check the accounts
+with `cvebeacon --config CONFIG users list` and alerts with
+`cvebeacon --config CONFIG watch status`. Stop if anything is missing.
+`doctor` can succeed with empty databases. Finish the return checks before restarting jobs.
 
 ## Inventory files in the managed folder
 
