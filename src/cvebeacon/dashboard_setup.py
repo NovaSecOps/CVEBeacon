@@ -551,6 +551,9 @@ def _timer_status(config: AppConfig):
         timer.update(start=format_timestamp(start.isoformat()) if start else "Never",
                      next_run=format_timestamp(upcoming.isoformat()),
                      overdue=format_timestamp((start or due).isoformat()) if overdue else None)
+    except scheduling.ScheduleClockError:
+        timer.update(clock_error=True, next_run="Unknown",
+                     start=format_timestamp(saved.last_start.isoformat()) if saved.last_start else "Never")
     except (CVEBeaconError, OSError, ValueError, OverflowError):
         timer.update(start="Unknown", next_run="Unknown")
     return timer

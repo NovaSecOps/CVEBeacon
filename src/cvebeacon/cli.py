@@ -43,7 +43,7 @@ from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
 from .optional_sources import lookup_failed
-from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore, scan_clock_warning
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -1617,6 +1617,15 @@ def run(args: argparse.Namespace) -> int:
     try:
         if lock is not None and (message := restore_marker.warning(config)):
             raise CVEBeaconError(message)
+        if args.command == "scan" or (args.command == "run" and config.inventory is not None):
+            try:
+                latest = StateStore(config.database_path).recover_scan_attempts()
+            except CVEBeaconError:
+                # Let the normal scan handle missing tables or unavailable storage.
+                LOG.warning("Could not check previous scan attempts")
+            else:
+                if message := scan_clock_warning(latest, datetime.now(timezone.utc)):
+                    print(f"warning: {message}", file=sys.stderr)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label

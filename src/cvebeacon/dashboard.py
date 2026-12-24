@@ -39,7 +39,7 @@ from .optional_sources import (
 )
 from .reporting import write_json, write_xlsx
 from .sources.common import cve_id, cve_ids
-from .state import SNAPSHOT_PARTS, StateStore
+from .state import INTERRUPTED_SCAN, SNAPSHOT_PARTS, StateStore, scan_clock_warning
 from .web_inventory import matches_target, unknown_release
 from .watch.users import BOOTSTRAP, UserStore
 from .watch.permissions import PERMISSIONS
@@ -1017,6 +1017,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         return render_template(
             "overview.html",
             data=data,
+            interrupted=data["attempt"] and data["attempt"]["message"] == INTERRUPTED_SCAN,
+            clock_warning=scan_clock_warning(data["latest"] and data["latest"]["completed_at"], datetime.now(timezone.utc)),
             home=home,
             setup=gather(config, viewer=Viewer.from_flask(app)),
         )
