@@ -595,6 +595,16 @@ timer, compare the [scheduled times and results](DASHBOARD.md#home).
 If the scan is old or the latest attempt failed or is unfinished, Home shows
 a warning and the last known counts. A zero says **Not known**, including
 in the severity breakdown. Asset coverage warnings alone do not hide zeros.
+
+If a scan stops unexpectedly, the next inventory run or timer check that
+gets the scan lock marks the attempt as interrupted. A saved result stays
+in the scan history.
+
+If the clock was wrong and a stored scan is dated in the future, **Home**,
+`scan` and `run` show the stored time in UTC. **Home** and **Findings**
+can miss newer results until another scan is saved at or after that time.
+Check the server clock and run a scan then.
+
 **Home** and **Findings** count one finding per asset and advisory. The same
 advisory on two assets counts twice. Open **Affected findings** or **Findings
 needing review** on Home to see matching findings for the current inventory,

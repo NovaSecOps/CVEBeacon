@@ -43,7 +43,7 @@ from .sources import CVEListSource, EPSSSource, KEVSource
 from .sources.euvd import SEARCH_URL
 from .sources.nvd import CVE_URL
 from .optional_sources import lookup_failed
-from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore
+from .state import ASSET_WARNINGS, OPTIONAL_WARNINGS, STORED_FINDING_ERROR, AliasCollision, StateStore, scan_clock_warning
 
 LOG = logging.getLogger("cvebeacon")
 
@@ -842,19 +842,22 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_sync_report(report)
             _print_evaluation(result)
             return 4 if report.failures else 0
-        if args.watch_command == "sync":
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
-            if report.cancelled:
-                print("cancelled")
-                return 1
-            _print_sync_report(report)
-            return 4 if report.failures else 0
         try:
-            report = sync_watch(config, http, assume_yes=args.yes, **({"cve_list_initial": args.cve_list_initial} if getattr(args,"cve_list_initial",None) else {}))
+            report = sync_watch(
+                config, http, assume_yes=args.yes,
+                cve_list_initial=getattr(args, "cve_list_initial", None),
+            )
             if report.cancelled:
                 print("cancelled")
                 return 1
             _print_sync_report(report)
+            code = 4 if report.failures else 0
+            for summary in report.summaries:
+                if summary.source == "nvd" and summary.error:
+                    print(f"error: {summary.error}", file=sys.stderr)
+                    code = 2
+            if args.watch_command == "sync":
+                return code
             result = store.evaluate_touched(
                 config.watch.rules,
                 catalogs=config.watch.sources,
@@ -864,15 +867,13 @@ def _run_watch(args, config: AppConfig) -> int:
             _print_evaluation(result)
         except SourceError as exc:
             # A failed source must not hold back alerts that are already queued.
+            if args.watch_command == "sync":
+                raise
             print(f"error: {exc}", file=sys.stderr)
-            delivery = deliver_pending(config, store, http)
-            _print_delivery(delivery)
-            return 3 if delivery.failed else 2
+            code = 2
         delivery = deliver_pending(config, store, http)
     _print_delivery(delivery)
-    if delivery.failed:
-        return 3
-    return 4 if report.failures else 0
+    return 3 if delivery.failed else code
 
 
 def _print_notice_hint(states) -> None:
@@ -1617,6 +1618,15 @@ def run(args: argparse.Namespace) -> int:
     try:
         if lock is not None and (message := restore_marker.warning(config)):
             raise CVEBeaconError(message)
+        if args.command == "scan" or (args.command == "run" and config.inventory is not None):
+            try:
+                latest = StateStore(config.database_path).recover_scan_attempts()
+            except CVEBeaconError:
+                # Let the normal scan handle missing tables or unavailable storage.
+                LOG.warning("Could not check previous scan attempts")
+            else:
+                if message := scan_clock_warning(latest, datetime.now(timezone.utc)):
+                    print(f"warning: {message}", file=sys.stderr)
         if args.command == "web":
             from .shodan_internetdb import run_lookup
             from .web_assets import client_label

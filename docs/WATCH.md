@@ -75,14 +75,21 @@ Otherwise configure Watch or an inventory.
 | --- | --- |
 | `0` | The command completed. Check `watch status` for older ambiguous or given-up deliveries. |
 | `1` | Confirmation refused or cancelled. A cancelled full sync makes no source requests. |
-| `2` | Check the error. An NVD feed failure stops sync. Committed windows remain. |
+| `2` | Check the error. An NVD feed failure still gives `2` on `watch sync`, `watch run` and `run`, even when other sources updated. |
 | `3` | Delivery failed, became ambiguous or recovered a stale claim on this run. On `watch run` this takes priority over source errors. |
 | `4` | An optional sync source failed, or `watch refresh` had a source failure, including NVD. Check the named source and retry. Earlier data and completed work remain. |
 
-A failed source does not prevent `watch run` from trying pending deliveries.
+Once the first NVD download finishes, an NVD outage leaves other sources running.
+Watch keeps completed windows and the last NVD success time. The next sync resumes
+from the saved cursor. Single CVE lookups wait without using a retry.
+
+`watch sync` leaves changes queued for evaluation. `watch run` and the Watch part
+of `run` check those changes against stored NVD data and try new and pending alerts.
+If the first NVD download fails, Watch stops the sync and leaves initialization open.
+During an NVD outage, the first backfill or full history digest waits for NVD to recover.
+
 Earlier ambiguous or given-up rows alone do not cause exit `3`. Check the destination
 before retrying. Combined `run` returns the first applicable code in order `2`, `3`, `4`, `1`, `0`.
-A cursor records saved progress. The next sync resumes there.
 Without inventory, `doctor` skips inventory checks and checks config, watch and state data directories,
 Watch database, channels, sources and native schedule. A schema this release migrates automatically is reported as `ok`
 with a note. Newer, ambiguous or incompatible layouts fail. Fix failed checks before continuing.
@@ -91,6 +98,8 @@ with a note. Newer, ambiguous or incompatible layouts fail. Fix failed checks be
 
 `watch status` shows an empty in-memory view if the database is missing. It shows path, schema, cursors,
 EPSS date and rows, EUVD items, catalog entries, active SSVC, pending lookups and report counts.
+Each enabled source shows its result for the last sync. `no request` means the source
+needed no download. `not checked` means the sync has no result for that source.
 **Stored CVEs** includes unmatched CVEs. **Stored CVEs in KEV** counts known matches.
 Missing evidence with a list off or unsynced is **Unknown**. Positive NVD CISA evidence still counts.
 
@@ -804,7 +813,7 @@ reads them and `acknowledge` removes completed work. The combined view is derive
   fingerprint changes. A CVE List-only change queues just its stored evidence.
   Enabling it empty skips historical NVD rows.
 - `watch_meta.last_sync_at`, `last_sync_failures` and `sync_<source>_*` store the latest
-  sync's time, counts and errors, even when an NVD request stops the sync.
+  sync's time, counts and errors, including failed NVD requests.
   The failed window does not advance the cursor or replace the last success time.
 
 ## Initial modes
@@ -827,7 +836,8 @@ A saved NVD cursor lets an interrupted import resume without another prompt.
 For history imports, `initial_sync_completed_at` requires a successful sync of enabled
 sources apart from independent CVE List. `initial_evaluated_at` closes initialization.
 During an open backfill or full import, `watch evaluate --all` clears evaluated
-work from `watch_touched` and closes initialization only once the sync marker exists.
+work from `watch_touched` and closes initialization only once the sync marker exists
+and the latest NVD sync has no error.
 Before then it reports initialization still open and keeps that queue. It always
 clears the separate `watch_initial_cve` marks for evaluated CVEs.
 Older databases lacking the marker need a successful `watch sync` then evaluation,
@@ -901,7 +911,9 @@ NVD's CISA fields supply evidence.
 
 For IDs absent from `watch_cve`, `watch_lookup` queues exploited EUVD aliases and
 configured KEV additions dated on or after the initial window start (no KEV lookups in full mode).
-Each sync tries up to 25 oldest due first. Failure waits one hour, doubling to seven days.
+After a successful NVD sync, Watch tries up to 25 lookups, oldest due first.
+If an NVD window fails, lookups keep their attempt counts and retry dates.
+A failed lookup waits one hour, doubling to seven days.
 New catalog downloads preserve attempts. Discovery or removal of the trigger drops the row.
 NVD reports `N lookup(s) failed` without changing the exit code.
 Status shows `lookups pending/backing off: N`.
