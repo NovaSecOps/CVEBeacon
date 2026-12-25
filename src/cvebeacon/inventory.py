@@ -31,6 +31,10 @@ MAX_CONTRACT_ROWS = 100_000
 MAX_CONTRACT_TEXT = 8192
 FORMULA = object()
 FILE_HINT = "Check [inventory] path and read permissions. Relative paths start beside the configuration file."
+CSV_ENCODING_ERROR = (
+    'Cannot decode the CSV file. Save it as CSV UTF-8. For Windows-1252 files, '
+    'set encoding = "cp1252" under [inventory].'
+)
 
 
 def version_note(assets, numbers=None):
@@ -131,6 +135,8 @@ def normalize_version(value: Any) -> str:
 def _resolve_records(root: Any, path: str | None) -> Any:
     current = root
     if path:
+        if not isinstance(path, str):
+            raise InventoryValidationError([ValidationIssue("inventory.records_path must be text")])
         for component in path.split("."):
             if not component:
                 raise KeyError("records path contains an empty component")
@@ -343,6 +349,17 @@ def _csv_rows(config: InventoryConfig, *, unmapped: bool = False) -> Iterable[tu
                     configured: row.get(header_lookup[configured.casefold()])
                     for configured in mapped.values() if configured.casefold() in header_lookup
                 }
+        except UnicodeError as exc:
+            location = None
+            # The decoder reads ahead. Only count lines if its buffer starts at byte zero.
+            if (isinstance(exc, UnicodeDecodeError) and exc.encoding == "utf-8"
+                    and handle.seekable() and handle.buffer.tell() == len(exc.object)):
+                prefix = exc.object[:exc.start].replace(b"\r\n", b"\n")
+                line = 1 + prefix.count(b"\n") + prefix.count(b"\r")
+                location = f"line {line}"
+            raise InventoryValidationError([ValidationIssue(CSV_ENCODING_ERROR, location)]) from None
+        except ValueError:
+            raise InventoryValidationError([ValidationIssue("cannot read CSV inventory")]) from None
         except csv.Error:
             raise InventoryValidationError(
                 [ValidationIssue(f"malformed CSV near line {reader.line_num}")]
@@ -384,6 +401,8 @@ def decode_inventory_yaml(text):
 
 def _structured_error(kind: str, error: BaseException) -> str:
     """Return a parser diagnostic without source text or parser excerpts."""
+    if isinstance(error, RecursionError):
+        return f"cannot read {kind.upper()} inventory: nesting is too deep"
     if isinstance(error, json.JSONDecodeError):
         return f"cannot read JSON inventory near line {error.lineno}"
     if isinstance(error, yaml.YAMLError):
@@ -403,7 +422,7 @@ def _structured_rows(config: InventoryConfig, kind: str, *, unmapped: bool = Fal
         else:
             root = json.loads(text) if kind == "json" else decode_inventory_yaml(text)
         records = _resolve_records(root, config.records_path)
-    except (OSError, LookupError, json.JSONDecodeError, yaml.YAMLError, KeyError) as exc:
+    except (OSError, LookupError, ValueError, RecursionError, yaml.YAMLError) as exc:
         raise InventoryValidationError([ValidationIssue(_structured_error(kind, exc))]) from exc
     if not isinstance(records, list):
         location = config.records_path or "document root"
@@ -487,13 +506,15 @@ def inspect_inventory(path: str | Path, *, header_row: int = 1, encoding: str = 
                 reader = csv.reader(handle, delimiter=delimiter)
                 headers = next(reader, [])
                 sample = [row for _, row in zip(range(3), reader)]
-        except (OSError, LookupError, csv.Error):
+        except UnicodeError:
+            raise InventoryValidationError([ValidationIssue(CSV_ENCODING_ERROR)]) from None
+        except (OSError, LookupError, ValueError, csv.Error):
             raise InventoryValidationError([ValidationIssue("cannot read CSV inventory")]) from None
         return {"path": str(source), "format": kind, "headers": headers, "sample_rows": sample}
     try:
         text = source.read_text(encoding=encoding)
         root = json.loads(text) if kind == "json" else decode_inventory_yaml(text)
-    except (OSError, LookupError, json.JSONDecodeError, yaml.YAMLError) as exc:
+    except (OSError, LookupError, ValueError, RecursionError, yaml.YAMLError) as exc:
         raise InventoryValidationError([ValidationIssue(_structured_error(kind, exc))]) from exc
     result: dict[str, Any] = {"path": str(source), "format": kind, "root_type": type(root).__name__}
     if isinstance(root, list):

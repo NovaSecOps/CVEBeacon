@@ -14,6 +14,7 @@ from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS, InventoryConfig
 from .errors import ConfigurationError, InventoryValidationError
 from .identity import identity_conflict
 from .inventory import (
+    CSV_ENCODING_ERROR,
     FORMULA, MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, PREVIEW_COLUMN_LIMIT, _validate_rows, decode_inventory_yaml, inventory_rows,
     version_note,
 )
@@ -65,6 +66,7 @@ class Preview:
 
 
 UPLOAD_PARSE_MESSAGES = {
+    CSV_ENCODING_ERROR: "Save the file as CSV UTF-8 and upload it again.",
     "configured records value must be a list": "Upload a list of inventory rows or a document containing one list.",
 }
 

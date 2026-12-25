@@ -159,7 +159,7 @@ def _json(http, url, *, headers=None, response_headers=None, byte_cap=None):
         return None
     try:
         return json.loads(data)
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, UnicodeError, RecursionError) as exc:
         raise SourceError("cve_list", "invalid release metadata") from exc
 
 
@@ -225,7 +225,7 @@ def release(http, metadata):
     if payload is None:
         try:
             payload = json.loads(metadata["cve_list_release"])
-        except (KeyError, ValueError) as exc:
+        except (KeyError, ValueError, RecursionError) as exc:
             raise SourceError("cve_list", "conditional response has no cached release") from exc
         selected = _select_assets(payload.get("assets") if isinstance(payload, dict) else None)
         if "baseline" not in selected or "delta" not in selected:
@@ -354,7 +354,10 @@ def _members(file, *, allow_empty=False, nested=False, temporary_directory=None)
                 raw = member.read(JSON_CAP + 1)
             if len(raw) > JSON_CAP:
                 raise SourceError("cve_list", "record exceeds limit")
-            payload = json.loads(raw)
+            try:
+                payload = json.loads(raw)
+            except RecursionError as exc:
+                raise SourceError("cve_list", "archive record nesting is too deep") from exc
             record = parse_record(payload)
             if record.cve_id != name[:-5]:
                 raise SourceError("cve_list", "archive member identifier mismatch")
