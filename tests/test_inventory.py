@@ -21,6 +21,30 @@ def _config(path, **values):
     return InventoryConfig(path=path, columns=MAPPING, **values)
 
 
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_missing_inventory_explains_where_to_check_the_path(tmp_path, kind):
+    with pytest.raises(InventoryValidationError) as error:
+        load_inventory(_config(tmp_path / f"missing.{kind}"))
+    assert "[inventory] path" in str(error.value)
+    assert "configuration file" in str(error.value)
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_missing_headings_explain_how_to_map_the_file(tmp_path, kind):
+    path = tmp_path / f"stock.{kind}"
+    if kind == "xlsx":
+        book = Workbook()
+        book.active.append(["Asset", "Maker", "Application"])
+        book.save(path)
+    else:
+        path.write_text("Asset,Maker,Application\n", encoding="utf-8", newline="\n")
+    with pytest.raises(InventoryValidationError) as error:
+        load_inventory(_config(path))
+    message = str(error.value)
+    assert "mapped columns not found: Name" in message
+    assert "cvebeacon inventory inspect" in message and "[inventory.columns]" in message
+
+
 @pytest.mark.parametrize("kind", ["csv", "json", "yaml", "xlsx"])
 def test_all_formats_produce_same_model(tmp_path, kind):
     path = tmp_path / f"inventory.{kind}"

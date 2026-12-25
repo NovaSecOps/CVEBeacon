@@ -102,6 +102,34 @@ def confirm(client, response, section="http", **changes):
     return client.post("/config/" + section, data=data)
 
 
+def test_switch_from_shared_file_to_dashboard_uploads_before_first_upload(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    response = preview(client, "inventory", g0_path="")
+    assert response.status_code == 200
+    assert '+"managed" = true' in html.unescape(response.text)
+    assert load_config(config.config_path).inventory.path == config.inventory.path
+    assert confirm(client, response, "inventory").status_code == 303
+    saved = load_config(config.config_path)
+    assert saved.inventory is None and saved.has_managed_dashboard
+    assert not saved.watch.enabled
+    assert config.inventory.path.is_file()
+
+
+def test_removing_the_file_respects_disabled_uploads(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory").text
+    data = form(page)
+    data["g0_path"] = ""
+    del data["g0_managed_on"]
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 400
+    assert "inventory.path is required" in response.text
+    assert load_config(config.config_path).inventory.path == config.inventory.path
+    assert "For dashboard uploads only" in page
+
+
 def test_index_summarizes_saved_sections_without_private_values(accounts):
     config, users, app, client = accounts
     with config.config_path.open("a", encoding="utf-8", newline="\n") as stream:

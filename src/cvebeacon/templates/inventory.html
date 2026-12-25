@@ -21,7 +21,7 @@
         <option value=""{% if not selected_client %} selected{% endif %}>No client</option>
         {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ 'Client “No client”' if name == 'No client' else name }}</option>{% endfor %}
       </select>
-      <p class="help" id="inventory-client-help">Choose a client only if you want findings grouped under that client.</p>
+      <p class="help" id="inventory-client-help">One upload goes to one client or to No client. For several clients, upload one file per client.</p>
     </div>
     <div class="field">
       <label for="f-new_client">Or a new client name</label>
@@ -31,13 +31,14 @@
     {{ link_button('Download a CSV template', url_for('client_inventory.inventory_template'), kind='secondary') }}
     <div class="field">
       <label for="inventory">Inventory file</label>
-      <input type="file" id="inventory" name="inventory" accept=".csv,.xlsx,.json,.yaml,.yml" aria-describedby="inventory-help">
-      <p class="help" id="inventory-help">Upload a CSV, Excel (.xlsx), JSON or YAML file up to 32 MiB, or paste CSV, JSON or YAML rows up to 100 KB. The limit also applies to Excel files after decompression. Split larger workbooks into smaller uploads.</p>
+      <input type="file" id="inventory" name="inventory" accept=".csv,.xlsx,.json,.yaml,.yml" aria-describedby="inventory-help version-help">
+      <p class="help" id="inventory-help">Upload CSV, Excel (.xlsx), JSON or YAML up to 32 MiB. For Excel, put headings in the first row of the first sheet. The size limit also applies after decompression.</p>
+      <p class="help" id="version-help">Enter the installed version as text. If you only know “4.x” or “latest”, leave the version blank to check all versions.</p>
     </div>
     <p class="help">Choose a file or paste rows, not both.</p>
     <div class="field">
       <label for="pasted-rows">Or paste rows</label>
-      <textarea id="pasted-rows" name="pasted_rows" rows="8" aria-describedby="inventory-help">{{ pasted_text|default('') }}</textarea>
+      <textarea id="pasted-rows" name="pasted_rows" rows="8" aria-describedby="paste-help version-help">{{ pasted_text|default('') }}</textarea>
     </div>
     <div class="field">
       <label for="paste-format">Pasted rows format</label>
@@ -47,7 +48,7 @@
         <option value="yaml"{% if paste_format|default('csv') == 'yaml' %} selected{% endif %}>YAML</option>
       </select>
     </div>
-    <p class="help">Paste up to 100 KB, or upload a file for larger inventories.</p>
+    <p class="help" id="paste-help">Paste up to 100 KB, or upload a file for larger inventories.</p>
     <div class="form-actions">{{ button('Preview inventory') }}</div>
   </form>
 </section>

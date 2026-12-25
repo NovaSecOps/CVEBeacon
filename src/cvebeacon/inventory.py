@@ -28,6 +28,14 @@ PREVIEW_COLUMN_LIMIT = 256
 MAX_CONTRACT_ROWS = 100_000
 MAX_CONTRACT_TEXT = 8192
 FORMULA = object()
+FILE_HINT = "Check [inventory] path and read permissions. Relative paths start beside the configuration file."
+
+
+def _missing_columns(names: list[str]) -> InventoryValidationError:
+    return InventoryValidationError([ValidationIssue(
+        "mapped columns not found: " + ", ".join(names)
+        + ". Run cvebeacon inventory inspect to see the headings. Match them in [inventory.columns] or rename them."
+    )])
 
 
 def detect_format(path: Path, configured: str = "auto") -> str:
@@ -182,6 +190,8 @@ def _open_workbook(path, *, data_only=False, upload=False, header_row=1):
                 yield workbook
             finally:
                 workbook.close()
+    except (FileNotFoundError, PermissionError) as exc:
+        raise InventoryValidationError([ValidationIssue(f"The workbook could not be read. {FILE_HINT}")]) from exc
     except (OSError, ValueError, BadZipFile, InvalidFileException, KeyError, IndexError, SyntaxError, RuntimeError) as exc:
         raise InventoryValidationError([ValidationIssue("The workbook could not be read.")]) from exc
 
@@ -230,9 +240,7 @@ def _xlsx_rows(config: InventoryConfig, *, unmapped: bool = False) -> Iterable[t
         required = ("asset_id",) if advanced else ("asset_id", "vendor", "product")
         missing = [mapped[name] for name in required if mapped[name].casefold() not in header_lookup]
         if missing and not unmapped:
-            raise InventoryValidationError(
-                [ValidationIssue("mapped columns not found: " + ", ".join(missing))]
-            )
+            raise _missing_columns(missing)
         for row_number, values in enumerate(
             worksheet.iter_rows(min_row=config.header_row + 1),
             start=config.header_row + 1,
@@ -265,6 +273,8 @@ def _upload_csv_lines(handle):
 def _csv_rows(config: InventoryConfig, *, unmapped: bool = False) -> Iterable[tuple[str, Mapping[str, Any]]]:
     try:
         handle = config.path.open("r", encoding=config.encoding, newline="")
+    except (FileNotFoundError, PermissionError) as exc:
+        raise InventoryValidationError([ValidationIssue(f"cannot read CSV: {exc}. {FILE_HINT}")]) from exc
     except (OSError, LookupError) as exc:
         raise InventoryValidationError([ValidationIssue(f"cannot read CSV: {exc}")]) from exc
     with handle:
@@ -288,9 +298,7 @@ def _csv_rows(config: InventoryConfig, *, unmapped: bool = False) -> Iterable[tu
             required = ("asset_id",) if advanced else ("asset_id", "vendor", "product")
             missing = [mapped[name] for name in required if mapped[name].casefold() not in header_lookup]
             if missing and not unmapped:
-                raise InventoryValidationError(
-                    [ValidationIssue("mapped columns not found: " + ", ".join(missing))]
-                )
+                raise _missing_columns(missing)
             while True:
                 row_number = reader.line_num + 1
                 values = next(reader, None)

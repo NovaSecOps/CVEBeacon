@@ -133,7 +133,7 @@ environment directly.
 6. Download the assets and verify the checksums with
    `sha256sum -c SHA256SUMS`. Install the wheel in a clean environment and run
    `cvebeacon --help`. Extract the Windows archive on a Windows host and run
-   `cvebeacon.exe --help`.
+   `.\cvebeacon.exe --help`.
 7. Confirm the published image tag and the manifest digest recorded in the
    notes (replace `0.1.0` with the released version). The version tag is
    immutable. For a stable release, also confirm `latest`:

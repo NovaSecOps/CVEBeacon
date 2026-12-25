@@ -2,8 +2,8 @@
 
 ## After your first scan
 
-Start with the [quick start](../README.md#quick-start). Stay in the data
-folder with the same terminal open. Stop the dashboard before editing files.
+For uploads, use [Dashboard setup](#dashboard-setup). For the [quick start](../README.md#quick-start)
+shared file, stay in the data folder. Stop the dashboard before editing files.
 
 ### Test a Watch alert
 
@@ -11,16 +11,12 @@ Watch checks new and changed records against rules. This example sends
 alerts for a severity score (CVSS) of 9 or higher, even for products outside
 your inventory. For scan findings alone, see [scan notifications](USER_GUIDE.md#11-teams-notifications).
 
-Use an HTTPS webhook that accepts JSON from CVEBeacon. If you use email
-or chat instead, choose a [channel](WATCH.md#channels) and use its name
-in both the rule and the test.
+Use a private HTTPS address that accepts messages in JSON (a webhook).
+For [email or chat](WATCH.md#channels), use that channel's name in the rule and test.
 
-1. Create an empty file named `hook-url` beside `cvebeacon.toml`. On Linux,
-   run `chmod 600 hook-url` before adding the URL. On Windows, restrict
-   access to your account and administrators.
-2. Save just the webhook URL on one line in that file. Keep it private.
-3. Append these lines to the quick start's `cvebeacon.toml`. Keep the
-   existing inventory section.
+1. Create `hook-url` beside `cvebeacon.toml`. On Linux run `chmod 600 hook-url`.
+   On Windows restrict it to your account and administrators.
+2. Save only the URL on one line. Append the following to `cvebeacon.toml`.
 
 ```toml
 [watch]
@@ -68,31 +64,22 @@ cvebeacon schedule install --every 4 --command both --dry-run
 ```
 
 Check for `every 4 hours`, your configuration path and a command ending
-in `run`. It scans the inventory first, then runs Watch. Stop if the preview
-warns that you would replace another installation's schedule. If the plan is
-right, run the following and answer `y` when asked.
+in `run` (scan then Watch). Stop if another installation would lose its schedule.
+Otherwise install, answer `y` and check the interval.
 
 ```console
 cvebeacon schedule install --every 4 --command both
 cvebeacon schedule status
 ```
 
-Expect `installed` and the same interval. If the schedule is missing,
-check the account and scheduler permissions. Windows runs this task only
-while you are signed in. See [scheduling](SCHEDULING.md#fixed-times) for
-logged-out runs.
+If missing, check the account and scheduler permissions. On Windows stay
+signed in or set up [logged-out runs](SCHEDULING.md#fixed-times).
 
 ### Add a viewer and back up
 
-```console
-cvebeacon users add reader
-cvebeacon users list
-```
-
-Enter a different password twice and share it privately with the new user.
-Expect `added reader`. The list shows `admin` and `member`, both enabled.
-On a fresh installation the member has the `viewer` role. They can read
-findings but cannot run scans or manage users.
+Optional on a fresh installation. Run `cvebeacon users add reader`, enter
+a different password twice and share it privately. Check `cvebeacon users list`.
+The new `member` can view findings but cannot start scans or manage users.
 
 ```console
 cvebeacon backup create
@@ -104,46 +91,46 @@ Copy the ID after `created`. Replace `BACKUP_ID` below with that ID.
 cvebeacon backup verify BACKUP_ID
 ```
 
-Look for `verified` and `managed data included`. If managed data failed,
-fix the reported problem and create a new backup. Keep the backup private.
-Copy `inventory.csv` and `hook-url` separately to protected storage.
-See [backup and restore](BACKUP.md) for what is included.
-
-On Linux, run `chmod 600 cvebeacon.toml` after editing it. If other users can
-write the file, the dashboard log says that Web inventory maintenance is off
-and names the file.
-
-```console
-cvebeacon serve
-```
-
-Open `http://127.0.0.1:8787` on this computer. Sign in as `admin` and
-check **Users** for the viewer role. The viewer should see **Home** without
-**Users**. Ctrl+C stops the dashboard. Scheduled runs continue separately.
+Expect `verified` and `managed data included`. Fix any failure and back up again.
+Keep the [whole backup folder](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss)
+in private storage off the server. Copy the shared inventory and `hook-url` separately.
 
 ## Dashboard setup
 
-Follow **Getting started** on Home. Inventory comes first if configured,
-already present or explicitly enabled with `[inventory] managed = true`.
-The wizard sets this even for Watch alone. You can skip the upload for Watch.
-Download Watch data, test an alert channel and choose a rule. With no inventory
-or explicit managed setting, the inventory step appears here. Then set a
-schedule and make a backup.
+For a **new** installation with uploads, follow the [quick start](../README.md#quick-start)
+through opening the data folder. Save this as `cvebeacon.toml` (UTF-8 without a byte order mark).
 
-To add an inventory, open **Clients → Inventory** and choose **Add inventory**.
-The Client field defaults to **No client**. A client profile is optional.
-The inventory step is Done when a configured file exists, an enabled managed
-inventory file exists, or an enabled web snapshot directory contains a snapshot
-file. Its detail reads “An inventory is set up.” The check does not read the
-inventory. If a snapshot folder cannot be listed, Home shows Unknown; individual
-snapshots that fail validation are skipped and make the scan incomplete. Scan
-status appears at the top of Home. **Done** does not guarantee complete vulnerability coverage or
-that a person received a test alert. See the [dashboard guide](DASHBOARD.md).
+```toml
+[inventory]
+managed = true
 
-For guided channel setup, open **Configuration → Alert channels → Guided
-setup**, choose the channel type, enter its details, review the change and save
-it. You can then send a test message. Use the full channel form for additional
-settings.
+[watch]
+enabled = true
+```
+
+On Linux run `chmod 600 cvebeacon.toml`. Run `cvebeacon serve` and leave it open.
+On a trusted computer, immediately open `http://127.0.0.1:8787/bootstrap`.
+The first person there controls the dashboard. Never expose it through a proxy.
+Create the administrator with a unique password of at least 12 characters and sign in.
+
+1. **Home → Add inventory**. [Upload one file per client](USER_GUIDE.md#inventory-and-clients).
+   Check **Rows will be saved under**. To clear an automatic choice, select
+   **Use No client instead**. Save and repeat for each client.
+2. **Run a scan now for all clients**. Wait for the result. Check **Clients**
+   for affected advisories and incomplete checks, then **Findings** for reasons.
+3. **Configuration → Alert channels → Guided setup**. Choose a destination,
+   review, save and send a test. Check that it arrived.
+4. **Configuration → Alert rules**. Name a rule, include a condition and select
+   the channel. Review and save. **Operations → Watch run** sets the starting
+   point. Later runs check for changes, including products outside your inventory.
+5. **Schedule**. Check the times and choose **Both** to scan and run Watch.
+   Check for an existing schedule before choosing **Install schedule**.
+6. **Backups → Create backup**. Wait for completion, return to **Backups**
+   and choose **Verify**. [Copy the backup and omitted keys](BACKUP.md) off the server.
+
+“An inventory is set up.” means a file exists. If a snapshot folder cannot be listed, Home shows Unknown;
+individual snapshots that fail validation are skipped and make the scan incomplete.
+Check [Home](DASHBOARD.md#home-setup-checklist) for scan and Watch status.
 
 ## Setup wizard
 
@@ -169,11 +156,8 @@ before starting the dashboard. Keep the configuration the wizard wrote.
 2. **Inventory.** The file path and format, defaulting to the extension. The
    file is loaded once so a bad path or format can be corrected immediately,
    or skipped and fixed later. Paths in the file are relative to the
-   configuration directory. With dashboard setup, this is the first asset
-   step. Add an inventory and check the destination beside **Save inventory**.
-   If the file selected a client, choose **Use No client instead** to leave
-   the list unassigned. For a single new name, choose **Create client** or
-   **Use No client** to return to the save options and enable Save.
+   configuration directory. See [dashboard uploads](USER_GUIDE.md#inventory-and-clients)
+   for client assignment.
 3. **Watch sources.** NVD, EUVD, CISA KEV, EU KEV, EPSS and CVE List V5 are enabled by
    default; NVD cannot be disabled. Disabling EPSS warns that `epss_min` rules
    will be unavailable. Disabling both KEV catalogs or EUVD warns that the

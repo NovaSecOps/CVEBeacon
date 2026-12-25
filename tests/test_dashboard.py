@@ -511,6 +511,19 @@ def test_server_binding_and_debug_disabled(setup, monkeypatch, capsys, host, por
     assert str(port) in capsys.readouterr().out
 
 
+def test_busy_dashboard_port_suggests_another_local_port(setup, monkeypatch):
+    import waitress
+
+    def busy(*args, **kwargs):
+        raise OSError("address in use")
+
+    monkeypatch.setattr(waitress, "create_server", busy)
+    with pytest.raises(CVEBeaconError) as error:
+        dashboard.serve(setup[0])
+    assert "8787" in str(error.value)
+    assert "start it again with --port 8788" in str(error.value)
+
+
 @pytest.mark.parametrize("host,port", [("", 8787), ("host/path", 8787), ("127.0.0.1", 0), ("127.0.0.1", 65536)])
 def test_invalid_bind_options(setup, host, port):
     with pytest.raises(CVEBeaconError):

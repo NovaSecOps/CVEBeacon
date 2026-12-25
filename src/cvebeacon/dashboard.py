@@ -1818,7 +1818,11 @@ def serve(config: AppConfig, *, host="127.0.0.1", port=8787, allow_unauthenticat
     try:
         server = create_server(app, host=host, port=port, threads=4, expose_tracebacks=False, max_request_body_size=app.config["MAX_CONTENT_LENGTH"] or 8192)
     except OSError as exc:
-        raise CVEBeaconError("dashboard could not bind the requested address and port") from exc
+        alternative = 8788 if port == 8787 else 8787
+        raise CVEBeaconError(
+            f"dashboard could not bind to {host} port {port}. Check the address and whether the port is in use. "
+            f"To use another port on this computer, start it again with --port {alternative}."
+        ) from exc
     address = f"[{host}]" if ":" in host else host
     print(f"CVEBeacon dashboard listening at http://{address}:{port}", flush=True)
     jobs = app.extensions["dashboard_jobs"]

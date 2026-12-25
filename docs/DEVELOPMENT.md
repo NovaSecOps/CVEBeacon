@@ -62,7 +62,7 @@ python -m venv .venv
 .venv/bin/python -m pip install '.[dev]' ./extensions ./automation
 ```
 
-On Windows, use `.venv\Scripts\python.exe` in place of `.venv/bin/python`.
+On Windows, use `.\.venv\Scripts\python.exe` in place of `.venv/bin/python`.
 
 ## Tests
 

@@ -3608,6 +3608,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
                 set_table(candidate, path, row if row is not None else {})
+            if section == "inventory" and get_table(document, "inventory").get("path"):
+                inventory = candidate["inventory"]
+                if not (inventory.get("path") or inventory.get("web_snapshots") or current_config.watch.enabled):
+                    # The checked default must be explicit to allow the first upload without a file.
+                    inventory.setdefault("managed", True)
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
                 row for row in rows if row is not None and row.get("name")
