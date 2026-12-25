@@ -33,6 +33,10 @@ HISTORY_LIMIT = 5
 class ManagedInventoryCollision(InventoryValidationError):
     """An asset ID belongs to multiple inventory files."""
 
+    def __init__(self, issues, asset_id=None):
+        super().__init__(issues)
+        self.asset_id = asset_id
+
 
 class InventoryRevisionConflict(ConfigurationError):
     """The inventory changed after the caller prepared its candidate."""
@@ -53,6 +57,11 @@ def normalized_client(value):
 def client_key(value):
     """Normalize managed names without changing existing web asset filenames."""
     return web_client_key(normalized_client(value))
+
+
+def inventory_owner(name):
+    """Distinguish a client named No client from the unassigned list."""
+    return f"Client “{name}”" if name.casefold() == "no client" else name or "No client"
 
 
 def _names(directory):
@@ -140,11 +149,23 @@ def _read_managed_file(path, data):
     return rows
 
 
+def _list_revisions(directory, configured):
+    # A reader without the scan lock can overlap publication of several lists.
+    revisions = {}
+    for path in inventory_files(directory, configured=configured):
+        try:
+            info = path.lstat()
+        except OSError:
+            raise StateError(UNREADABLE_LISTS) from None
+        revisions[path] = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return revisions
+
+
 def append_managed_inventory(assets, directory, *, configured=None, users_path=None, warnings=None, candidate=None):
     merged = list(assets)
-    seen = {asset.asset_id.casefold(): asset.client or "No client" for asset in assets}
+    seen = {asset.asset_id.casefold(): asset.client for asset in assets}
     recover(directory, users_path)
-    paths = inventory_files(directory, configured=configured)
+    paths = _list_revisions(directory, configured)
     if paths:
         private_directory(directory, owner_only=True)
 
@@ -152,16 +173,17 @@ def append_managed_inventory(assets, directory, *, configured=None, users_path=N
         for asset in rows:
             key = asset.asset_id.casefold()
             if key in seen:
-                owner = asset.client or "No client"
                 raise ManagedInventoryCollision([ValidationIssue(
-                    f"An asset ID is shared by clients {seen[key]!r} and {owner!r} in different inventory files. "
+                    f"An asset ID is shared by clients {inventory_owner(seen[key])!r} and "
+                    f"{inventory_owner(asset.client)!r} in different inventory files. "
                     "Give each asset a unique ID."
-                )])
-            seen[key] = asset.client or "No client"
+                )], key)
+            seen[key] = asset.client
         merged.extend(rows)
 
+    candidates = {candidate[0]: candidate[1]} if isinstance(candidate, tuple) else candidate or {}
     for path in paths:
-        if candidate is not None and path == candidate[0]:
+        if path in candidates:
             continue
         try:
             rows = _read_managed_file(path, read_bytes(path))
@@ -180,15 +202,10 @@ def append_managed_inventory(assets, directory, *, configured=None, users_path=N
                 warnings.append(message)
             continue
         merge(rows)
-    if candidate is not None:
-        candidate_path, candidate_rows = candidate
-        if candidate_path.name == f"{UNASSIGNED_KEY}.json":
-            candidate_rows = read_unassigned_inventory(encode_records(candidate_rows))
-        else:
-            candidate_rows = read_inventory(encode_records(candidate_rows))
-            if client_key(candidate_rows[0].client) != candidate_path.stem:
-                raise ValueError("file key does not match the client label")
-        merge(candidate_rows)
+    if not candidate and (pending_exists(directory) or paths != _list_revisions(directory, configured)):
+        raise StateError("The client lists changed while being read. Try again.")
+    for path, rows in candidates.items():
+        merge(_read_managed_file(path, encode_records(rows)))
     return merged
 
 
@@ -279,6 +296,7 @@ def publish_managed_inventory(
     profile=None,
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     sync=None,
     sync_client=None,
@@ -301,10 +319,28 @@ def publish_managed_inventory(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof,
             mode=mode, client=client, profile=profile, restore_stamp=restore_stamp,
             precondition=precondition, after_publish=after_publish, sync=sync, sync_client=sync_client,
-            system=system, extra_detail=extra_detail, audit_mode=audit_mode,
+            system=system, extra_detail=extra_detail, audit_mode=audit_mode, before_commit=before_commit,
         )
     finally:
         lock.release()
+
+
+def check_candidates(config, candidates):
+    from .inventory import load_inventory
+
+    try:
+        load_inventory(
+            config.inventory_for_management(),
+            snapshot_directory=config.database_path.parent / "web-inventory",
+            managed_candidate=candidates,
+        )
+    except ManagedInventoryCollision:
+        raise
+    except (InventoryValidationError, OSError, ValueError, StateError) as exc:
+        raise ConfigurationError(
+            "The other inventories could not be checked. Ask an administrator to run "
+            "cvebeacon inventory validate and fix any errors before you save again."
+        ) from exc
 
 
 def _publish_locked(
@@ -328,6 +364,7 @@ def _publish_locked(
     audit_mode=None,
     blank_only=False,
     before_commit=None,
+    batch=None,
 ):
     """Publish through the journal; the caller holds the inventory operation lock.
 
@@ -336,9 +373,10 @@ def _publish_locked(
     no-client dashboard pages, which must not change rows that name a client.
     Client profiles and web sync state are staged only for client targets.
     ``before_commit`` runs inside the account transaction and may raise to cancel.
+    With a batch, collect changes for joint validation and staging under the same lock.
     """
     from .client_archive import require_no_unfinished_archive
-    from .inventory import MAX_CONTRACT_ROWS, load_inventory
+    from .inventory import MAX_CONTRACT_ROWS
 
     if system:
         from .watch.users import UserStore
@@ -385,11 +423,12 @@ def _publish_locked(
         except ConfigurationError as exc:
             raise InventoryRevisionConflict(str(exc)) from exc
     # Readers skip a current file that is still linked in its archive, so its asset IDs look free.
-    for other in directory.glob("*.json"):
-        if other.lstat().st_nlink > 1:
-            require_no_unfinished_archive(config, other.stem)
-    recover(directory, users.path)
-    private_directory(directory, owner_only=True)
+    if not batch:
+        for other in directory.glob("*.json"):
+            if other.lstat().st_nlink > 1:
+                require_no_unfinished_archive(config, other.stem)
+        recover(directory, users.path)
+        private_directory(directory, owner_only=True)
     try:
         previous = read_bytes(path)
     except FileNotFoundError:
@@ -482,9 +521,14 @@ def _publish_locked(
                 "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
             ) from exc
     if mode == "add" and previous_assets is not None:
-        if not is_unassigned:
+        if not is_unassigned or blank_only:
             seen = {asset.asset_id.casefold() for asset in previous_assets}
-            if any(asset.asset_id.casefold() in seen for asset in proposed):
+            duplicate = next((a.asset_id.casefold() for a in proposed if a.asset_id.casefold() in seen), None)
+            if duplicate and (batch is not None or is_unassigned):
+                raise ManagedInventoryCollision([ValidationIssue(
+                    f"This asset ID is already in {inventory_owner(client or '')}. Use unique IDs or choose Replace."
+                )], duplicate)
+            if duplicate:
                 raise ConfigurationError(
                     "An uploaded asset ID is already in this client's inventory. "
                     "Use unique IDs to add rows, or choose Replace if you intend to remove assets not in this file."
@@ -502,19 +546,8 @@ def _publish_locked(
         rows = []
     else:
         rows = read_unassigned_inventory(data) if is_unassigned else read_inventory(data, client=client)
-        try:
-            load_inventory(
-                config.inventory_for_management(),
-                snapshot_directory=config.database_path.parent / "web-inventory",
-                managed_candidate=(path, rows),
-            )
-        except ManagedInventoryCollision:
-            raise
-        except (InventoryValidationError, OSError, ValueError, StateError) as exc:
-            raise ConfigurationError(
-                "The other inventories could not be checked. Ask an administrator to run "
-                "cvebeacon inventory validate and fix any errors before you save again."
-            ) from exc
+        if batch is None:
+            check_candidates(config, (path, rows))
 
     changes = {"current": (path, data)}
     if not is_unassigned and sync is None and not system:
@@ -549,6 +582,9 @@ def _publish_locked(
               **(extra_detail or {})}
     if data is not None:
         detail["revision"] = hashlib.sha256(data).hexdigest()
+    if batch is not None:
+        batch[path.stem] = detail, changes, sync_client
+        return rows
     sync_directory(directory.parent)
     try:
         with users.transaction() as db:
@@ -560,11 +596,11 @@ def _publish_locked(
                     users.require_permission_in(db, proof, "view")
                 except ConfigurationError as exc:
                     raise InventoryPermissionDenied() from exc
-            if before_commit is not None:
-                before_commit()
             event = "inventory_saved" if data is not None else "inventory_removed"
             sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
             stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
+            if before_commit is not None:
+                before_commit()
     finally:
         recover(directory, users.path)
     if after_publish is not None:
@@ -582,6 +618,7 @@ def publish_unassigned_inventory(
     mode="replace",
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     blank_only=False,
 ):
@@ -600,7 +637,7 @@ def publish_unassigned_inventory(
         return _publish_unassigned_locked(
             config, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
             restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
-            blank_only=blank_only,
+            blank_only=blank_only, before_commit=before_commit,
         )
     finally:
         lock.release()
@@ -616,6 +653,7 @@ def _publish_unassigned_locked(
     mode="replace",
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     blank_only=False,
 ):
@@ -629,7 +667,7 @@ def _publish_unassigned_locked(
         return _publish_locked(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
             restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
-            blank_only=blank_only,
+            blank_only=blank_only, before_commit=before_commit,
         )
     except InventoryRevisionConflict as exc:
         if blank_only:
