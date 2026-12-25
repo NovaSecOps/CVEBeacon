@@ -3,7 +3,9 @@
 {% block title %}Error · CVEBeacon{% endblock %}
 {% block content %}
 {{ page_header('This request could not be completed') }}
-{% if restore_blocked %}
+{% if call_error %}
+{% call callout('warning', 'Call entry not saved') %}<p>{{ call_error }}</p><a href="{{ url_for('findings') }}">Reload Findings</a>{% endcall %}
+{% elif restore_blocked %}
 <p>Changes are paused until the restore finishes.</p>
 {% elif code == 404 and request.args.web %}
 {% call callout('info', 'This detection has changed') %}<p>A newer detection may have replaced this entry. Open <a href="{{ url_for('web.products', client=request.args.client) }}">Products</a> and choose <strong>Check</strong> again.</p>{% endcall %}

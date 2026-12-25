@@ -16,9 +16,8 @@ Keep the original untouched. Use only a trusted copy on the same operating syste
 Install [CVEBeacon 0.8.0 or later](UPGRADING.md) for `backup import`.
 On both servers, stop the dashboard, timers, updater and all other writers.
 
-1. **Start empty.** As the service account, open a terminal in a new private folder.
-   Run commands here. Skip setup, first runs and administrator creation. In [Docker](CONTAINERS.md),
-   use `/config` and writable configuration, key and state folders in a one-off container.
+1. **Start empty.** Use a new private folder as the service account. Skip setup, first runs and administrator creation.
+   In [Docker](CONTAINERS.md), use `/config` and writable configuration, key and state folders in a one-off container.
 2. **Copy the whole ID folder elsewhere**, including `secrets/` if present, or unpack
    a trusted tar or tar.gz into an empty folder. Use private local copies owned by the
    service account (Linux folders 700, files 600, Windows owner-only ACLs).
@@ -35,22 +34,23 @@ On both servers, stop the dashboard, timers, updater and all other writers.
    entry's `file` to its `references`. For `watch.channels.hook.url`, copy the numbered
    file unchanged to the new `url_file` for `hook`. Recover or reissue omitted keys.
 
-Import saves **your edited configuration**. Allow [extra space](#compress-scan-history).
-Run one command at a time. Stop on errors or missing files.
+Import saves **your edited configuration**. Allow [extra space](#compress-scan-history). Stop on errors or missing files.
 
 ```console
 cvebeacon backup import COPY
 cvebeacon backup verify BACKUP_ID
 ```
 
-Check the store and data folder after `imported`. Expect `verified`, the right database
-count and, if used, `managed data included`. Stop if paths or counts are wrong.
-**Restore** only after checking the date and keys. Answer `y` and wait for `restored`
-and, if included, `Managed files restored`. Skip checks for features you never used.
+After `verified`, stop if paths, database count, date or keys are wrong. With `managed data not included`
+(all backups through 0.3.0), find the matching folder copies first. Otherwise expect `managed data included`.
+Confirm with `y` and wait for `restored` and, if included, `Managed files restored`.
 
 ```console
 cvebeacon backup restore BACKUP_ID
 ```
+
+If managed data was omitted, put back `inventories/`, `web-assets/` and `web-inventory/` beside the
+state database. Keep hidden files and owner-only permissions. Skip checks for features you never used.
 
 ```console
 cvebeacon doctor --allow-watch-only --local-state
@@ -272,6 +272,18 @@ even if the dashboard keeps its current accounts. The saved alert history
 and people's decisions remain in their respective databases. Run a fresh
 scan and make a new decision to dismiss a finding again. An automatic
 rollback preserves the previous work lists.
+
+Client calls and their audit records travel with the account database,
+including in compressed and imported backups. Dashboard restore keeps live
+entries. Command-line restore can replace them with the saved copy and lose
+newer entries. Keep the safety backup. After restoring scan history, run a
+new scan. Earlier calls stay in Audit and do not become current again.
+Restoring an archived client also requires a fresh scan.
+
+Keep a verified backup before switching versions. Version 0.9.0 preserves
+call entries and lists them as **Other recorded action** in Audit. It has
+no call buttons. On returning to a version with client calls, Findings checks
+the latest matches again.
 
 ### What happens to managed files
 

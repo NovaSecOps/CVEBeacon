@@ -270,6 +270,43 @@ Starting a retry leaves that warning in place until the scan saves a result.
 
 An earlier **Not affected** result cannot rule out a current problem.
 
+### Who is calling the client?
+
+On **Findings**, check the call status above **Evidence and assessment**.
+Refresh an old tab before calling. **Unclaimed** means there is no current
+entry here. Someone may still have called. Check with the team if in doubt.
+
+1. Choose **I'll call** and wait for **Calling** with your name. If someone
+   else took the call, check with them. Use **Release call** after a missed
+   call or voicemail. An unfinished claim expires after 24 hours.
+   If your session ends while saving, sign in and check Findings again.
+2. Choose **I spoke to the client** after a conversation, with or without a
+   prior claim. Email, voicemail and internal checks do not count.
+3. Use **Undo entry** for a mistake. Only the caller can finish a claim.
+   The caller or an administrator can release a claim or undo an entry.
+
+Named accounts with `view` can see names and UTC times. Changes also need
+`report`. The default operator and administrator can make entries.
+One entry covers one named client and one exact CVE across all matching
+assets, including dismissed findings. **View all matches** removes other filters.
+Unassigned assets and advisories without a single clear CVE have no buttons.
+
+A newer scan with the same matches and Watch data keeps the entry. When
+either changes, check the earlier call under **Unclaimed** before calling
+again. Even a revised CISA deadline can move a call there. Watch can also
+receive a score or an exploitation listing before the full CVE record.
+EPSS and routine timestamp changes alone leave calls in place.
+
+Run a fresh scan after moving, renaming or restoring a client. Reusing an
+archived name and the same asset IDs does not transfer calls. A change in
+capitalization alone keeps the same client. If the original asset or its
+history no longer matches, look in **Audit** for earlier calls.
+
+**Audit** records **Call taken**, **Spoke to client** and **Call entry cleared**
+with the client and CVE. Audit exports include these actions. Protect the
+account database. The audit check cannot detect direct changes to the
+references that select current entries.
+
 ### Dismiss or reopen a finding
 
 **Findings** starts on **All**. **Open work** hides dismissed findings.

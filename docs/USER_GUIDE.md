@@ -553,6 +553,13 @@ cvebeacon asset asset-001
 
 These commands print JSON and do not mutate scheduled finding fingerprints or notification delivery state. Manual investigation therefore cannot suppress a later monitoring alert.
 
+### Coordinate a client call
+
+On **Findings**, use [Client call](DASHBOARD.md#who-is-calling-the-client)
+to see who will call about one CVE or who spoke to that client. A conversation
+does not confirm a fix or mark the CVE as **Reported to clients**. It leaves
+alerts, work lists, risk totals, ticket text and client reports unchanged.
+
 ### Keep a checked finding off the work list
 
 On **Findings**, select **Dismiss**. Give a reason, explain it in one line

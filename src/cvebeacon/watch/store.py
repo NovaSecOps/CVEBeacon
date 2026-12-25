@@ -1051,11 +1051,40 @@ class WatchStore:
                 ((identifier,) for identifier in sorted(set(identifiers))),
             )
 
+    @staticmethod
+    def _view_policy(catalogs):
+        return ",".join(sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES)))
+
+    def view_revisions(self, identifiers, catalogs):
+        """Only a synchronized policy can distinguish a scan-only CVE from missing data."""
+        with self.read() as db:
+            db.text_factory = decode_text
+            rows = db.execute("""SELECT j.value,c.cve_id,v.fingerprint,v.updated_at
+                FROM json_each(?) j JOIN watch_meta m ON m.key='view_policy' AND m.value=?
+                LEFT JOIN watch_cve c ON c.cve_id=j.value LEFT JOIN watch_view v ON v.cve_id=j.value""",
+                (canonical_json(list(identifiers)), self._view_policy(catalogs)))
+            revisions, missing = {}, []
+            sources = sorted(catalogs)
+            for key, known, fingerprint, stamp in rows:
+                if known is None and fingerprint is None:
+                    missing.append(key)
+                elif (known and isinstance(fingerprint, str) and len(fingerprint) == 64
+                      and all(c in "0123456789abcdef" for c in fingerprint) and self._parse_timestamp(stamp)):
+                    revisions[key] = sources, fingerprint, stamp
+            # KEV and EUVD can arrive before a CVE has a stored view. Use the same
+            # batch merge, preserving the scan-only revision when it adds nothing.
+            if missing:
+                # Identifiers are excluded from fingerprints.
+                base = WatchRecord("", "published")
+                records = dict.fromkeys(missing, (base, _nvd_content(base)))
+                empty = build_view(base).fingerprint()
+                for key, value in self._nvd_fingerprints(db, records, catalogs).items():
+                    revisions[key] = sources, None if value == empty else value
+            return revisions
+
     def apply_view_policy(self, catalogs: Sequence[str]) -> tuple[str, ...]:
         """Recompute stored views when the configured source selection changes."""
-        policy = ",".join(
-            sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES))
-        )
+        policy = self._view_policy(catalogs)
         self.initialize()
         now = _timestamp(self._clock)
         touched_ids: list[str] = []

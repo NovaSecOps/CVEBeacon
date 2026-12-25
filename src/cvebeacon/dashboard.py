@@ -25,6 +25,7 @@ from . import restore_marker
 from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
 from .applicability import VERSION_UNKNOWN_REASON
+from .client_calls import finding_ids
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
@@ -457,7 +458,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         TRUSTED_HOSTS=None if wildcard else list({host, "localhost", "127.0.0.1", "[::1]"}),
     )
     store = StateStore(config.database_path)
-    from . import dashboard_decisions as decisions
+    from . import dashboard_calls, dashboard_decisions as decisions
     from .dashboard_home import HomeContextCache
     from .dashboard_watch import register_watch
     app.extensions["client_asset_counts"] = HomeContextCache()
@@ -886,10 +887,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["assets"] = []
         return data
 
-    def finding_ids(vuln):
-        return {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"),
-                                    *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
-
     @app.template_global()
     def finding_counts(*, cve=None, client=None):
         """Use the same visible rows and client assignments as the two Findings links."""
@@ -917,6 +914,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return None
 
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
+    dashboard_calls.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now, db):
         """Say which findings are for the current inventory and the latest scan."""
@@ -1194,6 +1192,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
             mark_findings(page_rows, data, now, db)
+            call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
+                         if web_asset and page_rows and g.accounts else data)
+            dashboard_calls.attach(config, users, db, call_data, page_rows, now)
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         # Older Coverage links use applicability. Keep the finding filter separate on round trips.
@@ -1689,7 +1690,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     parts.extend((count(data["results"], "result"), count(data["errors"], "error")))
             else:
                 parts = [data["client"] or "Unassigned"]
-                if action in {"client_deleted", "client_restored"}:
+                if action.startswith("contact_"):
+                    parts.append(data["cve"])
+                elif action in {"client_deleted", "client_restored"}:
                     parts.append(count(data["files"], "file"))
                 elif action in {"inventory_saved", "inventory_removed"}:
                     rows = count(data["row_count"], "row")
