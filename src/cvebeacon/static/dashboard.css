@@ -543,7 +543,7 @@ th, td { padding: 12px 14px; vertical-align: top; border-bottom: 1px solid var(-
 th { background: var(--surface-2); font-size: .8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
 td { min-width: 100px; }
 tbody tr:hover { background: var(--surface-2); }
-tr:last-child > td { border-bottom: 0; }
+tr:last-child > td, tbody tr:last-child > th { border-bottom: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Bare tables outside a wrapper still read as a table. */
 main > table { background: var(--surface); border: 1px solid var(--border); }
@@ -697,6 +697,7 @@ dt .help, dd .help { display: block; margin-top: 2px; }
 
 /* Details and inline help */
 details { margin: var(--space-3) 0; }
+.compact-table td > details { margin-block: var(--space-1) 0; }
 summary { cursor: pointer; color: var(--link); }
 details.disclosure { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: var(--space-3) var(--space-4); }
 details.disclosure > summary { font-weight: 600; }
@@ -1318,4 +1319,7 @@ main:has(.configuration-form, .config-index, .channel-setup) :focus { scroll-mar
 @media (min-width: 641px) {
   .alert-table td:is(:first-child, :nth-child(5), :nth-last-child(-n+2)) { width: 1%; white-space: nowrap; }
   .cve-summary dl { grid-template-columns: 35% minmax(0, 1fr); }
+}
+@media (min-width: 1100px) {
+  .alert-table thead th { overflow-wrap: break-word; }
 }
