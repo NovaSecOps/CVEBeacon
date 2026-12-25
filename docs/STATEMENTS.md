@@ -12,7 +12,9 @@ cvebeacon --config cvebeacon.toml watch statement CVE-2026-1234 \
 
 The CVE must already be stored. A missing CVE exits with status `2` and asks for
 `watch sync`. Without `--template` the command uses the built-in Markdown
-template shipped with the package.
+template shipped with the package. Its **Listed in CISA or EU KEV** line
+reports catalog membership. A source can report active exploitation even
+when neither catalog lists the CVE. Review any custom label for `${kev}`.
 
 ## Templates
 

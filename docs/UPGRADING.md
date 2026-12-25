@@ -4,7 +4,7 @@ If you are starting with a backup on an empty server, follow
 [Moving to a new server or starting again after a loss](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
 
 Find the executable and config in the actual job or service. Record their paths.
-From 0.4.0 check that executable with `cvebeacon --version` (for example `cvebeacon 0.7.0`).
+From 0.4.0 check that executable with `cvebeacon --version` (for example `cvebeacon 0.8.0`).
 On Windows use `.\cvebeacon.exe --version`. For Compose run `docker compose run --rm run --version`
 beside the deployed `compose.yml`. First confirm that the local image matches
 the one used by the running services. A reused tag can point to another release.
@@ -13,13 +13,14 @@ the one used by the running services. A reused tag can point to another release.
 If you use the dashboard, also check its version and PID on the host. In PowerShell run
 `Invoke-RestMethod http://127.0.0.1:8787/healthz`. Resolve any mismatch before continuing.
 
-From 0.2.6 onward you can go straight to 0.8.0. **Before downtime**, read
+From 0.2.6 onward you can go straight to 0.9.0. **Before downtime**, read
 from your installed version through each later row, working up the table.
 Plan changes now. Follow the upgrade steps below before editing files.
 Skip the “Going back” sections unless you are returning to an older release.
 
 | Installed version | Start here |
 | --- | --- |
+| 0.8.x | [Client lists, CVE evidence and alert text](#upgrading-from-08x-to-090) |
 | 0.7.x | [Backups, schedules and account audit](#upgrading-from-07x-to-080) |
 | 0.6.x | [Watch output and schedule checks](#upgrading-from-06x-to-070) |
 | 0.5.x | [0.6.0 changes and paused schedules](#upgrading-from-05x-to-060) |
@@ -48,17 +49,17 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    Hold new requests. Do not start the path unit yet. Check for pending requests,
    an active updater or an unfinished transaction. Resolve these before proceeding.
    With runtime `[update] enabled = true` run `cvebeacon --config CONFIG update check`.
-   With checks off the result can be cached. Look for `"available": "0.8.0"`.
+   With checks off the result can be cached. Look for `"available": "0.9.0"`.
    Stop if the target differs. An advertised version still needs signature verification.
    If the release list is too large on 0.2.6, use the [single-release check](#upgrading-from-02x-to-030) instead.
 2. [Stop jobs](#stop-jobs) and [back up](#back-up). Restart only the old dashboard
    for apply. Keep it idle and leave timers and external jobs stopped.
-3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.8.0`.
-   Alternatively request **0.8.0** once through [Updates](#enable-checking-and-applying)
+3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.9.0`.
+   Alternatively request **0.9.0** once through [Updates](#enable-checking-and-applying)
    with the watcher running. The updater verifies the release, stops configured timers
    and the dashboard, takes a snapshot, installs, migrates and checks health.
    Previously active timers can catch up immediately on success.
-4. Expect CLI JSON with `"result": "updated"` and `"version": "0.8.0"`.
+4. Expect CLI JSON with `"result": "updated"` and `"version": "0.9.0"`.
    In **Updates**, wait for the result. A waiting request is still pending.
    For [refusals](#when-an-update-is-refused), failures or finalization warnings,
    [check recovery](#transaction-and-rollback) before doing anything else.
@@ -71,7 +72,7 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    before using any file. Keep the current environment intact.
 2. [Stop jobs](#stop-jobs), then [back up](#back-up). Keep writers stopped throughout the update.
 3. [Install the wheels](#install-the-wheels) in a fresh environment. Expect `No broken requirements found.`
-4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.8.0` and healthy local state.
+4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.9.0` and healthy local state.
    If a step fails, keep scheduling off and [return to the previous release](#return-to-the-previous-release).
 
 ## Docker
@@ -88,7 +89,7 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    `docker pull ghcr.io/novasecops/cvebeacon@sha256:DIGEST`. Check the printed digest.
    Set each Core `image` to that reference. For local builds use a trusted checkout
    and a fresh tag. Check the build context before building from a copied Compose file.
-4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.8.0`.
+4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.9.0`.
    Follow [Check the release](#check-the-release) with the same prefix. At the dashboard step, start it
    with `docker compose up -d --no-build dashboard` if used. Check health inside the container
    because the endpoint accepts only loopback requests. Use this in place of `curl`.
@@ -112,9 +113,9 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    host with `Get-FileHash .\cvebeacon-windows-x64.zip -Algorithm SHA256` against
    the authenticated list before extraction.
 3. In PowerShell, extract into a new directory with
-   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.8.0`.
+   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.9.0`.
    From the new folder run `.\cvebeacon.exe --help`
-   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.8.0`.
+   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.9.0`.
    For Python, skip ZIP extraction and [install the wheels](#install-the-wheels)
    with trusted Windows dependencies. Skip shell activation and use
    `.\.venv\Scripts\python.exe -m pip` for both pip commands. Use
@@ -198,7 +199,7 @@ Copy the whole ID directory from the store (default `backups/` beside the state 
 **After backup**, keep the original recovery set intact. Correct incompatible
 settings and inventory files now, with writers stopped. On 0.4.0 run the
 [installed doctor's checks](#upgrading-from-04x-to-050) even when going straight
-to 0.8.0. After repairs stop writers again and take a fresh verified set.
+to 0.9.0. After repairs stop writers again and take a fresh verified set.
 For rollback keep the original set with its matching code and config.
 
 ### Compressed backups
@@ -275,7 +276,7 @@ Never reuse the old `.venv`. Stop on the first error.
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.8.0 cvebeacon-extensions==0.8.0 cvebeacon-automation==0.8.0
+python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.9.0 cvebeacon-extensions==0.9.0 cvebeacon-automation==0.9.0
 python -m pip check
 ```
 
@@ -287,7 +288,7 @@ Keep jobs off. As the service account use the absolute path to the new executabl
 for every command below. An administrator's shell activation does not change a service.
 For Windows use `.\cvebeacon.exe` from the new folder. For [Docker](#docker) use the
 Compose prefix and its version command. Run `cvebeacon --version` first.
-Expect `cvebeacon 0.8.0` before opening data. Skip the next two commands after
+Expect `cvebeacon 0.9.0` before opening data. Skip the next two commands after
 native apply, which runs them for you.
 
 ```console
@@ -330,7 +331,8 @@ before switching releases. For 0.6.0, [check for a waiting first Watch
 summary](#going-back-to-060) before stopping jobs.
 
 1. [Stop jobs](#stop-jobs). Once jobs drain, while the newer dashboard is available,
-   turn off Auto and review pending inventory changes. For 0.3.0 also review
+   turn off Auto and review pending inventory changes. Before returning from 0.9.0,
+   [finish any interrupted save](#going-back-to-080). For 0.3.0 also review
    [archives and sync files](#going-back-to-030) now. Then stop the dashboard.
    Finish any pending restore with the current release before switching. Keep a private
    copy of the newer data. Restoring older copies loses edits and can resend alerts.
@@ -343,7 +345,9 @@ summary](#going-back-to-060) before stopping jobs.
    files. Save them and the [other separate files](#back-up) from the same
    point in time. Keep the matching pre-upgrade recovery set too. A new copy
    cannot make an older release read a newer database schema.
-2. **0.7.0** — [Check backup formats and scripts](#going-back-to-070). Keep the current data and skip the backup restore.
+2. **0.8.0** — [Check client lists and scripts](#going-back-to-080). Keep the current data and skip the backup restore.
+
+   **0.7.0** — [Check backup formats and scripts](#going-back-to-070). Keep the current data and skip the backup restore.
 
    **0.6.0** — Keep the current data and skip the backup restore.
 
@@ -367,14 +371,14 @@ summary](#going-back-to-060) before stopping jobs.
    Keep every other writer stopped.
 
 For a native updater installation, verify the saved release before switching.
-This example returns to 0.7.0.
+This example returns to 0.8.0.
 Substitute the release you are returning to in both commands.
-From 0.4.0 check that `/opt/cvebeacon/releases/0.7.0/.venv/bin/cvebeacon --version`
+From 0.4.0 check that `/opt/cvebeacon/releases/0.8.0/.venv/bin/cvebeacon --version`
 reports the expected release. For earlier versions use the verified release records.
 Use an unused temporary link name.
 
 ```sh
-sudo ln -sT releases/0.7.0 /opt/cvebeacon/previous-link &&
+sudo ln -sT releases/0.8.0 /opt/cvebeacon/previous-link &&
   sudo mv -Tf /opt/cvebeacon/previous-link /opt/cvebeacon/current
 ```
 
@@ -388,6 +392,71 @@ Put back compatible units, drop-ins and `schedule.json` before starting a timer,
 especially for versions before `run --if-due`. Keep paused schedules off.
 Installing cron activates it immediately. Rearm the update watcher only after
 checking for pending requests and deciding to allow updates again.
+
+## Upgrading from 0.8.x to 0.9.0
+
+Upgrade Core and any installed Extensions and Automation together (`>=0.9.0,<0.10`).
+Follow the [steps for your installation](#upgrading-cvebeacon). Settings, database
+schemas and backup formats are unchanged. Keep the existing databases so waiting
+alerts stay queued and sent alerts stay sent.
+
+**Save several client lists together.** In **Add inventory**, leave **No client**
+selected. Match **Client** to the column with the names. With two or more
+distinct names, choose **Save rows under the clients named in the file** or
+**Save all rows under No client**. Check blank names and confirm new clients in the preview.
+When saving by client, blank names go to **No client**. **Add** needs unique
+asset IDs. **Replace** changes only the lists in the file. Each list keeps its
+own history. [Check the upload steps](USER_GUIDE.md#inventory-and-clients).
+Behind a proxy set up from an older sample, files above 6 MB need
+[the larger limit at `/inventory/upload`](HTTPS.md#common-mistakes).
+
+**Check the evidence on a CVE page.** Each source links to its record.
+Missing or uncertain dates show as **date not given**. CVSS scores have no
+date. An older check of one CVE no longer hides a later sync failure.
+**Plain text for a ticket** includes public links
+and up to 20 matching assets. Check client names and asset IDs before sharing.
+Client filters from Alerts and CVE explorer limit the ticket's asset list.
+The rest of the page still covers all clients.
+
+**Check scripts and templates.**
+
+- `inventory validate` can print a `Note:` line after `valid` or `partial`
+  and before `--identities` output. It counts rows to check and shows up to
+  three asset IDs and versions. Blank or unknown versions such as `latest`
+  may need review. `4.x` is literal text. The note leaves data and exit
+  status unchanged. If the lists changed during validation, retry after the save.
+- Watch messages and [webhook version 2](WATCH.md#webhook-document) credit
+  only sources that support the reported status. If EUVD reports active
+  exploitation and NVD reports only proof of concept, `view.exploitation.sources`
+  contains only `EUVD`. Use that field for attribution. The event's `reasons`
+  can still name both sources. The CVE page shows both assessments.
+- A KEV listing can appear in messages without an addition date. In
+  `view.kev.cisa` and `view.kev.eu`, accept an object with `added` set to
+  `null`. A missing listing still gives `null` for the whole object.
+  KEV rules still require an addition date.
+- The built-in [client statement](STATEMENTS.md) replaces “Known exploited”
+  with “Listed in CISA or EU KEV”. Your own templates keep their wording.
+  Even without a date, a listing now gives `yes` for `kev` and an EU listing
+  also gives `yes` for `eu_kev`. A missing listing cannot rule out exploitation.
+
+### Going back to 0.8.0
+
+**0.8.0 and older refuse to start while a save of several client lists is
+unfinished.** In [return step 1](#return-to-the-previous-release), keep writers
+stopped. With 0.9.0, managed inventory enabled and the matching account database,
+open **Inventory** or run `cvebeacon --config CONFIG inventory validate` once
+without a file name. Check all affected lists. If `inventories/.inventory-pending`
+remains, [resolve the unfinished change](BACKUP.md#unfinished-inventory-changes)
+before switching. Never delete the pending files.
+
+Keep the current scan history, Watch, accounts, jobs, client lists and their
+history, `*.web-sync` files and configuration. A paused `schedule.json` can
+stay paused. Select matching 0.8.0 packages. Both versions read ordinary
+and compressed backups. Restoring an older snapshot can lose waiting alerts
+or resend ones already delivered.
+
+Use one upload per client again. Expect the old statement label and source
+credits, no version note and no KEV entry in the webhook for an undated listing.
 
 ## Upgrading from 0.7.x to 0.8.0
 
@@ -762,7 +831,7 @@ installs the larger-list reader. Verify before continuing.
 `release response exceeds the size limit`, the list exceeded 512 KiB.
 Confirm the target version independently from the trusted release notes.
 Complete [native preparation and backup](#native-updater) through step 2.
-In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.8.0`.
+In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.9.0`.
 This requests just that release and still verifies its signature. If that reply
 is also too large, check recovery before using the [manual upgrade](#manual-upgrades).
 
@@ -798,7 +867,8 @@ inside it, ignoring ASCII case.
   `<client-key>.<web-client-key>.web-sync`
 - Journal files: `.inventory-pending`, `.inventory-pending-current`,
   `.inventory-pending-profile`, `.inventory-pending-archive` and
-  `.inventory-pending-sync`
+  `.inventory-pending-sync`. During a save of several lists, `.inventory-pending`
+  is a folder with a separate journal for each list.
 
 Move a configured file with a reserved name outside the folder or rename it to `stock.json`.
 Move it out of `inventories/.archive/` even in a subfolder or via a symlink.

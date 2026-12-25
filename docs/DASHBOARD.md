@@ -1123,7 +1123,7 @@ change scan or delivery state.
   all findings** to expand every list on the current page. Printing includes
   the identifiers on that page. Advisory identifiers without a CVE have no CVE
   link. Client names stay local.
-- **CVE detail:** use the links at the top to jump to findings, sources,
+- **CVE detail:** use the links at the top to jump to evidence, findings, sources,
   scores, events or reporting history. In Summary, hover over a date to see
   the stored value. Times with a time zone are shown in UTC. If the source
   gives no zone, the time stays as supplied and midnight shows as a date.
@@ -1309,7 +1309,7 @@ can use any letter case. For a single new name, choose **Create client**
 or **Use No client** to enable Save. Either choice returns you to the save
 options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
-For several names, match **Client** to the column with the names. Neither
+For two or more distinct names, match **Client** to the column with the names. Neither
 destination is selected. Choose **Save rows under the clients named in the file**
 or **Save all rows under No client**. The first choice sends blank names to
 **No client**. A client actually named No client appears as **Client “No client”**.
@@ -1332,9 +1332,8 @@ replacement totals at the top and beside **Save inventory**. Both show how
 many assets would be added, changed or removed across all pages.
 Submitting the same preview again cannot save it twice. If the preview or
 session expires, check **Inventory** before previewing the file again.
-After an interrupted save, open **Inventory** or run `cvebeacon inventory validate`
-with the same account database before switching to an older version.
-Leave the pending files in place so recovery can finish.
+After an interrupted save of several lists, [finish recovery](BACKUP.md#unfinished-inventory-changes)
+with 0.9.0 or later before switching to an older version.
 The **No client** detail page lists its saved rows and version history.
 On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
@@ -1369,7 +1368,7 @@ no client profile.
 Assets without a client are still scanned, reported and eligible for alert
 rules. Client impact summaries include named clients only. Inventory rows and
 client profile details stay out of the audit; inventory changes record the
-account, action and row count.
+account, action and row count for each saved list.
 
 **Remove client** moves managed files to a private archive in
 `inventories/.archive/`. Scans skip archives. Web assets and scan history stay.
@@ -2172,9 +2171,10 @@ job. Both the CVE and refresh-job pages explain this timing. Errors remain visib
 in the job log and source check status.
 
 On a CVE page, **Evidence** lists known exploitation first. Select a source
-to open its public record. **Stored here since** dates the CVE itself.
+to open its public record. **CVE stored here since** dates the CVE itself.
+An older check of one CVE cannot hide a newer **Latest sync failed** warning.
 Times are in UTC. Dates without a time zone keep the source day.
-**Date not given** means the date is missing or uncertain. CVSS scores
+**date not given** means the date is missing or uncertain. CVSS scores
 have no date. Finding details use the dates saved with the scan.
 Missing evidence cannot rule out exploitation.
 
