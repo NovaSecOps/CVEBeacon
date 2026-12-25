@@ -43,6 +43,8 @@ UPDATE_STATUS_DIR = "update-status"
 def _resolve(base: Path, value: str | Path, setting: str = "configured path") -> Path:
     try:
         path = base / Path(value).expanduser()
+        if "\0" in str(path):  # Windows does not refuse it here from Python 3.14 on.
+            raise ValueError("null character")
         resolved = path.resolve()
     except (TypeError, ValueError, RuntimeError):
         raise ConfigurationError(f"{setting} must be a valid path") from None
