@@ -1509,25 +1509,32 @@ class WatchStore:
         from .explorer import search
         return search(self, **kwargs)
 
-    def provider_records(self, identifier):
+    def provider_records(self, identifier, *, db=None):
         """Bound the disclosure before decoding or pretty-printing payloads."""
         cap = 65536
-        with self.read() as db:
-            rows = [dict(item) for item in db.execute("SELECT source,substr(CAST(payload_json AS BLOB),1,?) AS raw,length(CAST(payload_json AS BLOB))>? AS truncated FROM watch_provider WHERE cve_id=? ORDER BY source", (cap, cap, identifier))]
+        with self.read() if db is None else nullcontext(db) as db:
+            rows = [dict(item) for item in db.execute(
+                "SELECT source,substr(CAST(payload_json AS BLOB),1,?) AS raw,"
+                "length(CAST(payload_json AS BLOB))>? AS truncated,"
+                "json_extract(record_json,'$.ssvc_exploitation') AS ssvc "
+                "FROM watch_provider WHERE cve_id=? ORDER BY source", (cap, cap, identifier))]
             row = self._row(db, identifier)
             if row is not None and not db.execute("SELECT 1 FROM watch_origin WHERE cve_id=?", (identifier,)).fetchone():
-                raw = canonical_json(_nvd_content(self._record(row))).encode("utf-8")
-                rows.append({"source": "nvd", "raw": raw[:cap], "truncated": len(raw) > cap})
+                record = self._record(row)
+                raw = canonical_json(_nvd_content(record)).encode("utf-8")
+                rows.append({"source": "nvd", "raw": raw[:cap], "truncated": len(raw) > cap,
+                             "ssvc": record.ssvc_exploitation, "cvss": record.cvss})
         output = []
         for item in rows:
             payload = None if item["truncated"] else json.loads(item["raw"])
             output.append({"source": item["source"], "payload": payload,
+                           "ssvc": item["ssvc"], "cvss": item.get("cvss", ()),
                            "display": item["raw"].decode("utf-8", errors="ignore"), "truncated": bool(item["truncated"])})
         return tuple(sorted(output, key=lambda item: item["source"]))
 
-    def source_presence(self, identifier):
+    def source_presence(self, identifier, *, db=None):
         from .explorer import source_presence
-        return source_presence(self, identifier)
+        return source_presence(self, identifier, db=db)
 
     def evaluate_one(self, identifier, rules, *, catalogs=()):
         identifier = normalize_cve_id(identifier)

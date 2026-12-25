@@ -32,7 +32,7 @@ from .clients import (
 from .engine import QueryEngine
 from .errors import CVEBeaconError, InventoryValidationError, SchedulingError, SourceError
 from .http import HttpClient
-from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version
+from .inventory import EmptyInventoryError, inspect_inventory, load_inventory, normalize_version, version_note
 from .identity import normalize_asset, identity_conflict
 from .locking import OperationLock, RunInProgress, DASHBOARD_LOCK_CONFLICT_EXIT, dashboard_job_id
 from .models import Applicability, Asset, HealthStatus
@@ -1843,6 +1843,8 @@ def _run_configured(args, config: AppConfig, store: StateStore, *, attempt_id=No
             managed_warnings: list[str] = []
             assets = _load_inventory(config, inventory_config, managed_warnings=managed_warnings)
             print(f"{'partial' if managed_warnings else 'valid'}: {len(assets)} asset(s)")
+            if note := version_note(assets):
+                print(f"Note: {note}")
             if args.identities:
                 for asset in assets:
                     print(f"{asset.asset_id}: {asset.identity_path}" + (" (conflicting identities require review)" if identity_conflict(asset) else ""))

@@ -911,8 +911,11 @@ Scan and package-query EUVD searches use a separate unpaced adapter and report f
 ## KEV and early lookups
 
 Each enabled CISA or EU catalog replaces its `watch_kev` rows by catalog and CVE
-in one transaction per successful download, including removals. When CISA KEV is off,
-NVD's CISA fields supply evidence.
+in one transaction per successful download, including removals. Turning off a
+catalog hides its saved listings. When CISA KEV is off, NVD's CISA fields
+can still supply evidence. Watch shows listings without an addition date,
+but KEV rules require that date. Only sources that report active exploitation are
+credited for it in messages. The CVE page shows differing assessments separately.
 
 For IDs absent from `watch_cve`, `watch_lookup` queues exploited EUVD aliases and
 configured KEV additions dated on or after the initial window start (no KEV lookups in full mode).

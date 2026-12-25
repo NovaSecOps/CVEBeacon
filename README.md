@@ -34,7 +34,8 @@ then `cd "$HOME/cvebeacon-data"`. Scheduled runs need the original environment.
 ### Create the administrator
 
 **For dashboard uploads**, switch to [dashboard setup](docs/SETUP.md#dashboard-setup)
-now. Upload one file per client.
+now. One upload can cover several clients. Leave **No client** selected
+and match the **Client** column in the preview.
 
 **One shared file** can hold several clients. For [Excel or custom headings](docs/USER_GUIDE.md#xlsx),
 use the mapping there. For CSV, save this as `cvebeacon.toml` in the data

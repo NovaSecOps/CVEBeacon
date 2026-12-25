@@ -19,6 +19,7 @@
 {% macro exploitation(view) -%}
 {% set status, sources = view.exploitation %}
 {{ status }}{% if sources %} ({{ sources|join(', ') }}){% endif %}
+{%- if view.euvd_exploited_since and view.ssvc_exploitation in ('none', 'poc') %} · {{ view.ssvc_exploitation }} ({{ view.ssvc_source }}){% endif %}
 {%- endmacro %}
 
 {#- Plain-language names for stored event kinds. The raw kind is still shown on the pages. -#}
