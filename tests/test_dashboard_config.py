@@ -116,6 +116,25 @@ def test_switch_from_shared_file_to_dashboard_uploads_before_first_upload(accoun
     assert config.inventory.path.is_file()
 
 
+def test_watch_can_be_turned_off_after_switching_to_uploads(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    enabled = preview(client, "watch", g0_enabled_on="yes")
+    assert confirm(client, enabled, "watch").status_code == 303
+    review = preview(client, "inventory", g0_path="")
+    assert confirm(client, review, "inventory").status_code == 303
+    assert load_config(config.config_path).watch.enabled
+
+    data = form(client.get("/config/watch").text)
+    del data["g0_enabled_on"]
+    review = client.post("/config/watch", data=data)
+    assert review.status_code == 200
+    assert confirm(client, review, "watch").status_code == 303
+    saved = load_config(config.config_path)
+    assert not saved.watch.enabled and saved.has_managed_dashboard
+    assert client.get("/inventory/add").status_code == 200
+
+
 def test_removing_the_file_respects_disabled_uploads(accounts):
     config, _, _, client = accounts
     login(client, "admin")

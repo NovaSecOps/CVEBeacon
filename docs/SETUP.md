@@ -85,7 +85,7 @@ The new `member` can view findings but cannot start scans or manage users.
 cvebeacon backup create
 ```
 
-Copy the ID after `created`. Replace `BACKUP_ID` below with that ID.
+Copy the ID after `created`, leaving out the colon. Replace `BACKUP_ID` below with that ID.
 
 ```console
 cvebeacon backup verify BACKUP_ID
@@ -116,8 +116,9 @@ Create the administrator with a unique password of at least 12 characters and si
 1. **Home → Add inventory**. [Upload or paste your rows](USER_GUIDE.md#inventory-and-clients).
    For several clients, leave **No client** selected, match **Client** and choose
    **Save rows under the clients named in the file**. Review new names before saving.
-   To clear an automatic choice for a single client, choose **Use No client instead**.
-2. **Run a scan now for all clients**. Wait for the result. Check **Clients**
+   If a file names one new client, choose **Create client** or **Use No client**.
+   To clear an automatic choice, select **Use No client instead**.
+2. Open a saved list and choose **Run a scan now for all clients**. Wait for the result. Check **Clients**
    for affected advisories and incomplete checks, then **Findings** for reasons.
 3. **Configuration → Alert channels → Guided setup**. Choose a destination,
    review, save and send a test. Check that it arrived.

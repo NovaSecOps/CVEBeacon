@@ -29,7 +29,8 @@ from flask import (Blueprint, abort, g, has_request_context, redirect, render_te
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
-from .config import (CANONICAL_FIELDS, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
+from .config import (CANONICAL_FIELDS, CREDENTIAL_TEXT as _CREDENTIAL_TEXT,
+                     MAPPING_CREDENTIAL as _MAPPING_CREDENTIAL, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
                      EmailConfig, HttpConfig, InventoryConfig, SourceConfig,
                      TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
@@ -3610,8 +3611,8 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
                 set_table(candidate, path, row if row is not None else {})
             if section == "inventory" and get_table(document, "inventory").get("path"):
                 inventory = candidate["inventory"]
-                if not (inventory.get("path") or inventory.get("web_snapshots") or current_config.watch.enabled):
-                    # The checked default must be explicit to allow the first upload without a file.
+                if not (inventory.get("path") or inventory.get("web_snapshots")):
+                    # Keep uploads available even if Watch is turned off before the first upload.
                     inventory.setdefault("managed", True)
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
@@ -3665,11 +3666,6 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
     except BaseException:
         editor.discard_staged(staged)
         raise
-
-
-
-_CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
-_MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
 
 
 def _mapping_resets(groups, form):
