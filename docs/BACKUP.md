@@ -186,6 +186,10 @@ any private `.backup-db-*` files after recovery and before removing them.
 
 ### Unfinished inventory changes
 
+If a save of several client lists stopped partway through, use 0.9.0 or later
+to finish recovery. Older releases cannot read the `.inventory-pending` folder.
+Leave it in place with all its contents.
+
 Check first that managed inventory is on and that the matching account database
 is in use, especially if the account database was replaced or restored. Then run
 `cvebeacon inventory validate` without an input path or open the dashboard's

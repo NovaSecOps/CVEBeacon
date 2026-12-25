@@ -173,7 +173,7 @@ groups with simple tests in one table are invalid.
   accepts a CNA v4 score up to 7. The highest qualifying positive score sets the
   header and severity baseline. Messages still list all scores.
 - `epss_min` (0–1) needs `epss` and a score at least that high.
-- `kev` selects known exploited vulnerabilities. Use `"cisa"`, `"eu"` (needs `eu_kev`)
+- `kev` matches listings with an addition date. Use `"cisa"`, `"eu"` (needs `eu_kev`)
   or `"any"`. NVD can supply CISA evidence without the catalog.
 - `exploitation = "active"` needs active NVD or CVE List SSVC evidence or a configured
   EUVD exploitation date. `"poc"` also accepts proof of concept.
@@ -621,7 +621,8 @@ can still resemble an untouched schema 5 database.
 
 ## Messages
 
-Messages put KEV and active exploitation first, then higher CVSS and EPSS.
+Messages put dated KEV listings and active exploitation first, then higher CVSS and EPSS.
+The KEV check marks also cover listings without an addition date.
 Matching rules with the same CVE, label and score summary share one block.
 A run title can read `CVEBeacon: 3 new, 1 KEV added (critical-or-likely)`.
 An event title can read `CVEBeacon: [KEV ADDED] CVE-2026-1234`.
@@ -643,7 +644,9 @@ An event title can read `CVEBeacon: [KEV ADDED] CVE-2026-1234`.
   Missing ratings use the version's scale. A note flags differing severities.
   Vectors appear on CVE pages and in webhooks only. A non-rejected CVE scored by
   other providers can show `NVD pending`. Exploitation shows the strongest status
-  and sources, or unknown.
+  and the sources that support it, or unknown. If only EUVD reports active
+  exploitation, a proof-of-concept assessment from NVD stays off the active
+  source list. See **Evidence** on the CVE page for both assessments.
 - Descriptions stop at 160 characters. KEV additions can include CISA due date and
   required action (120 characters). Links cover NVD and CVE.org, EUVD when identified,
   and the CISA catalog for KEV. Channel-specific escaping protects markup and mentions.
@@ -740,12 +743,16 @@ timestamps. Alerts follow message order. Notices come last.
 
 - Missing `published`, `kev.cisa`, `kev.eu`, `epss`, `links.euvd` and `reported`
   are `null`. A report contains `by`, `at`, `note` and any account `username`.
+  For a listing without an addition date, `kev.cisa` or `kev.eu` is an object
+  with `"added": null`. Check for the object to detect a listing.
 - `view.cvss` keeps its original precedence. `cvss_scores` lists all scores in display
   order with lowercase severity and nullable vector, or `[]` when unscored.
   `cvss_note` is `"Severity differs between CVSS versions"` or `null`.
   Qualified events add `cvss_selected` in the same shape, captured at evaluation
   or `null` if none qualifies. Exploitation lists supporting `sources` for
-  `active`, `poc`, `none` or `unknown`.
+  `active`, `poc`, `none` or `unknown`. Use `view.exploitation.sources` for
+  attribution. The stored rule match in `reasons` can name sources that
+  gave different assessments.
 - Tests add `"test": true` and `message` with empty `events`. Report notices use
   `rule` `@reported`, `kind` `reported` or `unreported` and `notice` with
   `action` (`report` or `unreport`), `by`, `note` and optional `username` and `email`.
@@ -1002,6 +1009,9 @@ rule matches, events, deliveries, reports and the latest successful scan's clien
 (up to 100 rows), plus newer failed or running attempts. Provider previews stop at 64 KiB
 before decoding and flag truncation. Full records remain. Later absent checks appear alongside
 retained evidence. Older absent checks cannot displace newer observations.
+An older check of one CVE cannot hide a later failed sync. Check **Evidence**
+for source dates and links. Review any client names and asset IDs before
+sharing **Plain text for a ticket**.
 
 ### Refresh one CVE
 

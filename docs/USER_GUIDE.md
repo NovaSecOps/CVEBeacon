@@ -311,8 +311,8 @@ contact is for reference and receives no automatic notifications.
 3. Check the first rows and choose the matching column for each field. For
    example, match **Product** to a column called **Application**. Select
    **Check column mapping** to see which rows are ready and which need a fix.
-   A missing column is listed once with a link to its selector. Empty cells
-   in a matched column are flagged by row.
+   A missing column is listed once with a link to its selector. The preview
+   flags empty required fields by row.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
    If you selected none, the preview checks the **Client** column. It selects
@@ -320,7 +320,7 @@ contact is for reference and receives no automatic notifications.
    to clear this choice. Check **Rows will be saved under**. If all rows name one new client,
    choose **Create client** or **Use No client** before you can save.
    Both return to the save options. You can switch without uploading again.
-   For several names, leave **No client** selected on **Add inventory**.
+   For two or more distinct names, leave **No client** selected on **Add inventory**.
    Match **Client** to your heading, such as **Account**, and choose **Check column mapping**.
    Choose **Save rows under the clients named in the file** to keep the lists separate,
    or **Save all rows under No client**. You must choose one before saving.
@@ -329,8 +329,10 @@ contact is for reference and receives no automatic notifications.
    Check the replacement totals for each list and confirm new clients.
    A removed name needs separate confirmation
    because reusing it can prevent a restore.
-4. **Add these assets to the current inventory** is selected by default and
-   keeps the assets already saved. Choose **Replace this inventory** for a
+4. **Add rows to the selected lists** keeps existing assets.
+   Choose **Replace the selected lists** only if each list in the file is complete.
+   For a single list, **Add these assets to the current inventory** is selected
+   by default. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
    only when the file is the full list. Assets missing from it are removed.
    When saving by client, one choice applies to every list in the preview.
@@ -342,10 +344,10 @@ contact is for reference and receives no automatic notifications.
    These compare all validated rows with the saved list by asset ID, ignoring
    case when matching IDs. If the counts are unavailable, check the saved
    list before replacing it.
-   Review the preview, then choose **Save inventory**. The saved list appears on
-   the Inventory page. You can download its JSON, restore one of the five
-   previous versions, or remove it there.
-5. Choose **Run a scan now for all clients** if you have the `run` permission.
+   Review the preview, then choose **Save inventory**. Open each saved list on
+   the Inventory page to download its JSON, restore one of up to five previous
+   versions or remove the list.
+5. From a saved list, choose **Run a scan now for all clients** if you have the `run` permission.
    The scan checks the whole inventory. If you started it from a named
    client's page, choose **Results for** that client while the successful
    scan is still the latest.
