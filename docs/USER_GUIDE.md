@@ -26,27 +26,31 @@ Use the [quick start configuration](../README.md#create-the-administrator)
 or the [setup wizard](SETUP.md#setup-wizard). The file
 `cvebeacon.example.toml` points to sample data. If you copy it, change
 `[inventory] path` to your file before validating.
+Save the configuration as UTF-8 without a byte order mark.
 
 Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one.
 
 ### Set up from the dashboard
 
-After creating the administrator, run `cvebeacon serve` and sign in at
-`http://127.0.0.1:8787`. On **Home**, open **Getting started**. Inventory comes first if
-configured, already present or explicitly enabled with `[inventory] managed = true`
-(as in the wizard). Otherwise it comes after the rule. Upload is optional for Watch. See the [checklist](DASHBOARD.md#home-setup-checklist)
-for what **Done** means and [guided setup](SETUP.md#dashboard-setup)
-to add an alert channel.
+For a fresh installation follow [dashboard setup](SETUP.md#dashboard-setup).
+Already using a shared file? [Start the dashboard](DASHBOARD.md) and check
+**Home → Getting started**. Uploading the same rows again duplicates asset IDs.
 
 ### Inventory fields
 
-The legacy product path requires `asset_id`, `vendor`, and `product` as nonblank text; `version` is optional on every path. Explicit package/PURL/CPE/commit identities may omit generic fields; see [identity rules and optional mappings](IDENTITY.md). Asset IDs must be unique without regard to case. CVEBeacon normalizes surrounding whitespace but does not rewrite the source inventory. Store versions as text, including `7.0`, `7.0.0`, and leading zeros; numeric, date, boolean, and compound values are rejected because their original spelling cannot be recovered reliably. Quote versions in JSON and YAML and format Excel cells as text before entering them.
+For a product, supply `asset_id`, `vendor` and `product` as text. Use unique IDs
+across files and clients, ignoring case. Surrounding spaces are trimmed on read.
+Format Excel versions as **Text** before typing to preserve `7.0` or leading zeros.
+Quote versions in JSON and YAML. Other cell types are rejected.
+See [identity rules](IDENTITY.md) for packages, CPEs and commits.
 
-A product or package row without a version is accepted, whether it uses vendor/product, ecosystem/package, a PURL without a version, or a CPE whose version is `*`. Such a row is scanned against every version of the product. Its findings are `needs_review` with the reason "version unknown: may be affected depending on the version". This is deliberately overzealous: CVEBeacon would rather warn about a possible exposure than omit a product whose version is unknown. Confirm the version when you can. The dashboard marks these rows **No version**. An exact repository and commit identity is assessed at the commit itself: matching GIT ranges and membership evidence can establish applicability without a release version, so these rows are not marked **No version**.
+Validation accepts `4.x` as literal text. It does not mean every 4.x release.
+`latest` means the version is unknown. Enter the installed version or leave it
+blank for an all-version check. Confirm [**No version** findings](#8-applicability-and-coverage-states)
+before acting. Exact commits are checked separately.
 
-An inventory is optional in watch-only mode. Set `[watch] enabled = true` and no `[inventory] path` to keep KEV, critical-severity and custom-rule alerting; those alerts work without an inventory. To enable asset applicability, findings and reports, add an inventory from **Clients → Inventory** or configure an `[inventory] path`. The Client field is optional and defaults to **No client**. See [watch mode](WATCH.md#configuration).
-
-The dashboard assigns one optional client to a whole managed inventory. Check the destination beside **Save inventory**. If the file selected a client, choose **Use No client instead** to leave the list unassigned. These assets are still scanned, reported and eligible for alerts.
+[Watch](WATCH.md#configuration) can alert without an inventory. Set `enabled = true`
+under `[watch]` and omit the inventory path. Add a file or upload later for scans.
 
 For products added from Web assets, `[web]` defines the inventory sync defaults.
 Each client can override the mode and automatic removal on the Web assets page.
@@ -61,7 +65,9 @@ Auto can update or remove only unchanged rows it added or that you explicitly
 handed over. Choosing **Keep** returns a row to manual control. See
 [Web assets inventory sync](DASHBOARD.md#inventory-sync).
 
-A configured shared file can keep its optional per-asset `client` column for inventories that mix client labels. The value under `[inventory.columns]` is the source column name, not a client name: use `client = "Account"` for a column named `Account`, or `client = "client"` for the default `client` header. A row can then contain `Acme` in that column. Client names are internal, limited to 120 characters, and cannot contain control or format characters. Asset IDs must be unique case-insensitively across the configured file, enabled web snapshots and all dashboard-managed inventories.
+A shared file can name a different client on each row. Use the heading `client`
+or [map your heading](#xlsx). Names are internal, up to 120 characters, without
+control or format characters. IDs must also be unique across uploads and web snapshots.
 
 Source controls, retry/timeouts, output paths, optional exact CPE mappings, and notification settings are illustrated in the example configuration. A configured product CPE must be a complete CPE 2.3 name with a wildcard version; verify it against NVD before use.
 
@@ -81,17 +87,41 @@ The file extension selects XLSX, CSV, JSON, or YAML when `format = "auto"`. A di
 
 ### XLSX
 
-Set `worksheet`, `header_row`, and the source column names. Mapped inventory cells must contain literal text; formulas are rejected because their cached results may be stale. Inspect all worksheet names and headers first:
+Save the workbook in the data folder. Use text values, not formulas.
+Before creating the configuration, check the sheets and headings.
 
 ```console
 cvebeacon inventory inspect inventory.xlsx
 ```
 
-See `examples/xlsx.toml`. Generate the non-sensitive example workbook with `python tools/create_sample_xlsx.py`.
+Save this as `cvebeacon.toml` beside the workbook. Replace the quoted names
+with yours. Here the **Account** column contains names like East and West.
+
+```toml
+[inventory]
+path = "inventory.xlsx"
+worksheet = "Devices"
+header_row = 1
+
+[inventory.columns]
+asset_id = "Asset ID"
+vendor = "MAKER"
+product = "Software"
+version = "Release"
+client = "Account"
+```
+
+For CSV, change the file name and omit `worksheet` and `header_row`.
+Continue with [administrator creation](../README.md#create-the-administrator)
+at `cvebeacon users add admin --admin`. Keep your mapping.
 
 ### CSV
 
 Set the one-character `delimiter`, text `encoding`, and column mapping. The default encoding is `utf-8-sig`. See `cvebeacon.example.toml` and `examples/inventory.csv`.
+
+In Excel, choose **CSV UTF-8** when saving a file for dashboard upload.
+For a file read directly from disk, you can instead set `encoding = "cp1252"`
+under `[inventory]` for Windows-1252 or `encoding = "utf-16"` for UTF-16.
 
 ### JSON and YAML
 
@@ -115,13 +145,13 @@ value directly. Aliases and merge keys are refused.
 
 ### Compare client scans
 
-From **Home** or **Clients**, open **Client progress**. Check both scan times.
-Scans in the same minute show seconds.
-The default looks back 30 days from the latest successful scan. Choose **7
-days**, **90 days** or a date to use the last earlier successful scan on or
-before that day in UTC. Read these pairs from **Earlier** to **Latest**.
-Select a client name to open its lists. A single client opens directly.
-Select a current identifier to see its findings for that client.
+From **Home** or **Clients**, open **Client progress**. For yesterday, enter
+yesterday's UTC date and choose **Compare**. Check both times. The earlier
+scan is the last successful one on or before that date. The default is 30 days.
+Open a client with **New** entries. Check affected versions, known exploitation
+and severity before calling. [Dismiss](#keep-a-checked-finding-off-the-work-list)
+only after checking the finding. On the command line, match `cvebeacon history`
+asset IDs to the **Findings** sheet in the scan workbook.
 
 Choose **Last month** to report on the previous calendar month in UTC.
 **Earlier** is the last successful scan before the month began. **Later**
@@ -188,7 +218,7 @@ Use the browser's Print command to print or save as PDF.
 
 ### Monthly client workbooks
 
-For a finished month, open a client in **Client progress** and choose
+In **Client progress**, choose **Last month**, open a client and choose
 **Download Excel**. The **Summary** fits on one printed page. **Advisories**
 shows up to 100 entries per group and three asset examples per status.
 Each example includes the product and installed version when recorded,
@@ -199,10 +229,10 @@ the asset. The saved CVSS score and KEV status stay with the advisory
 when you assign an asset, rename a client or move the asset. Incomplete
 checks belong to the client that had the asset at the time of the scan.
 
-To prepare all clients at once, run
+For all clients, run this from the quick start data folder.
 
 ```console
-cvebeacon --config CONFIG client-reports --output-dir DIR
+cvebeacon client-reports --output-dir monthly
 ```
 
 The command reads saved scans for the last finished month in UTC. Add
@@ -273,8 +303,8 @@ contact is for reference and receives no automatic notifications.
    Each asset needs a unique Asset ID across all inventories, regardless of
    letter case. The selected client, if any, is assigned to every row.
    If you selected none, the preview checks the **Client** column. It selects
-   a client from the list if every row names that client. Check **Rows will be
-   saved under** beside **Save inventory**. If every row names one new client,
+   a client from the list if every row names that client. Choose **Use No client instead**
+   to clear this choice. Check **Rows will be saved under**. If all rows name one new client,
    choose **Create client** or **Use No client** before you can save.
    Both return to the save options. You can switch without uploading again.
    Other names are ignored, and the preview says so. Upload one file per client to keep several
@@ -761,11 +791,11 @@ and delivery totals still count events. Watch rules and single-CVE statements ar
 
 ## 13. Automatic scheduling
 
-Preview and install the default four-hour schedule:
+From the data folder, preview and install the four-hour schedule.
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --dry-run
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install
+cvebeacon schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4
 ```
 
 Without a time or interval, `schedule install` asks for the interval in hours.
@@ -774,7 +804,7 @@ configuration or program path. Installation asks before replacing that schedule.
 For automation, `--every 4h --yes` skips the question and can replace another
 installation's schedule.
 
-Fixed times use `--times 07:00,19:00`. Choose `--command scan|watch|both` or
+Fixed times use `--times '07:00,19:00'`. Choose `--command scan|watch|both` or
 keep the configured mode. Windows accepts 2 through 24 whole hours. Linux cron
 accepts 2, 3, 4, 6, 8, 12 or 24. Check `schedule status` for duplicate runs.
 `schedule remove` removes the managed cron block or Windows task. A systemd
@@ -784,16 +814,17 @@ Ensure the scheduled account can read the inventory/configuration, write state/r
 
 ## 14. Standalone use and upgrades
 
-The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Follow [upgrading](UPGRADING.md) for your version. Stop jobs, verify a complete backup and keep any extra files before switching executables. Validate inventory if used and preview the new schedule before enabling it.
+From the executable folder, run `.\cvebeacon.exe --config "C:\CVEBeacon\data\cvebeacon.toml" scan` in PowerShell or `./cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml scan` on Linux. Keep data separate. Before [upgrading](UPGRADING.md), stop jobs, verify a backup and copy any excluded files. Validate the inventory and preview the new schedule.
 
-The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception.
+To open the [dashboard](DASHBOARD.md) with the same data, replace `scan` with `serve`.
+Create the administrator before permitting remote access. Use HTTPS for remote sign-in.
+On a new installation without accounts or a shared password, anyone on the computer
+can access the dashboard. See [first sign-in](SETUP.md#dashboard-setup).
 
 The default `operator` role can start scans, Watch runs, evaluations, deliveries
 and channel tests. These background jobs have bounded logs and audited history.
 Installing or removing the native schedule requires `manage_schedule` and a safe
 host setup. The default `operator` role lacks this permission.
-
-See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
 
 State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.
 

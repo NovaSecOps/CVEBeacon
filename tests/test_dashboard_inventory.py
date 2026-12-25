@@ -801,6 +801,14 @@ def unassigned_upload(browser, data=CSV):
     return general_submit(browser, preview, action="unassigned")
 
 
+def test_upload_explains_client_and_spreadsheet_choices_before_preview(deployment):
+    _, _, _, browser = deployment
+    page = browser.get("/inventory/add").text
+    assert "one file per client" in page
+    assert "first sheet" in page and "first row" in page
+    assert "4.x" in page and "latest" in page and "blank" in page
+
+
 def test_inventory_navigation_empty_state_and_no_client_upload(deployment):
     config, _, _, browser = deployment
     sidebar = browser.get("/watch").text.split('id="sidebar"', 1)[1].split("</nav>", 1)[0]

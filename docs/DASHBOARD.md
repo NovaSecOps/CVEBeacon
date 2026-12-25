@@ -1,22 +1,16 @@
 # Dashboard
 
-Launch from the directory containing your configuration, or provide an explicit path:
+For a new installation, start with [dashboard setup](SETUP.md#dashboard-setup).
+With an administrator already set up, run `chmod 600 cvebeacon.toml` on Linux,
+then `cvebeacon serve` from the data folder. Open the printed address on this
+computer, normally `http://127.0.0.1:8787`. If the port is busy, add `--port 8788`.
+Read [Network and security](#network-and-security) before allowing remote access.
 
-```console
-cvebeacon --config /absolute/path/cvebeacon.toml serve
-```
-
-The default address is `http://127.0.0.1:8787`. Windows packages use `cvebeacon.exe serve`; Linux packages use `./cvebeacon serve`. The server prints its listening address after binding successfully. No development or debugging console is enabled.
-
-To select a port or deliberately bind to the LAN with password authentication configured as below:
-
-```console
-cvebeacon serve --host 0.0.0.0 --port 8787
-```
-
-The dashboard is optional. Scheduled scans and watches remain separate short-lived processes. An authenticated account with the `run` permission can start the same `cvebeacon` commands as background jobs from the **Operations** page; every data-changing job shares a single-flight lock with the command line and scheduled runs.
-
-With no configured file or dashboard inventory, `web_snapshots` disabled (the default), and watch mode enabled, the dashboard starts in watch-only mode. Inventory, Watch, Clients, Operations with watch jobs, accounts, audit and the native schedule remain available. The Inventory page shows an empty-state notice and the configured sources; Operations explains that inventory scan and combined run jobs are unavailable.
+Closing the terminal or pressing Ctrl+C stops the dashboard. Scheduled runs
+continue separately. [Reopen the environment](../README.md#quick-start), run
+`cvebeacon serve` again and check **Operations → Job history** before retrying.
+Jobs that change the same data take turns with scheduled and command-line runs.
+With Watch alone, add an inventory before starting a scan or combined run.
 
 ## Keyboard and screen readers
 
@@ -1286,27 +1280,22 @@ entries beyond these limits. **How to read this page** expands in print.
 
 ### Inventory and clients
 
-Open **Clients → Inventory** to see dashboard-managed inventories, the
-configured shared file and the count of saved web asset results. A managed
-inventory without a client appears as **No client**; client-assigned
-inventories appear under their client name. The **No client** row opens its own
-inventory page with the download, restore and remove actions. The configured
-file remains read-only here and is managed through its configuration settings.
-Web asset results are listed as a source and are included in scans when
-`web_snapshots` is enabled. **Saved web results · automatic inclusion off**
-means these rows do not add assets to scans automatically. **Saved** shows the last save or file modification
-time when available. **Browse assets** opens the searchable inventory.
+**Clients → Inventory** lists uploads by client, **No client**, the shared file
+and saved web results. **Saved** shows the save or modification time.
+**Browse assets** searches the inventory. Web results join scans only with
+`web_snapshots` enabled.
 
-Choose **Add inventory** to upload a CSV, Excel (.xlsx), JSON or YAML file up
-to 32 MiB, or paste CSV, JSON or YAML rows up to 100 KB. For Excel, the 32 MiB
-limit also applies to each decompressed part and the workbook's total expanded
-data. Split a larger workbook into smaller uploads. Choose exactly one source,
-a file or pasted text; larger lists need a file. **Download a CSV template**
-provides the expected field names and an example row. Match columns such as
-**Asset ID**, **Vendor**, **Product** and **Version**, then choose **Check
-column mapping** to review row warnings and errors before saving. **Version**
-is optional: a row without one is accepted and scanned for every version of
-the product, and the preview warns that the version is unknown.
+The shared file is read-only here. If it blocks a save, have an administrator
+run `cvebeacon inventory validate` in the data folder and fix the errors.
+To stop scanning that file, clear **Configuration → Inventory → Inventory file**.
+Keep **Include client lists saved in the dashboard** checked for uploads.
+Review and confirm. The original file stays on disk.
+
+Choose **Add inventory**. Upload one file per client or [keep a shared file](USER_GUIDE.md#xlsx).
+Upload CSV, Excel, JSON or YAML up to 32 MiB (also after decompression),
+or paste CSV, JSON or YAML up to 100 KB. Use the first sheet and first row
+for Excel headings. Enter exact versions as text. Leave guesses like `4.x`
+or `latest` blank to check all versions. Choose **Check column mapping**.
 
 The **Client (optional)** list offers clients with a live profile or a saved
 inventory. Choose one or enter a new name to assign the whole list. If you

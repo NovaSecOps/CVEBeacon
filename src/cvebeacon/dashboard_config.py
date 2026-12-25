@@ -1255,7 +1255,7 @@ class Editor:
             return None, b"", None, ABSENT_VERSION
         try:
             document = tomllib.loads(content.decode("utf-8"))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             document = None
         return document, content, info, version
 
@@ -1363,7 +1363,7 @@ class Editor:
                 try:
                     document = tomllib.loads(
                         read_regular(entry, private=True)[0].decode("utf-8"))
-                except (OSError, ValueError, UnicodeError, CVEBeaconError):
+                except (OSError, ValueError, UnicodeError, RecursionError, CVEBeaconError):
                     return None
                 for path, value in secret_references(document).items():
                     if not path[-1].endswith("_file") or not isinstance(value, str):
@@ -3608,6 +3608,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
                 set_table(candidate, path, row if row is not None else {})
+            if section == "inventory" and get_table(document, "inventory").get("path"):
+                inventory = candidate["inventory"]
+                if not (inventory.get("path") or inventory.get("web_snapshots") or current_config.watch.enabled):
+                    # The checked default must be explicit to allow the first upload without a file.
+                    inventory.setdefault("managed", True)
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
                 row for row in rows if row is not None and row.get("name")
@@ -4195,7 +4200,7 @@ def register_config(app, config, *, host):
                 raw = read_regular(editor.backup_dir / name, private=True)[0]
                 try:
                     candidate = tomllib.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError, RecursionError):
                     raise ConfigurationError("Backup cannot be decoded") from None
                 current_config = None
                 if document is not None:

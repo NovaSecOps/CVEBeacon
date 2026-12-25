@@ -8,6 +8,7 @@ Released {{DATE}}.
 - **Read wide lists on a phone.** Each entry keeps its labels and values together. Form controls line up on the desktop. The Alerts page groups entries by UTC day.
 - **Export account activity.** In **Audit**, choose the first and last UTC days. Use CSV for a spreadsheet or [check the JSON records without CVEBeacon](https://github.com/novasecops/cvebeacon/blob/main/docs/USER_GUIDE.md#export-the-account-audit). Keep exports private.
 - **Save backup space.** Choose **Compress scan history for this backup** or use `--compress-state`. Restore checks for enough space to finish and to undo the changes, even for ordinary backups.
+- **Start with less guessing.** The [quick start](https://github.com/novasecops/cvebeacon/blob/main/README.md#quick-start) separates dashboard uploads from one shared file. Messages for a wrongly encoded file, missing columns, an unusable proxy address or a busy port say what to do. You can stop using the shared file in the dashboard and keep your uploads without turning on Watch.
 - **Check for duplicate runs.** `schedule status` shows active managed cron jobs alongside a matching systemd timer. Pausing the timer leaves cron running. Windows reads task paths in the console encoding and recognizes the missing-task code in any language.
 
 ## Upgrading from 0.7.x

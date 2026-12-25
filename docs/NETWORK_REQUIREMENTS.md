@@ -5,6 +5,7 @@ CVEBeacon uses DNS and outbound HTTPS over TCP 443. It does not require inbound 
 By default, the HTTP client sends `CVEBeacon/<installed version>` as its
 User-Agent. An explicit `[http]` setting such as `user_agent = "CVEBeacon/0.1"`
 keeps sending that value. Remove the setting to follow installed versions.
+If you set `user_agent`, use printable ASCII characters.
 
 ## Anonymous core vulnerability sources
 
@@ -77,6 +78,9 @@ client secret is file-only. See [Teams bot setup](TEAMS.md). The Teams webhook U
 When explicitly enabled, notifications send finding summaries, asset IDs, category/system labels, client labels and advisory IDs to configured recipients and providers. They are disabled by default and are independent of public vulnerability lookups. Client labels remain internal and are never sent to public vulnerability sources.
 
 Corporate proxies and TLS inspection can affect certificate validation or outbound access. Configure proxy behavior through the standard environment supported by the HTTP client (`HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`) and install the organization’s trusted CA according to local policy. Do not disable TLS verification.
+
+If CVEBeacon reports a proxy error, check the address, scheme and port in
+`HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`.
 
 ## Build traffic
 

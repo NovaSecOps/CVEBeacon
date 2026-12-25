@@ -4,16 +4,13 @@ On Windows, CVEBeacon manages the task named `CVEBeacon Monitor`. On Linux,
 use one marked block in the current user's crontab or a root-owned systemd
 timer. If both are active, the same job can run twice.
 
-Install the default four-hour schedule:
+From the data folder, preview the four-hour schedule. Check the account,
+configuration and command before installing.
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install
-```
-
-Preview without modifying the host:
-
-```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4
+cvebeacon schedule status
 ```
 
 With no `--every` or `--times` value, setup asks for an interval and defaults to four hours. `--hours` is accepted as an alias for `--every`. For unattended installation, use a value such as `--every 4h --yes`. Windows accepts whole hours from 2 through 24. Linux cron accepts only divisors of 24 (2, 3, 4, 6, 8, 12, 24), preventing a shorter interval when the hour field wraps at midnight. NVD asks automated clients not to request modified data more often than every two hours.
@@ -23,7 +20,7 @@ With no `--every` or `--times` value, setup asks for an interval and defaults to
 Use `--times` with one to twelve distinct local times in `HH:MM` form:
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --times 07:00,19:00
+cvebeacon schedule install --times '07:00,19:00'
 ```
 
 `--times` and `--every` are mutually exclusive. Duplicate times, `24:00`, a
@@ -290,7 +287,7 @@ Choose **Start a program**. Set **Program/script** to the full path of
 `cvebeacon.exe` and put the following in **Add arguments**.
 
 ```text
---config "C:\CVEBeacon\config.toml" client-reports --output-dir "C:\CVEBeacon\monthly"
+--config "C:\CVEBeacon\data\cvebeacon.toml" client-reports --output-dir "C:\CVEBeacon\data\monthly"
 ```
 
 Choose **Run whether user is logged on or not** for unattended runs.

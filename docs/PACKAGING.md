@@ -4,11 +4,11 @@ Install the development dependencies, then build on the target operating system.
 
 Windows PowerShell:
 
-```console
+```powershell
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
-.venv\Scripts\python.exe -m pip install -e ".[dev]"
-powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+.\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
 Linux:
@@ -48,6 +48,6 @@ their resolved versions are not guaranteed to match between builds.
 
 Native CI exercises CPython 3.11–3.14 on Windows Server 2025 and Ubuntu 24.04. Both package formats are built with Python 3.13 and smoke-tested outside the checkout on each platform. Use a current patched interpreter for distribution builds; older Python compatibility jobs are not recommendations to deploy their hosted installer versions. The one-file executable is the recommended portable format; the one-folder bundle is useful for troubleshooting. Workflow artifacts contain both formats and are retained for 14 days. They are validation builds, not formal releases.
 
-Templates and stylesheets are bundled into the same executable. Start the dashboard with `cvebeacon.exe serve` on Windows or `./cvebeacon serve` on Linux; see [dashboard usage](DASHBOARD.md). The package jobs exercise server startup, static assets, manual queries, reports, and preservation of monitoring state.
+Templates and stylesheets are bundled. From the executable folder, run `.\cvebeacon.exe --config "C:\CVEBeacon\data\cvebeacon.toml" serve` in PowerShell or `./cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml serve` on Linux. Use your own [dashboard](DASHBOARD.md) configuration path.
 
 Linux packages target x86-64 Ubuntu 24.04 and compatible systems. They are not universal static binaries; libc and system library compatibility must be verified on other distributions. Windows validation covers x86-64 Server 2025 runners. Other OS versions and architectures require deployment testing.
