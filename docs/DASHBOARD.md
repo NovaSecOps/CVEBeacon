@@ -1291,24 +1291,34 @@ To stop scanning that file, clear **Configuration → Inventory → Inventory fi
 Keep **Include client lists saved in the dashboard** checked for uploads.
 Review and confirm. The original file stays on disk.
 
-Choose **Add inventory**. Upload one file per client or [keep a shared file](USER_GUIDE.md#xlsx).
+Choose **Add inventory** to upload one or more clients together.
+You can also [keep a shared file](USER_GUIDE.md#xlsx).
 Upload CSV, Excel, JSON or YAML up to 32 MiB (also after decompression),
 or paste CSV, JSON or YAML up to 100 KB. Use the first sheet and first row
 for Excel headings. Enter exact versions as text. Leave guesses like `4.x`
-or `latest` blank to check all versions. Choose **Check column mapping**.
+or `latest` blank to check all versions. The preview and `inventory validate`
+show how many versions need checking and up to three examples. The note
+does not change your data. Choose **Check column mapping**.
 
 The **Client (optional)** list offers clients with a live profile or a saved
 inventory. Choose one or enter a new name to assign the whole list. If you
-leave **No client** selected, the preview can select a client from the file.
-Every row must name the same client from the list. The **Client** heading
+leave **No client** selected and every row names the same existing client,
+the preview selects that client. The **Client** heading
 can use any letter case. For a single new name, choose **Create client**
 or **Use No client** to enable Save. Either choice returns you to the save
 options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
+For several names, match **Client** to the column with the names. Choose
+**Save rows under the clients named in the file** or keep all rows under **No client**.
+When saving by client, blank names go to **No client**. Check the replacement
+counts for each list and confirm any new clients. Choose **Add** or **Replace**
+once for all lists. **Replace** leaves clients absent from the file alone.
+All lists save together. You can restore each list separately.
+
 **First rows in your file** keeps the original letter case of column headings.
 The preview warns you if it ignores names in the file. Check the destination
 beside **Save inventory**. Choose **Use No client instead** to turn off the
-automatic choice. **Add these assets to the current inventory** is selected
+automatic choice. For a single list, **Add these assets to the current inventory** is selected
 by default, so uploads accumulate. Choose
 **Replace this inventory** for a no-client list or **Replace this client's
 inventory** for an assigned list only when the file is complete. Check the

@@ -234,8 +234,13 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     before = sorted(config.inventory_directory.iterdir())
     preview = general_paste(browser, rows(*clients))
     text = text_of(preview.text)
-    assert "Preview inventory for No client" in text
-    if clients == ("Unknown site",):
+    several = len(set(clients) - {""}) > 1
+    if several:
+        assert "Several clients in this file" in text
+        assert "Save rows under the clients named in the file" in text
+        assert 'value="single" checked' in preview.text and 'value="create"' not in preview.text
+        assert all(client in text.split("Where should we save these rows?")[1] for client in clients)
+    elif clients == ("Unknown site",):
         assert f"The Client column names {named}." in text and f"Create client “{named}”" in text
         assert 'href="#destination"' in preview.text and 'value="create"' in preview.text
     else:
@@ -244,7 +249,11 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     if clients == ("Unknown site",):
         assert "Rows will be saved under No client" not in text
         preview = general_submit(browser, preview, action="unassigned")
-    assert "Rows will be saved under No client ." in text_of(preview.text)
+    if several:
+        assert "Save all rows under No client" in text
+    else:
+        assert "Preview inventory for No client" in text
+        assert "Rows will be saved under No client ." in text_of(preview.text)
     assert 'value="switch"' not in preview.text
     assert general_submit(browser, preview, action="switch").status_code == 400
     assert sorted(config.inventory_directory.iterdir()) == before

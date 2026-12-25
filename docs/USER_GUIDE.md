@@ -43,8 +43,11 @@ Format Excel versions as **Text** before typing to preserve `7.0` or leading zer
 Quote versions in JSON and YAML. Other cell types are rejected.
 See [identity rules](IDENTITY.md) for packages, CPEs and commits.
 
-Validation accepts `4.x` as literal text. It does not mean every 4.x release.
-`latest` means the version is unknown. Enter the installed version or leave it
+The preview and `inventory validate` count versions to check and show the
+first three examples. The note leaves the data and validation result unchanged.
+`4.x` is literal text and does not mean every 4.x release. Labels such as
+`latest`, `all` and `n/a` mean the version is unknown. Matches may need review.
+Enter the installed version or leave it
 blank for an all-version check. Confirm [**No version** findings](#8-applicability-and-coverage-states)
 before acting. Exact commits are checked separately.
 
@@ -302,13 +305,22 @@ contact is for reference and receives no automatic notifications.
    to clear this choice. Check **Rows will be saved under**. If all rows name one new client,
    choose **Create client** or **Use No client** before you can save.
    Both return to the save options. You can switch without uploading again.
-   Other names are ignored, and the preview says so. Upload one file per client to keep several
-   clients apart.
+   For several names, leave **No client** selected on **Add inventory**.
+   Match **Client** to your heading, such as **Account**, and choose **Check column mapping**.
+   Choose **Save rows under the clients named in the file** to keep the lists separate.
+   Otherwise all rows go to **No client**. Blank names always go there when saving by client.
+   The preview groups names regardless of case or surrounding spaces. Check the totals
+   for each list and confirm new clients. A removed name needs separate confirmation
+   because reusing it can prevent a restore.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
    only when the file is the full list. Assets missing from it are removed.
-   Check the replacement totals at the top and beside **Save inventory**.
+   When saving by client, one choice applies to every list in the preview.
+   **Replace** leaves clients missing from the file alone. To move an asset,
+   include both lists, put its ID only in the new list and choose **Replace**.
+   The lists are saved together. If one changed, preview the file again.
+   For a single destination, check the replacement totals at the top and beside **Save inventory**.
    These compare all validated rows with the saved list by asset ID, ignoring
    case when matching IDs. If the counts are unavailable, check the saved
    list before replacing it.

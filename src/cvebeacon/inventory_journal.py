@@ -66,9 +66,9 @@ def _validate_sync_payload(data, client):
         raise ValueError("sync state belongs to a different web allowlist")
 
 
-def stage_change(directory, db, users, actor, event, key, detail, changes, *, sync_client=None):
+def stage_change(directory, db, users, actor, event, key, detail, changes, *, sync_client=None, batch=False):
     """Stage all bytes before committing the audit transaction; publish nothing here."""
-    if pending_exists(directory):
+    if not batch and pending_exists(directory):
         raise StateError("A client inventory change is awaiting recovery.")
     if not isinstance(key, str) or not VALID_KEY.fullmatch(key):
         raise StateError("Invalid inventory change target.")
@@ -80,6 +80,14 @@ def stage_change(directory, db, users, actor, event, key, detail, changes, *, sy
             raise StateError("Invalid inventory change target.")
         targets[kind] = [path.name, data is not None]
         staged.append((kind, path, data))
+    if batch:
+        # Each client keeps its usual journal. All audit rows commit together.
+        directory = directory / MARKER / key
+        if directory.exists() or directory.is_symlink():
+            raise StateError("A client inventory change is awaiting recovery.")
+        private_directory(directory, owner_only=True)
+        sync_directory(directory.parent)
+        sync_directory(directory.parent.parent)
     action = event + ":" + json.dumps(detail, ensure_ascii=True, separators=(",", ":"))
     username = actor if isinstance(actor, str) else actor.username
     row_id = users._append_audit(
@@ -106,6 +114,7 @@ def _read_marker(directory):
         if (type(row) is not int or not 0 < row <= 2**63 - 1
                 or not re.fullmatch(r"[a-f0-9]{64}", chain) or not isinstance(key, str)
                 or not VALID_KEY.fullmatch(key)
+                or (directory.parent.name == MARKER and directory.name != key)
                 or not isinstance(targets, dict) or not targets):
             raise ValueError
         for kind, (name, publish) in targets.items():
@@ -159,13 +168,34 @@ def recover(directory: Path, users_path: Path | None):
         if not pending_exists(directory):
             _discard_orphans(parts)
             return
-        row, chain, targets, web_client = _read_marker(directory)
+        batch = directory / MARKER
+        if batch.is_dir():
+            private_directory(batch, owner_only=True, create=False)
+            for journal in list(batch.iterdir()):
+                if not VALID_KEY.fullmatch(journal.name):
+                    raise StateError("Invalid pending inventory folder.")
+                private_directory(journal, owner_only=True, create=False)
+                _recover_one(db, journal, directory)
+                # A process may have stopped while writing a staging file.
+                for path in journal.iterdir():
+                    if re.fullmatch(r"\.web-assets-[a-f0-9]{32}\.tmp", path.name):
+                        remove_file(path)
+                journal.rmdir()
+            batch.rmdir()
+            sync_directory(directory)
+        else:
+            _recover_one(db, directory, directory)
+
+
+def _recover_one(db, journal, directory):
+    if pending_exists(journal):
+        row, chain, targets, web_client = _read_marker(journal)
         committed = db.execute("SELECT 1 FROM cb_user_audit WHERE id=? AND chain=?", (row, chain)).fetchone()
         if committed:
             if web_client is not None:
                 # Validate before publishing any part of the transaction.
                 try:
-                    _validate_sync_payload(read_bytes(directory / PARTS["sync"]), web_client)
+                    _validate_sync_payload(read_bytes(journal / PARTS["sync"]), web_client)
                 except ValueError as exc:
                     raise StateError("A pending web inventory sync change could not be read.") from exc
             # Publish the current file last. Replaying any prefix is harmless.
@@ -174,11 +204,11 @@ def recover(directory: Path, users_path: Path | None):
                     name, publish = targets[kind]
                     path = directory / name
                     if publish:
-                        replace_bytes(path, read_bytes(directory / PARTS[kind]))
+                        replace_bytes(path, read_bytes(journal / PARTS[kind]))
                     else:
                         remove_file(path)
             if "current" in targets:
                 from .managed_inventory import prune
                 prune(directory / targets["current"][0])
-        remove_file(directory / MARKER)
-        _discard_orphans(parts)
+        remove_file(journal / MARKER)
+    _discard_orphans(journal / name for name in PARTS.values())

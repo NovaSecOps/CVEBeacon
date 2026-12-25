@@ -10,23 +10,28 @@
 {% endif %}
 {% endmacro %}
 {% block content %}
-{% call page_header('Preview inventory for ' ~ target_name, 'Match the columns, check the rows and choose how to save these assets.', title_class='inventory-preview-title') %}
+{% call page_header('Preview inventory' if targets else 'Preview inventory for ' ~ target_name, 'Match the columns, check the rows and choose how to save these assets.', title_class='inventory-preview-title') %}
 {{ link_button(back_label, back_url, kind='secondary') }}
 {% endcall %}
 {{ steps(['Choose a file', 'Review and save'], current=2) }}
 {% if not conflict %}
 {% if preview.non_text_client %}{% call callout('warning') %}<p>Some Client values are not text and were ignored. Paste client names as text.</p>{% endcall %}{% endif %}
-{% if needs_choice %}
+{% if preview.version_note %}{% call callout('info', 'Check installed versions') %}<p class="break">{{ preview.version_note }}</p>{% endcall %}{% endif %}
+{% if targets %}
+{% call callout('info', 'Several clients in this file') %}
+<p><a href="#destination">Review the lists and choose where to save</a>. By default, all rows go to No client.</p>
+{% endcall %}
+{% elif needs_choice %}
 <p class="inventory-client-name">The Client column names {{ proposed }}. <a href="#destination">Choose this client or No client</a> before saving.</p>
 {% elif file_names %}
 {% call callout('warning', 'Clients in the file are not used') %}
 <p class="inventory-client-name">The Client column names {{ file_names[:3]|join(', ') }}{% if file_names|length > 3 %} and {{ file_names|length - 3 }} more{% endif %}. It is not used: all rows will be saved under <strong>{{ target_name }}</strong>.</p>
-{% if general and not file_client %}<p>{% if file_names|length > 1 %}To keep clients apart, upload one file for each client. {% endif %}To save under another client, <a href="{{ url_for('client_inventory.inventory_add') }}">start again</a> and choose it or enter its name.</p>{% endif %}
+{% if general and not file_client %}<p>To save under another client, <a href="{{ url_for('client_inventory.inventory_add') }}">start again</a> and choose it or enter its name.</p>{% endif %}
 {% endcall %}
 {% elif file_client %}
 {% call callout('info', 'Client taken from the file') %}<p class="inventory-client-name">Every row names {{ client }}, so that client is selected. You can <a href="#destination">change this beside Save inventory</a>.</p>{% endcall %}
 {% endif %}
-{{ replacement_summary() }}
+{% if not targets %}{{ replacement_summary() }}{% endif %}
 {% if preview.missing_columns %}
 {% call callout('warning', 'Match the required columns') %}
 {% for field in preview.missing_columns %}
@@ -34,7 +39,7 @@
 {% endfor %}
 {% endcall %}
 {% elif preview.assets and not preview.errors %}
-<p><a href="#save-options">Go to save options</a></p>
+{% if not targets %}<p><a href="#save-options">Go to save options</a></p>{% endif %}
 {% endif %}
 <p class="help">Changing the column mapping or moving between pages only updates this preview.</p>
 {% endif %}
@@ -108,12 +113,51 @@
   </div>
   {% endif %}
 
+  {% if targets %}
+  <fieldset class="stack" id="destination">
+    <legend>Where should we save these rows?</legend>
+    <label for="single"><input id="single" type="radio" name="destination" value="single"{% if not split %} checked{% endif %}> Save all rows under No client</label>
+    {{ replacement_summary() }}
+    <label for="split"><input id="split" type="radio" name="destination" value="split"{% if split %} checked{% endif %}> Save rows under the clients named in the file</label>
+    <p class="help">Blank names go to No client. These counts show what would change if you replace each list.</p>
+    {% for t in targets if t.error %}
+    {% call callout('warning', 'Correct this name before saving by client') %}<p class="break">{{ t.name }} · {{ t.error }}</p>{% endcall %}
+    {% endfor %}
+    {% for new, title in [(false, 'Current lists'), (true, 'New clients')] %}
+    {% set group = targets|rejectattr('error')|selectattr('new', 'equalto', new)|list %}
+    {% if group %}
+    <h3>{{ title }}</h3>
+    {% call table_wrap(title, 'inventory-destinations') %}
+      <thead><tr><th scope="col">Client</th><th scope="col" class="num">Rows</th>{% if not new %}{% for label in ['Added', 'Changed', 'Removed'] %}<th scope="col" class="num">{{ label }}</th>{% endfor %}{% endif %}</tr></thead>
+      <tbody>{% for t in group %}
+      <tr><th scope="row" class="inventory-client-name">{{ 'Client “No client”' if t.name == 'No client' else t.name or 'No client' }}</th><td class="num">{{ t.size }}</td>
+      {% if not new %}{% for n in t.counts or () %}<td class="num">{{ n }}</td>{% else %}<td colspan="3">Counts unavailable</td>{% endfor %}{% endif %}</tr>
+      {% endfor %}</tbody>
+    {% endcall %}
+    {% if new %}
+    <label for="create-clients"><input id="create-clients" type="checkbox" name="create_clients" value="yes"> Create the new clients listed above when saving by client</label>
+    {% for t in group if t.archive %}
+    <label for="reuse-{{ t.key }}"><input id="reuse-{{ t.key }}" type="checkbox" name="reuse" value="{{ t.archive }}"> Continue with the removed name “{{ t.name }}”. This can prevent restoring the original client.</label>
+    <a href="{{ url_for('.removed_detail', archive=t.archive) }}">Review the removed client “{{ t.name }}”</a>
+    {% endfor %}
+    {% endif %}
+    {% endif %}
+    {% endfor %}
+  </fieldset>
+  {% endif %}
   <fieldset class="stack" id="save-options">
     <legend>How should we save these assets?</legend>
+    {% if targets %}
+    <label for="mode-add"><input id="mode-add" type="radio" name="mode" value="add"{% if mode == 'add' %} checked{% endif %}> Add rows to the selected lists</label>
+    <label for="mode-replace"><input id="mode-replace" type="radio" name="mode" value="replace"{% if mode == 'replace' %} checked{% endif %}> Replace the selected lists. Each list will contain only its rows from this file.</label>
+    <p class="help">When saving by client, Replace changes only the lists in the file. Other clients keep their assets.</p>
+    {% else %}
     <label for="mode-add"><input id="mode-add" type="radio" name="mode" value="add"{% if mode == 'add' %} checked{% endif %}> Add these assets to the current inventory</label>
     <label for="mode-replace"><input id="mode-replace" type="radio" name="mode" value="replace"{% if mode == 'replace' %} checked{% endif %}> {% if is_unassigned %}Replace this inventory.{% else %}Replace this client's inventory.{% endif %} Assets not in this file are removed.</label>
     <p class="help">Adding keeps the current assets and appends these rows. Choose Replace only when you want the file to become the full inventory.</p>
+    {% endif %}
   </fieldset>
+  {% if not targets %}
   {{ replacement_summary() }}
   <div class="form-actions" id="destination">
     {% set return_to_save = review_url ~ '#save-options' %}
@@ -126,13 +170,15 @@
     {% if proposed and is_unassigned %}{{ button('Create client “' ~ proposed ~ '”', kind='secondary', name='action', value='create', formaction=return_to_save) }}
     {% elif file_client or proposed %}{{ button('Use ' ~ ('client “' ~ file_client ~ '”' if is_unassigned else 'No client') ~ ' instead', kind='secondary', name='action', value='switch', formaction=return_to_save) }}{% endif %}
   </div>
+  {% endif %}
   <div class="form-actions">
     {% if needs_choice or not preview.assets or preview.errors %}
     <button class="btn" type="submit" name="action" value="save" disabled>Save inventory</button>
     {% else %}
     {{ button('Save inventory', name='action', value='save') }}
     {% endif %}
-    <span class="help">Save becomes available when the destination is chosen, at least one row is ready and no row has an error.</span>
+    {% if targets %}<span class="help">All selected lists are saved together. You can restore each list separately.</span>
+    {% else %}<span class="help">Save becomes available when the destination is chosen, at least one row is ready and no row has an error.</span>{% endif %}
   </div>
   {% endif %}
 </form>

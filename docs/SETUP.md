@@ -113,9 +113,10 @@ On a trusted computer, immediately open `http://127.0.0.1:8787/bootstrap`.
 The first person there controls the dashboard. Never expose it through a proxy.
 Create the administrator with a unique password of at least 12 characters and sign in.
 
-1. **Home → Add inventory**. [Upload one file per client](USER_GUIDE.md#inventory-and-clients).
-   Check **Rows will be saved under**. To clear an automatic choice, select
-   **Use No client instead**. Save and repeat for each client.
+1. **Home → Add inventory**. [Upload or paste your rows](USER_GUIDE.md#inventory-and-clients).
+   For several clients, leave **No client** selected, match **Client** and choose
+   **Save rows under the clients named in the file**. Review new names before saving.
+   To clear an automatic choice for a single client, choose **Use No client instead**.
 2. **Run a scan now for all clients**. Wait for the result. Check **Clients**
    for affected advisories and incomplete checks, then **Findings** for reasons.
 3. **Configuration → Alert channels → Guided setup**. Choose a destination,

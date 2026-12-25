@@ -21,7 +21,7 @@
         <option value=""{% if not selected_client %} selected{% endif %}>No client</option>
         {% for name in clients %}<option value="{{ name }}"{% if selected_client == name %} selected{% endif %}>{{ 'Client “No client”' if name == 'No client' else name }}</option>{% endfor %}
       </select>
-      <p class="help" id="inventory-client-help">One upload goes to one client or to No client. For several clients, upload one file per client.</p>
+      <p class="help" id="inventory-client-help">For several clients, leave No client selected and match the Client column in the preview. Choosing a client here assigns every row to that client.</p>
     </div>
     <div class="field">
       <label for="f-new_client">Or a new client name</label>
@@ -57,6 +57,7 @@
 {{ link_button('Browse assets', url_for('assets'), kind='secondary') }}
 {% if can_manage %}{{ link_button('Add inventory', url_for('client_inventory.inventory_add')) }}{% endif %}
 {% endcall %}
+{% if session.pop('inventory_saved', false) %}{% call callout('success', 'Inventory saved.') %}Review the updated lists below.{% endcall %}{% endif %}
 {% if session.pop('review_import', false) %}{% call callout('warning') %}Your session ended before we could process that request. Check the saved lists below.{% endcall %}{% endif %}
 {% if storage_warning %}{% call callout('warning', 'Inventory storage could not be read') %}<p>Check inventory storage and try again.</p>{% endcall %}{% endif %}
 {% if web_warnings %}

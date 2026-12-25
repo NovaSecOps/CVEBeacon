@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import unicodedata
 from zipfile import BadZipFile
 from collections.abc import Iterable, Mapping
@@ -17,6 +18,7 @@ import yaml
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from .applicability import known_version
 from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS, InventoryConfig
 from .identity import normalize_asset
 from .errors import InventoryValidationError, ValidationIssue
@@ -29,6 +31,23 @@ MAX_CONTRACT_ROWS = 100_000
 MAX_CONTRACT_TEXT = 8192
 FORMULA = object()
 FILE_HINT = "Check [inventory] path and read permissions. Relative paths start beside the configuration file."
+
+
+def version_note(assets, numbers=None):
+    examples = []
+    count = 0
+    for asset in assets:
+        version = asset.version
+        if asset.commit or (known_version(version) and not re.fullmatch(r"[vV]?(?:\d+\.)+[xX](?:\.[xX])*", version)):
+            continue
+        count += 1
+        if count <= 3:
+            label = f"row {numbers[asset.asset_id.casefold()]}" if numbers else asset.asset_id[:80]
+            examples.append(f"{label} ({version[:80] or 'blank'})")
+    if count:
+        return (f"{count} {'row' if count == 1 else 'rows'} with versions to check, including {', '.join(examples)}. "
+                "Labels like 4.x are literal text. Matches for blank or unknown versions may need review. "
+                "The values stay unchanged.")
 
 
 def _missing_columns(names: list[str]) -> InventoryValidationError:

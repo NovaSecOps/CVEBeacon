@@ -15,6 +15,7 @@ from .errors import ConfigurationError, InventoryValidationError
 from .identity import identity_conflict
 from .inventory import (
     FORMULA, MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, PREVIEW_COLUMN_LIMIT, _validate_rows, decode_inventory_yaml, inventory_rows,
+    version_note,
 )
 from .models import Asset
 from .web_inventory import decode_json
@@ -56,6 +57,9 @@ class Preview:
     clients: tuple[str, ...]
     unnamed: bool
     non_text_client: bool
+    groups: dict[str, list[Asset]]
+    numbers: dict[str, int]
+    version_note: str | None
 
 
 UPLOAD_PARSE_MESSAGES = {
@@ -127,7 +131,7 @@ def _display(value):
     return excerpt if len(text) <= 120 else excerpt + "…"
 
 
-def _row_result(row, mapping, client, seen, number):
+def _row_result(row, mapping, client, seen, number, owners, name):
     if not isinstance(row, Mapping):
         return None, "Error", "This row must contain named fields."
     selected = {field: row.get(header) for field, header in mapping.items() if header}
@@ -164,8 +168,10 @@ def _row_result(row, mapping, client, seen, number):
         return None, "Error", "A value is too long after normalization."
     key = asset.asset_id.casefold()
     if key in seen:
-        return None, "Error", f"Asset ID is already used in row {seen[key]}. Give each asset a unique ID."
+        labels = f" ({owners[key] or 'No client'} and {name or 'No client'})" if owners[key] != name else ""
+        return None, "Error", f"Asset ID is already used in row {seen[key]}{labels}. Give each asset a unique ID."
     seen[key] = number
+    owners[key] = name
     if not asset.version and not asset.commit:
         return asset, "Warning", "No version: may be affected; confirm the version to be sure."
     return asset, "OK", "Ready to import."
@@ -203,28 +209,32 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
                 raise ConfigurationError("Select a column from the list.")
             else:
                 mapping[field] = columns[int(choice)]
+    if "client" in mapping:
+        selected = mapping.pop("client")
+        client_columns = {selected} if selected else set()
     pages = max(1, (len(rows) + ROWS_PER_PAGE - 1) // ROWS_PER_PAGE)
     page = min(page, pages)
     first = (page - 1) * ROWS_PER_PAGE
     assets, validation, sample, seen = [], [], [], {}
+    groups, owners = {}, {}
     errors = warnings = 0
     missing_columns = {}
     first_error = None
     for index, (number, row) in enumerate(rows):
         keys = client_columns.intersection(row) if client_columns and isinstance(row, Mapping) else ()
+        name = row[next(iter(keys))] if len(keys) == 1 else None
+        label = name.strip() if isinstance(name, str) else ""
+        if label:
+            label = clients.setdefault(unicodedata.normalize("NFKC", label).strip().casefold(), label)
         if len(keys) > 1:
             asset, status, message = None, "Error", "This row has more than one Client field. Keep only one."
             unnamed = True
         else:
-            asset, status, message = _row_result(row, mapping, client, seen, number)
-        if client_columns and isinstance(row, Mapping) and any(row.values()):
-            name = row[next(iter(keys))] if len(keys) == 1 else None
-            if isinstance(name, str) and name.strip():
-                clients.setdefault(unicodedata.normalize("NFKC", name).strip().casefold(), _display(name.strip()))
-            else:
-                unnamed = True
-                if name is not None and not isinstance(name, str):
-                    non_text_client = True
+            asset, status, message = _row_result(row, mapping, client, seen, number, owners, client or _display(label))
+        if not label and client_columns and isinstance(row, Mapping) and any(row.values()):
+            unnamed = True
+            if name is not None and not isinstance(name, str):
+                non_text_client = True
         if status == "Mapping":
             missing_columns.update(dict.fromkeys(message))
         if status == "Error" and first_error is None:
@@ -233,10 +243,13 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         warnings += status == "Warning"
         if asset is not None:
             assets.append(asset)
+            groups.setdefault(label, []).append(asset)
         if index < 10:
             sample.append((number, [_display(row.get(header)) if isinstance(row, Mapping) else "" for header in columns]))
         if status != "Mapping" and first <= index < first + ROWS_PER_PAGE:
             validation.append((number, status, message))
+    if len(client_columns) <= 1:
+        mapping["client"] = next(iter(client_columns), "")
     return Preview(columns, mapping, sample, validation, assets, errors + len(missing_columns),
                    warnings, page, pages, first_error, tuple(missing_columns),
-                   tuple(clients.values()), unnamed, non_text_client)
+                   tuple(map(_display, clients.values())), unnamed, non_text_client, groups, seen, version_note(assets, seen))
