@@ -10,11 +10,11 @@
 {% if counts.error %}<p class="muted">Rows with an error are left out. Fix them in your file and import again, or save the valid rows now.</p>{% endif %}
 {% endcall %}
 {% call card('Sites in this import (' ~ rows | length ~ ')') %}
-{% call table_wrap('Sites in this import') %}<thead><tr><th scope="col">Row</th><th scope="col">URL</th><th scope="col">Redirects</th><th scope="col">Expiry</th><th scope="col">Private addresses</th><th scope="col">Status</th></tr></thead><tbody>
-{% for row in rows %}{% set entry = row.entry %}<tr><td>{{ row.number }}</td>
-{% if entry %}<td class="break">{{ display_url(entry) }}</td><td>{{ ('Allowed (maximum ' ~ entry.max_redirects ~ ')') if entry.allow_redirects else 'Not allowed' }}</td><td>{% if entry.expires_at %}<time datetime="{{ entry.expires_at }}">{{ entry.expires_at }}</time>{% else %}No expiry{% endif %}</td><td>{{ 'Allowed' if entry.allow_private_address else 'Not allowed' }}</td>
-{% else %}<td class="muted">Not read</td><td></td><td></td><td></td>{% endif %}
-<td>{{ badge(status_labels[row.status], status_badges[row.status]) }}{% if row.reason %} {{ row.reason }}{% endif %}</td></tr>
+{% call table_wrap('Sites in this import', 'compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Row</th><th scope="col" role="columnheader">URL</th><th scope="col" role="columnheader">Redirects</th><th scope="col" role="columnheader">Expiry</th><th scope="col" role="columnheader">Private addresses</th><th scope="col" role="columnheader">Status</th></tr></thead><tbody role="rowgroup">
+{% for row in rows %}{% set entry = row.entry %}<tr role="row"><td role="cell" data-label="Row">{{ row.number }}</td>
+{% if entry %}<td role="cell" class="break" data-label="URL">{{ display_url(entry) }}</td><td role="cell" data-label="Redirects">{{ ('Allowed (maximum ' ~ entry.max_redirects ~ ')') if entry.allow_redirects else 'Not allowed' }}</td><td role="cell" data-label="Expiry">{% if entry.expires_at %}<time datetime="{{ entry.expires_at }}">{{ entry.expires_at }}</time>{% else %}No expiry{% endif %}</td><td role="cell" data-label="Private addresses">{{ 'Allowed' if entry.allow_private_address else 'Not allowed' }}</td>
+{% else %}<td role="cell" class="muted" data-label="URL">Not read</td><td role="cell" data-label="Redirects"></td><td role="cell" data-label="Expiry"></td><td role="cell" data-label="Private addresses"></td>{% endif %}
+<td role="cell" data-label="Status">{{ badge(status_labels[row.status], status_badges[row.status]) }}{% if row.reason %} {{ row.reason }}{% endif %}</td></tr>
 {% endfor %}</tbody>
 {% endcall %}
 {% endcall %}

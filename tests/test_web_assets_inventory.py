@@ -392,7 +392,7 @@ def test_web_coverage_cpe_version_and_contradictions(blank):
                           dict(PRODUCTS[1], cpe=cpe)])
     result = preview(client, action="all")
     assert confirmation(result)["pick"] == ["w-nginx"]
-    assert "<td>1.25.3</td>" in result.text and "v-w-nginx" not in confirmation(result)
+    assert '<td role="cell" data-label="Version">1.25.3</td>' in result.text and "v-w-nginx" not in confirmation(result)
     assert save_inventory(client, result).status_code == 303
     saved, = managed_rows(blank[0])
     assert (saved.version, saved.cpe) == ("1.25.3", cpe)

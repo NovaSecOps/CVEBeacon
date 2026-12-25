@@ -17,6 +17,7 @@
 {% else %}<dt>Free disk space</dt><dd>{{ space.free }}</dd>{% endif %}
 </dl>
 <p>{{ space.estimate }}</p>
+{% if space.next_backup %}<p>{{ space.next_backup }}</p>{% endif %}
 <dl><dt>Retained backups</dt><dd>{{ stats.count }}</dd><dt>Last backup</dt><dd>{{ watch_stamp(stats.last) or 'Never' }}{% if last_age %} · {{ last_age }} ago{% endif %}</dd>{% if can_admin %}<dt>Retention</dt><dd>{{ duration }}, minimum {{ keep_min }} backup{{ '' if keep_min == 1 else 's' }}</dd>{% endif %}</dl>
 {% if not can_admin %}<p class="muted">Backups are managed by an administrator.</p>{% endif %}
 {% endcall %}
@@ -35,6 +36,8 @@
 <p>Databases are copied while CVEBeacon keeps running. Each backup file gets a recorded checksum. Verify checks every file in the manifest, including managed data, not separate copies.</p>
 <form method="post" action="{{ url_for('backups.create_backup') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="f-compress-state"><input id="f-compress-state" type="checkbox" name="compress_state" value="yes" aria-describedby="f-compress-state-help"> Compress scan history for this backup</label>
+<p class="help" id="f-compress-state-help">Compression can save space after the backup finishes. Keep an uncompressed backup for CVEBeacon 0.7.0 or earlier.</p></div>
 <div class="field"><label for="f-omit-managed"><input id="f-omit-managed" type="checkbox" name="omit_managed" value="yes" aria-describedby="f-omit-managed-help"> Leave out managed inventories, Web assets data and archived clients</label>
 <p class="help" id="f-omit-managed-help">Leave this unticked to include managed data. It is included by default. A backup without managed data also counts for retention.</p></div>
 <div class="field"><label for="f-include-secrets"><input id="f-include-secrets" type="checkbox" name="include_secrets" value="yes" aria-describedby="f-include-secrets-help"> Include referenced password and key files</label>
@@ -62,15 +65,17 @@
 {% endcall %}
 {% endif %}
 <h2>Retained backups</h2>
+{% call callout('info', 'Recovering on a new server') %}<p>Keep a verified backup folder off this server. Save schedules, environment settings and any omitted keys separately. You cannot restore a download directly. For a copied folder or an unpacked download, follow <strong>Moving to a new server</strong> in the backup guide and use <code>backup import</code>. Extra databases require the original folder and paths.</p>{% endcall %}
 {% if backups %}
 <p class="muted">Restores replace the databases, the configuration and any password and key files included in the backup. Restore also replaces managed files by default when included. Choose Restore to review the scope or skip managed files. Old folders are kept in restore-kept beside the state database. Remove them by hand after checking the restore. A dashboard restore keeps the live account database and job-history database. A command-line restore with the service stopped restores only the databases recorded as present in the backup. Host lookups stay off after a restore that starts, even if it later fails; a restore refused before it starts leaves them unchanged. Review the disclosure and enable a client again only if you choose.</p>
-{% call table_wrap('Retained backups', 'backups') %}<thead><tr><th>Backup</th><th>Actions</th><th>Created</th><th>Size</th><th>Managed data</th><th>Databases</th><th>Passwords and keys</th><th>State</th></tr></thead><tbody>
+{% call table_wrap('Retained backups', 'backups compact-table', stacked=true) %}<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Backup</th><th scope="col" role="columnheader">Actions</th><th scope="col" role="columnheader">Created</th><th scope="col" role="columnheader">Size</th><th scope="col" role="columnheader">Managed data</th><th scope="col" role="columnheader">Databases</th><th scope="col" role="columnheader">Passwords and keys</th><th scope="col" role="columnheader">State</th></tr></thead><tbody role="rowgroup">
 {% for backup in backups %}
-<tr>
-<td><code>{{ backup.id }}</code>
+<tr role="row">
+<td role="cell" data-label="Backup" class="wide-cell"><code>{{ backup.id }}</code>
+{% if backup.compressed %}<br><small class="nowrap">Compressed scan history</small>{% endif %}
 <details><summary>Details</summary><strong>Database versions</strong>
 {% for name, value in backup.schema_versions.items()|sort %}{{ {'state': 'Monitoring data', 'watch': 'Watch data'}.get(name, 'Other data') }} version {{ value }}{% if not loop.last %}, {% endif %}{% else %}{{ 'unknown' if backup.databases else 'no files' }}{% endfor %}</details></td>
-<td class="nowrap">
+<td role="cell" class="wide-cell nowrap" data-label="Actions">
 {% if backup.valid %}
 {% if not pending %}
 <form method="post" action="{{ url_for('backups.verify_backup') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="backup_id" value="{{ backup.id }}">{{ button('Verify', kind='secondary', context='backup ' ~ backup.id) }}</form>
@@ -79,21 +84,20 @@
 <a aria-label="Restore backup {{ backup.id }}" href="{{ url_for('backups.index', restore=backup.id) }}">Restore</a>
 {% endif %}
 </td>
-<td>{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
-<td>{{ backup.size_label }}</td>
-<td>{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
-<td class="num">{{ backup.databases }}</td>
-<td>{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
-<td>{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
+<td role="cell" data-label="Created">{{ watch_stamp(backup.created_at) or 'unknown' }}{% if backup.created_by %}<br><span class="muted">{{ backup.created_by }}</span>{% endif %}</td>
+<td role="cell" data-label="Size">{{ backup.size_label }}</td>
+<td role="cell" data-label="Managed data" class="wide-cell">{% if not backup.valid %}Unknown{% else %}{{ {'included': 'Included', 'not included': 'Not included', 'failed': 'Failed'}.get(backup.managed, 'Not included') }}{% if backup.managed_reason %}<br><span class="muted">{{ backup.managed_reason }}</span>{% endif %}{% if backup.excluded %}<br><span class="muted">{{ backup.excluded }} skipped; copy the configured inventory file, CA files, web-fingerprints/ and custom snapshot files separately.</span>{% endif %}{% endif %}</td>
+<td role="cell" class="wide-cell num" data-label="Databases">{{ backup.databases }}</td>
+<td role="cell" data-label="Passwords and keys">{{ 'Requested' if backup.include_secrets else 'Not requested' }}</td>
+<td role="cell" data-label="State">{% if backup.valid %}{{ badge('Readable', 'success') }}{% else %}{{ badge('Not usable', 'danger') }}{% endif %}{% if backup.error %}<br><span class="muted">{{ backup.error }}</span>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 {% endcall %}
 {% if not pending %}<p class="muted">Readable is not proof it can be restored. Use Verify.</p>{% endif %}
 {% else %}
-{{ empty_state('No backups have been taken yet', 'Use Create a backup above so a restorable copy exists before something goes wrong.') }}
+{{ empty_state('No backups in this folder', 'Check the backup directory in Configuration or create a backup above.') }}
 {% endif %}
-<p class="muted">Downloads are for export only and are not kept on disk. Restore uses the backups in the original local backup directory, not a downloaded archive.</p>
 {% call explain('Running backups automatically') %}<p>Automatic backups run outside the dashboard with the operating system's scheduler, such as a scheduled task or timer. See the backup guide for examples.</p>{% endcall %}
 {% endif %}
 {% endblock %}

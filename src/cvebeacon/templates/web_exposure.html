@@ -82,28 +82,28 @@
 {% for group in groups %}
 <h3 class="break">{{ group.host }}</h3>
 {% if group.addresses %}
-{% call table_wrap('Shodan InternetDB results for ' ~ group.host) %}
-  <thead><tr><th scope="col">Public IP address</th><th scope="col">Status</th><th scope="col">Open ports</th><th scope="col">CPEs</th><th scope="col">Tags</th><th scope="col">CVE IDs</th><th scope="col">Shodan hostnames</th></tr></thead>
-  <tbody>
+{% call table_wrap('Shodan InternetDB results for ' ~ group.host, 'compact-table', stacked=true) %}
+  <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Public IP address</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Open ports</th><th scope="col" role="columnheader">CPEs</th><th scope="col" role="columnheader">Tags</th><th scope="col" role="columnheader">CVE IDs</th><th scope="col" role="columnheader">Shodan hostnames</th></tr></thead>
+  <tbody role="rowgroup">
   {% for entry in group.addresses %}
-  <tr>
-    <th scope="row">{{ entry.ip }}</th>
+  <tr role="row">
+    <th role="rowheader" scope="row" data-label="Public IP address">{{ entry.ip }}</th>
     {% if entry.result and entry.result.status == 'ok' %}
-    <td>{{ badge('Reported', 'info') }}</td>
-    <td>{% if entry.result.ports %}{{ entry.result.ports|join(', ') }}{% else %}<span class="muted">None reported</span>{% endif %}</td>
-    <td>{% if entry.result.cpes %}<ul>{% for cpe in entry.result.cpes %}<li class="break"><code>{{ cpe }}</code></li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
-    <td>{% if entry.result.tags %}{% for tag in entry.result.tags %}{{ badge(tag) }} {% endfor %}{% else %}<span class="muted">None reported</span>{% endif %}</td>
-    <td>{% if entry.result.vulns %}<ul>{% for cve in entry.result.vulns %}<li>{% if cve in known_cves %}<a href="{{ url_for('watch.cve', cve_id=cve) }}">{{ cve }}</a>{% else %}<span>{{ cve }}</span>{% endif %}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
-    <td>{% if entry.result.hostnames %}<ul>{% for name in entry.result.hostnames %}<li class="break">{{ name }}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="Status">{{ badge('Reported', 'info') }}</td>
+    <td role="cell" data-label="Open ports">{% if entry.result.ports %}{{ entry.result.ports|join(', ') }}{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="CPEs">{% if entry.result.cpes %}<ul>{% for cpe in entry.result.cpes %}<li class="break"><code>{{ cpe }}</code></li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="Tags">{% if entry.result.tags %}{% for tag in entry.result.tags %}{{ badge(tag) }} {% endfor %}{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="CVE IDs" class="wide-cell">{% if entry.result.vulns %}<ul>{% for cve in entry.result.vulns %}<li>{% if cve in known_cves %}<a href="{{ url_for('watch.cve', cve_id=cve) }}">{{ cve }}</a>{% else %}<span>{{ cve }}</span>{% endif %}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="Shodan hostnames" class="wide-cell">{% if entry.result.hostnames %}<ul>{% for name in entry.result.hostnames %}<li class="break">{{ name }}</li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
     {% elif entry.result and entry.result.status == 'no-data' %}
-    <td>{{ badge('No data', 'neutral') }}</td>
-    <td colspan="5"><span class="muted">Shodan InternetDB has no record for this address.</span></td>
+    <td role="cell" data-label="Status">{{ badge('No data', 'neutral') }}</td>
+    <td role="cell" colspan="5"><span class="muted">Shodan InternetDB has no record for this address.</span></td>
     {% elif entry.result and entry.result.status == 'error' %}
-    <td>{{ badge('Lookup failed', 'warning') }}</td>
-    <td colspan="5"><span class="muted">The lookup failed with code <code>{{ entry.result.detail }}</code> and was not cached. It is retried on the next run.</span></td>
+    <td role="cell" data-label="Status">{{ badge('Lookup failed', 'warning') }}</td>
+    <td role="cell" colspan="5"><span class="muted">The lookup failed with code <code>{{ entry.result.detail }}</code> and was not cached. It is retried on the next run.</span></td>
     {% else %}
-    <td>{{ badge('Not queried', 'neutral') }}</td>
-    <td colspan="5"><span class="muted">No result is stored for this address.</span></td>
+    <td role="cell" data-label="Status">{{ badge('Not queried', 'neutral') }}</td>
+    <td role="cell" colspan="5"><span class="muted">No result is stored for this address.</span></td>
     {% endif %}
   </tr>
   {% endfor %}

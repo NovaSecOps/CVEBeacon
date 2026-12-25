@@ -29,7 +29,8 @@ from flask import (Blueprint, abort, g, has_request_context, redirect, render_te
 from werkzeug.datastructures import MultiDict
 from werkzeug.exceptions import HTTPException
 
-from .config import (CANONICAL_FIELDS, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
+from .config import (CANONICAL_FIELDS, CREDENTIAL_TEXT as _CREDENTIAL_TEXT,
+                     MAPPING_CREDENTIAL as _MAPPING_CREDENTIAL, OPTIONAL_FIELDS, BackupConfig, DashboardConfig,
                      EmailConfig, HttpConfig, InventoryConfig, SourceConfig,
                      TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
@@ -1255,7 +1256,7 @@ class Editor:
             return None, b"", None, ABSENT_VERSION
         try:
             document = tomllib.loads(content.decode("utf-8"))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             document = None
         return document, content, info, version
 
@@ -1363,7 +1364,7 @@ class Editor:
                 try:
                     document = tomllib.loads(
                         read_regular(entry, private=True)[0].decode("utf-8"))
-                except (OSError, ValueError, UnicodeError, CVEBeaconError):
+                except (OSError, ValueError, UnicodeError, RecursionError, CVEBeaconError):
                     return None
                 for path, value in secret_references(document).items():
                     if not path[-1].endswith("_file") or not isinstance(value, str):
@@ -3608,6 +3609,11 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
         if section in SCHEMAS:
             for (path, _), row in zip(SCHEMAS[section], rows):
                 set_table(candidate, path, row if row is not None else {})
+            if section == "inventory" and get_table(document, "inventory").get("path"):
+                inventory = candidate["inventory"]
+                if not (inventory.get("path") or inventory.get("web_snapshots")):
+                    # Keep uploads available even if Watch is turned off before the first upload.
+                    inventory.setdefault("managed", True)
         elif section == "rules":
             candidate.setdefault("watch", {})["rules"] = [
                 row for row in rows if row is not None and row.get("name")
@@ -3660,11 +3666,6 @@ def parse_form(editor, section, document, current_config, permissions, *, can_ad
     except BaseException:
         editor.discard_staged(staged)
         raise
-
-
-
-_CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
-_MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
 
 
 def _mapping_resets(groups, form):
@@ -3854,6 +3855,45 @@ def _field_labels_render_context():
     return {"field_labels": FIELD_LABELS}
 
 
+def _section_states(editor, permissions):
+    """Summarize saved settings without exposing names or references."""
+    visible = [key for key, permission in SECTIONS.items() if permission in permissions]
+    if not visible:
+        return {}
+    try:
+        document, _, _, _, config = editor.read()
+    except (ConfigurationError, OSError, TypeError, ValueError, RuntimeError):
+        # Invalid paths and deeply nested TOML can fail before validation.
+        return dict.fromkeys(visible, "Unavailable")
+
+    def counts(items, noun):
+        off = sum(not item.enabled for item in items)
+        return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}" + (f", {off} off" if off else "")
+
+    watch = config.watch
+    sources = sum(getattr(config.sources, f.name) for f in fields(SourceConfig) if f.name.endswith("_enabled"))
+    locations = ("database" in get_table(document, "state"), "directory" in get_table(document, "output"))
+    mappings = len(config.product_mappings)
+    retries = config.http.retries
+    days = config.backup.retention_days
+    states = {
+        "watch": "On" if watch.enabled else "Off",
+        "sources": f"{sources} selected",
+        "rules": counts(watch.rules, "rule"),
+        "channels": counts(watch.channels, "channel"),
+        "reporting": {"open": "Open", "registered": "Registered names",
+                      "authenticated": "Signed-in accounts"}[watch.reporting_identity],
+        "inventory": "Managed lists on" if config.managed_inventory else "Managed lists off",
+        "dashboard": "Secure cookies on" if config.dashboard.secure_cookie else "Secure cookies off",
+        "http": "1 retry" if retries == 1 else f"{retries} retries",
+        "system": ("Default locations", "1 location set", "Both locations set")[sum(locations)],
+        "backup": f"{days} day{'' if days == 1 else 's'}, keep at least {config.backup.keep_min}",
+        "notifications": counts((config.teams, config.email), "channel"),
+        "product-mappings": f"{mappings} mapping{'' if mappings == 1 else 's'}",
+    }
+    return {key: states[key] for key in visible}
+
+
 def register_config(app, config, *, host):
     """Register isolated routes and a dispatcher for immutable reloads."""
     from .dashboard import requires
@@ -3888,6 +3928,7 @@ def register_config(app, config, *, host):
     @requires("view")
     def index():
         return render_template("config_index.html", sections=SECTIONS,
+                               states=_section_states(editor, g.permissions),
                                read_only=editor.read_only())
 
     def page(section, permission):
@@ -4155,7 +4196,7 @@ def register_config(app, config, *, host):
                 raw = read_regular(editor.backup_dir / name, private=True)[0]
                 try:
                     candidate = tomllib.loads(raw.decode("utf-8"))
-                except (ValueError, UnicodeError):
+                except (ValueError, UnicodeError, RecursionError):
                     raise ConfigurationError("Backup cannot be decoded") from None
                 current_config = None
                 if document is not None:

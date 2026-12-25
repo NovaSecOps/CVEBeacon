@@ -1,14 +1,75 @@
 # Backup and restore
 
-CVEBeacon can create, verify, prune and restore local backups from the command
-line, and additionally create, verify, download, prune and restore them from
-the dashboard. Backups are administrator data: they contain monitoring history,
+You can create, list, verify, prune and restore backups from the command line
+or dashboard. Use the dashboard to download a backup and the command line
+to import one. Backups contain private administrator data, including monitoring history,
 watch state, account records, the configuration file and client data from
 managed inventories, archives and Web assets. Backups are larger when that
 managed data is present. Keep the backup directory writable only by the service
 account and trusted administrators. Use one backup store per installation.
 Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 `restore-kept/`. Two installations sharing a directory have independent locks.
+
+## Moving to a new server or starting again after a loss
+
+Keep the original untouched. Use only a trusted copy on the same operating system.
+Install [CVEBeacon 0.8.0 or later](UPGRADING.md) for `backup import`.
+On both servers, stop the dashboard, timers, updater and all other writers.
+
+1. **Start empty.** As the service account, open a terminal in a new private folder.
+   Run commands here. Skip setup, first runs and administrator creation. In [Docker](CONTAINERS.md),
+   use `/config` and writable configuration, key and state folders in a one-off container.
+2. **Copy the whole ID folder elsewhere**, including `secrets/` if present, or unpack
+   a trusted tar or tar.gz into an empty folder. Use private local copies owned by the
+   service account (Linux folders 700, files 600, Windows owner-only ACLs).
+3. **Find the folder containing `manifest.json`.** Replace `BACKUP_ID` with its original
+   name (like `20261119T120000Z`) and `COPY` with its full path, quoted if needed. Extra
+   databases (`"role": null`) need the original folder and [paths](#command-line) omitted from downloads.
+4. **Prepare the configuration.** Copy `config.toml` to the new folder as `cvebeacon.toml`.
+   Edit only this new file. Check `database` under `[state]` and `[watch]`. Under `[backup]`,
+   set `directory` to an empty folder. Relative paths start beside `cvebeacon.toml`. Check
+   report, input and key paths. Keep rule and channel names. For managed inventory alone,
+   set `managed = true` under `[inventory]`. Restore environment values and put
+   [separate files](#files-to-copy-separately) outside managed folders.
+5. **Supply keys before running any command.** In `manifest.json`, match each `secrets`
+   entry's `file` to its `references`. For `watch.channels.hook.url`, copy the numbered
+   file unchanged to the new `url_file` for `hook`. Recover or reissue omitted keys.
+
+Import saves **your edited configuration**. Allow [extra space](#compress-scan-history).
+Run one command at a time. Stop on errors or missing files.
+
+```console
+cvebeacon backup import COPY
+cvebeacon backup verify BACKUP_ID
+```
+
+Check the store and data folder after `imported`. Expect `verified`, the right database
+count and, if used, `managed data included`. Stop if paths or counts are wrong.
+**Restore** only after checking the date and keys. Answer `y` and wait for `restored`
+and, if included, `Managed files restored`. Skip checks for features you never used.
+
+```console
+cvebeacon backup restore BACKUP_ID
+```
+
+```console
+cvebeacon doctor --allow-watch-only --local-state
+cvebeacon inventory validate
+cvebeacon users list
+cvebeacon watch rules check
+cvebeacon watch status
+cvebeacon watch events --pending
+cvebeacon doctor
+```
+
+Run the [archive check](#unfinished-inventory-changes). Expect `complete` for each archived client.
+Check for `ok`, expected assets, users, rules, stored CVEs and the last NVD cursor.
+Start the [dashboard](DEPLOY.md) privately. Sign in with a saved account. Check access,
+clients and findings. Review waiting and unsure deliveries with recipients. Alerts sent
+after the backup can repeat. Run `cvebeacon scan`, then `cvebeacon watch run` once if used.
+Check results before retrying. Avoid a new baseline or full evaluation. Rebuild the
+[updater](UPGRADING.md#supported-updater-installations) if used. [Restore schedules](DEPLOY.md)
+last. Check account, paths, times and time zone. Keep paused jobs off.
 
 ## What a backup contains
 
@@ -58,9 +119,9 @@ changed.
 Managed data is part of every new backup, including backups taken by existing
 scheduled commands with no command change. To leave it out, pass `--no-managed`
 to `backup create` or tick **Leave out managed inventories, Web assets data and
-archived clients** on the dashboard create form. A backup taken with managed
-data left out keeps the version 1 manifest and can still count toward the
-minimum number of usable backups.
+archived clients** on the dashboard create form. An uncompressed backup without
+managed data keeps the version 1 manifest. Backups without managed data can
+still count toward the minimum number of usable backups.
 
 If managed data cannot be captured, for example because an inventory change is
 unfinished, a client archive is unfinished or invalid, or a managed file changed
@@ -70,6 +131,58 @@ prints a clear reason naming the saved backup and `--no-managed`, and the proces
 exits with status 1 so a job or schedule shows a failure. A backup never resolves
 an inventory change or changes live files; see
 [Unfinished inventory changes](#unfinished-inventory-changes).
+
+### Compress scan history
+
+Run `cvebeacon backup create --compress-state` or select **Compress scan history
+for this backup** on **Backups**. Only this copy of the monitoring database
+uses gzip. The live database, other files and future backups stay as they were.
+If there is no scan history database, the backup uses the ordinary format.
+Compression is off by default. Safety copies before restore always stay uncompressed.
+
+**Keep a verified uncompressed backup for CVEBeacon 0.7.0 or earlier.** Those
+versions cannot read compressed backups. Save the whole backup folder outside
+the store so pruning cannot remove your fallback. See [returning to a previous
+release](UPGRADING.md#return-to-the-previous-release).
+
+Check **Backups → Status** or the `space` result from inventory `doctor`.
+Growth compares the original sizes of scan history. The list shows stored sizes.
+
+- Creation temporarily needs both the uncompressed snapshot and the gzip file
+  on the backup disk. Allow just over twice the history size, plus other files.
+  Some data compresses very little.
+- Import expands the compressed file temporarily beside the new state database.
+  The source disk needs no extra space. The new store needs room for the copy.
+- Verification, including checks during pruning and download, needs temporary
+  room for the original history size on the backup disk. A download also needs
+  space for the archive in temporary storage.
+- Restore expands once beside the live database. Allow room there for the full
+  replacement and SQLite journals, plus the other databases, managed files
+  and any folders kept during restore. The backup disk also needs room for
+  a full uncompressed safety copy. Undo can need space to stage databases and
+  keys that exist only in that safety copy. Add these amounts on a shared disk.
+
+SQLite can log several changes to the same page. The space check counts each
+page once for the snapshot. Plain and compressed restores check space for
+both restore and undo. All staged databases need room at once, but SQLite
+normally reuses journal space between writes. An open reader can keep both
+the restore and undo writes in the write-ahead log (WAL). Close database
+readers before restoring on a small disk. Never delete a WAL by hand.
+Undo removes the staged replacements before staging the safety copy.
+Restore checks again after copying local files into the new folders, before
+replacing live files.
+
+If a check fails, free space on the named disk. If the new managed folders
+would take too much room, retry with `backup restore ID --no-managed` or
+**Skip managed files**. This leaves the current folders in place. You still
+need room for the safety copy and database writes. Leave extra room for
+filesystem and journal overhead. The check cannot reserve space or predict
+new readers and writers.
+
+After a forced stop, keep any restore marker and follow
+[the recovery steps](#finishing-an-interrupted-restore).
+Folders without a published manifest stay out of the list. Inspect them and
+any private `.backup-db-*` files after recovery and before removing them.
 
 ### Unfinished inventory changes
 
@@ -111,6 +224,18 @@ backup taken at the same point in time, keeping their owner-only permissions.
 - custom snapshot files and their manifests, wherever they are stored, including
   inside `web-inventory/` (generated client snapshots are already included when
   they have recognized names).
+- omitted keys, environment files and values, including any shared dashboard
+  password hash, and access to a saved administrator account.
+- schedule commands, units, tasks, time zone, pauses and `schedule.json` beside
+  the state database. Without this file, `run --if-due` uses 07:00 and 19:00 local time.
+- the deployed version, service and proxy settings, certificates, container mounts,
+  updater policy and trusted signing keys. Rebuild installed code from trusted releases.
+  Keep any reports, job logs and configuration editor history you need separately.
+
+Passwords and roles return to their saved values. Reapply later changes, including
+disabled accounts, before opening access. In Docker, restore read-only mounts for
+configuration and keys before restarting normal services. On Windows, check that
+the new service account owns private copies and is the only account with access.
 
 Always copy these by hand, even when they sit inside a managed folder. Verify
 checks every file recorded in the manifest, including managed data, so it does
@@ -127,7 +252,8 @@ you want to keep the stored results and last-run times, copy only its
 
 Restore writes to the database paths recorded in the backup and refuses
 targets outside the configured state. Restore with the configuration that
-names those same paths on the original operating system. If only the managed
+names those same paths on the original operating system. For new paths,
+[import a copy first](#moving-to-a-new-server-or-starting-again-after-a-loss). If only the managed
 folders have moved, `--no-managed` skips them but does not translate database
 paths between Windows and POSIX systems.
 Restore replaces only the databases recorded as present in the backup, the
@@ -165,8 +291,8 @@ complete detection, open **Changes** and confirm the matching rows under
 Use `cvebeacon backup restore ID --no-managed` or **Skip managed files** to
 keep the current managed folders active. This also lets you restore the rest
 when only the managed payload is damaged. The manifest and every file being
-restored must still verify. Version 1 backups and backups marked **Failed**
-for managed data restore the databases, configuration and included keys only.
+restored must still verify. If managed data was left out or marked **Failed**,
+restore replaces only the databases, configuration and included keys.
 
 Restore makes a `pre-restore` safety backup. It also keeps the old folders
 under `restore-kept/<safety ID>/` beside the state database. A failed managed
@@ -185,10 +311,9 @@ Host-exposure consent is inactive after a restore that starts, including a dashb
 restore that keeps the live account database and a failed restore after the
 restore generation is written; a restore refused before it starts leaves consent
 unchanged. Review the disclosure and enable a client again
-only if you choose to. A dashboard download is a tar archive for export only.
-Restore uses the original local backup directory, which is the configured
-`[backup].directory` or the default `backups` directory beside the state
-database. Keep that directory and not only a downloaded archive.
+only if you choose to. You cannot restore a download directly. Restore uses
+the configured `[backup].directory` or the default `backups` directory beside
+the state database. Keep a verified ID folder off the server.
 
 Each SQLite file is copied with SQLite's online backup API, integrity-checked,
 and hashed. A normal file copy is not sufficient while a database is using WAL.
@@ -200,10 +325,14 @@ versions. Format version 2 adds a `managed` section with the included roots,
 each managed file's role, archive, original basename, blob name, size and
 SHA-256 digest, and the count of excluded entries, or a failed status and a
 fixed reason. Managed blobs count in `files` and `total_size` with unique names
-across all roles. A backup that left managed data out keeps version 1, which
-has no `managed` section. The loader accepts only version 1 or 2 and refuses a
-version 1 manifest that contains a managed section or a version 2 manifest that
-omits it.
+across all roles. Format 1 omits the `managed` section. Format 2 requires it.
+
+Format 3 stores one numbered `.db.gz` file for scan history. Its database row
+and file list record the stored size and SHA-256. The row also records the
+uncompressed size and SHA-256. The same managed section is present unless you
+chose to leave managed data out. Verification checks the stored file first,
+limits expansion to the recorded size and rejects incomplete or extra gzip
+data. It checks the uncompressed file, database schema and contents before restore.
 
 Verification ties every database, configuration, secret and managed row to its
 file-list entry, checks every size and hash, re-runs SQLite integrity checks and
@@ -211,9 +340,9 @@ compares the stored logical content digests. Verification also checks the
 managed section, its exact blob membership and client archive membership. Web
 snapshot and manifest files are hashed and copied like any other managed file.
 
-New backups use format version 2. Older CVEBeacon versions cannot read these
-backups and may remove them as expired, so keep a verified copy elsewhere
-before going back to an older version. See [upgrading](UPGRADING.md).
+Ordinary backups with managed data use format version 2. Releases before
+0.4.0 cannot read these backups and may remove them as expired. Keep a
+verified copy elsewhere before going back. See [upgrading](UPGRADING.md).
 
 Hashes detect corruption; they are not a signature. An attacker who can rewrite
 a backup directory can also rewrite its manifest. Treat copied or downloaded
@@ -243,6 +372,13 @@ Included secret files are restored with the databases. An external key can be
 restored if either the current or the saved configuration names it. On Windows,
 close programs writing to the configuration or key files and clear any read-only
 attributes on those targets before restoring.
+
+Restore must first load the current configuration. If a missing key prevents
+that, put back your separate copy of the key. If the key is in the backup
+instead, stop writers and keep a private copy of the current configuration.
+Temporarily use a valid configuration at the same path without the missing
+key reference. Keep the same database and backup paths. Restore the backup
+and check the saved configuration and key before restarting.
 
 ## Settings
 
@@ -279,7 +415,8 @@ compress = true            # applies to dashboard downloads only
   safety backup even with a zero minimum. Keep both until recovery is confirmed.
   If verification fails, check owner-only permissions on the saved files and
   directories before assuming data is damaged.
-- `compress` selects gzip for downloads. Stored backups are always plain files.
+- `compress` selects gzip for the download archive only. A compressed scan
+  history file stays compressed inside either kind of archive.
 
 Old configurations without a `[backup]` section keep working with these
 defaults.
@@ -288,6 +425,7 @@ defaults.
 
 ```console
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create
+cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --compress-state
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --no-managed
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup create --include-secrets
 cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup list
@@ -299,7 +437,7 @@ cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml backup prune
 
 `restore` asks for confirmation unless `--yes` is supplied and mentions included
 password and key files when the backup contains them. `list` shows the
-identifier, creation time, size, database count, creator, schema versions,
+identifier, creation time, stored size, any scan history compression, database count, creator, schema versions,
 managed-data status (`included`, `not included` or `failed` with its reason),
 the count of skipped entries with a reminder to copy separate inputs when it is
 not zero, and whether the manifest is structurally valid. `verify` checks every
@@ -308,14 +446,29 @@ missing or changed. `create` prints the skipped entry count when it is not zero
 and exits 1 when the backup was saved but managed data failed. A restore reports
 when its safety copy lacks managed data and still succeeds.
 
-Create, verify, restore, prune and dashboard download take the shared run
+Create, import, verify, restore, prune and dashboard download take the shared run
 locks. Restore is refused while another run or a dashboard job is active, and
 says what to stop or wait for.
 
+`backup import` keeps the original ID and date. It checks all saved files,
+including the original configuration. The new copy uses the current configuration,
+matches databases by role (state, Watch, accounts and jobs) and checks that included
+keys match their new files. It leaves live databases alone. Check the printed
+store, configuration and data folder before restoring. Recover any omitted keys,
+managed folders or skipped files separately. A safety backup can also list
+`restore-target` beside a key's setting. Only the setting identifies its new path.
+A key with only `restore-target` needs the original paths.
+
+After an interrupted import, run `backup list` and verify the ID if listed.
+An unfinished folder without a manifest stays out of the list. If the ID already
+exists, keep that folder intact and retry in a separate empty store. Keep the
+original outside the store so pruning cannot remove it. See
+[moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss).
+
 `restore` first checks the saved state database path. It refuses a change of
 data folder even with `--no-managed`, because that would hide the recovery
-record of an interrupted restore. To restore a backup that keeps its data in
-another folder, use a configuration file with the original file name. Set
+record of an interrupted restore. For new paths, [import a copy first](#moving-to-a-new-server-or-starting-again-after-a-loss).
+To restore at the original paths, use a configuration file with the original file name. Set
 `[state] database` to the path named in the message and `[backup] directory` to
 the folder that holds the backup, then restore again.
 If it then refuses the managed files, restore with `--no-managed` first, set
@@ -433,7 +586,10 @@ the warning to open the matching backup. Type its identifier and choose
 Creation, verification and restore run as ordinary dashboard jobs, share the
 run locks, and appear in the job history. Every action is audited under the
 signed-in administrator. A failed job retains its log and outcome.
-Downloads are assembled from the verified backup on request and streamed from
+Before downloading, check for extra databases and keep separate copies of
+schedules, environment settings and omitted keys. Follow
+[moving to a new server](#moving-to-a-new-server-or-starting-again-after-a-loss)
+to import an unpacked download. Downloads are assembled from the verified backup on request and streamed from
 a temporary file; no archive is retained on disk. The archived manifest uses
 relative backup names instead of local filesystem paths. The configuration file
 itself is included verbatim, including any legacy inline endpoint values, so

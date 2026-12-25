@@ -102,6 +102,103 @@ def confirm(client, response, section="http", **changes):
     return client.post("/config/" + section, data=data)
 
 
+def test_switch_from_shared_file_to_dashboard_uploads_before_first_upload(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    response = preview(client, "inventory", g0_path="")
+    assert response.status_code == 200
+    assert '+"managed" = true' in html.unescape(response.text)
+    assert load_config(config.config_path).inventory.path == config.inventory.path
+    assert confirm(client, response, "inventory").status_code == 303
+    saved = load_config(config.config_path)
+    assert saved.inventory is None and saved.has_managed_dashboard
+    assert not saved.watch.enabled
+    assert config.inventory.path.is_file()
+
+
+def test_watch_can_be_turned_off_after_switching_to_uploads(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    enabled = preview(client, "watch", g0_enabled_on="yes")
+    assert confirm(client, enabled, "watch").status_code == 303
+    review = preview(client, "inventory", g0_path="")
+    assert confirm(client, review, "inventory").status_code == 303
+    assert load_config(config.config_path).watch.enabled
+
+    data = form(client.get("/config/watch").text)
+    del data["g0_enabled_on"]
+    review = client.post("/config/watch", data=data)
+    assert review.status_code == 200
+    assert confirm(client, review, "watch").status_code == 303
+    saved = load_config(config.config_path)
+    assert not saved.watch.enabled and saved.has_managed_dashboard
+    assert client.get("/inventory/add").status_code == 200
+
+
+def test_removing_the_file_respects_disabled_uploads(accounts):
+    config, _, _, client = accounts
+    login(client, "admin")
+    page = client.get("/config/inventory").text
+    data = form(page)
+    data["g0_path"] = ""
+    del data["g0_managed_on"]
+    response = client.post("/config/inventory", data=data)
+    assert response.status_code == 400
+    assert "inventory.path is required" in response.text
+    assert load_config(config.config_path).inventory.path == config.inventory.path
+    assert "For dashboard uploads only" in page
+
+
+def test_index_summarizes_saved_sections_without_private_values(accounts):
+    config, users, app, client = accounts
+    with config.config_path.open("a", encoding="utf-8", newline="\n") as stream:
+        stream.write("""
+[http]
+retries = 4
+[watch.channels.private-label]
+type = "webhook"
+url = "https://example.invalid/private-destination"
+[watch.channels.other]
+type = "teams"
+enabled = false
+webhook_url_env = "PRIVATE_REFERENCE"
+""")
+    login(client, "admin")
+    page = client.get("/config/").text
+    assert page.count('class="badge badge-neutral"') == len(SECTIONS)
+    assert "2 channels, 1 off" in page and "4 retries" in page
+    for private in ("private-label", "example.invalid", "private-destination", "PRIVATE_REFERENCE",
+                    "inventory.csv", "state.db", str(config.config_path)):
+        assert private not in page
+    proof = users.authenticate("admin", PASSWORD)
+    users.save_role("limited", {"view", "edit_http"}, authorization=proof)
+    users.edit_user("reader", role="limited", disabled=False, authorization=proof)
+    limited = app.test_client()
+    login(limited)
+    page = limited.get("/config/").text
+    assert page.count('class="badge badge-neutral"') == 1
+    assert "4 retries" in page and "2 channels" not in page
+    config.config_path.write_text("[broken", encoding="utf-8", newline="\n")
+    page = client.get("/config/")
+    assert page.status_code == 200 and 'href="/config/backups"' in page.text
+    assert "Unavailable" in page.text and "4 retries" not in page.text
+
+
+@pytest.mark.parametrize("damaged", [
+    pytest.param('[state]\ndatabase="broken\\u0000path"', id="invalid-path"),
+    pytest.param("[state]\ndatabase=123", id="wrong-type"),
+    pytest.param("[web]\ninventory_sync=" + "[" * 1100 + "]" * 1100, id="nested-array"),
+])
+def test_index_still_offers_recovery_for_invalid_settings(accounts, damaged):
+    config, _, _, client = accounts
+    login(client, "admin")
+    config.config_path.write_text(damaged, encoding="utf-8", newline="\n")
+    page = client.get("/config/")
+    assert page.status_code == 200 and 'href="/config/backups"' in page.text
+    assert page.text.count("Unavailable") == len(SECTIONS)
+    assert "broken" not in page.text
+
+
 @pytest.mark.parametrize("section,permission", SECTIONS.items())
 @pytest.mark.parametrize("grants", ["neither", "view", "edit", "both"])
 def test_section_permissions(accounts, section, permission, grants):

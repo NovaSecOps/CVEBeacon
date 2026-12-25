@@ -1,10 +1,12 @@
 # Deployment
 
-For a first scan on your own computer, use the [quick start](../README.md#quick-start).
-For a service, choose [Linux](#a-linux-vm-native-install), [Docker](#b-docker)
-or [Windows](#c-windows-native). The examples below start with Watch.
-In the [setup wizard](SETUP.md#setup-wizard), choose `watch`, keep
-`baseline` and name the channel `alerts`. Docker uses its own example file.
+To recover an existing installation, start with
+[Moving to a new server or starting again after a loss](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+
+On your computer use the [quick start](../README.md#quick-start). For a service,
+choose [Linux](#a-linux-vm-native-install), [Docker](#b-docker) or [Windows](#c-windows-native).
+In the [wizard](SETUP.md#setup-wizard), choose `watch` for alerts alone or `both`
+to scan a file too. Keep `baseline` and name the channel `alerts`. Docker uses its own example.
 
 For HTTPS, see the [reverse-proxy guide](HTTPS.md). For creating, verifying,
 retaining and restoring local backups, see [backup and restore](BACKUP.md).
@@ -49,13 +51,10 @@ sudo -u cvebeacon /opt/cvebeacon/.venv/bin/cvebeacon setup \
   --config /var/lib/cvebeacon/cvebeacon.toml
 ```
 
-The wizard writes the configuration and any `secrets/` files beside it (`0700`
-directory, `0600` files on POSIX), and relative paths resolve there; leave the
-schedule question for later. Choose `file` for scheduled channel secrets. If you
-choose `env`, supply the variable separately to each service, cron job and test.
-The dashboard works with Watch alone. For scans
-too, choose `both` and supply an inventory. The wizard sets the watch database
-path beside the configuration.
+For `both`, supply the full inventory path. Decline scheduling for now.
+Choose `file` for scheduled secrets. The wizard writes `secrets/` beside the
+configuration (directory `0700`, files `0600`). For `env`, supply the variable
+to each service, cron job and test.
 
 Load the command once as a function (a variable would not split in zsh):
 
@@ -76,9 +75,10 @@ cb watch notify test alerts
 cb watch run
 ```
 
-A baseline sends no alerts. Run `cb watch status` to check the database path,
-source progress and pending deliveries. See [initial modes](WATCH.md#initial-modes)
-for backfill and full history.
+A baseline sends no alerts. Check sources and deliveries with `cb watch status`.
+See [initial modes](WATCH.md#initial-modes) for backfill and full history.
+For `both`, run `cb inventory validate`, then `cb scan --report xlsx`.
+Run `cb backup create`, then `cb backup verify BACKUP_ID` with the ID after `created`.
 
 ### Schedule it
 
@@ -86,7 +86,7 @@ The command writes one managed block to the service account's crontab.
 Check the paths before confirming. Decline if the existing block belongs to another installation.
 
 ```console
-cb schedule install --times 07:00,19:00 --command watch
+cb schedule install --times '07:00,19:00' --command watch
 ```
 
 Use `--command both` with an inventory ([native scheduling](SCHEDULING.md)).
@@ -213,14 +213,8 @@ Changing ownership alone cannot establish trust. New reference systemd units in 
 call `/opt/cvebeacon/current/.venv/bin/cvebeacon`; the service account must never
 be able to modify the installed code.
 
-Account database backups contain password hashes. Keep them private from the
-moment they are created, including when replacing an older backup. The
-[backup command](BACKUP.md) takes consistent, verified copies of every state
-database and the configuration with owner-only permissions:
-
-```console
-cb backup create
-```
+Keep [backups](BACKUP.md) private from creation. They include the account
+database with password hashes. Copy the inventory file and excluded secrets separately.
 
 For a one-off account database copy, check the source path first. The account
 database is beside the Watch database. This example uses the wizard layout and
@@ -514,18 +508,15 @@ C:\CVEBeacon\app\.venv\Scripts\python.exe -m pip install C:\CVEBeacon\app
 C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe setup --config C:\CVEBeacon\data\cvebeacon.toml
 ```
 
-The wizard writes `data\cvebeacon.toml` and secret files under `data\secrets`,
-and prints an NTFS reminder when writing secrets. Decline the schedule
-installation for now. Load `cb` in this shell; a new shell needs it again:
+For `both`, enter `C:\CVEBeacon\data\inventory.csv`. Choose file secrets and
+decline scheduling. Define `cb` in each service-account PowerShell window.
 
 ```powershell
 function cb { & C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe --config C:\CVEBeacon\data\cvebeacon.toml @args }
 ```
 
-For scheduled runs, use secret files in the ACL-restricted `data\secrets`; the
-wizard writes them there. Use environment variables only for interactive runs
-(`[Environment]::SetEnvironmentVariable('NVD_API_KEY', '<value>', 'User')` as
-that account); a logged-out task's environment is not reliable for credentials.
+The wizard writes secrets under `data\secrets`. Keep that folder private.
+Logged-out tasks cannot reliably read your interactive environment variables.
 
 ### First day
 
@@ -538,15 +529,13 @@ cb watch notify test alerts
 cb watch run
 cb watch status
 cb users add reader
-cb backup create
 ```
 
-Check that the test arrived. The baseline sends no alerts. Look for the
-watch database under `C:\CVEBeacon\data` and a backup ID after `created`.
-Run `cb serve` to sign in locally at `http://127.0.0.1:8787`.
-
-If you chose `both`, run `cb inventory validate` before `cb scan --report xlsx`.
-Use `--command both` in the schedule below.
+Check receipt. The baseline sends no alerts. For `both`, run `cb inventory validate`,
+then `cb scan --report xlsx`. Use `--command both` below.
+Run `cb backup create`, then `cb backup verify BACKUP_ID` with the ID after `created`.
+For local sign-in run `cb serve` and open `http://127.0.0.1:8787`.
+Press Ctrl+C before continuing in that window.
 
 ### Schedule it
 
@@ -558,7 +547,6 @@ with the account and triggers below. Run the same executable with
 at least privilege. Leave **Run with highest privileges** off.
 
 ```powershell
-function cb { & C:\CVEBeacon\app\.venv\Scripts\cvebeacon.exe --config C:\CVEBeacon\data\cvebeacon.toml @args }
 cb schedule install --times '07:00,19:00' --command watch --run-logged-out --account CVEHOST\svc-cvebeacon
 cb schedule status
 ```

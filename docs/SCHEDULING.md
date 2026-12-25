@@ -1,17 +1,16 @@
 # Native scheduling
 
-CVEBeacon supports a single narrowly owned native schedule: the exact Windows task name `CVEBeacon Monitor`, one marked block in the current Linux user’s crontab, or a root-owned systemd timer with dashboard schedule control.
+On Windows, CVEBeacon manages the task named `CVEBeacon Monitor`. On Linux,
+use one marked block in the current user's crontab or a root-owned systemd
+timer. If both are active, the same job can run twice.
 
-Install the default four-hour schedule:
-
-```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install
-```
-
-Preview without modifying the host:
+From the data folder, preview the four-hour schedule. Check the account,
+configuration and command before installing.
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4 --dry-run
+cvebeacon schedule install --every 4
+cvebeacon schedule status
 ```
 
 With no `--every` or `--times` value, setup asks for an interval and defaults to four hours. `--hours` is accepted as an alias for `--every`. For unattended installation, use a value such as `--every 4h --yes`. Windows accepts whole hours from 2 through 24. Linux cron accepts only divisors of 24 (2, 3, 4, 6, 8, 12, 24), preventing a shorter interval when the hour field wraps at midnight. NVD asks automated clients not to request modified data more often than every two hours.
@@ -21,7 +20,7 @@ With no `--every` or `--times` value, setup asks for an interval and defaults to
 Use `--times` with one to twelve distinct local times in `HH:MM` form:
 
 ```console
-cvebeacon --config /absolute/path/cvebeacon.toml schedule install --times 07:00,19:00
+cvebeacon schedule install --times '07:00,19:00'
 ```
 
 `--times` and `--every` are mutually exclusive. Duplicate times, `24:00`, a
@@ -201,6 +200,15 @@ one missed run. The service still
 sets the command. Change its times with **Schedule** or `schedule install`.
 Removing a cron block leaves the systemd timer alone.
 
+On Linux, if the matching timer is off and disabled at boot, `schedule status`
+shows cron alone. Otherwise it shows the timer state and whether it starts
+at boot. It also shows an active managed cron schedule
+for the same program and configuration under the current account. A stopped
+or paused timer does not stop cron. A service using `--if-due` follows a
+saved pause even with a custom timer interval. If the saved schedule is
+unreadable, check the error and the cron times separately. If both are
+active, check for duplicate runs before deciding which schedule to keep.
+
 For a direct systemd timer, ask an administrator to run
 `sudo systemctl stop cvebeacon.timer` and later
 `sudo systemctl start cvebeacon.timer`. A timer enabled at boot can start
@@ -279,7 +287,7 @@ Choose **Start a program**. Set **Program/script** to the full path of
 `cvebeacon.exe` and put the following in **Add arguments**.
 
 ```text
---config "C:\CVEBeacon\config.toml" client-reports --output-dir "C:\CVEBeacon\monthly"
+--config "C:\CVEBeacon\data\cvebeacon.toml" client-reports --output-dir "C:\CVEBeacon\data\monthly"
 ```
 
 Choose **Run whether user is logged on or not** for unattended runs.
@@ -330,9 +338,9 @@ cvebeacon schedule status
 cvebeacon schedule remove
 ```
 
-`schedule status` shows the installed times or interval and the commands, each
-listed once. If a cron block or Windows task uses a different configuration
-or program path, `schedule status` and `schedule install` name it. Links to the
+`schedule status` shows the installed times or interval and the commands.
+When CVEBeacon manages cron or a Windows task, `schedule status` and
+`schedule install` warn about a different configuration or program path. Links to the
 same launcher count as the same program. A different Python interpreter
 can trigger a warning even in the same directory. Separate virtual environments
 can also share a system Python and still run different copies of CVEBeacon.
@@ -340,6 +348,12 @@ Check the path before confirming replacement. With `--yes`, installation prints 
 warning and replaces the schedule without asking. A preview for another
 platform cannot check the schedule on that platform. If the scheduler cannot
 be read, you can still preview the plan. Installation stops.
+
+On Windows, CVEBeacon reads Unicode replies or uses the console output code
+page. Without a console, it tries UTF-8 and then the system OEM code page.
+The Windows result code identifies a missing task in any language. An account
+lookup error, a stopped scheduler service or a permission error means the
+task could not be checked.
 
 Removal requires confirmation unless `--yes` is used. It never
 performs wildcard deletion. On Linux, only text between

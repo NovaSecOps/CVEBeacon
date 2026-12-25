@@ -1175,7 +1175,6 @@ def install(
                 result = run(
                     ["schtasks", "/Create", "/XML", name, "/TN", WINDOWS_TASK, "/F", "/HRESULT"],
                     capture_output=True,
-                    text=True,
                     check=False,
                     stdin=subprocess.DEVNULL,
                 )
@@ -1198,7 +1197,6 @@ def install(
             result = run(
                 _windows_args(plan),
                 capture_output=True,
-                text=True,
                 check=False,
                 stdin=subprocess.DEVNULL,
             )
@@ -1216,12 +1214,9 @@ def install(
             ["crontab", "-"], input=payload, capture_output=True, check=False
         )
     if result.returncode != 0:
-        detail = " ".join(
-            (
-                _crontab_text(getattr(result, "stderr", ""))
-                or _crontab_text(getattr(result, "stdout", ""))
-            ).split()
-        )
+        reply = getattr(result, "stderr", "") or getattr(result, "stdout", "")
+        text = _command_text(reply, windows=True) if plan.system == "windows" else _crontab_text(reply)
+        detail = " ".join(text.split())
         hint = ""
         if plan.system == "windows":
             hint = _windows_registration_hint(detail, result.returncode, plan)
@@ -1249,6 +1244,13 @@ def _host_system(system: str) -> str:
     return resolved
 
 
+def _console_output_cp() -> int:
+    if os.name != "nt":
+        return 0
+    import ctypes
+    return ctypes.windll.kernel32.GetConsoleOutputCP()
+
+
 def _command_text(value, *, windows=False) -> str:
     if isinstance(value, bytes):
         if value.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -1258,6 +1260,12 @@ def _command_text(value, *, windows=False) -> str:
                 return value.decode("utf-16-le", errors="replace")
             if value.startswith(b"\x00"):
                 return value.decode("utf-16-be", errors="replace")
+            page = _console_output_cp()
+            if page and not value.startswith(b"\xef\xbb\xbf"):
+                try:
+                    return value.decode(f"cp{page}", errors="replace")
+                except LookupError:
+                    pass  # Python has no codec for this page.
             try:
                 return value.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -1281,9 +1289,14 @@ def _cron_status(text):
 
 
 def _task_missing(code: int, message: str) -> bool:
-    # Windows words its reply in the system language. The code for a missing file does not change.
-    return code & 0xFFFFFFFF == 0x80070002 or any(
-        value in message.casefold() for value in ("cannot find", "not found", "does not exist", "nicht finden"))
+    if code != 1:
+        return code & 0xFFFFFFFF == 0x80070002
+    # A generic failure can also refer to a missing account or service.
+    return message.casefold().split(":", 1)[-1].strip().rstrip(".") in {
+        "not found", "task not found", "the system cannot find the file specified",
+        f'the specified task name "{WINDOWS_TASK.casefold()}" does not exist in the system',
+        "das system kann die angegebene datei nicht finden",
+    }
 
 
 def status(*, system: str = "auto", run=subprocess.run) -> str:
@@ -1304,7 +1317,7 @@ def status(*, system: str = "auto", run=subprocess.run) -> str:
     if result.returncode == 0:
         summary = _describe_windows_xml(stdout)
         return summary or stdout.strip()
-    if _task_missing(result.returncode, f"{stdout}\n{stderr}"):
+    if _task_missing(result.returncode, stderr.strip() or stdout.strip()):
         return "not installed"
     raise SchedulingError(f"schedule status failed: {stderr.strip() or stdout.strip()}")
 
@@ -1692,6 +1705,7 @@ def _timer_control_state(timer, command, config_path=None, *, data_directory=Non
     return {
         "enabled": enabled,
         "matches": matches,
+        "uses_saved_schedule": bool(matches and argv and "--if-due" in argv),
         "command": shlex.join(direct) if matches else None,
         "calendar_words": _calendar_words(schedule),
         "timer_tick": "Every 15 minutes" if enabled else "15-minute tick when enabled",
@@ -2254,6 +2268,31 @@ def timer_leaves_schedule_to_cron(units: dict[str, str]) -> bool:
     return (units["state"], units["boot"]) == ("Off", "No")
 
 
+def timer_cron(config_path, run):
+    """Check this account's managed block without changing which schedule we edit."""
+    try:
+        text = status(system="linux", run=run)
+        return installed_scan_state(text, Path(config_path).expanduser()), text
+    except (SchedulingError, OSError, subprocess.SubprocessError):
+        return "unknown", ""
+
+
+def cron_notice(cron_state, timer_state, paused, *, unreadable=False):
+    if cron_state == "unknown" and paused:
+        return "The timer schedule is paused. Cron could not be checked for this configuration."
+    if cron_state not in {"scan", "watch"}:
+        return None
+    if unreadable:
+        return "Cron is active. The saved timer schedule could not be read."
+    if paused:
+        return "Cron is active. The timer schedule is paused."
+    if timer_state == "On":
+        return "Cron and the systemd timer are both active. Check for duplicate runs."
+    if timer_state == "Off":
+        return "Cron is active. The systemd timer is off."
+    return "Cron is active. The systemd timer status is unknown."
+
+
 def systemd_timer_status(
     timer_unit: str,
     service_unit: str,
@@ -2364,13 +2403,15 @@ def remove(*, system: str = "auto", run=subprocess.run) -> bool:
         result = run(
             ["schtasks", "/Delete", "/F", "/TN", WINDOWS_TASK, "/HRESULT"],
             capture_output=True,
-            text=True,
             check=False,
             stdin=subprocess.DEVNULL,
         )
-        if result.returncode == 0: return True
-        if _task_missing(result.returncode, f"{result.stdout}\n{result.stderr}"): return False
-        raise SchedulingError(f"schedule removal failed: {result.stderr.strip()}")
+        if result.returncode == 0:
+            return True
+        detail = _command_text(result.stderr, windows=True).strip() or _command_text(result.stdout, windows=True).strip()
+        if _task_missing(result.returncode, detail):
+            return False
+        raise SchedulingError(f"schedule removal failed: {detail}")
     existing = _read_crontab(run)
     if CRON_BEGIN not in existing: return False
     clean = _without_managed_block(existing)

@@ -14,14 +14,14 @@
 {% if rows %}
 <p class="muted">{{ rows | length }} event{{ '' if rows | length == 1 else 's' }} on this page. Up to 200 matching events are shown per page, and each event keeps its original recorded time.</p>
 {% call card('Recorded events', 'Newest first. Select a change to see its evidence.') %}
-{% call table_wrap('Finding history') %}
-<thead><tr><th>Recorded</th><th>Asset</th><th>Advisory</th><th>Change</th></tr></thead>
+{% call table_wrap('Finding history', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Recorded</th><th scope="col" role="columnheader">Asset</th><th scope="col" role="columnheader">Advisory</th><th scope="col" role="columnheader">Change</th></tr></thead>
 {% set event_times = scan_stamps(rows|unique(attribute='run_id')|map(attribute='occurred_at')) %}
-<tbody>{% for row in rows %}<tr>
-<td>{{ event_times[row.occurred_at] if row.occurred_at else 'Not recorded' }}</td>
-<td>{{ row.asset_id }}</td>
-<td>{{ row.cve_id }}</td>
-<td>{% set change_label = 'New finding' if row.event_type == 'new' else 'Finding changed' if row.event_type == 'changed' else row.event_type %}<a aria-label="{{ change_label }} · {{ row.asset_id }} · {{ row.cve_id }}" href="{{ url_for('event', event_id=row.event_id) }}">{{ change_label }}</a></td>
+<tbody role="rowgroup">{% for row in rows %}<tr role="row">
+<td role="cell" data-label="Recorded">{{ event_times[row.occurred_at] if row.occurred_at else 'Not recorded' }}</td>
+<td role="cell" data-label="Asset">{{ row.asset_id }}</td>
+<td role="cell" data-label="Advisory">{{ row.cve_id }}</td>
+<td role="cell" data-label="Change">{% set change_label = 'New finding' if row.event_type == 'new' else 'Finding changed' if row.event_type == 'changed' else row.event_type %}<a aria-label="{{ change_label }} · {{ row.asset_id }} · {{ row.cve_id }}" href="{{ url_for('event', event_id=row.event_id) }}">{{ change_label }}</a></td>
 </tr>{% endfor %}</tbody>
 {% endcall %}
 {% endcall %}

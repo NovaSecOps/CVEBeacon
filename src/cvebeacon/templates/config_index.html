@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from 'ui.html' import page_header, card, callout, empty_state %}
+{% from 'ui.html' import page_header, card, callout, empty_state, badge %}
 {% block title %}Configuration · CVEBeacon{% endblock %}
 {% block content %}
 {% set section_info = {
@@ -43,7 +43,7 @@
     {% endif %}
     {% for section in links %}
       {% set info = section_info[section] %}
-      <div><a href="{{ url_for('config_editor.' + section) }}">{{ info[0] }}</a>
+      <div><a href="{{ url_for('config_editor.' + section) }}">{{ info[0] }}</a> {{ badge(states[section]) }}
       <p class="help">{{ info[1] }}</p></div>
     {% endfor %}
     {% endcall %}

@@ -67,7 +67,8 @@ across hosts or put WAL state on an arbitrary network share. Follow [upgrading](
 Preserve the deployed image and matching recovery set. Stop host schedules and
 drain jobs before backup. The example mounts config and secrets read-only.
 If a backup restore must replace them, use a stopped installation and a one-off
-restore container with private, writable directories at the original paths.
+restore container with private, writable directories at the paths in the backup.
+For different paths inside the container, [import a copy first](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
 Restore the read-only mounts before resuming service.
 
 ## External scheduling

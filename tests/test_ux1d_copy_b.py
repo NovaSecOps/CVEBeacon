@@ -159,8 +159,8 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
     response = client.get("/backups/")
     assert response.status_code == 200
     for expected in (
-        "<th>Databases</th>",
-        "<th>Passwords and keys</th>",
+        '<th scope="col" role="columnheader">Databases</th>',
+        '<th scope="col" role="columnheader">Passwords and keys</th>',
         "<summary>Details</summary><strong>Database versions</strong>",
         "Delete expired backups",
         "Readable is not proof it can be restored. Use Verify.",
@@ -173,10 +173,10 @@ def test_backups_use_readable_and_plain_columns(tmp_path, monkeypatch):
         assert expected in response.text, expected
     for old in (
         "Prune expired backups",
-        "<th>Secrets</th>",
-        "<th>Schema</th>",
-        "<th>Files</th>",
-        "<th>Format version</th>",
+        ">Secrets</th>",
+        ">Schema</th>",
+        ">Files</th>",
+        ">Format version</th>",
         ">Ready<",
         "equally protected",
         '<code class="muted">state ',
@@ -257,7 +257,7 @@ password_file = "missing-secret.txt"
     login(client)
     response = client.get("/backups/")
     assert response.status_code == 200
-    row = next(r for r in re.findall(r"<tr>.*?</tr>", response.text, re.S) if created.id in r)
+    row = next(r for r in re.findall(r'<tr role="row">.*?</tr>', response.text, re.S) if created.id in r)
     cells = [re.sub(r"<[^>]+>", "", cell).strip()
              for cell in re.findall(r"<td[^>]*>.*?</td>", row, re.S)]
     assert cells[4] == "Included"

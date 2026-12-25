@@ -17,14 +17,14 @@
 
 {% if rows %}
 {% call card('Current reports', 'Newest report marks first. Open a CVE for its full record and history.') %}
-{% call table_wrap('CVEs currently reported to clients') %}
-<thead><tr><th scope="col">CVE</th><th scope="col">Reported by</th><th scope="col">How the name was recorded</th><th scope="col">Reported at</th><th scope="col">Note</th></tr></thead>
-<tbody>{% for row in rows %}<tr>
-  <td><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
-  <td>{{ watch_identity(row.by, row.username) }}</td>
-  <td>{{ identity_mode(row.identity_mode or 'legacy') }} <span class="muted">({{ value(row.identity_mode, 'legacy') }})</span></td>
-  <td>{{ stamp(row.at) }}</td>
-  <td>{{ value(row.note, '') }}</td>
+{% call table_wrap('CVEs currently reported to clients', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">CVE</th><th scope="col" role="columnheader">Reported by</th><th scope="col" role="columnheader">How the name was recorded</th><th scope="col" role="columnheader">Reported at</th><th scope="col" role="columnheader">Note</th></tr></thead>
+<tbody role="rowgroup">{% for row in rows %}<tr role="row">
+  <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
+  <td role="cell" data-label="Reported by">{{ watch_identity(row.by, row.username) }}</td>
+  <td role="cell" data-label="How the name was recorded">{{ identity_mode(row.identity_mode or 'legacy') }} <span class="muted">({{ value(row.identity_mode, 'legacy') }})</span></td>
+  <td role="cell" data-label="Reported at">{{ stamp(row.at) }}</td>
+  <td role="cell" data-label="Note" class="wide-cell">{{ value(row.note, '') }}</td>
 </tr>{% endfor %}</tbody>
 {% endcall %}
 {% endcall %}

@@ -113,12 +113,16 @@ def _parser() -> argparse.ArgumentParser:
     backup_create = backup_sub.add_parser(
         "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
+    backup_create.add_argument("--compress-state", action="store_true",
+                               help="compress scan history for this backup (requires CVEBeacon 0.8.0 or later)")
     backup_create.add_argument(
         "--no-managed", action="store_true",
         help="Leave out managed inventories, Web assets data and archived clients; "
              "a backup without managed data also counts for retention")
     backup_create.add_argument("--created-by", help="record who requested the backup")
     backup_sub.add_parser("list", help="list retained backups")
+    backup_import = backup_sub.add_parser("import", help="copy a backup into the store using this configuration and its paths")
+    backup_import.add_argument("folder", type=Path, help="private backup ID folder or unpacked dashboard download")
     backup_verify = backup_sub.add_parser("verify", help="check every file and manifest hash")
     backup_verify.add_argument("backup_id")
     backup_restore = backup_sub.add_parser("restore", help="restore databases, configuration, included keys and managed files")
@@ -260,6 +264,11 @@ def _parser() -> argparse.ArgumentParser:
     users_unlock.add_argument("--admin-user", help="administrator username for authenticated mode")
     users_sub.add_parser("list", help="list users without password material")
     users_sub.add_parser("verify", help="verify the user-admin audit chain")
+    audit = users_sub.add_parser("export", help="export account activity for whole UTC days")
+    audit.add_argument("--from", dest="start", required=True, help="first UTC day (YYYY-MM-DD)")
+    audit.add_argument("--to", required=True, help="last UTC day (YYYY-MM-DD), inclusive")
+    audit.add_argument("--format", required=True, choices=("csv", "json"))
+    audit.add_argument("--output", required=True, type=Path, help="new private file")
     return parser
 
 
@@ -399,6 +408,16 @@ def _run_users(args, config: AppConfig) -> int:
                     )
                 )
             )
+        return 0
+    if command == "export":
+        from .audit_export import export_audit
+        try:
+            export_audit(store, args.start, args.to, args.format, path=args.output)
+        except FileExistsError:
+            raise CVEBeaconError("The audit file already exists. Choose a new name.") from None
+        except (OSError, sqlite3.Error):
+            raise CVEBeaconError("Cannot export the audit. Check the database and output directory.") from None
+        print(f"Audit saved to {args.output}. Keep it private.")
         return 0
     if command == "verify":
         broken = store.verify_audit()
@@ -1475,7 +1494,9 @@ def _schedule_timer(args):
             )
             if scheduling.timer_leaves_schedule_to_cron(units):
                 return None
-            if not timer["enabled"] and args.schedule_command != "status":
+            if args.schedule_command == "status":
+                return dict(timer, state=units["state"], boot=units["boot"])
+            if not timer["enabled"]:
                 verb = {"resume": "start", "install": "disable --now"}.get(args.schedule_command, "stop")
                 raise SchedulingError(f"Administrator-managed timer. Use sudo systemctl {verb} cvebeacon.timer")
             return timer
@@ -1537,14 +1558,28 @@ def run(args: argparse.Namespace) -> int:
     if args.command == "schedule" and args.schedule_command == "status":
         timer = _schedule_timer(args)
         if timer:
-            if timer["enabled"]:
-                saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+            print(f"Systemd timer: {timer['state']}. Starts at boot: {timer['boot']}.")
+            cron, text = scheduling.timer_cron(args.config, subprocess.run)
+            paused = False
+            if timer.get("uses_saved_schedule"):
+                try:
+                    saved = scheduling.load_timer_schedule(load_config(args.config).database_path.parent)
+                except (CVEBeaconError, OSError):
+                    if cron in {"scan", "watch"}:
+                        print(scheduling.cron_notice(cron, timer["state"], False, unreadable=True))
+                        print(text)
+                    raise
                 if saved.paused_at:
+                    paused = True
                     print("Paused since", saved.paused_at.isoformat())
                 print(scheduling._calendar_words(saved))
-            else:
+            if not timer["enabled"]:
                 print(timer["calendar_words"])
             print("Commands:\n  " + timer["command"])
+            if notice := scheduling.cron_notice(cron, timer["state"], paused):
+                print(notice)
+            if cron in {"scan", "watch"}:
+                print(text)
         else:
             summary = status(system=args.platform, run=subprocess.run)
             _, other = scheduling.native_schedule(

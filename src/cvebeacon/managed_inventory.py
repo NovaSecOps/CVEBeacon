@@ -512,7 +512,8 @@ def _publish_locked(
             raise
         except (InventoryValidationError, OSError, ValueError, StateError) as exc:
             raise ConfigurationError(
-                "The other inventories could not be checked. Ask an administrator to check the inventory settings."
+                "The other inventories could not be checked. Ask an administrator to run "
+                "cvebeacon inventory validate and fix any errors before you save again."
             ) from exc
 
     changes = {"current": (path, data)}

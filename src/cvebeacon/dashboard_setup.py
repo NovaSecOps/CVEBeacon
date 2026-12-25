@@ -526,11 +526,15 @@ def _recent_jobs():
         return None
 
 
-def _schedule_state(config: AppConfig) -> str:
+def _schedule_status(config: AppConfig):
     try:
-        return schedule_scan_state(config)
+        state = schedule_scan_state(config)
+        if state == "paused":
+            paused_at = _schedule_snapshot(config).get("paused_at")
+            return state, {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
+        return state, _timer_status(config) if state in {"scan", "watch", "unknown"} else None
     except READ_FAILURES:
-        return "unknown"
+        return "unknown", None
 
 
 def _timer_status(config: AppConfig):
@@ -539,11 +543,15 @@ def _timer_status(config: AppConfig):
     if not snapshot["timer_status"]:
         return None
     timer = snapshot["timer_status"].copy()
+    if timer.get("cron_notice") and (timer["state"] != "On" or snapshot.get("paused_at")):
+        return {"cron_notice": timer["cron_notice"]}
+    if timer["state"] != "On":
+        return None
     timer["failed"] = timer["last_result"] not in {
         "Succeeded", "Finished with warnings", "Unknown", "Never", "Never run",
     }
     if not snapshot["timer_control"].get("enabled"):
-        return timer if timer.get("last_trigger") else None
+        return timer if timer.get("last_trigger") or timer.get("cron_notice") else None
     try:
         saved = scheduling.load_timer_schedule(config.database_path.parent)
         now = scheduling.local_now()
@@ -624,11 +632,7 @@ def gather(config: AppConfig, *, viewer: Viewer, now: datetime | None = None) ->
     """Read the real state once, then build the checklist."""
     now = now or datetime.now(timezone.utc)
     meta = _watch_metadata(config)
-    state = _schedule_state(config)
-    timer = _timer_status(config) if state in {"scan", "watch"} else None
-    if state == "paused":
-        paused_at = _schedule_snapshot(config).get("paused_at")
-        timer = {"paused": True, "since": format_timestamp(paused_at.isoformat()) if paused_at else None}
+    state, timer = _schedule_status(config)
     steps = build_setup(
         config,
         meta=meta,

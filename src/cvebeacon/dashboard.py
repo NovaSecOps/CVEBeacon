@@ -1633,22 +1633,117 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 error = str(exc)
         return render_template("roles.html", roles=users.roles(), capabilities=sorted(PERMISSIONS), error=error), 400 if error else 200
 
-    @app.template_filter("removal_summary")
-    def removal_summary(detail):
-        try:
-            data = json.loads(detail)
-            name, count = data["client"], data["files"]
-            if isinstance(name, str) and type(count) is int and count >= 0:
-                return f"{name} · {count} file{'s' if count != 1 else ''}"
-        except (ValueError, KeyError, TypeError, RecursionError):
-            pass
-        return ""
+    @app.template_filter("audit_summary")
+    def audit_summary(detail, action):
+        from .dashboard_jobs import OPERATION_LABELS
 
-    @app.get("/audit")
+        def count(n, noun):
+            if type(n) is not int or n < 0:
+                raise ValueError
+            return f"{n} {noun}{'' if n == 1 else 's'}"
+
+        try:
+            if action in {"client_restore_started", "role_delete", "update_request", "cve_refresh_requested",
+                          "finding_dismissed", "finding_reopened", "backup_download", "backup_download_requested"}:
+                return detail
+            if action == "audit_export":
+                return detail.upper().replace(":", " · ")
+            if action.startswith("job_"):
+                job, operation = detail.split(":")
+                return f"#{int(job)} · {OPERATION_LABELS[operation]}"
+            if action == "role_save":
+                role, permissions = detail.split(":")
+                names = permissions.split(",") if permissions else []
+                if not role or len(set(names)) != len(names) or not set(names) <= PERMISSIONS:
+                    return ""
+                return role + " · " + count(len(names), "permission")
+            if action == "user_edit":
+                return detail.replace(":", " · ")
+            if action == "config_save":
+                section, lines, secrets = detail.split(":")
+                if not lines.startswith("changed_lines=") or not secrets.startswith("secrets="):
+                    return ""
+                name = {"http": "Network requests", "system": "Storage", "notifications": "Scan-report notifications"}
+                return " · ".join((name.get(section, section.replace("-", " ").capitalize()),
+                                   count(int(lines.removeprefix("changed_lines=")), "line") + " changed",
+                                   count(int(secrets.removeprefix("secrets=")), "secret") + " written"))
+            if action == "backup_prune":
+                if not detail.startswith("removed="):
+                    return ""
+                return count(int(detail.removeprefix("removed=")), "backup") + " deleted"
+            if action.startswith("backup_"):
+                backup, *flags = detail.split(":")
+                labels = {"secrets": "Include secrets", "omit-managed": "Omit managed data",
+                          "compress-state": "Compressed scan history requested"}
+                return " · ".join(["New backup" if backup == "new" else backup, *(labels[f] for f in flags)])
+            data = json.loads(detail)
+            if not isinstance(data, dict) or not isinstance(data.get("client", ""), str):
+                return ""
+            if action.startswith(("timer_schedule_", "schedule_")):
+                parts = [data.get("command", "").capitalize()]
+                parts.append(data["times"].replace(",", ", ") if data.get("times")
+                             else "Every " + count(data["every"], "hour"))
+            elif action.startswith("shodan_exposure_run"):
+                parts = ["Complete" if data["status"] == "ok" else data["status"].capitalize(), count(data["hosts"], "host")]
+                if action == "shodan_exposure_run":
+                    parts.extend((count(data["results"], "result"), count(data["errors"], "error")))
+            else:
+                parts = [data["client"] or "Unassigned"]
+                if action in {"client_deleted", "client_restored"}:
+                    parts.append(count(data["files"], "file"))
+                elif action in {"inventory_saved", "inventory_removed"}:
+                    rows = count(data["row_count"], "row")
+                    parts.append(rows + " remaining" if action == "inventory_removed" else rows)
+                elif action == "web_inventory_sync_mode":
+                    from .web_inventory_sync import MODE_CHOICES, REMOVAL_CHOICES
+
+                    mode, removal = data["mode"], data["auto_remove"]
+                    if mode not in MODE_CHOICES or removal not in REMOVAL_CHOICES:
+                        return ""
+                    parts.append(mode.capitalize())
+                    if removal == "default":
+                        parts.append("Automatic removal uses the default")
+                    elif mode == "auto":
+                        parts.append("Automatic removal " + removal)
+                    else:
+                        parts.append("Automatic removal in Auto mode is " + removal)
+                elif action == "web_inventory_sync_handover":
+                    if not isinstance(data["asset_ids"], list):
+                        return ""
+                    parts.append(count(len(data["asset_ids"]), "asset"))
+                elif action.startswith("web_inventory_sync_"):
+                    parts.append(data["asset_id"])
+                elif action == "web_asset_import" or action.startswith("web_report_"):
+                    parts.append(count(data["count"], "site" if action == "web_asset_import" else "product"))
+                elif action.startswith("web_asset_"):
+                    parts.append(data["host"])
+            summary = " · ".join(filter(None, parts))
+            summary.encode("utf-8")  # JSON can decode an isolated surrogate from damaged text.
+            return summary
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return ""
+
+    @app.route("/audit", methods=["GET", "POST"])
     @requires("view_audit")
     def audit():
         account_required()
-        return render_template("audit.html", entries=users.audit_entries(), broken=users.verify_audit())
+        if request.method == "POST":
+            from .audit_export import export_audit
+            start, end, kind = (_text(request.form, key) for key in ("from", "to", "format"))
+            try:
+                payload = export_audit(users, start, end, kind, actor=g.user.username)
+            except ConfigurationError as exc:
+                return render_template("error.html", code=400, message=str(exc)), 400
+            except StateError:
+                return render_template("error.html", code=503, message=(
+                    "No audit file was sent. Run cvebeacon users verify and check that the export can be recorded."
+                )), 503
+            return send_file(payload, as_attachment=True, download_name=f"audit-{start}-{end}.{kind}",
+                             mimetype="text/csv" if kind == "csv" else "application/json")
+        page = _page_number(request.args)
+        entries = users.audit_entries(newest=101, offset=(page - 1) * 100)
+        return render_template("audit.html", entries=entries[:100], broken=users.verify_audit(),
+                               page=page, more=len(entries) > 100)
 
     @app.route("/account", methods=["GET", "POST"])
     @requires("self")
@@ -1723,7 +1818,11 @@ def serve(config: AppConfig, *, host="127.0.0.1", port=8787, allow_unauthenticat
     try:
         server = create_server(app, host=host, port=port, threads=4, expose_tracebacks=False, max_request_body_size=app.config["MAX_CONTENT_LENGTH"] or 8192)
     except OSError as exc:
-        raise CVEBeaconError("dashboard could not bind the requested address and port") from exc
+        alternative = 8788 if port == 8787 else 8787
+        raise CVEBeaconError(
+            f"dashboard could not bind to {host} port {port}. Check the address and whether the port is in use. "
+            f"To use another port on this computer, start it again with --port {alternative}."
+        ) from exc
     address = f"[{host}]" if ":" in host else host
     print(f"CVEBeacon dashboard listening at http://{address}:{port}", flush=True)
     jobs = app.extensions["dashboard_jobs"]

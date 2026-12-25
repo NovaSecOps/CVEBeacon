@@ -1,7 +1,10 @@
 # Upgrading CVEBeacon
 
+If you are starting with a backup on an empty server, follow
+[Moving to a new server or starting again after a loss](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+
 Find the executable and config in the actual job or service. Record their paths.
-From 0.4.0 check that executable with `cvebeacon --version` (for example `cvebeacon 0.6.0`).
+From 0.4.0 check that executable with `cvebeacon --version` (for example `cvebeacon 0.7.0`).
 On Windows use `.\cvebeacon.exe --version`. For Compose run `docker compose run --rm run --version`
 beside the deployed `compose.yml`. First confirm that the local image matches
 the one used by the running services. A reused tag can point to another release.
@@ -10,13 +13,14 @@ the one used by the running services. A reused tag can point to another release.
 If you use the dashboard, also check its version and PID on the host. In PowerShell run
 `Invoke-RestMethod http://127.0.0.1:8787/healthz`. Resolve any mismatch before continuing.
 
-From 0.2.6 onward you can go straight to 0.7.0. **Before downtime**, read
+From 0.2.6 onward you can go straight to 0.8.0. **Before downtime**, read
 from your installed version through each later row, working up the table.
 Plan changes now. Follow the upgrade steps below before editing files.
 Skip the “Going back” sections unless you are returning to an older release.
 
 | Installed version | Start here |
 | --- | --- |
+| 0.7.x | [Backups, schedules and account audit](#upgrading-from-07x-to-080) |
 | 0.6.x | [Watch output and schedule checks](#upgrading-from-06x-to-070) |
 | 0.5.x | [0.6.0 changes and paused schedules](#upgrading-from-05x-to-060) |
 | 0.4.x | [Inventory checks and disk space](#upgrading-from-04x-to-050) |
@@ -44,17 +48,17 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    Hold new requests. Do not start the path unit yet. Check for pending requests,
    an active updater or an unfinished transaction. Resolve these before proceeding.
    With runtime `[update] enabled = true` run `cvebeacon --config CONFIG update check`.
-   With checks off the result can be cached. Look for `"available": "0.7.0"`.
+   With checks off the result can be cached. Look for `"available": "0.8.0"`.
    Stop if the target differs. An advertised version still needs signature verification.
    If the release list is too large on 0.2.6, use the [single-release check](#upgrading-from-02x-to-030) instead.
 2. [Stop jobs](#stop-jobs) and [back up](#back-up). Restart only the old dashboard
    for apply. Keep it idle and leave timers and external jobs stopped.
-3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
-   Alternatively request **0.7.0** once through [Updates](#enable-checking-and-applying)
+3. Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.8.0`.
+   Alternatively request **0.8.0** once through [Updates](#enable-checking-and-applying)
    with the watcher running. The updater verifies the release, stops configured timers
    and the dashboard, takes a snapshot, installs, migrates and checks health.
    Previously active timers can catch up immediately on success.
-4. Expect CLI JSON with `"result": "updated"` and `"version": "0.7.0"`.
+4. Expect CLI JSON with `"result": "updated"` and `"version": "0.8.0"`.
    In **Updates**, wait for the result. A waiting request is still pending.
    For [refusals](#when-an-update-is-refused), failures or finalization warnings,
    [check recovery](#transaction-and-rollback) before doing anything else.
@@ -67,7 +71,7 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    before using any file. Keep the current environment intact.
 2. [Stop jobs](#stop-jobs), then [back up](#back-up). Keep writers stopped throughout the update.
 3. [Install the wheels](#install-the-wheels) in a fresh environment. Expect `No broken requirements found.`
-4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.7.0` and healthy local state.
+4. [Migrate and check](#check-the-release). Expect `cvebeacon 0.8.0` and healthy local state.
    If a step fails, keep scheduling off and [return to the previous release](#return-to-the-previous-release).
 
 ## Docker
@@ -84,7 +88,7 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    `docker pull ghcr.io/novasecops/cvebeacon@sha256:DIGEST`. Check the printed digest.
    Set each Core `image` to that reference. For local builds use a trusted checkout
    and a fresh tag. Check the build context before building from a copied Compose file.
-4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.7.0`.
+4. Run `docker compose run --rm run --version`. Expect `cvebeacon 0.8.0`.
    Follow [Check the release](#check-the-release) with the same prefix. At the dashboard step, start it
    with `docker compose up -d --no-build dashboard` if used. Check health inside the container
    because the endpoint accepts only loopback requests. Use this in place of `curl`.
@@ -108,9 +112,9 @@ If an update already started, [check recovery](#transaction-and-rollback) first.
    host with `Get-FileHash .\cvebeacon-windows-x64.zip -Algorithm SHA256` against
    the authenticated list before extraction.
 3. In PowerShell, extract into a new directory with
-   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.7.0`.
+   `Expand-Archive .\cvebeacon-windows-x64.zip -DestinationPath .\release-0.8.0`.
    From the new folder run `.\cvebeacon.exe --help`
-   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.7.0`.
+   and `.\cvebeacon.exe --version`. Expect command help and `cvebeacon 0.8.0`.
    For Python, skip ZIP extraction and [install the wheels](#install-the-wheels)
    with trusted Windows dependencies. Skip shell activation and use
    `.\.venv\Scripts\python.exe -m pip` for both pip commands. Use
@@ -126,6 +130,8 @@ values only after backup. Save schedules, commands, enabled states and pauses.
 Suspend external jobs, standalone detectors and Automation. Prevent new dashboard jobs.
 
 - **Cron** — as its owner, save `cvebeacon --config CONFIG schedule status`.
+  Check the account's crontab separately. On 0.7.0 a matching systemd timer
+  can hide an active cron block from this command.
   Check that the managed block belongs to this installation. Removal applies to the
   owner's block even if you pass another config. If it matches, run
   `cvebeacon --config CONFIG schedule remove --yes`. Expect `removed` or `not installed`.
@@ -192,8 +198,17 @@ Copy the whole ID directory from the store (default `backups/` beside the state 
 **After backup**, keep the original recovery set intact. Correct incompatible
 settings and inventory files now, with writers stopped. On 0.4.0 run the
 [installed doctor's checks](#upgrading-from-04x-to-050) even when going straight
-to 0.7.0. After repairs stop writers again and take a fresh verified set.
+to 0.8.0. After repairs stop writers again and take a fresh verified set.
 For rollback keep the original set with its matching code and config.
+
+### Compressed backups
+
+Choosing `--compress-state` or **Compress scan history for this backup**
+creates a format 3 backup if the scan history database exists. CVEBeacon
+0.7.0 and earlier refuse this format. Restore it with 0.8.0 or later.
+To stop creating compressed backups, leave the box clear and remove the flag
+from any scheduled command. Keep existing copies. See
+[backup space and recovery](BACKUP.md#compress-scan-history).
 
 ## Release signing key
 
@@ -260,7 +275,7 @@ Never reuse the old `.venv`. Stop on the first error.
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.7.0 cvebeacon-extensions==0.7.0 cvebeacon-automation==0.7.0
+python -m pip --isolated install --no-index --only-binary=:all: --find-links /path/to/verified-wheels cvebeacon==0.8.0 cvebeacon-extensions==0.8.0 cvebeacon-automation==0.8.0
 python -m pip check
 ```
 
@@ -272,7 +287,7 @@ Keep jobs off. As the service account use the absolute path to the new executabl
 for every command below. An administrator's shell activation does not change a service.
 For Windows use `.\cvebeacon.exe` from the new folder. For [Docker](#docker) use the
 Compose prefix and its version command. Run `cvebeacon --version` first.
-Expect `cvebeacon 0.7.0` before opening data. Skip the next two commands after
+Expect `cvebeacon 0.8.0` before opening data. Skip the next two commands after
 native apply, which runs them for you.
 
 ```console
@@ -319,7 +334,18 @@ summary](#going-back-to-060) before stopping jobs.
    [archives and sync files](#going-back-to-030) now. Then stop the dashboard.
    Finish any pending restore with the current release before switching. Keep a private
    copy of the newer data. Restoring older copies loses edits and can resend alerts.
-2. **0.6.0** — Keep the current data and skip the backup restore.
+
+   **Keep an uncompressed backup for 0.7.0 or earlier.** While the newer
+   version is still installed, run `cvebeacon --config CONFIG backup create`
+   without `--compress-state`, then `cvebeacon --config CONFIG backup verify BACKUP_ID`.
+   Check for missing managed files and copy the whole ID folder to private
+   storage outside the backup store. This command leaves out password and key
+   files. Save them and the [other separate files](#back-up) from the same
+   point in time. Keep the matching pre-upgrade recovery set too. A new copy
+   cannot make an older release read a newer database schema.
+2. **0.7.0** — [Check backup formats and scripts](#going-back-to-070). Keep the current data and skip the backup restore.
+
+   **0.6.0** — Keep the current data and skip the backup restore.
 
    **0.5.0** — [clear any timer pause](#going-back-to-050) before switching.
    Keep the compatible data and skip the backup restore.
@@ -341,14 +367,14 @@ summary](#going-back-to-060) before stopping jobs.
    Keep every other writer stopped.
 
 For a native updater installation, verify the saved release before switching.
-This example returns to 0.6.0.
+This example returns to 0.7.0.
 Substitute the release you are returning to in both commands.
-From 0.4.0 check that `/opt/cvebeacon/releases/0.6.0/.venv/bin/cvebeacon --version`
+From 0.4.0 check that `/opt/cvebeacon/releases/0.7.0/.venv/bin/cvebeacon --version`
 reports the expected release. For earlier versions use the verified release records.
 Use an unused temporary link name.
 
 ```sh
-sudo ln -sT releases/0.6.0 /opt/cvebeacon/previous-link &&
+sudo ln -sT releases/0.7.0 /opt/cvebeacon/previous-link &&
   sudo mv -Tf /opt/cvebeacon/previous-link /opt/cvebeacon/current
 ```
 
@@ -362,6 +388,66 @@ Put back compatible units, drop-ins and `schedule.json` before starting a timer,
 especially for versions before `run --if-due`. Keep paused schedules off.
 Installing cron activates it immediately. Rearm the update watcher only after
 checking for pending requests and deciding to allow updates again.
+
+## Upgrading from 0.7.x to 0.8.0
+
+Upgrade Core and any installed Extensions and Automation together (`>=0.8.0,<0.9`).
+Settings and database schemas are unchanged. Follow the [steps for your installation](#upgrading-cvebeacon).
+**Keep a verified uncompressed backup outside the store** for the way back.
+
+**Backups.** Compression is off by default. Choose `--compress-state` on
+`backup create` or tick **Compress scan history for this backup**. Only the
+saved scan history uses gzip. The `[backup]` setting `compress` still controls
+dashboard downloads. Allow room for both copies during creation. Restore now
+checks space for the safety copy, replacement files and undo, even without
+compression. If it stops, [free space on the named disk](BACKUP.md#compress-scan-history).
+
+**Check scripts that read command output or dashboard pages.**
+
+- Inventory errors now explain how to fix file paths, column mappings and
+  CSV encoding. Missing headings that look like credentials are hidden.
+  Use exit codes instead of matching error text.
+- `backup list` adds `compressed state` to compressed entries. An empty list
+  names the store and suggests `backup import`. Folders without a manifest
+  are left out. If the ID already exists, retry in a separate empty store.
+- On a [new server](BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss),
+  use `backup import` with the copied ID folder or an unpacked download.
+  It saves a copy with the new configuration and paths, leaving live databases
+  alone. Check the printed paths, database count, managed data and missing
+  keys. Run the suggested `backup verify` command before restoring.
+  Extra databases need the original folder and paths.
+- On Linux, `schedule status` shows the matching systemd timer's state and
+  whether it starts at boot. It also shows active managed cron entries for
+  the same account, program and configuration. If the timer is off and
+  disabled at boot, only cron is shown. Check for duplicate runs on **Home**,
+  **Operations** and **Schedule**. Pausing the timer leaves cron running.
+  On Windows, task paths use the console encoding. The missing-task code
+  works in any language. Check account, service and permission errors separately.
+- On phones, wide lists show labelled fields together. On the desktop,
+  form controls line up. **Alerts** groups times by UTC day. **CVE detail**
+  shows shorter dates. Hover over a date in **Summary** for the stored value.
+  **Configuration** summarizes the settings you can edit.
+- **Audit** shows the newest actions first, up to 100 per page. Expand
+  **Details** under an action to read more. With `view_audit`, export a period across all pages.
+  The command line offers [`users export`](USER_GUIDE.md#export-the-account-audit).
+  Both dates include the whole UTC day. Use CSV for a spreadsheet or JSON
+  to check the records without CVEBeacon. Each export adds an audit entry.
+
+### Going back to 0.7.0
+
+Follow [Return to the previous release](#return-to-the-previous-release).
+With writers stopped, keep the current scan history, Watch, accounts, job
+history, inventory, `*.web-sync` files and configuration. A paused
+`schedule.json` can stay paused. Select matching 0.7.0 packages.
+Check cron separately even if the old dashboard shows a paused timer.
+
+Remove `--compress-state` from scheduled commands. Revert scripts that use
+the new output, `backup import` or `users export`. Version 0.7.0 can restore
+ordinary backups, including a copy already imported at its new paths.
+It refuses compressed scan history (format 3) with
+`invalid backup manifest version or identity`. If you see this message,
+check the backup with 0.8.0. Use a verified uncompressed backup for 0.7.0.
+Never edit the manifest to change its version.
 
 ## Upgrading from 0.6.x to 0.7.0
 
@@ -417,9 +503,9 @@ a newer EPSS score replaces the old one. This alone sends no alert.
 ### Going back to 0.6.0
 
 0.6.0 stops the sync on an NVD feed failure. It can send a queued first summary
-that 0.7.0 held back. Check **Watch overview → First load**. If the first
+that a newer release held back. Check **Watch overview → First load**. If the first
 alert check is pending during an NVD outage, let NVD recover and finish
-`watch run` on 0.7.0 before stopping jobs.
+`watch run` on the newer release before stopping jobs.
 
 Follow [Return to the previous release](#return-to-the-previous-release).
 With writers stopped, keep the current databases, configuration, inventory,
@@ -447,7 +533,7 @@ The [`client-reports` command](USER_GUIDE.md#monthly-client-workbooks) exits
 
 With writers stopped, keep the databases, configuration and inventory.
 Remove any separate `client-reports` job. For a paused dashboard-controlled timer,
-keep the systemd timer stopped. With 0.6.0 or 0.7.0 run `cvebeacon --config CONFIG schedule status`.
+keep the systemd timer stopped. With 0.6.0 or later run `cvebeacon --config CONFIG schedule status`.
 Only if you see both `Paused since` and `run --if-due`, run
 `cvebeacon --config CONFIG schedule resume`. Confirm and expect `resumed`.
 This removes `paused_at` from `schedule.json`.
@@ -597,8 +683,9 @@ State and Watch schemas are unchanged from 0.3.0. Opening accounts adds an empty
 ### Backup format version 2
 
 New backups include managed inventories, Web assets data and archived clients by default.
-They contain client data and need more space. `backup create --no-managed` or the dashboard
-opt-out keeps format 1. Check that a backup shows managed data `included`. Format 2 alone
+They contain client data and need more space. For uncompressed backups,
+`backup create --no-managed` or the dashboard opt-out keeps format 1.
+Check that a backup shows managed data `included`. Format 2 alone
 does not prove it. You can list, verify, download and prune these backups.
 
 Earlier CVEBeacon versions cannot read version 2 backups and may remove them as expired.
@@ -675,7 +762,7 @@ installs the larger-list reader. Verify before continuing.
 `release response exceeds the size limit`, the list exceeded 512 KiB.
 Confirm the target version independently from the trusted release notes.
 Complete [native preparation and backup](#native-updater) through step 2.
-In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.7.0`.
+In step 3 use `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply --version 0.8.0`.
 This requests just that release and still verifies its signature. If that reply
 is also too large, check recovery before using the [manual upgrade](#manual-upgrades).
 

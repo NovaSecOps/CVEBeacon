@@ -32,7 +32,7 @@ class _LookupHTTP:
         raw = b"".join(self.http.stream_bytes(url, source=source, byte_cap=cap, **allowed))
         try:
             return json.loads(raw)
-        except (ValueError, UnicodeError) as exc:
+        except (ValueError, UnicodeError, RecursionError) as exc:
             raise SourceError(source, "source returned invalid JSON") from exc
 
 

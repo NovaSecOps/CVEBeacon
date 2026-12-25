@@ -6,10 +6,13 @@ changed records and send alerts.
 
 ## Quick start
 
-Use Python 3.11 or newer with `venv` and outbound HTTPS. You need no API key
-for a scan. Start in the [source folder](https://github.com/NovaSecOps/CVEBeacon)
-that contains `pyproject.toml` (download and unpack the ZIP or clone it first).
-Use a private account. Keep your data outside the source folder.
+Already have a backup? [Restore it first](docs/BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss).
+Skip setup, account creation and scans until then.
+
+Use Python 3.11 or newer with `venv` (an isolated Python environment) and outbound HTTPS.
+No API key is needed. The first scan can take longer without one.
+Unpack the [source ZIP or clone the repository](https://github.com/NovaSecOps/CVEBeacon).
+Start in the folder containing `pyproject.toml` under a private account.
 
 On Linux, run these commands in one terminal. For
 [Windows PowerShell](#windows-powershell) or [Docker](docs/DEPLOY.md#b-docker),
@@ -24,13 +27,18 @@ mkdir -m 700 "$HOME/cvebeacon-data"
 cd "$HOME/cvebeacon-data"
 ```
 
-If `venv` is missing, install your distribution's Python venv package and
-retry. In a new terminal, repeat the activation from the source folder
-and return to the data folder. Keep the environment in place for scheduled runs.
+If needed, install your distribution's Python venv package and retry.
+In a new terminal, run `. .venv/bin/activate` from the source folder,
+then `cd "$HOME/cvebeacon-data"`. Scheduled runs need the original environment.
 
 ### Create the administrator
 
-In the data folder, save this as `cvebeacon.toml` in UTF-8 without a byte order mark.
+**For dashboard uploads**, switch to [dashboard setup](docs/SETUP.md#dashboard-setup)
+now. Upload one file per client.
+
+**One shared file** can hold several clients. For [Excel or custom headings](docs/USER_GUIDE.md#xlsx),
+use the mapping there. For CSV, save this as `cvebeacon.toml` in the data
+folder (UTF-8 without a byte order mark). Skip the sample configuration.
 
 ```toml
 [inventory]
@@ -42,56 +50,54 @@ cvebeacon users add admin --admin
 ```
 
 Enter a unique password of at least 12 characters twice. Expect `added admin`.
-If the command reports an unsafe directory, check the named folder and its
-parents. On Linux, use a location owned by you or root that others cannot
-write to. Create the administrator before starting the dashboard.
+On Linux, use a folder owned by you or root that others cannot write to.
+Check its parents too if the command reports an unsafe directory.
 
 ### Scan your inventory
 
-Save `inventory.csv` beside `cvebeacon.toml`. Keep the header and replace
-the example with your software. Use a unique ID for each row and keep the
-version as text. Public sources receive product details. Asset IDs stay local
-during lookups.
+For CSV, save `inventory.csv` beside `cvebeacon.toml`. Replace the example
+rows. Give each row a unique ID across clients. Enter exact versions as
+text. Leave unknown versions blank, including guesses like `4.x` or `latest`.
+Public sources receive product details. IDs and client names stay local during lookups.
 
 ```csv
-asset_id,vendor,product,version
-app-01,Example,Widget,2.1
+asset_id,vendor,product,version,client
+app-01,Example,Widget,2.1,East
+app-02,Example,Widget,2.0,West
 ```
 
 ```console
 cvebeacon inventory validate
 ```
 
-Expect `valid: 1 asset(s)` for one row. If validation fails, check the file
-name, column names and the row in the error. Fix it and validate again.
+Expect `valid: 2 asset(s)` for two rows. Check the count. Fix any errors and validate again.
 
 ```console
 cvebeacon scan --report xlsx
 ```
 
-Open the workbook at the printed path under `reports/`. Check your asset ID
-and the scan summary. Exit code 4 means coverage is uncertain or a source
-had a problem. Even with zero findings, check the version and run
-`cvebeacon source-status` to see which lookups failed. Retry after fixing
-the problem.
+Open the printed workbook path under `reports/`. Check **Summary** for missing coverage
+and **Findings** for the client and reason. Act on `affected` and investigate
+`needs_review`. Zero findings can mean the check missed the product.
+For exit code 4, check **Source Health** or `cvebeacon source-status`,
+fix the version or [connection](docs/NETWORK_REQUIREMENTS.md) and scan again.
 
-Next, [test an alert channel, schedule runs, add a viewer and make a backup](docs/SETUP.md).
-Before starting the dashboard on Linux, run `chmod 600 cvebeacon.toml`
-to keep the configuration private. Run `cvebeacon serve` and sign in at
-`http://127.0.0.1:8787`. Stop it with Ctrl+C before editing the configuration.
+Next, [test alerts, schedule runs and back up](docs/SETUP.md#after-your-first-scan).
+To view this inventory, [start the dashboard](docs/DASHBOARD.md). Skip the upload.
+After the next scan, [compare clients and export monthly reports](docs/USER_GUIDE.md#compare-client-scans).
 
 ### Windows PowerShell
 
-From the same source folder, run the following in one PowerShell window.
-Use a private user profile. The PATH change lasts for this window only.
+Use a private profile. In a new window, repeat only the Path and
+Set-Location lines from the source folder.
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
-.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m pip install --upgrade "pip>=26.2"
+.\.venv\Scripts\python.exe -m pip install .
 $env:Path = "$PWD\.venv\Scripts;$env:Path"
 New-Item -ItemType Directory -Path "$HOME\cvebeacon-data"
-Set-Location "$HOME\cvebeacon-data"
+Set-Location -LiteralPath "$HOME\cvebeacon-data"
 ```
 
 Continue with [Create the administrator](#create-the-administrator).
@@ -140,7 +146,7 @@ allowing remote access. Remote password sessions need HTTPS.
 
 See the [deployment guide](docs/DEPLOY.md), [user guide](docs/USER_GUIDE.md), [STIX export guide](docs/STIX.md), [source notes](docs/SOURCES.md), [network requirements](docs/NETWORK_REQUIREMENTS.md), [scheduling guide](docs/SCHEDULING.md), and [validation workflow](docs/VALIDATION.md).
 
-An inventory scan reads the list you supply. It sends component names and versions to public sources. Asset IDs, system IDs and categories stay local during those lookups. Optional notifications send alert labels to the configured recipient. See the [identity guide](docs/IDENTITY.md) and [zero-credential acceptance procedure](docs/ZERO_CREDENTIAL_ACCEPTANCE.md).
+System IDs and categories also stay local during lookups. Notifications send alert labels to recipients. See [identity](docs/IDENTITY.md) and [zero-credential checks](docs/ZERO_CREDENTIAL_ACCEPTANCE.md).
 
 ## System requirements
 
@@ -241,10 +247,9 @@ A large first load can therefore require more than one run.
 
 ## Extensions
 
-Optional [inventory extensions](docs/EXTENSIONS.md) run separately and feed the
-same canonical inventory boundary. Core installation and the Quick Start remain
-independent. See the [architecture](docs/ARCHITECTURE.md) for trust and dependency
-boundaries.
+Optional [inventory extensions](docs/EXTENSIONS.md) supply inventory to Core.
+To install all three packages, use `pip install . ./extensions ./automation`
+in place of `pip install .` in the quick start. See the [architecture](docs/ARCHITECTURE.md).
 
 Optional [Automation and Integrations](docs/AUTOMATION.md) adds scheduled
 collection, authenticated uploads, digest-bound SBOM acquisition, independent

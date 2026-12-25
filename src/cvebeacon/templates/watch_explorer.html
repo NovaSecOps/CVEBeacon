@@ -126,21 +126,21 @@
 <p class="muted" role="status">{{ result.total }} CVEs · Page {{ page }}</p>
 {% endif %}
 {% if result.records %}
-{% call table_wrap('Matching CVEs and scores') %}
-<thead><tr><th scope="col">CVE</th><th scope="col">Description</th><th scope="col">Published</th><th scope="col">Modified</th><th scope="col" class="num">CVSS</th><th scope="col" class="num">EPSS</th><th scope="col">KEV</th><th scope="col">Exploitation</th></tr></thead>
-<tbody>
+{% call table_wrap('Matching CVEs and scores', 'table-dense compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">CVE</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Published</th><th scope="col" role="columnheader">Modified</th><th scope="col" class="num" role="columnheader">CVSS</th><th scope="col" class="num" role="columnheader">EPSS</th><th scope="col" role="columnheader">KEV</th><th scope="col" role="columnheader">Exploitation</th></tr></thead>
+<tbody role="rowgroup">
 {% for item in result.records %}
-<tr>
-  <td class="nowrap"><a href="{{ url_for('watch.cve', cve_id=item.cve_id) }}">{{ item.cve_id }}</a></td>
-  <td>{{ item.description or 'Not available' }}</td>
-  <td>{{ day(item.published) if item.published else 'Not available' }}</td>
-  <td>{{ day(item.last_modified) if item.last_modified else 'Not available' }}</td>
-  <td class="num">{% set highest = item.highest_score %}{% if highest %}<details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}</summary>{{ cvss_scores(item.cvss_scores) }}{% if item.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}</details>{% else %}Not available{% endif %}</td>
-  <td class="num">{{ item.epss if item.epss is not none else 'Not available' }}</td>
-  <td>{% for name, added in [('CISA', item.cisa_kev_added), ('EU', item.eu_kev_added)] %}
+<tr role="row">
+  <td role="cell" class="wide-cell nowrap" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=item.cve_id) }}">{{ item.cve_id }}</a></td>
+  <td role="cell" data-label="Description" class="wide-cell">{{ item.description or 'Not available' }}</td>
+  <td role="cell" data-label="Published">{{ day(item.published) if item.published else 'Not available' }}</td>
+  <td role="cell" data-label="Modified">{{ day(item.last_modified) if item.last_modified else 'Not available' }}</td>
+  <td role="cell" class="num" data-label="CVSS">{% set highest = item.highest_score %}{% if highest %}<details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}</summary>{{ cvss_scores(item.cvss_scores) }}{% if item.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}</details>{% else %}Not available{% endif %}</td>
+  <td role="cell" class="num" data-label="EPSS">{{ item.epss if item.epss is not none else 'Not available' }}</td>
+  <td role="cell" data-label="KEV">{% for name, added in [('CISA', item.cisa_kev_added), ('EU', item.eu_kev_added)] %}
     {% if added %}{{ kev_badge(name) }}{% else %}{{ name }}: {{ 'Unknown' if (item.cve_id, name) in result.unchecked else 'Not listed' }}{% endif %}
   {% endfor %}</td>
-  <td>{{ exploitation(item) }}</td>
+  <td role="cell" data-label="Exploitation">{{ exploitation(item) }}</td>
 </tr>
 {% endfor %}
 </tbody>

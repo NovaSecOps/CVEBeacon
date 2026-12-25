@@ -2,20 +2,18 @@
 
 Released {{DATE}}.
 
-## What's new in 0.7.0
+## What's new in 0.8.0
 
-- **Watch keeps checking other sources during an NVD outage.** After a baseline or a completed NVD import, enabled KEV lists, EUVD and EPSS can still update. Watch can alert on changes to stored CVEs. Home shows which sources failed and which updated. The next sync picks up where NVD stopped. Inventory scans also keep the EPSS scores of known findings current.
-- **Dashboard pages use the same labels and counts.** Missing data shows as unknown or unavailable. When you use a keyboard, focus moves to errors and jump targets. Tables and row actions have names a screen reader can announce.
-- **See how long your disk space lasts.** **Backups** and `doctor` show the size and monthly growth of the scan history. They warn when the next full backup does not fit. The estimate needs two backups at least seven days apart.
-- **The [first scan](https://github.com/novasecops/cvebeacon#quick-start) fits on one page.** The shorter [upgrade](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md) and [Watch](https://github.com/novasecops/cvebeacon/blob/main/docs/WATCH.md) guides start with the steps to follow.
+- **Move to a new server.** Follow the [recovery chapter](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md#moving-to-a-new-server-or-starting-again-after-a-loss) to bring a backup folder or an unpacked dashboard download to new paths on the same operating system. `backup import` makes a local copy with your new configuration. Verify it before restoring.
+- **Read wide lists on a phone.** Each entry keeps its labels and values together. Form controls line up on the desktop. The Alerts page groups entries by UTC day.
+- **Export account activity.** In **Audit**, choose the first and last UTC days. Use CSV for a spreadsheet or [check the JSON records without CVEBeacon](https://github.com/novasecops/cvebeacon/blob/main/docs/USER_GUIDE.md#export-the-account-audit). Keep exports private.
+- **Save backup space.** Choose **Compress scan history for this backup** or use `--compress-state`. Restore checks for enough space to finish and to undo the changes, even for ordinary backups.
+- **Start with less guessing.** The [quick start](https://github.com/novasecops/cvebeacon/blob/main/README.md#quick-start) separates dashboard uploads from one shared file. Messages for a wrongly encoded file, missing columns, an unusable proxy address or a busy port say what to do. You can stop using the shared file in the dashboard and keep your uploads without turning on Watch.
+- **Check for duplicate runs.** `schedule status` shows active managed cron jobs alongside a matching systemd timer. Pausing the timer leaves cron running. Windows reads task paths in the console encoding and recognizes the missing-task code in any language.
 
-## Upgrading from 0.6.x
+## Upgrading from 0.7.x
 
-Stop jobs, [back up](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md) and upgrade all installed packages together. No settings or database changes are required. Follow the [0.7.0 upgrade and return steps](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-06x-to-070).
-
-- Check scripts that read `watch status`. Look for **Stored CVEs**, **Waiting**, **Unsure** and a result per source. An NVD sync failure still returns `2` even if other sources updated. A delivery failure takes priority on `watch run` and returns `3`.
-- If a schedule shows **Unknown**, check its configuration and program path. After moving the program, reinstall its schedule. Review the replacement prompt carefully. `schedule install` with `--yes` replaces the schedule without asking.
-- Home identifies interrupted scans and warns if a saved scan is dated in the future.
+Stop jobs, [back up](https://github.com/novasecops/cvebeacon/blob/main/docs/BACKUP.md) and upgrade all installed packages together. Settings and database schemas are unchanged. **Keep a verified uncompressed backup outside the store.** Version 0.7.0 and earlier refuse backups with compressed scan history. [Check scripts and see how to go back](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-07x-to-080).
 
 ## Downloads
 
@@ -26,7 +24,7 @@ Python 3.11 or later is required for Core, Extensions and Automation. The releas
 ## Earlier releases
 
 Read each applicable upgrade section in order, starting with your version.
-[0.2.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-02x-to-030) · [0.3.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040) · [0.4.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050) · [0.5.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-05x-to-060)
+[0.2.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-02x-to-030) · [0.3.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-03x-to-040) · [0.4.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-04x-to-050) · [0.5.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-05x-to-060) · [0.6.x](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md#upgrading-from-06x-to-070)
 
 **Upgrading from 0.2.0.** Run `sudo /opt/cvebeacon/current/.venv/bin/cvebeacon update apply` as administrator, adjusting the path if needed. The update service cannot read the service account's crontab on a dashboard request. Dashboard-triggered upgrades work from 0.2.1 onward.
 

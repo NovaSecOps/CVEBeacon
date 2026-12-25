@@ -108,9 +108,9 @@ HELP = {
     "port": "SMTP port. The default follows security: starttls 587, tls 465, none 25.",
     "database": "Database location. Only administrators may change filesystem paths.",
     "directory": "Report output directory. Only administrators may change filesystem paths.",
-    "path": "Inventory input path. You can leave it blank when watch mode or another inventory source is available.",
+    "path": "For dashboard uploads only, leave this blank and keep “Include client lists saved in the dashboard” checked. If you enter a file, it must be readable before you can save uploads.",
 }
-EXAMPLES = {"condition": {"kev": "cisa"}, "channels": ["email"],
+EXAMPLES = {"path": "inventory.csv", "condition": {"kev": "cisa"}, "channels": ["email"],
             "events": ["match"], "cvss_providers": ["nvd"], "sources": ["nvd"],
             "columns": {"asset_id": "asset_id"}, "host": "smtp.example.com",
             "from": "alerts@example.com", "sender": "alerts@example.com",
