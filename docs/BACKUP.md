@@ -273,6 +273,18 @@ and people's decisions remain in their respective databases. Run a fresh
 scan and make a new decision to dismiss a finding again. An automatic
 rollback preserves the previous work lists.
 
+Client calls and their audit records travel with the account database,
+including in compressed and imported backups. Dashboard restore keeps live
+entries. Command-line restore can replace them with the saved copy and lose
+newer entries. Keep the safety backup. After restoring scan history, run a
+new scan. Earlier calls stay in Audit and do not become current again.
+Restoring an archived client also requires a fresh scan.
+
+Keep a verified backup before switching versions. Version 0.9.0 preserves
+call entries and lists them as **Other recorded action** in Audit. It has
+no call buttons. On returning to a version with client calls, Findings checks
+the latest matches again.
+
 ### What happens to managed files
 
 The restore command and the Backups page replace the private `inventories/` directory

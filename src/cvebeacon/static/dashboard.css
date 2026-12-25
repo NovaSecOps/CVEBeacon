@@ -887,6 +887,9 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 .finding-row-identity { margin: 0 0 var(--space-1); font-size: .84rem; color: var(--text); overflow-wrap: anywhere; }
 .finding-row-identity a { overflow-wrap: anywhere; }
 .finding-table .finding-detail-row > td { padding-top: 0; }
+.finding-table .client-call { margin-block: var(--space-2) var(--space-3); padding-block: var(--space-1); }
+.client-call form { margin: var(--space-2) 0 0; }
+.client-call a { display: inline-flex; align-items: center; min-height: 40px; }
 .finding-table .row-details { margin: 0; }
 .finding-asset-collapse { margin-top: var(--space-3); }
 .finding-asset-collapse > summary {
@@ -1277,7 +1280,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .compact-table tbody :is(th, td) { min-width: 0; padding: 4pt; text-align: left; white-space: normal; }
   .compact-table tbody :is(th, td)::before { content: attr(data-label); display: block; font-weight: 700; }
   .compact-table .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .client-row details, .client-expand { display: none; }
+  .client-row details, .client-expand, .client-call { display: none; }
   .client-print { display: block; white-space: pre-line; }
   .client-row { break-inside: avoid; }
   .topbar, .sidebar, .skip-link, footer { display: none; }

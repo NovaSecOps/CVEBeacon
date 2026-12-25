@@ -270,6 +270,39 @@ Starting a retry leaves that warning in place until the scan saves a result.
 
 An earlier **Not affected** result cannot rule out a current problem.
 
+### Who is calling the client?
+
+On **Findings**, check **Client call** above the evidence. Refresh an old tab
+before calling. **Unclaimed** means there is no current entry here. Someone
+may still have called. Check with the team if in doubt.
+
+1. Choose **I'll call** and wait for **Calling** with your name. If someone
+   else took the call, check with them. Use **Release call** after a missed
+   call or voicemail. An unfinished claim expires after 24 hours.
+2. Choose **I spoke to the client** after a conversation, with or without a
+   prior claim. Email, voicemail and internal checks do not count.
+3. Use **Undo entry** for a mistake. Only the caller can finish a claim.
+   The caller or an administrator can release a claim or undo an entry.
+
+Named accounts with `view` can see names and UTC times. Changes also need
+`report`. The default operator and administrator can make entries.
+One entry covers one named client and one exact CVE across all matching
+assets, including dismissed findings. **View all matches** removes other filters.
+Unassigned assets and advisories without a single clear CVE have no buttons.
+
+A newer scan with the same matches and Watch data keeps the entry. If the
+matches or Watch assessment change, check the dated entry under **Unclaimed**.
+Watch includes changes to scores and exploitation lists. EPSS alone does
+not change the entry. If ownership or scan history is uncertain, check
+**Audit**. Run a fresh scan after moving, renaming or restoring a client.
+Calls never transfer to a different client. A change in capitalization alone
+keeps the same client.
+
+**Audit** records **Call taken**, **Spoke to client** and **Call entry cleared**
+with the client and CVE. Audit exports include these actions. Protect the
+account database. The audit check cannot detect direct changes to the
+references that select current entries.
+
 ### Dismiss or reopen a finding
 
 **Findings** starts on **All**. **Open work** hides dismissed findings.
