@@ -404,6 +404,9 @@ compression. If it stops, [free space on the named disk](BACKUP.md#compress-scan
 
 **Check scripts that read command output or dashboard pages.**
 
+- Inventory errors now explain how to fix file paths, column mappings and
+  CSV encoding. Missing headings that look like credentials are hidden.
+  Use exit codes instead of matching error text.
 - `backup list` adds `compressed state` to compressed entries. An empty list
   names the store and suggests `backup import`. Folders without a manifest
   are left out. If the ID already exists, retry in a separate empty store.

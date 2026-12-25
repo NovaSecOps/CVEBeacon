@@ -44,12 +44,8 @@ Format Excel versions as **Text** before typing to preserve `7.0` or leading zer
 Quote versions in JSON and YAML. Other cell types are rejected.
 See [identity rules](IDENTITY.md) for packages, CPEs and commits.
 
-The preview and `inventory validate` count rows with versions to check and show
-up to three examples. The note explains the labels found in the list.
-It leaves the data and validation result unchanged.
-`4.x` is literal text and does not mean every 4.x release. Labels such as
-`latest`, `all` and `n/a` mean the version is unknown. Matches may need review.
-Enter the installed version or leave it
+Validation accepts `4.x` as literal text. It does not mean every 4.x release.
+`latest` means the version is unknown. Enter the installed version or leave it
 blank for an all-version check. Confirm [**No version** findings](#8-applicability-and-coverage-states)
 before acting. Exact commits are checked separately.
 
@@ -116,6 +112,8 @@ client = "Account"
 ```
 
 For CSV, change the file name and omit `worksheet` and `header_row`.
+If a missing column is marked `[redacted]`, check the mapping in the
+configuration file. CVEBeacon hides headings that look like credentials.
 Continue with [administrator creation](../README.md#create-the-administrator)
 at `cvebeacon users add admin --admin`. Keep your mapping.
 
@@ -126,6 +124,11 @@ Set the one-character `delimiter`, text `encoding`, and column mapping. The defa
 In Excel, choose **CSV UTF-8** when saving a file for dashboard upload.
 For a file read directly from disk, you can instead set `encoding = "cp1252"`
 under `[inventory]` for Windows-1252 or `encoding = "utf-16"` for UTF-16.
+Remove that setting when you switch back to UTF-8. Run `cvebeacon inventory inspect`
+without a file name to use the configured path, encoding and delimiter.
+`inventory inspect other.csv` reads from the current folder and ignores the
+configuration. Inspection always uses the extension. For a file such as
+`stock.tsv` with `format = "csv"`, check the headings in the file itself.
 
 ### JSON and YAML
 
@@ -296,9 +299,7 @@ contact is for reference and receives no automatic notifications.
    100 KB and choose CSV, JSON or YAML in the format selector. **Download a CSV
    template** provides the field headings and an example row. For CSV, use
    UTF-8 and comma-separated columns. Excel uses the first sheet, with column
-   names in the first row. Hidden columns and filtered rows are included.
-   Unmerge cells and repeat each client name on every row it covers.
-   For JSON and YAML, use a list of records or put one
+   names in the first row. For JSON and YAML, use a list of records or put one
    list under a top-level field such as `assets`. Use text for versions,
    including in Excel.
 3. Check the first rows and choose the matching column for each field. For
@@ -313,25 +314,13 @@ contact is for reference and receives no automatic notifications.
    to clear this choice. Check **Rows will be saved under**. If all rows name one new client,
    choose **Create client** or **Use No client** before you can save.
    Both return to the save options. You can switch without uploading again.
-   For several names, leave **No client** selected on **Add inventory**.
-   Match **Client** to your heading, such as **Account**, and choose **Check column mapping**.
-   Choose **Save rows under the clients named in the file** to keep the lists separate,
-   or **Save all rows under No client**. You must choose one before saving.
-   When saving by client, check the count of rows without a name. They go to **No client**.
-   The preview groups names regardless of case, character width or surrounding spaces.
-   Check the replacement totals for each list and confirm new clients.
-   A removed name needs separate confirmation
-   because reusing it can prevent a restore.
+   Other names are ignored, and the preview says so. Upload one file per client to keep several
+   clients apart.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
    no-client list or **Replace this client's inventory** for an assigned list
    only when the file is the full list. Assets missing from it are removed.
-   When saving by client, one choice applies to every list in the preview.
-   **Replace** leaves clients missing from the file alone. To move an asset,
-   include both lists, put its ID only in the new list and choose **Replace**.
-   The lists are saved together. If one changed, preview the file again.
-   If `inventory validate` says the lists changed during the check, run it again after the save finishes.
-   For a single destination, check the replacement totals at the top and beside **Save inventory**.
+   Check the replacement totals at the top and beside **Save inventory**.
    These compare all validated rows with the saved list by asset ID, ignoring
    case when matching IDs. If the counts are unavailable, check the saved
    list before replacing it.

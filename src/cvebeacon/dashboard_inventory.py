@@ -33,9 +33,9 @@ from .inventory_journal import recover, stage_change, sync_directory
 from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
-    UNASSIGNED_KEY, _publish_locked, check_candidates, client_key, encode_profile, inventory_files, inventory_owner,
-    normalized_client, profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
-    read_profiles, read_unassigned_inventory, versions,
+    UNASSIGNED_KEY, _publish_locked, client_key, encode_profile, inventory_files, normalized_client,
+    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile, read_profiles,
+    read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, _unreadable_snapshot, read_bytes, read_web_snapshot
@@ -47,22 +47,6 @@ DETAIL_PAGE_SIZE = 100
 PREVIEW_TTL = 10 * 60
 _PREVIEW_SLOT = BoundedSemaphore(1)
 MANAGE = ("view", "manage_inventory")
-
-
-@dataclass(frozen=True, slots=True)
-class Destination:
-    name: str
-    size: int
-    key: str = ""
-    previous: str = "empty"
-    profile_revision: str = "empty"
-    counts: tuple | None = None
-    archive: str | None = None
-    error: str = ""
-
-    @property
-    def new(self):
-        return bool(self.name and self.key and self.previous == self.profile_revision == "empty")
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +66,6 @@ class PendingUpload:
     file_client: str = ""
     proposed: str = ""
     chose_unassigned: bool = False
-    destinations: tuple[Destination, ...] = ()
 
     @property
     def needs_choice(self):
@@ -304,7 +287,6 @@ def current_client_counts(config):
 
 def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
-    bp.add_app_template_filter(inventory_owner)
 
     pending_uploads = PendingPreviews()
     saving = set()
@@ -729,83 +711,6 @@ def create_blueprint(config):
                     profile = {"name": stored, "notes": "", "contact": ""}
         return client, profile, previous_data, revision
 
-    def destinations(preview):
-        if len(preview.clients) < 2 or preview.errors:
-            return ()
-        recover(directory, config.watch.users_database)
-        result = []
-        for label, rows in preview.groups.items():
-            try:
-                name = normalized_client(label) if label else ""
-                key = client_key(name) if name else UNASSIGNED_KEY
-                if active_path(key) is None or any(blocked_client_keys(config, {key})):
-                    raise ConfigurationError("This client is unavailable. Check removed clients first.")
-                name, _, data, revision = read_target(key, name, None)
-                if revision != "empty":
-                    name = read_profile(directory, key)["name"]
-                archive = removed_client(config, name) if name and revision == "empty" and data is None else None
-                try:
-                    counts = _replacement_counts(data, name, [replace(a, client=name) for a in rows] if data else rows)
-                except (ValueError, InventoryValidationError, ConfigurationError):
-                    counts = None
-                result.append(Destination(name, len(rows), key, _revision(data), revision, counts, archive))
-            except (CVEBeaconError, OSError, ValueError) as exc:
-                message = str(exc) if isinstance(exc, ConfigurationError) else "Check this client's saved files."
-                result.append(Destination(label[:120].encode(errors="replace").decode(), len(rows), error=message))
-        return tuple(result)
-
-    def require_live_upload(token):
-        if current_app.extensions["account_sessions"].get(g.sid) is not g.entry:
-            abort(403)
-        if pending_uploads.get(token) is None:
-            raise InventoryRevisionConflict()
-
-    def remember_save(token, target, revision):
-        # A waiting writer can replace a list as soon as we release the lock.
-        g.saved_inventory = target, revision
-        pending_uploads.remove(token)
-
-    def save_destinations(pending, preview, token, mode):
-        targets = pending.destinations
-        if not targets or any(t.error for t in targets) or preview.non_text_client:
-            raise ConfigurationError("Check the Client column and preview again before saving by client.")
-        if any(t.new for t in targets) and _text(request.form, "create_clients") != "yes":
-            raise ConfigurationError("Confirm that you want to create the new clients.")
-        if set(request.form.getlist("reuse")) != {t.archive for t in targets if t.archive}:
-            return preview_page(UNASSIGNED_KEY, None, "", preview, token, mode, general=True, unassigned=True,
-                                status=409, error="Confirm each removed name before saving.", conflict=False)
-        lock = locked()
-        try:
-            batch, candidates = {}, {}
-            for target, rows in zip(targets, preview.groups.values(), strict=True):
-                path, name = active_path(target.key), target.name
-                if name and (_revision(_current(path.with_suffix(".client"))) != target.profile_revision
-                             or (target.new and removed_client(config, name) != target.archive)):
-                    raise InventoryRevisionConflict()
-                profile = {"name": name, "notes": "", "contact": ""} if name else None
-                candidates[path] = _publish_locked(
-                    config, path, [replace(a, client=name) for a in rows], expected_revision=target.previous,
-                    users=_users(), proof=g.entry.proof, mode=mode, client=name or None, profile=profile,
-                    blank_only=not name, batch=batch,
-                )
-            check_candidates(config, candidates)
-            sync_directory(directory.parent)
-            try:
-                with _users().transaction() as db:
-                    actor = _require_writer(db)
-                    require_live_upload(token)
-                    for key, (detail, changes, sync_client) in batch.items():
-                        stage_change(directory, db, _users(), actor, "inventory_saved", key, detail, changes,
-                                     sync_client=sync_client, batch=True)
-                    require_live_upload(token)
-            finally:
-                recover(directory, _users().path)
-            remember_save(token, tuple(batch), tuple(detail["revision"] for detail, _, _ in batch.values()))
-            session["inventory_saved"] = True
-            return redirect(url_for(".index"), code=303)
-        finally:
-            lock.release()
-
     def read_upload_payload():
         files = request.files.getlist("inventory")
         pasted_values = request.form.getlist("pasted_rows")
@@ -1044,7 +949,7 @@ def create_blueprint(config):
 
     def preview_page(
         key, profile, client, preview, token, mode, *, error=None, status=200,
-        general=False, unassigned=False, previous_data=None, conflict=None, destination_error=False,
+        general=False, unassigned=False, previous_data=None,
     ):
         counts = None
         pending = pending_uploads.get(token, key)
@@ -1058,14 +963,7 @@ def create_blueprint(config):
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 # An unreadable inventory may still be replaced after review.
                 pass
-        target_name = inventory_owner(client)
-        targets = pending.destinations if pending else ()
-        totals = None
-        if targets and all(t.counts for t in targets):
-            totals = tuple(map(sum, zip(*(t.counts for t in targets))))
-        fields = FIELD_LABELS
-        if general and unassigned and "client" in preview.mapping and not (pending and (pending.file_client or pending.proposed)):
-            fields = {**fields, "client": "Client"}
+        target_name = "No client" if unassigned else client
         ignored = [name for name in preview.clients if not _same_client(name, client)]
         if general:
             back_url = url_for(".index")
@@ -1079,11 +977,8 @@ def create_blueprint(config):
             "client_inventory_preview.html", key=key, profile=profile, preview=preview,
             client=client, target_name=target_name, back_url=back_url, back_label=back_label,
             review_url=review_url, general=general, is_unassigned=unassigned,
-            token=token, fields=fields, mode=mode, error=error, counts=counts,
-            pasted=pending and pending.pasted, conflict=status == 409 if conflict is None else conflict,
-            targets=sorted(targets, key=lambda t: (t.new, not any(t.counts or ()), t.name.casefold())),
-            destination=request.form.get("destination") if request.form.get("token") == token else None,
-            destination_error=destination_error, totals=totals, workbook=pending and pending.suffix == ".xlsx",
+            token=token, fields=FIELD_LABELS, mode=mode, error=error, counts=counts,
+            pasted=pending and pending.pasted, conflict=status == 409,
             proposed=pending.proposed if pending else "", needs_choice=pending and pending.needs_choice,
             file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
@@ -1116,7 +1011,6 @@ def create_blueprint(config):
                 g.sid, key, data, suffix, _revision(previous_data), monotonic() + PREVIEW_TTL,
                 client=client, profile=profile, profile_revision=revision, mapping=tuple(preview.mapping.items()),
                 pasted=bool(keep_pasted_text), new_client=new_client, file_client=client if found else "", proposed=proposed,
-                destinations=destinations(preview) if general and key == UNASSIGNED_KEY else (),
             ))
             return preview_page(
                 key, profile, client, preview, token, "add", general=general, unassigned=key == UNASSIGNED_KEY,
@@ -1189,19 +1083,12 @@ def create_blueprint(config):
             abort(400)
         page = max(1, int(page_text) + {"previous": -1, "next": 1}.get(action, 0))
         choices = {field: _text(request.form, field, limit=4) for field in FIELDS}
-        destination = _text(request.form, "destination")
-        if destination not in {"", "single", "split"} or destination == "split" and not (general and unassigned):
-            abort(400)
-        if general and unassigned and "client" in request.form and not (pending.file_client or pending.proposed):
-            choices["client"] = _text(request.form, "client", limit=4)
         preview = None
         try:
             preview = _preview(pending.data, pending.suffix, pending.client, choices, page=page)
             mapping = tuple(preview.mapping.items())
             if mapping != pending.mapping:
-                targets = destinations(preview) if general and unassigned else ()
-                token = pending_uploads.add(replace(pending, expires=monotonic() + PREVIEW_TTL, mapping=mapping,
-                                                    destinations=targets))
+                token = pending_uploads.add(replace(pending, expires=monotonic() + PREVIEW_TTL, mapping=mapping))
                 if action == "save":
                     return preview_page(
                         key, profile, pending.client, preview, token, mode,
@@ -1219,21 +1106,13 @@ def create_blueprint(config):
                     unassigned=unassigned, status=400,
                     error="Fix the errors and make sure at least one row is ready before saving.",
                 )
-            if pending.destinations and not destination:
-                return preview_page(key, profile, pending.client, preview, token, mode, general=general,
-                                    unassigned=unassigned, status=400, destination_error=True)
-            if destination == "split":
-                return save_destinations(pending, preview, token, mode)
-            if pending.destinations and ("create_clients" in request.form or "reuse" in request.form):
-                raise ConfigurationError("Choose Save rows under the clients named in the file to create clients.")
             publisher = publish_unassigned_inventory if unassigned else publish_managed_inventory
             if unassigned:
                 publisher(
                     config, preview.assets, expected_revision=pending.previous, users=_users(),
                     proof=g.entry.proof, mode=mode, blank_only=True,
                     precondition=lambda previous: pending_uploads.get(token, key) is not None,
-                    before_commit=lambda: require_live_upload(token),
-                    after_publish=lambda: remember_save(token, key, saved_revision(key)),
+                    after_publish=lambda: pending_uploads.remove(token),
                 )
                 return redirect(url_for(".unassigned_detail", result="saved"), code=303)
             publisher(
@@ -1242,8 +1121,7 @@ def create_blueprint(config):
                 precondition=lambda previous: pending_uploads.get(token, key) is not None
                 and _revision(_current(path.with_suffix(".client"))) == pending.profile_revision
                 and confirm_client_name(config, pending.client),
-                before_commit=lambda: require_live_upload(token),
-                after_publish=lambda: remember_save(token, key, saved_revision(key)),
+                after_publish=lambda: pending_uploads.remove(token),
             )
             return redirect(detail_url(key, profile, result="saved"), code=303)
         except InventoryRevisionConflict:
@@ -1258,9 +1136,7 @@ def create_blueprint(config):
         except (ConfigurationError, ManagedInventoryCollision) as exc:
             if preview is None:
                 return render_detail(key, profile, error=str(exc), status=400, unassigned=unassigned)
-            number = preview.numbers.get(exc.asset_id) if isinstance(exc, ManagedInventoryCollision) else None
-            error = f"Row {number}. {exc}" if number and pending.destinations else str(exc)
-            return preview_page(key, profile, pending.client, preview, token, mode, error=error, status=400,
+            return preview_page(key, profile, pending.client, preview, token, mode, error=str(exc), status=400,
                                 general=general, unassigned=unassigned)
         except (OSError, ValueError, StateError, InventoryValidationError):
             if preview is None:  # Nothing was published, so the draft can be tried again.
@@ -1270,9 +1146,6 @@ def create_blueprint(config):
 
     def saved_revision(key):
         try:
-            if isinstance(key, tuple):
-                revisions = tuple(saved_revision(k) for k in key)
-                return revisions if all(revisions) else None
             return _revision(_current(active_path(key)))
         except (OSError, StateError):
             return None
@@ -1293,6 +1166,7 @@ def create_blueprint(config):
         identity = (g.sid, token)
         choices = {name: values for name, values in request.form.lists()
                    if name not in {"csrf", "page", "jump_page"}}
+        pending = pending_uploads.get(token)
         with pending_uploads.lock:
             saved = saved_results.get(identity)
             busy = identity in saving
@@ -1308,8 +1182,7 @@ def create_blueprint(config):
         try:
             result = review_upload(key, token, action)
             if getattr(result, "status_code", None) == 303:
-                target, revision = g.saved_inventory
-                saved = result.location, target, choices, revision
+                saved = result.location, pending.key, choices, saved_revision(pending.key)
                 with pending_uploads.lock:
                     saved_results[identity] = saved
                     if len(saved_results) > 32:

@@ -804,8 +804,7 @@ def unassigned_upload(browser, data=CSV):
 def test_upload_explains_client_and_spreadsheet_choices_before_preview(deployment):
     _, _, _, browser = deployment
     page = browser.get("/inventory/add").text
-    assert "leave No client selected and match the Client column" in page
-    assert "Choosing a client here assigns every row to that client" in page
+    assert "one file per client" in page
     assert "first sheet" in page and "first row" in page
     assert "4.x" in page and "latest" in page and "blank" in page
 

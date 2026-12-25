@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import unicodedata
 from zipfile import BadZipFile
 from collections.abc import Iterable, Mapping
@@ -18,8 +17,7 @@ import yaml
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
-from .applicability import known_version
-from .config import CANONICAL_FIELDS, OPTIONAL_FIELDS, InventoryConfig
+from .config import CANONICAL_FIELDS, CREDENTIAL_TEXT, MAPPING_CREDENTIAL, OPTIONAL_FIELDS, InventoryConfig
 from .identity import normalize_asset
 from .errors import InventoryValidationError, ValidationIssue
 from .models import Asset
@@ -30,42 +28,25 @@ PREVIEW_COLUMN_LIMIT = 256
 MAX_CONTRACT_ROWS = 100_000
 MAX_CONTRACT_TEXT = 8192
 FORMULA = object()
-FILE_HINT = "Check [inventory] path and read permissions. Relative paths start beside the configuration file."
+FILE_HINT = (
+    "Check the file name and read permissions. A relative [inventory] path starts beside the "
+    "configuration file. A relative path on the command line starts in the current folder."
+)
 CSV_ENCODING_ERROR = (
-    'Cannot decode the CSV file. Save it as CSV UTF-8. For Windows-1252 files, '
-    'set encoding = "cp1252" under [inventory].'
+    'Cannot decode the CSV file. Save it as CSV UTF-8 and remove any encoding setting under '
+    '[inventory]. For Windows-1252 files, you can instead set encoding = "cp1252" there.'
 )
 
 
-def version_note(assets, numbers=None):
-    examples = []
-    count = literal = 0
-    for asset in assets:
-        version = asset.version
-        if asset.commit:
-            continue
-        if known_version(version):
-            if not re.fullmatch(r"[vV]?(?:\d+\.)+[xX](?:\.[xX])*", version):
-                continue
-            literal += 1
-        count += 1
-        if count <= 3:
-            label = f"row {numbers[asset.asset_id.casefold()]}" if numbers else asset.asset_id[:80]
-            examples.append(f"{label} ({version[:80] or 'blank'})")
-    if count:
-        subject = "1 row with a version" if count == 1 else f"{count} rows with versions"
-        note = f"{subject} to check, including {', '.join(examples)}."
-        if literal:
-            note += " Labels like 4.x are literal text. Enter the installed version if you know it."
-        if count > literal:
-            note += " Matches for blank or unknown versions may need review."
-        return note + " The values stay unchanged."
-
-
 def _missing_columns(names: list[str]) -> InventoryValidationError:
+    visible = [
+        "[redacted]" if CREDENTIAL_TEXT.search(name) or MAPPING_CREDENTIAL.search(name) else name
+        for name in names
+    ]
     return InventoryValidationError([ValidationIssue(
-        "mapped columns not found: " + ", ".join(names)
-        + ". Run cvebeacon inventory inspect to see the headings. Match them in [inventory.columns] or rename them."
+        "mapped columns not found: " + ", ".join(visible)
+        + ". Run cvebeacon inventory inspect for the configured .csv or .xlsx file. "
+        "For another file or extension, check its headings directly. Match them in [inventory.columns] or rename them."
     )])
 
 
@@ -507,7 +488,9 @@ def inspect_inventory(path: str | Path, *, header_row: int = 1, encoding: str = 
                 headers = next(reader, [])
                 sample = [row for _, row in zip(range(3), reader)]
         except UnicodeError:
-            raise InventoryValidationError([ValidationIssue(CSV_ENCODING_ERROR)]) from None
+            raise InventoryValidationError([ValidationIssue(
+                CSV_ENCODING_ERROR + " Run cvebeacon inventory inspect without a file name to use the configuration."
+            )]) from None
         except (OSError, LookupError, ValueError, csv.Error):
             raise InventoryValidationError([ValidationIssue("cannot read CSV inventory")]) from None
         return {"path": str(source), "format": kind, "headers": headers, "sample_rows": sample}
