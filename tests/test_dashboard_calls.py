@@ -14,9 +14,11 @@ from cvebeacon.client_archive import delete_client, restore_client
 from cvebeacon.client_reports import write_reports
 from cvebeacon.locking import OperationLock
 from cvebeacon.models import Applicability as A
+from cvebeacon.private_storage import private_directory
 from cvebeacon.state import StateStore
 from cvebeacon.watch.store import WatchStore
 from cvebeacon.watch.users import UserStore
+from test_backup_create_managed import write
 from test_client_archive import write_client
 from test_dashboard import dashboard_config, dump, post, setup
 from test_dashboard_accounts import PASSWORD, accounts, csrf, login
@@ -358,9 +360,11 @@ def test_restore_and_import(team, tmp_path, monkeypatch, compressed):
         backup.restore(config, saved.id)
     assert URL not in client.get("/findings").text and "Spoke to client" in client.get("/audit").text
     directory = tmp_path / "other"
-    directory.mkdir(mode=0o700)
+    private_directory(directory, owner_only=True)
     new = dashboard_config(directory)
-    new.config_path.chmod(0o600)
+    content = new.config_path.read_bytes()
+    new.config_path.unlink()
+    write(new.config_path, content)
     inventory(new)
     assert cli.main(["--config", str(new.config_path), "backup", "import", str(saved.path)]) == 0
     for target in (new, config):
