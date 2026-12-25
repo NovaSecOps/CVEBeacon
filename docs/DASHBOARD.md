@@ -1289,7 +1289,8 @@ The shared file is read-only here. If it blocks a save, have an administrator
 run `cvebeacon inventory validate` in the data folder and fix the errors.
 To stop scanning that file, clear **Configuration → Inventory → Inventory file**.
 Keep **Include client lists saved in the dashboard** checked for uploads.
-Review and confirm. The original file stays on disk.
+Choose **Validate and preview**, then **Confirm and save**. The original file
+stays on disk. You can turn off Watch before your first upload.
 
 Choose **Add inventory**. Upload one file per client or [keep a shared file](USER_GUIDE.md#xlsx).
 Upload CSV, Excel, JSON or YAML up to 32 MiB (also after decompression),

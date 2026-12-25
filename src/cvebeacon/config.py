@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import math
+import re
 import stat
 import tomllib
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -22,6 +23,8 @@ CANONICAL_FIELDS = ("asset_id", "vendor", "product", "version")
 OPTIONAL_FIELDS = ("category", "system_id", "ecosystem", "purl", "cpe", "repository", "commit", "client")
 WATCH_SOURCES = ("nvd", "euvd", "cisa_kev", "eu_kev", "epss", "cve_list")
 INVENTORY_FORMATS = ("auto", "xlsx", "csv", "json", "yaml")
+CREDENTIAL_TEXT = re.compile(r"[a-z][a-z0-9+.-]*://|\b[A-Za-z_][A-Za-z0-9_]*\s*=", re.I)
+MAPPING_CREDENTIAL = re.compile(r"\S@\S|\bauthorization\s*:|\b(?:basic|bearer)\s+\S", re.I)
 WATCH_INITIAL_MODES = ("baseline", "backfill", "full")
 WATCH_SETTINGS = {
     "enabled",

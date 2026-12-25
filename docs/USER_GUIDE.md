@@ -112,6 +112,8 @@ client = "Account"
 ```
 
 For CSV, change the file name and omit `worksheet` and `header_row`.
+If a missing column is marked `[redacted]`, check the mapping in the
+configuration file. CVEBeacon hides headings that look like credentials.
 Continue with [administrator creation](../README.md#create-the-administrator)
 at `cvebeacon users add admin --admin`. Keep your mapping.
 
@@ -122,6 +124,11 @@ Set the one-character `delimiter`, text `encoding`, and column mapping. The defa
 In Excel, choose **CSV UTF-8** when saving a file for dashboard upload.
 For a file read directly from disk, you can instead set `encoding = "cp1252"`
 under `[inventory]` for Windows-1252 or `encoding = "utf-16"` for UTF-16.
+Remove that setting when you switch back to UTF-8. Run `cvebeacon inventory inspect`
+without a file name to use the configured path, encoding and delimiter.
+`inventory inspect other.csv` reads from the current folder and ignores the
+configuration. Inspection always uses the extension. For a file such as
+`stock.tsv` with `format = "csv"`, check the headings in the file itself.
 
 ### JSON and YAML
 

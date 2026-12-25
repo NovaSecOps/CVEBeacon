@@ -34,6 +34,30 @@ def test_inventory_inspect_with_explicit_path_needs_no_configuration(tmp_path, c
     assert '"format": "csv"' in capsys.readouterr().out
 
 
+def test_inspect_explains_how_to_use_configured_encoding(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("inventory.csv").write_bytes("asset_id,vendor,product\na,Café,Widget\n".encode("cp1252"))
+    assert cli.main(["inventory", "inspect", "inventory.csv"]) == 2
+    message = capsys.readouterr().err
+    assert "CSV UTF-8" in message and 'encoding = "cp1252"' in message
+    assert "inventory inspect without a file name" in message
+    Path("cvebeacon.toml").write_bytes(b'[inventory]\npath="inventory.csv"\nencoding="cp1252"\n')
+    assert cli.main(["inventory", "inspect"]) == 0
+    assert r"Caf\u00e9" in capsys.readouterr().out
+
+
+def test_missing_headings_distinguish_an_alternate_file_from_the_configured_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("inventory.csv").write_bytes(b"asset_id,vendor,product\na,Example,Widget\n")
+    Path("other.csv").write_bytes(b"Asset,Maker,Application\nb,Example,Widget\n")
+    Path("cvebeacon.toml").write_bytes(b'[inventory]\npath="inventory.csv"\n')
+    assert cli.main(["inventory", "validate", "other.csv"]) == 2
+    message = capsys.readouterr().err
+    assert "configured" in message and "another file" in message
+    assert cli.main(["inventory", "inspect", "other.csv"]) == 0
+    assert '"Maker"' in capsys.readouterr().out
+
+
 def test_schedule_interactive_default_is_four_hours(tmp_path, monkeypatch, capsys):
     inventory = tmp_path / "inventory.csv"
     inventory.write_text("asset_id,vendor,product,version\na,Any,Thing,1\n", encoding="utf-8")
