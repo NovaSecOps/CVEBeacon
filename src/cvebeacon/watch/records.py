@@ -277,6 +277,16 @@ class WatchView:
     epss_date: str | None = None
     additional_cvss: tuple[CVSSEntry, ...] = ()
     ssvc_source: str | None = None
+    cisa_kev_undated: bool = False
+    eu_kev_undated: bool = False
+
+    @property
+    def cisa_listed(self) -> bool:
+        return self.cisa_kev_added is not None or self.cisa_kev_undated
+
+    @property
+    def eu_listed(self) -> bool:
+        return self.eu_kev_added is not None or self.eu_kev_undated
 
     @property
     def all_cvss(self) -> tuple[CVSSEntry, ...]:
@@ -299,7 +309,7 @@ class WatchView:
         sources = []
         if self.euvd_exploited_since:
             sources.append("EUVD")
-        if self.ssvc_exploitation is not None:
+        if self.ssvc_exploitation is not None and (not self.euvd_exploited_since or self.ssvc_exploitation == "active"):
             sources.append(self.ssvc_source or "SSVC")
         status = "active" if self.euvd_exploited_since else self.ssvc_exploitation or "unknown"
         return status, tuple(dict.fromkeys(sources))
@@ -434,6 +444,8 @@ def build_view(
         cisa_required_action=cisa.required_action,
         cisa_ransomware=cisa.ransomware,
         eu_kev_added=eu.added if eu is not None else None,
+        cisa_kev_undated=cisa_catalog and cisa_kev is not None and cisa.added is None,
+        eu_kev_undated=eu is not None and eu.added is None,
         euvd_id=euvd.euvd_id if euvd is not None else None,
         euvd_exploited_since=euvd.exploited_since if euvd is not None else None,
         epss=epss[0] if epss is not None else None,

@@ -45,11 +45,12 @@ from .clients import (
     unassigned_impacts_for,
 )
 from .dashboard import _text, requires
+from .dashboard_evidence import evidence_date, evidence_rows, finding_ssvc
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import RunInProgress, RunLock, run_lock_path
 from .watch.explorer import EXPLOITATION_FILTERS, KEV_FILTERS, SEVERITY_BANDS, SOURCES, _name_filter
 from .watch.messages import CVE_URL, EUVD_URL, NVD_URL
-from .watch.records import CVSS_PROVIDERS, CVSS_VERSIONS
+from .watch.records import CVSS_PROVIDERS, CVSS_VERSIONS, euvd_datetime
 from .watch.reported import format_timestamp, identity_label, normalize_cve_id
 from .watch.reporting import ReportService
 from .watch.rules import EVENT_KINDS, evaluate_condition
@@ -166,6 +167,8 @@ def register_watch(app, config: AppConfig) -> None:
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["alert_time"] = _alert_time
     app.jinja_env.globals["source_stamp"] = _source_stamp
+    app.jinja_env.globals["evidence_date"] = evidence_date
+    app.jinja_env.globals["finding_ssvc"] = finding_ssvc
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
     app.jinja_env.globals["delivery_label"] = _delivery_label
@@ -285,6 +288,19 @@ def _can_export() -> bool:
     return not g.accounts or "view_audit" in g.permissions
 
 
+def _client_selection():
+    client_lines = request.args.getlist("client_names")
+    if len(client_lines) > 1:
+        abort(400)
+    names = [*request.args.getlist("client"), *(client_lines[0].split("\n") if client_lines else ())]
+    if len(names) > 10 or any(len(name.strip()) > 256 or any(ord(ch) < 32 for ch in name.strip()) for name in names):
+        abort(400, description="Enter up to 10 client names of at most 256 characters each")
+    unassigned = request.args.getlist("unassigned")
+    if len(unassigned) > 1 or (unassigned and unassigned[0] not in {"", "yes"}):
+        abort(400)
+    return tuple(dict.fromkeys(name.strip() for name in names if name.strip())), unassigned[0] if unassigned else ""
+
+
 def _cve_context(
     identifier: str,
     *,
@@ -292,10 +308,14 @@ def _cve_context(
     status: int = 200,
 ):
     config, store = _state()
-    view = store.view(identifier, catalogs=config.watch.sources)
+    with store.read() as db:
+        view = store.view(identifier, catalogs=config.watch.sources, db=db)
+        presence = store.source_presence(identifier, db=db)
+        if view is not None:
+            providers = store.provider_records(identifier, db=db)
     if view is None:
         return render_template(
-            "watch_missing.html", cve_id=identifier, presence=store.source_presence(identifier),
+            "watch_missing.html", cve_id=identifier, presence=presence,
             client=_text(request.args, "client"),
         ), 404 if status == 200 else status
     events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
@@ -317,20 +337,34 @@ def _cve_context(
     )
     mark = store.reported_marks((identifier,)).get(identifier)
     scan, attempt, impacts, findings = cve_scan(config.database_path, identifier)
+    clients, unassigned = _client_selection()
+    selected = {name.casefold() for name in clients}
+    if unassigned:
+        selected.add("")
+    ticket_assets = [item for item in findings
+                     if item["applicability"] in ("affected", "needs_review")
+                     and (not selected or item["client"].strip().casefold() in selected)]
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
         banner = None
     if banner_key in {"unreported", "not_reported"} and mark is not None:
         banner = None
-    presence = store.source_presence(identifier)
+    nvd_url = NVD_URL.format(cve_id=identifier)
+    cve_url = CVE_URL.format(cve_id=identifier)
+    euvd_url = EUVD_URL.format(euvd_id=quote(view.euvd_id, safe="-_.")) if view.euvd_id else None
+    evidence = evidence_rows(view, config.watch.sources, presence, providers, nvd_url, cve_url, euvd_url)
     return render_template(
         "watch_cve.html",
         cve_id=identifier,
         presence=presence, checked={row["source"] for row in presence
                                     if row["source"] in config.watch.sources and row["state"] == "absent"},
         scan_findings=findings,
-        provider_records=store.provider_records(identifier),
+        provider_records=providers,
+        evidence=evidence,
+        euvd_since=evidence_date(euvd_datetime(view.euvd_exploited_since)),
+        ticket_assets=ticket_assets,
+        ticket_filters={"client": clients or None, "unassigned": unassigned or None},
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
                        "enabled": rule.enabled} for rule in config.watch.rules],
         view=view,
@@ -361,13 +395,7 @@ def _cve_context(
         error=error,
         can_report=_can_report(),
         can_statement=_can_statement(),
-        nvd_url=NVD_URL.format(cve_id=identifier),
-        cve_org_url=CVE_URL.format(cve_id=identifier),
-        euvd_url=(
-            EUVD_URL.format(euvd_id=quote(view.euvd_id, safe="-_."))
-            if view.euvd_id
-            else None
-        ),
+        nvd_url=nvd_url, cve_org_url=cve_url, euvd_url=euvd_url,
     ), status
 
 
@@ -692,17 +720,7 @@ def explorer():
         name: _text(request.args, name)
         for name in ("q", "has_events", "reported", "sort")
     }
-    unassigned_values = request.args.getlist("unassigned")
-    if (
-        len(unassigned_values) > 1
-        or unassigned_values and unassigned_values[0] not in {"", "yes"}
-    ):
-        abort(400)
-    filters["unassigned"] = (
-        "yes"
-        if unassigned_values and unassigned_values[0] == "yes"
-        else ""
-    )
+    filters["client"], filters["unassigned"] = _client_selection()
     for field, choices in EXPLORER_CHOICES.items():
         selected_values = request.args.getlist(field)
         if len(selected_values) > len(choices) + (2 if field == "kev" else 0):
@@ -730,13 +748,6 @@ def explorer():
         except StateError as exc:
             abort(400, description=str(exc))
 
-    client_lines = request.args.getlist("client_names")
-    if len(client_lines) > 1:
-        abort(400)
-    names = [*request.args.getlist("client"), *(client_lines[0].split("\n") if client_lines else ())]
-    if len(names) > 10 or any(len(name.strip()) > 256 or any(ord(ch) < 32 for ch in name.strip()) for name in names):
-        abort(400, description="Enter up to 10 client names of at most 256 characters each")
-    filters["client"] = tuple(dict.fromkeys(name.strip() for name in names if name.strip()))
     selected = None
     if filters["client"] or filters["unassigned"]:
         selected, overflow = explorer_cve_filter(

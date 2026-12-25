@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from itertools import islice
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import re
 import sqlite3
@@ -552,14 +552,15 @@ def search(store, *, query="", source="", kev="", severity="", since=None, until
         return SearchResult(tuple(store._view(db, row[0], catalogs) for row in rows), total, fts, unchecked_rows)
 
 
-def source_presence(store, identifier):
-    with store.read() as db:
+def source_presence(store, identifier, *, db=None):
+    with store.read() if db is None else nullcontext(db) as db:
         meta, checks = _source_checks(db, identifier)
         providers = {row['source']: row for row in db.execute("SELECT source,source_updated,checked_at FROM watch_provider WHERE cve_id=?", (identifier,))}
         output = []
         for source in SOURCES:
             updated = None
-            checked = meta.get(f"sync_{source}_at") or meta.get(f"sync_{source}_success_at")
+            synced = meta.get(f"sync_{source}_at") or meta.get(f"sync_{source}_success_at")
+            checked = synced
             if source == "nvd":
                 row = db.execute("SELECT c.last_modified,c.updated_at FROM watch_cve c WHERE c.cve_id=? AND NOT EXISTS(SELECT 1 FROM watch_origin o WHERE o.cve_id=c.cve_id)", (identifier,)).fetchone()
                 present = row is not None
@@ -596,6 +597,10 @@ def source_presence(store, identifier):
                 checked = check["checked_at"]
             absent = _checked(meta, checks, source)
             state = "present (last check absent)" if present and check_is_latest and check["present"] == 0 else "present" if present else "absent" if absent else "not synced"
+            # A record's last observation can predate a failed feed sync.
+            error = meta.get(f"sync_{source}_error")
+            if check_is_latest and (not synced or checked >= synced):
+                error = check["error"]
             output.append({"source": source, "state": state,
-                           "updated": updated, "checked": checked, "error": bool(check["error"] if check_is_latest else meta.get(f"sync_{source}_error"))})
+                           "updated": updated, "checked": checked, "error": bool(error)})
         return tuple(output)

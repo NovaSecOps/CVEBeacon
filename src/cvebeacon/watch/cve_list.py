@@ -82,27 +82,32 @@ def _cisa_adp(provider):
 
 
 def vulnrichment_exploitation(payload):
-    try:
-        return _vulnrichment_exploitation(payload)
-    except (AttributeError, TypeError, ValueError, KeyError, IndexError):
-        return None
-
-
-def _vulnrichment_exploitation(payload):
-    statuses = set()
-    for container in (payload.get("containers") or {}).get("adp") or []:
-        if not _cisa_adp(container.get("providerMetadata") or {}):
-            continue
-        for metric in container.get("metrics") or []:
-            other = metric.get("other")
-            if not isinstance(other, dict) or str(other.get("type")).casefold() != "ssvc":
-                continue
-            content = other.get("content")
-            if isinstance(content, dict):
-                value = _option_value(content.get("options"))
-                if isinstance(value, str):
-                    statuses.add(value.strip().casefold())
+    statuses = {status for status, _ in vulnrichment_assessments(payload)}
     return next((status for status in reversed(SSVC_EXPLOITATION) if status in statuses), None)
+
+
+def vulnrichment_assessments(payload):
+    """Keep the timestamp with the CISA assessment that supplied it."""
+    try:
+        return tuple(assessment
+                     for item in (payload.get("containers") or {}).get("adp") or []
+                     for assessment in cisa_assessments(item.get("providerMetadata"), item.get("metrics")))
+    except (AttributeError, TypeError, ValueError, KeyError, IndexError):
+        return ()
+
+
+def cisa_assessments(provider, metrics):
+    if not _cisa_adp(provider or {}):
+        return
+    for metric in metrics or []:
+        other = metric.get("other")
+        if not isinstance(other, dict) or str(other.get("type")).casefold() != "ssvc":
+            continue
+        content = other.get("content")
+        if isinstance(content, dict):
+            value = _option_value(content.get("options"))
+            if isinstance(value, str) and value.strip().casefold() in SSVC_EXPLOITATION:
+                yield value.strip().casefold(), content.get("timestamp")
 
 
 @source_payload("cve_list")

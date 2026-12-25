@@ -37,10 +37,10 @@ cvebeacon.example.com {
 		-Server
 	}
 
-	# Client inventory uploads can reach 32 MiB. Give their route 34 MB for
+	# Inventory uploads can reach 32 MiB. Give their two routes 34 MB for
 	# the request limit and multipart framing; every other request stays at 6 MB.
-	@inventory_upload path_regexp ^/watch/clients/[^/]+/upload$
-	@other_requests not path_regexp ^/watch/clients/[^/]+/upload$
+	@inventory_upload path_regexp ^/(?:inventory|watch/clients/[^/]+)/upload$
+	@other_requests not path_regexp ^/(?:inventory|watch/clients/[^/]+)/upload$
 	request_body @inventory_upload {
 		max_size 34MB
 	}

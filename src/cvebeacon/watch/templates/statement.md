@@ -14,7 +14,7 @@ Generated ${generated_at}.
 - Highest CVSS: ${cvss_max} (version ${cvss_max_version}, ${cvss_max_provider})
 - CVSS vector: ${cvss_max_vector}
 - EPSS: ${epss} (percentile ${epss_percentile}, score date ${epss_date})
-- Known exploited: ${kev}
+- Listed in CISA or EU KEV: ${kev}
 - EU KEV: ${eu_kev}
 - KEV date added: ${kev_date_added}
 - KEV due date: ${kev_due_date}

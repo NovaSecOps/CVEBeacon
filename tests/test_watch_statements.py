@@ -494,7 +494,7 @@ def test_default_markdown_statement_renders_from_the_cli(tmp_path, capsys):
     assert "Highest CVSS: 9.8 (version 3.1, NVD)" in text
     assert "9.8 v3.1 (NVD)" in text
     assert "EPSS: 0.62214 (percentile 0.95421, score date 2026-11-03)" in text
-    assert "Known exploited: yes" in text
+    assert "Listed in CISA or EU KEV: yes" in text
     assert "acme gadget" in text
     assert "https://example.invalid/advisory" in text
     assert "Reported to clients: not reported" in text

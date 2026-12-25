@@ -1471,7 +1471,7 @@ def test_unchecked_catalogs_are_unknown(watch):
     for name in ("CISA", "EU"):
         assert f"<dt>{name} KEV</dt><dd>Unknown</dd>" in detail
     statement = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
-    assert "Known exploited: Unknown" in statement.text and "EU KEV: Unknown" in statement.text
+    assert "Listed in CISA or EU KEV: Unknown" in statement.text and "EU KEV: Unknown" in statement.text
     store.set_metadata({"sync_cisa_kev_success_at": NOW.isoformat()})
     assert not store.search(kev="neither").records
     store.set_metadata({"sync_eu_kev_success_at": NOW.isoformat()})
@@ -1521,7 +1521,9 @@ def test_neither_needs_two_successful_checks(tmp_path):
     assert [row.cve_id for row in store.search(kev="unknown").records] == ["CVE-2026-0002"]
     assert "<dt>EU KEV</dt><dd>Not listed</dd>" in client.get(path).text
     response = client.post(path + "/statement", data={"csrf": csrf(client, path), "template": "builtin"})
-    assert "Known exploited: no" in response.text and "EU KEV: no" in response.text
+    assert "SSVC exploitation: active" in response.text
+    assert "Known exploited: no" not in response.text
+    assert "Listed in CISA or EU KEV: no" in response.text and "EU KEV: no" in response.text
     app.extensions["dashboard_jobs"].shutdown()
 
 

@@ -319,7 +319,7 @@ def test_client_cve_overflow_is_explicit_and_exact_filter_checks_membership(tmp_
     response = client.get("/watch/events?client=Globex" + ("&cve=CVE-2026-0002" if exact else ""))
     assert response.status_code == 200
     if exact:
-        assert 'href="/watch/cve/CVE-2026-0002"' in response.text
+        assert 'href="/watch/cve/CVE-2026-0002?client=Globex"' in response.text
         assert "Results incomplete" not in response.text
     else:
         assert "Results incomplete" in response.text
@@ -344,7 +344,7 @@ def test_real_100001_cve_filter_keeps_tail_event(tmp_path, exact):
     response = client.get("/watch/events?client=Acme" + ("&cve=CVE-2026-0002" if exact else ""))
     assert response.status_code == 200
     if exact:
-        assert 'href="/watch/cve/CVE-2026-0002"' in response.text
+        assert 'href="/watch/cve/CVE-2026-0002?client=Acme"' in response.text
         assert "Results incomplete" not in response.text
     else:
         assert "Results incomplete" in response.text
