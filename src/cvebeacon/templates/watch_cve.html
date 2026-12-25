@@ -12,7 +12,7 @@
 {% if error %}{% call callout('danger', 'Could not update the report') %}{{ error }} Check the value and try again.{% endcall %}{% endif %}
 
 <div class="section-tabs" role="group" aria-label="On this page">
-  <a href="#clients">Clients</a><a href="#findings">Findings</a><a href="#sources">Sources</a>
+  <a href="#clients">Clients</a><a href="#evidence">Evidence</a><a href="#findings">Findings</a><a href="#sources">Sources</a>
   <a href="#scores">Scores</a><a href="#exploitation">Exploitation</a><a href="#references">References</a>
   {% if can_report %}<a href="#report">{{ 'Withdraw report' if mark_entry else 'Report' }}</a>{% endif %}
   <a href="#rules">Rules</a><a href="#events">Events</a><a href="#history">Reporting history</a><a href="#records">Provider records</a>
@@ -23,8 +23,8 @@
 <p>
   {% set highest = view.highest_score %}
   {% if highest %}{{ severity_badge(highest.severity_band) }} <span class="num">{{ '%g'|format(highest.score) }}</span> <span class="muted">v{{ highest.version }} · {{ highest.provider }}</span>{% else %}{{ badge('No CVSS score', 'neutral') }}{% endif %}
-  {% if view.cisa_kev_added %}{{ kev_badge('CISA KEV') }}{% endif %}
-  {% if view.eu_kev_added %}{{ kev_badge('EU KEV') }}{% endif %}
+  {% if view.cisa_kev_added or 'cisa_kev' in present %}{{ kev_badge('CISA KEV') }}{% endif %}
+  {% if 'eu_kev' in present %}{{ kev_badge('EU KEV') }}{% endif %}
   {% if view.exploitation[0] == 'active' %}{{ exploited_badge() }}{% endif %}
 </p>
 <dl>
@@ -33,8 +33,12 @@
   <dt>{{ label }}</dt><dd{% if raw %} title="{{ raw }}"{% endif %}>{{ source_stamp(raw) }}</dd>
   {% endfor %}
   <dt>Source identifier</dt><dd>{{ value(view.source_identifier) }}</dd>
-  <dt>Exploitation</dt><dd>{{ exploitation(view) }}<span class="help">“None” means a source reported no known exploitation; “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
-  <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ value(view.epss) }}{% if view.epss is not none %} · percentile {{ value(view.epss_percentile) }} · score date {{ value(view.epss_date) }}{% endif %}</dd>
+  <dt>Exploitation</dt><dd>
+    {% if view.euvd_exploited_since and view.ssvc_exploitation in ('none', 'poc') %}
+    active (EUVD) · {{ view.ssvc_exploitation }} ({{ view.ssvc_source }})
+    {% else %}{{ exploitation(view) }}{% endif %}
+    <span class="help">“None” means a source reported no known exploitation. “Unknown” means no source assessed it. Neither proves the flaw is not exploited.</span></dd>
+  <dt>{{ term('EPSS', 'estimated chance the flaw is exploited in the next 30 days') }}</dt><dd>{{ value(view.epss) }}{% if view.epss is not none %} · percentile {{ value(view.epss_percentile) }} · score date {{ evidence_date(view.epss_date) }}{% endif %}</dd>
   <dt>CWEs</dt><dd>{{ view.cwes | join(', ') if view.cwes else 'Not available' }}</dd>
   <dt>Vendors</dt><dd>{{ view.vendors | join(', ') if view.vendors else 'Not available' }}</dd>
   <dt>Products</dt><dd>{{ view.products | join(', ') if view.products else 'Not available' }}</dd>
@@ -62,6 +66,30 @@
 {% endcall %}
 </div>
 
+{% call card('Evidence', 'Known exploitation comes first. Select a source to see its public record.', id='evidence') %}
+{% set stored = 'CVE stored here since ' ~ evidence_date(view.first_seen) %}
+{% set caution = 'Missing evidence or an SSVC rating of “none” cannot rule out exploitation.' if evidence else 'No signals are stored for this CVE. Exposure is still possible.' %}
+<p>{{ stored }}. Individual signals may have arrived later.</p>
+{% if evidence %}
+{% call table_wrap('Stored evidence by source', 'table-dense review-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Source</th><th role="columnheader" scope="col">Signal</th><th role="columnheader" scope="col">Source date</th></tr></thead>
+<tbody role="rowgroup">{% for row in evidence %}
+<tr role="row">
+  <td role="cell" data-label="Source" class="break"><a href="{{ row.url }}" rel="noreferrer noopener">{{ row.source }}</a></td>
+  <td role="cell" data-label="Signal">{{ row.statement }}</td>
+  <td role="cell" data-label="Source date">{{ row.date }}</td>
+</tr>
+{% endfor %}</tbody>
+{% endcall %}
+{% endif %}
+<p class="help">{% if view.ssvc_exploitation %}{{ term('SSVC', 'a decision guide that rates urgency') }} uses “poc” for proof of concept. {% endif %}{{ caution }}</p>
+<details class="disclosure"><summary>Plain text for a ticket</summary>
+<pre class="break">{{ cve_id }} · {{ view.status | capitalize }} · {{ stored }}
+{% for row in evidence %}{{ row.source }} · {{ row.statement }} · {{ row.date }}
+{% endfor %}{{ caution }}</pre>
+</details>
+{% endcall %}
+
 {% call card('Scan findings', 'Asset-level results from the latest successful inventory scan, up to 100 findings.', id='findings') %}
 {% call table_wrap('Stored scan findings for this CVE', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Asset</th><th role="columnheader" scope="col">Client</th><th role="columnheader" scope="col">Advisory</th><th role="columnheader" scope="col">{{ term('Applicability', 'whether the flaw applies to this asset') }}</th></tr></thead>
@@ -86,12 +114,12 @@
 {% call card('Known exploitation', 'Known-exploited lists and exploitation reports stored for this CVE.', id='exploitation') %}
 <p class="help">{{ term('KEV', 'on the list of flaws known to be actively exploited') }}. “Not listed” means the list has no entry. This is not proof that the flaw is not exploited.</p>
 <dl>
-  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added %}{{ kev_badge('Yes') }} · added {{ view.cisa_kev_added }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  <dt>CISA KEV</dt><dd>{% if view.cisa_kev_added or 'cisa_kev' in present %}{{ kev_badge('Yes') }} · added {{ evidence_date(view.cisa_kev_added) }}{% else %}{{ 'Not listed' if 'cisa_kev' in checked else 'Unknown' }}{% endif %}</dd>
   {% set missing_detail = 'Not applicable' if 'cisa_kev' in checked else 'Unknown' %}
   <dt>CISA due date</dt><dd>{{ value(view.cisa_kev_due, missing_detail) }}</dd>
   <dt>CISA required action</dt><dd>{{ value(view.cisa_required_action, missing_detail) }}</dd>
   <dt>CISA ransomware use</dt><dd>{{ value(view.cisa_ransomware, missing_detail) }}</dd>
-  <dt>EU KEV</dt><dd>{% if view.eu_kev_added %}{{ kev_badge('Yes') }} · added {{ view.eu_kev_added }}{% else %}{{ 'Not listed' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
+  <dt>EU KEV</dt><dd>{% if 'eu_kev' in present %}{{ kev_badge('Yes') }} · added {{ evidence_date(view.eu_kev_added) }}{% else %}{{ 'Not listed' if 'eu_kev' in checked else 'Unknown' }}{% endif %}</dd>
   <dt>EUVD</dt><dd>{% if view.euvd_id %}{{ view.euvd_id }}{% if view.euvd_exploited_since %} · exploited since {{ view.euvd_exploited_since }}{% endif %}{% else %}Not linked{% endif %}</dd>
 </dl>
 {% endcall %}

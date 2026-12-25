@@ -2171,6 +2171,13 @@ sending them. They go out on the next `watch notify` or `watch run`; users with
 job. Both the CVE and refresh-job pages explain this timing. Errors remain visible
 in the job log and source check status.
 
+On a CVE page, **Evidence** lists known exploitation first. Select a source
+to open its public record, or expand **Plain text for a ticket** to copy the
+summary. Times are in UTC. **Stored here since** dates the CVE itself.
+**Date not given** means no reliable date is available for that signal.
+Finding details use the dates saved with the scan. Missing evidence cannot
+rule out exploitation.
+
 The existing detail page adds presence (present, absent or not synced), source
 update and check times, retained provider containers, current rule matches and
 up to 100 findings from the latest successful inventory scan, including

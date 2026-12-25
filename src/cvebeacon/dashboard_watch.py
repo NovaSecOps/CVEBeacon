@@ -45,6 +45,7 @@ from .clients import (
     unassigned_impacts_for,
 )
 from .dashboard import _text, requires
+from .dashboard_evidence import evidence_date, evidence_rows, finding_ssvc
 from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import RunInProgress, RunLock, run_lock_path
 from .watch.explorer import EXPLOITATION_FILTERS, KEV_FILTERS, SEVERITY_BANDS, SOURCES, _name_filter
@@ -166,6 +167,8 @@ def register_watch(app, config: AppConfig) -> None:
     app.jinja_env.globals["watch_stamp"] = _stamp
     app.jinja_env.globals["alert_time"] = _alert_time
     app.jinja_env.globals["source_stamp"] = _source_stamp
+    app.jinja_env.globals["evidence_date"] = evidence_date
+    app.jinja_env.globals["finding_ssvc"] = finding_ssvc
     app.jinja_env.globals["scan_stamps"] = _scan_stamps
     app.jinja_env.globals["watch_identity"] = identity_label
     app.jinja_env.globals["delivery_label"] = _delivery_label
@@ -324,13 +327,21 @@ def _cve_context(
     if banner_key in {"unreported", "not_reported"} and mark is not None:
         banner = None
     presence = store.source_presence(identifier)
+    providers = store.provider_records(identifier)
+    nvd_url = NVD_URL.format(cve_id=identifier)
+    cve_url = CVE_URL.format(cve_id=identifier)
+    euvd_url = EUVD_URL.format(euvd_id=quote(view.euvd_id, safe="-_.")) if view.euvd_id else None
+    evidence = evidence_rows(view, config.watch.sources, presence, providers, nvd_url, cve_url, euvd_url)
     return render_template(
         "watch_cve.html",
         cve_id=identifier,
         presence=presence, checked={row["source"] for row in presence
                                     if row["source"] in config.watch.sources and row["state"] == "absent"},
         scan_findings=findings,
-        provider_records=store.provider_records(identifier),
+        provider_records=providers,
+        evidence=evidence,
+        present={row["source"] for row in presence
+                 if row["source"] in config.watch.sources and row["state"].startswith("present")},
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
                        "enabled": rule.enabled} for rule in config.watch.rules],
         view=view,
@@ -361,13 +372,7 @@ def _cve_context(
         error=error,
         can_report=_can_report(),
         can_statement=_can_statement(),
-        nvd_url=NVD_URL.format(cve_id=identifier),
-        cve_org_url=CVE_URL.format(cve_id=identifier),
-        euvd_url=(
-            EUVD_URL.format(euvd_id=quote(view.euvd_id, safe="-_."))
-            if view.euvd_id
-            else None
-        ),
+        nvd_url=nvd_url, cve_org_url=cve_url, euvd_url=euvd_url,
     ), status
 
 
