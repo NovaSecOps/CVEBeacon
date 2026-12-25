@@ -396,13 +396,12 @@ finish, run the displayed restore command again. See
 
 ### Optional Shodan host exposure
 
-Host exposure lookups are off by default and need two explicit switches. The
-operator enables `sources.shodan_internetdb_enabled` under
-**Configuration → Sources**. Then, on a client's **Host exposure** page (linked
-from the client page while the operator switch is on and the client has an
-allowlist), a user with `manage_web_assets` can enable lookups for that client
-after ticking the disclosure acknowledgement for the displayed disclosure
-version.
+Host exposure lookups are off by default and need two explicit switches.
+An account with `view` and `edit_sources` can enable
+`sources.shodan_internetdb_enabled` under **Configuration → Sources**.
+The client page then links to **Host exposure** if the client has an allowlist.
+An account with `view` and `manage_web_assets` can enable lookups for that
+client after acknowledging the current disclosure.
 
 The disclosure states that the public IP addresses of the client's allowlisted
 web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
@@ -816,6 +815,11 @@ To open the [dashboard](DASHBOARD.md) with the same data, replace `scan` with `s
 Create the administrator before permitting remote access. Use HTTPS for remote sign-in.
 On a new installation without accounts or a shared password, anyone on the computer
 can access the dashboard. See [first sign-in](SETUP.md#dashboard-setup).
+
+The default `operator` role can start scans, Watch runs, evaluations, deliveries
+and channel tests. These background jobs have bounded logs and audited history.
+Installing or removing the native schedule requires `manage_schedule` and a safe
+host setup. The default `operator` role lacks this permission.
 
 State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.
 

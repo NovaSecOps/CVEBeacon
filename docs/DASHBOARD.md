@@ -348,6 +348,8 @@ them. Account backups include the history.
 ## Operations and background jobs
 
 Operations run as short-lived children of the same `cvebeacon` executable with the same configuration and exit codes. The dashboard request returns immediately; the job page shows `queued`, `running`, `succeeded`, `failed` or `cancelled`, together with the queue and start times, end time, exit code and its documented meaning. A running or queued job page refreshes with a meta refresh, and only a bounded tail of the log is shown.
+For backup jobs, anyone with `view` can see the status and who started the job.
+Only administrators can read the result message and log.
 
 If a stored finding cannot be read, the scan continues with the other findings.
 It warns and reports incomplete coverage if the advisory appears again or
@@ -825,12 +827,14 @@ Shodan InternetDB host exposure lookups are optional and use two independent
 switches, both off by default:
 
 1. The operator switch `sources.shodan_internetdb_enabled` under
-   **Configuration → Sources** (`edit_sources`).
+   **Configuration → Sources** (`view` and `edit_sources`).
 2. A per-client opt-in on the client's **Host exposure** page, linked from the
    client page at `/watch/clients/<key>` only while the operator switch is on,
-   the client has an allowlist, and the account can view web assets. Enabling
-   requires `manage_web_assets`, a CSRF token and a checkbox acknowledging the
-   disclosure; the submitted disclosure version must match the one shown.
+   the client has an allowlist, and the account can view web assets. Opening
+   the page requires `view`. Enabling, disabling or running a lookup requires
+   both `view` and `manage_web_assets`. Enabling also requires a CSRF token
+   and a checked acknowledgement box. The submitted disclosure version
+   must match the one shown.
 
 Before enabling, the page shows exactly what is sent:
 
