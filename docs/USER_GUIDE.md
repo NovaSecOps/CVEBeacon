@@ -26,6 +26,7 @@ Use the [quick start configuration](../README.md#create-the-administrator)
 or the [setup wizard](SETUP.md#setup-wizard). The file
 `cvebeacon.example.toml` points to sample data. If you copy it, change
 `[inventory] path` to your file before validating.
+Save the configuration as UTF-8 without a byte order mark.
 
 Relative inventory, database, and output paths resolve from the configuration file’s directory. Do not use a reserved managed inventory file name for your own inventory file directly inside the `inventories` folder beside the state database. Names are compared without regard to ASCII case: a name such as `stock.json` is fine, but client current inventory and history, client profile, no-client (`unassigned`) inventory and history, Web sync state, and journal names are rejected. See [upgrading](UPGRADING.md#inventory-files-in-the-managed-folder) before upgrading an installation that used one.
 
@@ -117,6 +118,10 @@ at `cvebeacon users add admin --admin`. Keep your mapping.
 ### CSV
 
 Set the one-character `delimiter`, text `encoding`, and column mapping. The default encoding is `utf-8-sig`. See `cvebeacon.example.toml` and `examples/inventory.csv`.
+
+In Excel, choose **CSV UTF-8** when saving a file for dashboard upload.
+For a file read directly from disk, you can instead set `encoding = "cp1252"`
+under `[inventory]` for Windows-1252 or `encoding = "utf-16"` for UTF-16.
 
 ### JSON and YAML
 

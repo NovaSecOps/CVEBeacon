@@ -40,11 +40,12 @@ WATCH_SETTINGS = {
 UPDATE_STATUS_DIR = "update-status"
 
 
-def _resolve(base: Path, value: str | Path) -> Path:
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = base / path
-    resolved = path.resolve()
+def _resolve(base: Path, value: str | Path, setting: str = "configured path") -> Path:
+    try:
+        path = base / Path(value).expanduser()
+        resolved = path.resolve()
+    except (TypeError, ValueError, RuntimeError):
+        raise ConfigurationError(f"{setting} must be a valid path") from None
     reserved = base / UPDATE_STATUS_DIR
     if (Path(os.path.abspath(path)).is_relative_to(reserved)
             or resolved.is_relative_to(reserved.resolve())):
@@ -359,7 +360,7 @@ def notification_recipients(value):
 
 
 def state_database_path(base: Path, data: dict) -> Path:
-    return _resolve(base, _table(data, "state").get("database", ".cvebeacon/state.db"))
+    return _resolve(base, _table(data, "state").get("database", ".cvebeacon/state.db"), "state.database")
 
 
 def load_config(
@@ -367,12 +368,18 @@ def load_config(
 ) -> AppConfig:
     config_path = Path(path).expanduser().resolve()
     try:
-        with config_path.open("rb") as handle:
-            data = tomllib.load(handle)
+        text = config_path.read_bytes().decode("utf-8")
+        if text.startswith("\ufeff"):
+            raise UnicodeError("unexpected byte order mark")
+        data = tomllib.loads(text)
     except FileNotFoundError as exc:
         raise ConfigurationError(f"configuration file not found: {config_path}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigurationError(f"invalid TOML in {config_path}: {exc}") from exc
+    except UnicodeError:
+        raise ConfigurationError(f"Save {config_path} as UTF-8 without a byte order mark.") from None
+    except RecursionError:
+        raise ConfigurationError(f"invalid TOML in {config_path}: nesting is too deep") from None
     except OSError as exc:
         raise ConfigurationError(f"cannot read configuration {config_path}: {exc}") from exc
 
@@ -462,7 +469,7 @@ def load_config(
         if inventory_format not in INVENTORY_FORMATS:
             raise ConfigurationError("inventory.format must be auto, xlsx, csv, json, or yaml")
         inventory_config = InventoryConfig(
-            path=_resolve(base, inv["path"]) if inv.get("path") else None,
+            path=_resolve(base, inv["path"], "inventory.path") if inv.get("path") else None,
             web_snapshots=web_snapshots,
             format=inventory_format,
             worksheet=inv.get("worksheet"),
@@ -577,7 +584,9 @@ def load_config(
     if not isinstance(raw_mappings, list):
         raise ConfigurationError("product_mappings must be an array of tables")
     for index, item in enumerate(raw_mappings, start=1):
-        if not isinstance(item, dict) or not all(item.get(k) for k in ("vendor", "product", "cpe")):
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(k), str) and item[k] for k in ("vendor", "product", "cpe")
+        ):
             raise ConfigurationError(
                 f"product_mappings entry {index} requires vendor, product, and cpe"
             )
@@ -596,7 +605,7 @@ def load_config(
         managed_inventory=managed,
         managed_inventory_explicit=inv.get("managed") is True,
         database_path=state_database,
-        output_dir=_resolve(base, output.get("directory", "reports")),
+        output_dir=_resolve(base, output.get("directory", "reports"), "output.directory"),
         web=WebConfig(sync_mode, _bounded_int(web.get("removal_grace_days", 30),
                                               "web.removal_grace_days", 0, 365),
                       _boolean(web, "inventory_auto_remove", False,
