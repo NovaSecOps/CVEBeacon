@@ -204,7 +204,12 @@ def _recover_one(db, journal, directory):
                     name, publish = targets[kind]
                     path = directory / name
                     if publish:
-                        replace_bytes(path, read_bytes(journal / PARTS[kind]))
+                        data = read_bytes(journal / PARTS[kind])
+                        if journal == directory:
+                            replace_bytes(path, data)
+                        else:
+                            # Keep interrupted writes inside this batch's cleanup scope.
+                            replace_bytes(path, data, journal)
                     else:
                         remove_file(path)
             if "current" in targets:

@@ -1308,12 +1308,17 @@ can use any letter case. For a single new name, choose **Create client**
 or **Use No client** to enable Save. Either choice returns you to the save
 options. Only **Save inventory** creates the client. A removed name requires confirmation.
 
-For several names, match **Client** to the column with the names. Choose
-**Save rows under the clients named in the file** or keep all rows under **No client**.
-When saving by client, blank names go to **No client**. Check the replacement
-counts for each list and confirm any new clients. Choose **Add** or **Replace**
-once for all lists. **Replace** leaves clients absent from the file alone.
-All lists save together. You can restore each list separately.
+For several names, match **Client** to the column with the names. Neither
+destination is selected. Choose **Save rows under the clients named in the file**
+or **Save all rows under No client**. The first choice sends blank names to
+**No client**. A client actually named No client appears as **Client “No client”**.
+Excel includes hidden and filtered rows. Only the first row in a merged cell
+has a name. Check the blank count and repeat the name on each row if needed.
+
+Check the replacement totals for each choice and confirm any new clients.
+**Add** keeps existing rows and requires new asset IDs. **Replace** changes
+only the selected lists. All lists save together. You can restore each list
+separately if it has a previous version.
 
 **First rows in your file** keeps the original letter case of column headings.
 The preview warns you if it ignores names in the file. Check the destination
@@ -1326,6 +1331,9 @@ replacement totals at the top and beside **Save inventory**. Both show how
 many assets would be added, changed or removed across all pages.
 Submitting the same preview again cannot save it twice. If the preview or
 session expires, check **Inventory** before previewing the file again.
+After an interrupted save, open **Inventory** or run `cvebeacon inventory validate`
+with the same account database before switching to an older version.
+Leave the pending files in place so recovery can finish.
 The **No client** detail page lists its saved rows and version history.
 On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the

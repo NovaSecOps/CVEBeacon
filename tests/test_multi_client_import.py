@@ -7,11 +7,12 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from cvebeacon import cli, dashboard_inventory, inventory_journal, web_inventory_sync
+from cvebeacon import cli, dashboard_inventory, inventory_journal, managed_inventory, web_assets, web_inventory_sync
 from cvebeacon.config import InventoryConfig
-from cvebeacon.dashboard import create_app
-from cvebeacon.inventory import load_inventory
+from cvebeacon.dashboard import ACCOUNT_COOKIE, create_app
+from cvebeacon.inventory import load_inventory, version_note
 from cvebeacon.managed_inventory import client_key, versions
+from cvebeacon.models import Asset
 from cvebeacon.web_assets import replace_bytes
 from test_client_archive import removed
 from test_dashboard_daily_work import rows, saved, text_of
@@ -122,7 +123,7 @@ def test_invalid_name_cannot_be_truncated_or_saved_by_split(deployment):
     assert "at most 120 characters" in page.text
     assert split(browser, page, create_clients="yes").status_code == 400
     assert not saved(config, "East") and not saved(config, "")
-    assert general_submit(browser, page).status_code == 303
+    assert general_submit(browser, page, destination="single").status_code == 303
     assert len(saved(config, "")) == 3
 
 
@@ -151,6 +152,18 @@ def test_version_note_examples_are_bounded_and_do_not_change_data(deployment, ca
     assert "6 rows with versions" in output and "item-0" in output
     assert all(value in output for value in ("latest", "4.x", "all", "literal"))
     assert "item-3" not in output and "n/a" not in output
+
+
+def test_version_note_only_explains_the_kinds_of_versions_present():
+    def note(*versions):
+        return version_note([Asset(str(i), "Example", "Widget", v) for i, v in enumerate(versions)])
+
+    assert note("4.x-dev", "2024.1", "1.0.x86_64", "v2", "R2", "SP1", "12c", "2024-01-03", "Build 812") is None
+    unknown = note("", "n/a", "-")
+    assert "3 rows" in unknown and "review" in unknown and "4.x" not in unknown
+    literal = note("4.x")
+    assert "literal" in literal and "blank or unknown" not in literal
+    assert "literal" in note("", "n/a", "-", "4.x")
 
 
 @pytest.mark.parametrize("stop", ["staging", "profile", "archive", "current", "sync", "cleanup"])
@@ -266,13 +279,14 @@ def test_add_duplicate_in_no_client_does_not_save_other_lists(deployment):
 def test_invalid_client_cell_blocks_split_but_not_explicit_single_destination(deployment):
     config, users, _, browser = deployment
     data = [dict(asset_id=str(i), vendor="Example", product="Widget", version="1", client=name)
-            for i, name in enumerate(("East", "West", 123))]
+            for i, name in enumerate(("East", "West", 123, ""))]
     page = general_paste(browser, json.dumps(data), "json")
     assert "Paste client names as text" in page.text
+    assert "1 row has no client name" in page.text
     assert split(browser, page, create_clients="yes").status_code == 400
     assert not audits(users)
     assert general_submit(browser, page, destination="single").status_code == 303
-    assert saved(config, "") == ["0", "1", "2"]
+    assert saved(config, "") == ["0", "1", "2", "3"]
 
 
 def test_permission_lost_during_the_final_check_prevents_every_write(deployment, monkeypatch):
@@ -287,6 +301,107 @@ def test_permission_lost_during_the_final_check_prevents_every_write(deployment,
     monkeypatch.setattr(dashboard_inventory, "check_candidates", revoke_after_check)
     assert split(browser, page, create_clients="yes").status_code == 403
     assert not audits(users) and not list(config.inventory_directory.iterdir())
+
+
+def test_several_names_need_a_destination_even_when_replacing(deployment):
+    config, users, _, browser = deployment
+    assert general_submit(browser, general_paste(browser, rows("").replace("asset-0", "keep"))).status_code == 303
+    page = general_paste(browser, rows("East", "West"))
+    result = general_submit(browser, page, review=False, mode="replace")
+    assert result.status_code == 400
+    choice = result.text.split('id="destination"', 1)[1].split("</fieldset>", 1)[0]
+    assert "Choose where to save these rows." in choice and 'role="alert"' in choice
+    assert 'aria-describedby="destination-error"' in choice and 'aria-invalid="true"' in choice
+    assert 'value="single" checked' not in choice and 'value="split" checked' not in choice
+    assert 'value="replace" checked' in result.text
+    assert saved(config, "") == ["keep"] and len(audits(users)) == 1
+    selected = general_submit(browser, result, action="preview", destination="single")
+    assert 'value="single" checked' in selected.text
+    assert general_submit(browser, selected, review=False, destination="single").status_code == 303
+    assert saved(config, "") == ["keep", "asset-0", "asset-1"]
+
+
+@pytest.mark.parametrize("last", ["East", "West"])
+def test_merged_and_missing_client_cells_count_only_importable_blank_names(deployment, last):
+    config, _, _, browser = deployment
+    book = Workbook()
+    sheet = book.active
+    for line in rows("East", "", "", last).splitlines():
+        sheet.append(line.split(","))
+    sheet.merge_cells("E2:E3")
+    sheet["E4"].value = None
+    sheet.column_dimensions["E"].hidden = True
+    sheet.auto_filter.ref = "A1:E5"
+    sheet.row_dimensions[3].hidden = True
+    sheet.append([None] * 5)
+    stream = BytesIO()
+    book.save(stream)
+    page = general_upload(browser, stream.getvalue(), "clients.xlsx")
+    assert "2 rows have no client name" in page.text and "merged" in page.text
+    assert "hidden" in page.text and "filtered" in page.text
+    if last == "East":
+        assert 'value="split"' not in page.text
+        assert "all rows will be saved under No client" in text_of(page.text)
+    else:
+        assert split(browser, page, create_clients="yes").status_code == 303
+        assert saved(config, "") == ["asset-1", "asset-2"]
+        assert saved(config, "East") == ["asset-0"] and saved(config, "West") == ["asset-3"]
+
+
+def test_split_totals_include_new_lists_and_distinguish_the_client_named_no_client(deployment):
+    config, _, _, browser = deployment
+    _write_profile_less_inventory(config, "East", "asset-0")
+    _write_profile_less_inventory(config, "No client", "old")
+    page = general_paste(browser, rows("ＥＡＳＴ", " east ", "No client", "", "West"))
+    choice = text_of(page.text.split('id="destination"', 1)[1].split("</fieldset>", 1)[0])
+    assert "East 2 1 1 0" in choice and "Client “No client” 1 1 0 1" in choice
+    assert "No client 1 1 0 0" in choice and "West 1" in choice
+    assert "4 added, 1 changed, 1 removed" in choice
+    assert "1 row has no client name" in page.text
+    assert split(browser, page, mode="replace", create_clients="yes").status_code == 303
+    assert saved(config, "East") == ["asset-0", "asset-1"] and saved(config, "West") == ["asset-4"]
+    assert saved(config, "No client") == ["asset-2"] and saved(config, "") == ["asset-3"]
+    assert "Client “No client”" in browser.get("/inventory").text
+
+
+@pytest.mark.parametrize("destination", ["split", "single"])
+@pytest.mark.parametrize("step", ["check_candidates", "stage_change"])
+def test_logout_in_another_tab_before_commit_cancels_the_save(deployment, monkeypatch, destination, step):
+    config, users, app, browser = deployment
+    page = general_paste(browser, rows("East", "West"))
+    module = dashboard_inventory if destination == "split" else managed_inventory
+    original = getattr(module, step)
+    sid = browser.get_cookie(ACCOUNT_COOKIE).value
+
+    def logout(*args, **kwargs):
+        original(*args, **kwargs)
+        app.extensions["account_sessions"].logout(sid)
+
+    monkeypatch.setattr(module, step, logout)
+    options = {"create_clients": "yes"} if destination == "split" else {}
+    assert general_submit(browser, page, review=False, destination=destination, **options).status_code == 403
+    assert not audits(users) and not list(config.inventory_directory.iterdir())
+
+
+@pytest.mark.parametrize("destination", ["split", "single"])
+def test_repeat_checks_the_saved_revisions_even_if_another_writer_was_waiting(deployment, monkeypatch, destination):
+    config, users, _, browser = deployment
+    page = general_paste(browser, rows("East", "West"))
+    release = dashboard_inventory.OperationLock.release
+    name = "East" if destination == "split" else ""
+    options = {"create_clients": "yes"} if name else {}
+
+    def write_after_unlock(lock):
+        release(lock)
+        key = client_key(name) if name else "unassigned"
+        data = managed_inventory.encode_records([Asset("later", "Example", "Widget", "1", client=name)])
+        replace_bytes(config.inventory_directory / f"{key}.json", data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dashboard_inventory.OperationLock, "release", write_after_unlock)
+        assert general_submit(browser, page, review=False, destination=destination, **options).status_code == 303
+    assert general_submit(browser, page, review=False, destination=destination, **options).status_code == 409
+    assert len(audits(users)) == (2 if name else 1) and saved(config, name) == ["later"]
 
 
 def test_configured_file_collision_is_checked_before_creating_profiles(deployment, tmp_path):
@@ -304,3 +419,73 @@ def test_configured_file_collision_is_checked_before_creating_profiles(deploymen
     assert all(value in error for value in ("Row 2", "Elsewhere", "East"))
     assert "asset-0" not in error and shared.read_text(encoding="utf-8") == rows("Elsewhere")
     assert not audits(users) and not list(config.inventory_directory.iterdir())
+
+
+def test_duplicate_names_distinguish_a_named_client_from_blank(deployment):
+    config, users, _, browser = deployment
+    data = rows("No client", "", "West")
+    duplicate = general_paste(browser, data.replace("asset-1", "ASSET-0"))
+    assert "Client “No client” and No client" in text_of(duplicate.text)
+    _write_profile_less_inventory(config, "No client", "asset-1")
+    result = split(browser, general_paste(browser, data), create_clients="yes")
+    error = text_of(result.text.split("Check this inventory")[1].split("Review this inventory")[0])
+    assert result.status_code == 400 and "Row 3" in error and "Client “No client”" in error
+    assert not audits(users) and not saved(config, "")
+
+
+def test_add_all_to_no_client_identifies_conflicting_row_and_keeps_preview(deployment):
+    config, users, _, browser = deployment
+    assert general_submit(browser, general_paste(browser, rows(""))).status_code == 303
+    page = general_paste(browser, rows("East", "West"))
+    result = general_submit(browser, page, destination="single", review=False)
+    assert result.status_code == 400 and "Row 2" in result.text and "already in No client" in result.text
+    assert saved(config, "") == ["asset-0"] and len(audits(users)) == 1
+    assert general_submit(browser, result, destination="single", mode="replace", review=False).status_code == 303
+    assert saved(config, "") == ["asset-0", "asset-1"]
+
+
+def test_interrupted_publication_cleans_up_only_its_own_temporary_files(deployment, monkeypatch):
+    config, users, _, browser = deployment
+    add(browser, "West")
+    directory = config.inventory_directory
+    other = directory / (".web-assets-" + "0" * 32 + ".tmp")
+    replace_bytes(other, b"unrelated")
+    page = general_paste(browser, rows("East", "West"))
+    temporary = web_assets.temporary_bytes
+
+    def interrupt(folder, data):
+        path = temporary(folder, data)
+        if len(list((directory / inventory_journal.MARKER).glob("*/.inventory-pending"))) == 2:
+            raise OSError("stopped before the first replacement")
+        return path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(web_assets, "temporary_bytes", interrupt)
+        assert split(browser, page, create_clients="yes").status_code == 503
+    assert len(load_inventory(config.effective_inventory)) == len(audits(users)) == 2
+    assert list(directory.rglob("*.tmp")) == [other] and other.read_bytes() == b"unrelated"
+
+
+def test_validation_never_reports_a_mixture_of_two_lists_as_valid(deployment, monkeypatch, capsys):
+    config, _, _, browser = deployment
+    # The reader opens the receiving list first. A move before its second
+    # read would make the asset disappear from both halves of the result.
+    first, second = sorted(("East", "West"), key=client_key)
+    _, path = _write_profile_less_inventory(config, first, "asset-0")
+    _write_profile_less_inventory(config, second, "move")
+    page = general_paste(browser, rows(first, first, second).replace("asset-1", "move"))
+    read = managed_inventory.read_bytes
+    results = []
+
+    def move_after_first_read(file, *args, **kwargs):
+        data = read(file, *args, **kwargs)
+        if file == path and not results:
+            monkeypatch.setattr(managed_inventory, "read_bytes", read)
+            results.append(split(browser, page, mode="replace").status_code)
+        return data
+
+    monkeypatch.setattr(managed_inventory, "read_bytes", move_after_first_read)
+    code = cli.main(["--config", str(config.config_path), "inventory", "validate"])
+    assert results == [303]
+    assert code == 2 and "changed" in capsys.readouterr().err
+    assert saved(config, first) == ["asset-0", "move"] and saved(config, second) == ["asset-2"]

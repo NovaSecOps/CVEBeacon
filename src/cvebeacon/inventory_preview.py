@@ -17,6 +17,7 @@ from .inventory import (
     FORMULA, MAX_CONTRACT_ROWS, MAX_CONTRACT_TEXT, PREVIEW_COLUMN_LIMIT, _validate_rows, decode_inventory_yaml, inventory_rows,
     version_note,
 )
+from .managed_inventory import inventory_owner
 from .models import Asset
 from .web_inventory import decode_json
 
@@ -56,6 +57,7 @@ class Preview:
     missing_columns: tuple[str, ...]
     clients: tuple[str, ...]
     unnamed: bool
+    blank_names: int
     non_text_client: bool
     groups: dict[str, list[Asset]]
     numbers: dict[str, int]
@@ -168,7 +170,7 @@ def _row_result(row, mapping, client, seen, number, owners, name):
         return None, "Error", "A value is too long after normalization."
     key = asset.asset_id.casefold()
     if key in seen:
-        labels = f" ({owners[key] or 'No client'} and {name or 'No client'})" if owners[key] != name else ""
+        labels = f" ({inventory_owner(owners[key])} and {inventory_owner(name)})" if owners[key] != name else ""
         return None, "Error", f"Asset ID is already used in row {seen[key]}{labels}. Give each asset a unique ID."
     seen[key] = number
     owners[key] = name
@@ -217,7 +219,7 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
     first = (page - 1) * ROWS_PER_PAGE
     assets, validation, sample, seen = [], [], [], {}
     groups, owners = {}, {}
-    errors = warnings = 0
+    errors = warnings = blank_names = 0
     missing_columns = {}
     first_error = None
     for index, (number, row) in enumerate(rows):
@@ -244,6 +246,8 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         if asset is not None:
             assets.append(asset)
             groups.setdefault(label, []).append(asset)
+            if client_columns and not label and (name is None or isinstance(name, str)):
+                blank_names += 1
         if index < 10:
             sample.append((number, [_display(row.get(header)) if isinstance(row, Mapping) else "" for header in columns]))
         if status != "Mapping" and first <= index < first + ROWS_PER_PAGE:
@@ -252,4 +256,5 @@ def preview_upload(data, suffix, client, choices=None, *, page=1):
         mapping["client"] = next(iter(client_columns), "")
     return Preview(columns, mapping, sample, validation, assets, errors + len(missing_columns),
                    warnings, page, pages, first_error, tuple(missing_columns),
-                   tuple(map(_display, clients.values())), unnamed, non_text_client, groups, seen, version_note(assets, seen))
+                   tuple(map(_display, clients.values())), unnamed, blank_names, non_text_client,
+                   groups, seen, version_note(assets, seen))

@@ -156,6 +156,7 @@ def test_no_client_as_a_name_is_distinct_from_unassigned(deployment):
     _, _, _, browser = deployment
     add(browser, "No client")
     preview = general_paste(browser, rows("No client"))
+    assert "Preview inventory for Client “No client”" in text_of(preview.text)
     assert "Rows will be saved under client “No client”" in text_of(preview.text)
     assert "Use No client instead" in preview.text
     declined = general_submit(browser, preview, action="switch")
@@ -238,7 +239,8 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     if several:
         assert "Several clients in this file" in text
         assert "Save rows under the clients named in the file" in text
-        assert 'value="single" checked' in preview.text and 'value="create"' not in preview.text
+        assert 'value="single" checked' not in preview.text and 'value="split" checked' not in preview.text
+        assert 'value="create"' not in preview.text
         assert all(client in text.split("Where should we save these rows?")[1] for client in clients)
     elif clients == ("Unknown site",):
         assert f"The Client column names {named}." in text and f"Create client “{named}”" in text
@@ -257,7 +259,7 @@ def test_other_client_columns_say_where_rows_go(deployment, clients, named):
     assert 'value="switch"' not in preview.text
     assert general_submit(browser, preview, action="switch").status_code == 400
     assert sorted(config.inventory_directory.iterdir()) == before
-    assert general_submit(browser, preview).status_code == 303
+    assert general_submit(browser, preview, **({"destination": "single"} if several else {})).status_code == 303
     assert len(saved(config, "")) == len(clients)
     assert not saved(config, "Maple House")
 

@@ -59,6 +59,11 @@ def client_key(value):
     return web_client_key(normalized_client(value))
 
 
+def inventory_owner(name):
+    """Distinguish a client named No client from the unassigned list."""
+    return f"Client “{name}”" if name.casefold() == "no client" else name or "No client"
+
+
 def _names(directory):
     try:
         if directory.is_symlink():
@@ -144,11 +149,23 @@ def _read_managed_file(path, data):
     return rows
 
 
+def _list_revisions(directory, configured):
+    # A reader without the scan lock can overlap publication of several lists.
+    revisions = {}
+    for path in inventory_files(directory, configured=configured):
+        try:
+            info = path.lstat()
+        except OSError:
+            raise StateError(UNREADABLE_LISTS) from None
+        revisions[path] = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return revisions
+
+
 def append_managed_inventory(assets, directory, *, configured=None, users_path=None, warnings=None, candidate=None):
     merged = list(assets)
-    seen = {asset.asset_id.casefold(): asset.client or "No client" for asset in assets}
+    seen = {asset.asset_id.casefold(): asset.client for asset in assets}
     recover(directory, users_path)
-    paths = inventory_files(directory, configured=configured)
+    paths = _list_revisions(directory, configured)
     if paths:
         private_directory(directory, owner_only=True)
 
@@ -156,12 +173,12 @@ def append_managed_inventory(assets, directory, *, configured=None, users_path=N
         for asset in rows:
             key = asset.asset_id.casefold()
             if key in seen:
-                owner = asset.client or "No client"
                 raise ManagedInventoryCollision([ValidationIssue(
-                    f"An asset ID is shared by clients {seen[key]!r} and {owner!r} in different inventory files. "
+                    f"An asset ID is shared by clients {inventory_owner(seen[key])!r} and "
+                    f"{inventory_owner(asset.client)!r} in different inventory files. "
                     "Give each asset a unique ID."
                 )], key)
-            seen[key] = asset.client or "No client"
+            seen[key] = asset.client
         merged.extend(rows)
 
     candidates = {candidate[0]: candidate[1]} if isinstance(candidate, tuple) else candidate or {}
@@ -185,6 +202,8 @@ def append_managed_inventory(assets, directory, *, configured=None, users_path=N
                 warnings.append(message)
             continue
         merge(rows)
+    if not candidate and (pending_exists(directory) or paths != _list_revisions(directory, configured)):
+        raise StateError("The client lists changed while being read. Try again.")
     for path, rows in candidates.items():
         merge(_read_managed_file(path, encode_records(rows)))
     return merged
@@ -277,6 +296,7 @@ def publish_managed_inventory(
     profile=None,
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     sync=None,
     sync_client=None,
@@ -299,7 +319,7 @@ def publish_managed_inventory(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof,
             mode=mode, client=client, profile=profile, restore_stamp=restore_stamp,
             precondition=precondition, after_publish=after_publish, sync=sync, sync_client=sync_client,
-            system=system, extra_detail=extra_detail, audit_mode=audit_mode,
+            system=system, extra_detail=extra_detail, audit_mode=audit_mode, before_commit=before_commit,
         )
     finally:
         lock.release()
@@ -501,12 +521,12 @@ def _publish_locked(
                 "The current no-client inventory is unreadable. Choose Replace only if you intend to discard it."
             ) from exc
     if mode == "add" and previous_assets is not None:
-        if not is_unassigned or batch is not None:
+        if not is_unassigned or blank_only:
             seen = {asset.asset_id.casefold() for asset in previous_assets}
             duplicate = next((a.asset_id.casefold() for a in proposed if a.asset_id.casefold() in seen), None)
-            if duplicate and batch is not None:
+            if duplicate and (batch is not None or is_unassigned):
                 raise ManagedInventoryCollision([ValidationIssue(
-                    f"This asset ID is already in {client or 'No client'}. Use unique IDs or choose Replace."
+                    f"This asset ID is already in {inventory_owner(client or '')}. Use unique IDs or choose Replace."
                 )], duplicate)
             if duplicate:
                 raise ConfigurationError(
@@ -576,11 +596,11 @@ def _publish_locked(
                     users.require_permission_in(db, proof, "view")
                 except ConfigurationError as exc:
                     raise InventoryPermissionDenied() from exc
-            if before_commit is not None:
-                before_commit()
             event = "inventory_saved" if data is not None else "inventory_removed"
             sync_arguments = {"sync_client": sync_client} if sync_client is not None else {}
             stage_change(directory, db, users, actor, event, path.stem, detail, changes, **sync_arguments)
+            if before_commit is not None:
+                before_commit()
     finally:
         recover(directory, users.path)
     if after_publish is not None:
@@ -598,6 +618,7 @@ def publish_unassigned_inventory(
     mode="replace",
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     blank_only=False,
 ):
@@ -616,7 +637,7 @@ def publish_unassigned_inventory(
         return _publish_unassigned_locked(
             config, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
             restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
-            blank_only=blank_only,
+            blank_only=blank_only, before_commit=before_commit,
         )
     finally:
         lock.release()
@@ -632,6 +653,7 @@ def _publish_unassigned_locked(
     mode="replace",
     restore_stamp=None,
     precondition=None,
+    before_commit=None,
     after_publish=None,
     blank_only=False,
 ):
@@ -645,7 +667,7 @@ def _publish_unassigned_locked(
         return _publish_locked(
             config, path, assets, expected_revision=expected_revision, users=users, proof=proof, mode=mode,
             restore_stamp=restore_stamp, precondition=precondition, after_publish=after_publish,
-            blank_only=blank_only,
+            blank_only=blank_only, before_commit=before_commit,
         )
     except InventoryRevisionConflict as exc:
         if blank_only:

@@ -35,19 +35,27 @@ FILE_HINT = "Check [inventory] path and read permissions. Relative paths start b
 
 def version_note(assets, numbers=None):
     examples = []
-    count = 0
+    count = literal = 0
     for asset in assets:
         version = asset.version
-        if asset.commit or (known_version(version) and not re.fullmatch(r"[vV]?(?:\d+\.)+[xX](?:\.[xX])*", version)):
+        if asset.commit:
             continue
+        if known_version(version):
+            if not re.fullmatch(r"[vV]?(?:\d+\.)+[xX](?:\.[xX])*", version):
+                continue
+            literal += 1
         count += 1
         if count <= 3:
             label = f"row {numbers[asset.asset_id.casefold()]}" if numbers else asset.asset_id[:80]
             examples.append(f"{label} ({version[:80] or 'blank'})")
     if count:
-        return (f"{count} {'row' if count == 1 else 'rows'} with versions to check, including {', '.join(examples)}. "
-                "Labels like 4.x are literal text. Matches for blank or unknown versions may need review. "
-                "The values stay unchanged.")
+        subject = "1 row with a version" if count == 1 else f"{count} rows with versions"
+        note = f"{subject} to check, including {', '.join(examples)}."
+        if literal:
+            note += " Labels like 4.x are literal text. Enter the installed version if you know it."
+        if count > literal:
+            note += " Matches for blank or unknown versions may need review."
+        return note + " The values stay unchanged."
 
 
 def _missing_columns(names: list[str]) -> InventoryValidationError:

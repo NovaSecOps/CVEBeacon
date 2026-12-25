@@ -33,9 +33,9 @@ from .inventory_journal import recover, stage_change, sync_directory
 from .locking import OperationLock
 from .managed_inventory import (
     HISTORY_LIMIT, KEY, InventoryPermissionDenied, InventoryRevisionConflict, ManagedInventoryCollision, VERSION,
-    UNASSIGNED_KEY, _publish_locked, check_candidates, client_key, encode_profile, inventory_files, normalized_client,
-    profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile, read_profiles,
-    read_unassigned_inventory, versions,
+    UNASSIGNED_KEY, _publish_locked, check_candidates, client_key, encode_profile, inventory_files, inventory_owner,
+    normalized_client, profiles, publish_managed_inventory, publish_unassigned_inventory, read_inventory, read_profile,
+    read_profiles, read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
 from .web_inventory import MAX_BYTES, _unreadable_snapshot, read_bytes, read_web_snapshot
@@ -304,6 +304,7 @@ def current_client_counts(config):
 
 def create_blueprint(config):
     bp = Blueprint("client_inventory", __name__)
+    bp.add_app_template_filter(inventory_owner)
 
     pending_uploads = PendingPreviews()
     saving = set()
@@ -753,6 +754,17 @@ def create_blueprint(config):
                 result.append(Destination(label[:120].encode(errors="replace").decode(), len(rows), error=message))
         return tuple(result)
 
+    def require_live_upload(token):
+        if current_app.extensions["account_sessions"].get(g.sid) is not g.entry:
+            abort(403)
+        if pending_uploads.get(token) is None:
+            raise InventoryRevisionConflict()
+
+    def remember_save(token, target, revision):
+        # A waiting writer can replace a list as soon as we release the lock.
+        g.saved_inventory = target, revision
+        pending_uploads.remove(token)
+
     def save_destinations(pending, preview, token, mode):
         targets = pending.destinations
         if not targets or any(t.error for t in targets) or preview.non_text_client:
@@ -781,14 +793,14 @@ def create_blueprint(config):
             try:
                 with _users().transaction() as db:
                     actor = _require_writer(db)
-                    if pending_uploads.get(token) is None:
-                        raise InventoryRevisionConflict()
+                    require_live_upload(token)
                     for key, (detail, changes, sync_client) in batch.items():
                         stage_change(directory, db, _users(), actor, "inventory_saved", key, detail, changes,
                                      sync_client=sync_client, batch=True)
+                    require_live_upload(token)
             finally:
                 recover(directory, _users().path)
-            pending_uploads.remove(token)
+            remember_save(token, tuple(batch), tuple(detail["revision"] for detail, _, _ in batch.values()))
             session["inventory_saved"] = True
             return redirect(url_for(".index"), code=303)
         finally:
@@ -1032,7 +1044,7 @@ def create_blueprint(config):
 
     def preview_page(
         key, profile, client, preview, token, mode, *, error=None, status=200,
-        general=False, unassigned=False, previous_data=None, conflict=None,
+        general=False, unassigned=False, previous_data=None, conflict=None, destination_error=False,
     ):
         counts = None
         pending = pending_uploads.get(token, key)
@@ -1046,8 +1058,11 @@ def create_blueprint(config):
             except (OSError, ValueError, ConfigurationError, InventoryValidationError, StateError):
                 # An unreadable inventory may still be replaced after review.
                 pass
-        target_name = "No client" if unassigned else client
+        target_name = inventory_owner(client)
         targets = pending.destinations if pending else ()
+        totals = None
+        if targets and all(t.counts for t in targets):
+            totals = tuple(map(sum, zip(*(t.counts for t in targets))))
         fields = FIELD_LABELS
         if general and unassigned and "client" in preview.mapping and not (pending and (pending.file_client or pending.proposed)):
             fields = {**fields, "client": "Client"}
@@ -1067,7 +1082,8 @@ def create_blueprint(config):
             token=token, fields=fields, mode=mode, error=error, counts=counts,
             pasted=pending and pending.pasted, conflict=status == 409 if conflict is None else conflict,
             targets=sorted(targets, key=lambda t: (t.new, not any(t.counts or ()), t.name.casefold())),
-            split=request.form.get("destination") == "split",
+            destination=request.form.get("destination") if request.form.get("token") == token else None,
+            destination_error=destination_error, totals=totals, workbook=pending and pending.suffix == ".xlsx",
             proposed=pending.proposed if pending else "", needs_choice=pending and pending.needs_choice,
             file_client=pending.file_client if pending else "", file_names=preview.clients if ignored else (),
         ), status
@@ -1203,6 +1219,9 @@ def create_blueprint(config):
                     unassigned=unassigned, status=400,
                     error="Fix the errors and make sure at least one row is ready before saving.",
                 )
+            if pending.destinations and not destination:
+                return preview_page(key, profile, pending.client, preview, token, mode, general=general,
+                                    unassigned=unassigned, status=400, destination_error=True)
             if destination == "split":
                 return save_destinations(pending, preview, token, mode)
             if pending.destinations and ("create_clients" in request.form or "reuse" in request.form):
@@ -1213,7 +1232,8 @@ def create_blueprint(config):
                     config, preview.assets, expected_revision=pending.previous, users=_users(),
                     proof=g.entry.proof, mode=mode, blank_only=True,
                     precondition=lambda previous: pending_uploads.get(token, key) is not None,
-                    after_publish=lambda: pending_uploads.remove(token),
+                    before_commit=lambda: require_live_upload(token),
+                    after_publish=lambda: remember_save(token, key, saved_revision(key)),
                 )
                 return redirect(url_for(".unassigned_detail", result="saved"), code=303)
             publisher(
@@ -1222,7 +1242,8 @@ def create_blueprint(config):
                 precondition=lambda previous: pending_uploads.get(token, key) is not None
                 and _revision(_current(path.with_suffix(".client"))) == pending.profile_revision
                 and confirm_client_name(config, pending.client),
-                after_publish=lambda: pending_uploads.remove(token),
+                before_commit=lambda: require_live_upload(token),
+                after_publish=lambda: remember_save(token, key, saved_revision(key)),
             )
             return redirect(detail_url(key, profile, result="saved"), code=303)
         except InventoryRevisionConflict:
@@ -1238,7 +1259,7 @@ def create_blueprint(config):
             if preview is None:
                 return render_detail(key, profile, error=str(exc), status=400, unassigned=unassigned)
             number = preview.numbers.get(exc.asset_id) if isinstance(exc, ManagedInventoryCollision) else None
-            error = f"Row {number}. {exc}" if number and destination == "split" else str(exc)
+            error = f"Row {number}. {exc}" if number and pending.destinations else str(exc)
             return preview_page(key, profile, pending.client, preview, token, mode, error=error, status=400,
                                 general=general, unassigned=unassigned)
         except (OSError, ValueError, StateError, InventoryValidationError):
@@ -1272,7 +1293,6 @@ def create_blueprint(config):
         identity = (g.sid, token)
         choices = {name: values for name, values in request.form.lists()
                    if name not in {"csrf", "page", "jump_page"}}
-        pending = pending_uploads.get(token)
         with pending_uploads.lock:
             saved = saved_results.get(identity)
             busy = identity in saving
@@ -1288,8 +1308,8 @@ def create_blueprint(config):
         try:
             result = review_upload(key, token, action)
             if getattr(result, "status_code", None) == 303:
-                target = tuple(t.key for t in pending.destinations) if choices.get("destination") == ["split"] else pending.key
-                saved = result.location, target, choices, saved_revision(target)
+                target, revision = g.saved_inventory
+                saved = result.location, target, choices, revision
                 with pending_uploads.lock:
                     saved_results[identity] = saved
                     if len(saved_results) > 32:

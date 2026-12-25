@@ -43,8 +43,9 @@ Format Excel versions as **Text** before typing to preserve `7.0` or leading zer
 Quote versions in JSON and YAML. Other cell types are rejected.
 See [identity rules](IDENTITY.md) for packages, CPEs and commits.
 
-The preview and `inventory validate` count versions to check and show the
-first three examples. The note leaves the data and validation result unchanged.
+The preview and `inventory validate` count rows with versions to check and show
+up to three examples. The note explains the labels found in the list.
+It leaves the data and validation result unchanged.
 `4.x` is literal text and does not mean every 4.x release. Labels such as
 `latest`, `all` and `n/a` mean the version is unknown. Matches may need review.
 Enter the installed version or leave it
@@ -290,7 +291,9 @@ contact is for reference and receives no automatic notifications.
    100 KB and choose CSV, JSON or YAML in the format selector. **Download a CSV
    template** provides the field headings and an example row. For CSV, use
    UTF-8 and comma-separated columns. Excel uses the first sheet, with column
-   names in the first row. For JSON and YAML, use a list of records or put one
+   names in the first row. Hidden columns and filtered rows are included.
+   Unmerge cells and repeat each client name on every row it covers.
+   For JSON and YAML, use a list of records or put one
    list under a top-level field such as `assets`. Use text for versions,
    including in Excel.
 3. Check the first rows and choose the matching column for each field. For
@@ -307,10 +310,12 @@ contact is for reference and receives no automatic notifications.
    Both return to the save options. You can switch without uploading again.
    For several names, leave **No client** selected on **Add inventory**.
    Match **Client** to your heading, such as **Account**, and choose **Check column mapping**.
-   Choose **Save rows under the clients named in the file** to keep the lists separate.
-   Otherwise all rows go to **No client**. Blank names always go there when saving by client.
-   The preview groups names regardless of case or surrounding spaces. Check the totals
-   for each list and confirm new clients. A removed name needs separate confirmation
+   Choose **Save rows under the clients named in the file** to keep the lists separate,
+   or **Save all rows under No client**. You must choose one before saving.
+   When saving by client, check the count of rows without a name. They go to **No client**.
+   The preview groups names regardless of case, character width or surrounding spaces.
+   Check the replacement totals for each list and confirm new clients.
+   A removed name needs separate confirmation
    because reusing it can prevent a restore.
 4. **Add these assets to the current inventory** is selected by default and
    keeps the assets already saved. Choose **Replace this inventory** for a
@@ -320,6 +325,7 @@ contact is for reference and receives no automatic notifications.
    **Replace** leaves clients missing from the file alone. To move an asset,
    include both lists, put its ID only in the new list and choose **Replace**.
    The lists are saved together. If one changed, preview the file again.
+   If `inventory validate` says the lists changed during the check, run it again after the save finishes.
    For a single destination, check the replacement totals at the top and beside **Save inventory**.
    These compare all validated rows with the saved list by asset ID, ignoring
    case when matching IDs. If the counts are unavailable, check the saved
