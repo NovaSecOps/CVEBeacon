@@ -348,6 +348,16 @@ def test_new_server_guide_commands():
     parser.parse_args(["inventory", "archives"])
 
 
+def test_new_server_guide_recovers_lists_missing_from_older_backups():
+    guide = (Path(__file__).parents[1] / "docs" / "BACKUP.md").read_text(encoding="utf-8")
+    steps = guide.split("cvebeacon backup import COPY", 1)[1]
+    before, after = steps.split("cvebeacon backup restore BACKUP_ID", 1)
+    assert "managed data not included" in before and "0.3.0" in before
+    recovery = after.split("cvebeacon doctor", 1)[0]
+    for folder in ("inventories/", "web-assets/", "web-inventory/"):
+        assert folder in recovery
+
+
 def test_recovery_is_linked_from_installation_guides():
     root = Path(__file__).parents[1]
     for guide in (root / "README.md", root / "docs" / "DEPLOY.md", root / "docs" / "UPGRADING.md"):
