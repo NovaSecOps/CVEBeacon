@@ -371,13 +371,12 @@ finish, run the displayed restore command again. See
 
 ### Optional Shodan host exposure
 
-Host exposure lookups are off by default and need two explicit switches. The
-operator enables `sources.shodan_internetdb_enabled` under
-**Configuration → Sources**. Then, on a client's **Host exposure** page (linked
-from the client page while the operator switch is on and the client has an
-allowlist), a user with `manage_web_assets` can enable lookups for that client
-after ticking the disclosure acknowledgement for the displayed disclosure
-version.
+Host exposure lookups are off by default and need two explicit switches.
+An account with `view` and `edit_sources` can enable
+`sources.shodan_internetdb_enabled` under **Configuration → Sources**.
+The client page then links to **Host exposure** if the client has an allowlist.
+An account with `view` and `manage_web_assets` can enable lookups for that
+client after acknowledging the current disclosure.
 
 The disclosure states that the public IP addresses of the client's allowlisted
 web hosts are sent to internetdb.shodan.io (Shodan). Hostnames are resolved
@@ -787,7 +786,14 @@ Ensure the scheduled account can read the inventory/configuration, write state/r
 
 The standalone executable accepts the same commands, for example `cvebeacon.exe scan` on Windows and `./cvebeacon scan` on Linux. Keep configuration and inventory outside the executable directory so upgrades do not replace operator data. Follow [upgrading](UPGRADING.md) for your version. Stop jobs, verify a complete backup and keep any extra files before switching executables. Validate inventory if used and preview the new schedule before enabling it.
 
-The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception. Authenticated operators can start scans, watch runs, evaluations, deliveries and channel tests as single-flight background jobs with bounded logs and audited history, and can install or remove the native schedule where the host setup is safe. See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
+The dashboard uses the same executable and configuration: `cvebeacon serve` listens at `http://127.0.0.1:8787`. Existing CVEBeacon accounts require individual login with configurable roles; create the deploying administrator with `users add USERNAME --admin` or use the localhost-only first-account bootstrap. With no accounts, localhost remains accessible without login unless the optional shared password is configured using `cvebeacon dashboard hash-password` and an environment-supplied hash. Account sessions expire after one hour or fifteen idle minutes by default and can be revoked with Log out. Remote binding without authentication requires `--allow-unauthenticated-remote`; remote password sessions need HTTPS to resist interception.
+
+The default `operator` role can start scans, Watch runs, evaluations, deliveries
+and channel tests. These background jobs have bounded logs and audited history.
+Installing or removing the native schedule requires `manage_schedule` and a safe
+host setup. The default `operator` role lacks this permission.
+
+See the [dashboard guide](DASHBOARD.md) for setup, permissions, secure cookies, reverse proxies, findings, history, manual queries, exports, source freshness, operations and schedules. No dashboard password or public-source API key is required for core CLI monitoring.
 
 State schema version 3 retains version 2 scan-attempt and coverage metadata and adds an advisory alias index. Existing findings, material events, and delivery state are preserved transactionally. For rollback follow the [return steps](UPGRADING.md#return-to-the-previous-release) for the target version. Historical scans do not acquire invented coverage or attempt metadata.
 

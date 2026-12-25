@@ -204,7 +204,7 @@ def create_blueprint(config):
         ), status
 
     @blueprint.route("/<key>/exposure", methods=["GET", "POST"])
-    @requires("view", post="manage_web_assets")
+    @requires("view", post=("view", "manage_web_assets"))
     def index(key):
         require_accounts()
         if "view" not in g.permissions:
