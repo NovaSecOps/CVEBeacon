@@ -68,12 +68,12 @@
 <tbody role="rowgroup"><tr role="row"><th scope="rowgroup" role="rowheader" colspan="10">{{ raised ~ ' UTC' if raised else 'Date unknown' }}</th></tr>
 {% endif %}
 <tr role="row">
-  <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id) }}">{{ row.cve_id }}</a></td>
+  <td role="cell" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=row.cve_id, client=filters.client or none) }}">{{ row.cve_id }}</a></td>
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
   {% set outcome = delivery[row.id] %}
   <td role="cell" data-label="Delivery">{{ outcome.summary }}
     {% if outcome.latest %}<div>Latest recorded failure{% if outcome.truncated %} in partial results{% endif %} {{ stamp(outcome.latest) }}</div>{% endif %}
-    {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
+    {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, client=filters.client or none, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
   </td>
   <td role="cell" data-label="Reported for all clients">{% set item = marks.get(row.cve_id) %}{% if item %}{{ badge('Reported by ' ~ watch_identity(item.by, item.username), 'info') }}{% else %}<span class="muted">not reported</span>{% endif %}</td>
   <td role="cell" data-label="Time"><span class="visually-hidden">{{ timestamp }}</span><span title="{{ timestamp }}" aria-hidden="true">{{ time }}</span></td>

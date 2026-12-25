@@ -131,14 +131,14 @@
 <tbody role="rowgroup">
 {% for item in result.records %}
 <tr role="row">
-  <td role="cell" class="wide-cell nowrap" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=item.cve_id) }}">{{ item.cve_id }}</a></td>
+  <td role="cell" class="wide-cell nowrap" data-label="CVE"><a href="{{ url_for('watch.cve', cve_id=item.cve_id, client=filters.client or none, unassigned=filters.unassigned or none) }}">{{ item.cve_id }}</a></td>
   <td role="cell" data-label="Description" class="wide-cell">{{ item.description or 'Not available' }}</td>
   <td role="cell" data-label="Published">{{ day(item.published) if item.published else 'Not available' }}</td>
   <td role="cell" data-label="Modified">{{ day(item.last_modified) if item.last_modified else 'Not available' }}</td>
   <td role="cell" class="num" data-label="CVSS">{% set highest = item.highest_score %}{% if highest %}<details><summary>{{ '%g'|format(highest.score) }} v{{ highest.version }}</summary>{{ cvss_scores(item.cvss_scores) }}{% if item.cvss_severity_differs %}<p class="help">Severity differs between CVSS versions</p>{% endif %}</details>{% else %}Not available{% endif %}</td>
   <td role="cell" class="num" data-label="EPSS">{{ item.epss if item.epss is not none else 'Not available' }}</td>
-  <td role="cell" data-label="KEV">{% for name, added in [('CISA', item.cisa_kev_added), ('EU', item.eu_kev_added)] %}
-    {% if added %}{{ kev_badge(name) }}{% else %}{{ name }}: {{ 'Unknown' if (item.cve_id, name) in result.unchecked else 'Not listed' }}{% endif %}
+  <td role="cell" data-label="KEV">{% for name, listed in [('CISA', item.cisa_listed), ('EU', item.eu_listed)] %}
+    {% if listed %}{{ kev_badge(name) }}{% else %}{{ name }}: {{ 'Unknown' if (item.cve_id, name) in result.unchecked else 'Not listed' }}{% endif %}
   {% endfor %}</td>
   <td role="cell" data-label="Exploitation">{{ exploitation(item) }}</td>
 </tr>

@@ -1509,10 +1509,10 @@ class WatchStore:
         from .explorer import search
         return search(self, **kwargs)
 
-    def provider_records(self, identifier):
+    def provider_records(self, identifier, *, db=None):
         """Bound the disclosure before decoding or pretty-printing payloads."""
         cap = 65536
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             rows = [dict(item) for item in db.execute(
                 "SELECT source,substr(CAST(payload_json AS BLOB),1,?) AS raw,"
                 "length(CAST(payload_json AS BLOB))>? AS truncated,"
@@ -1532,9 +1532,9 @@ class WatchStore:
                            "display": item["raw"].decode("utf-8", errors="ignore"), "truncated": bool(item["truncated"])})
         return tuple(sorted(output, key=lambda item: item["source"]))
 
-    def source_presence(self, identifier):
+    def source_presence(self, identifier, *, db=None):
         from .explorer import source_presence
-        return source_presence(self, identifier)
+        return source_presence(self, identifier, db=db)
 
     def evaluate_one(self, identifier, rules, *, catalogs=()):
         identifier = normalize_cve_id(identifier)

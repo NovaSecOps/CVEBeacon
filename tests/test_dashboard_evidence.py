@@ -1,6 +1,7 @@
 """Source dates belong to specific assessments, not the CVE or the last sync."""
 
 from datetime import UTC, date, datetime
+import re
 
 import pytest
 
@@ -61,8 +62,12 @@ def test_evidence_keeps_assessments_and_dates_together(page):
     assert "NVD · SSVC none · date not given" in ticket
     assert "FIRST · EPSS 0.0 · 2026-11-01" in ticket
     assert ticket.index("CISA KEV") < ticket.index("FIRST") < ticket.index("CVSS")
-    assert "CNA (Example CNA) · CVSS 9.8 v3.1 · date not given" in ticket
-    assert "NVD · CVSS 6.0 v3.1 · date not given" in ticket
+    assert "CNA (Example CNA) · CVSS 9.8 v3.1 · https://www.cve.org/" in ticket
+    assert "NVD · CVSS 6.0 v3.1 · https://nvd.nist.gov/" in ticket
+    links = re.findall(r'<a href="([^"]+)"', section)
+    assert len(links) == 9
+    assert [line.rsplit(" · ", 1)[-1] for line in ticket.splitlines()[1:-1]] == links
+    assert section.count("date not given") == 4  # EU KEV and NVD SSVC, twice each
 
 
 def test_removed_and_retained_listings_and_rejected_record(page):
@@ -106,6 +111,121 @@ def test_bounded_record_and_escaped_source(page):
     assert "SSVC active · date not given" in section and "2026-11-02" not in section
     assert "<img>" not in section and "&lt;img&gt;" in section
     assert "a" * 500 not in section
+
+
+def test_score_only_rows_have_no_date_label_or_placeholder(page):
+    store, evidence = page
+    scores = tuple(CVSSEntry("other", f"Provider {i}", "3.1", i / 10) for i in range(30))
+    store.upsert_nvd([WatchRecord(ID, "published", cvss=scores)])
+    section = evidence()
+    assert section.count("CVSS ") == 60
+    assert 'data-label="Source date"' not in section and "date not given" not in section
+
+
+def test_newer_feed_failure_is_visible_after_a_targeted_lookup(page):
+    store, evidence = page
+    store.upsert_nvd([WatchRecord(ID, "published", ssvc_exploitation="active")])
+    with store.transaction() as db:
+        db.execute("INSERT INTO watch_source_check VALUES (?, 'nvd', 1, ?, NULL)",
+                   (ID, "2026-11-04T00:00:00+00:00"))
+    store.set_metadata({"sync_nvd_at": "2026-11-05T00:00:00+00:00", "sync_nvd_error": "failed"})
+    assert "SSVC active (latest sync failed)" in evidence()
+    store.set_metadata({"sync_nvd_at": "2026-11-02T00:00:00+00:00"})
+    assert "latest sync failed" not in evidence()
+
+
+def test_ticket_only_includes_visible_matching_assets_for_selected_clients(tmp_path):
+    from test_dashboard_watch import _insert_legacy_reports, login, seeded
+
+    config, _, store, app, client = seeded(tmp_path)
+    identifier = "CVE-2026-0001"
+    path = "/watch/cve/" + identifier
+    results = []
+    for i in range(26):
+        name = "Other" if i == 0 else "" if i == 1 else "Example & Co"
+        asset = Asset(f"app-{i:02}", "Private vendor", "Private product", "1", client=name)
+        status = {2: Applicability.NOT_AFFECTED, 3: Applicability.COVERAGE_UNKNOWN,
+                  4: Applicability.NEEDS_REVIEW}.get(i, Applicability.AFFECTED)
+        finding = Finding(asset, Vulnerability(identifier), status, "high", "Private reason")
+        results.append(QueryResult(asset, (finding,), ()))
+    StateStore(config.database_path).record_scan(results)
+    login(client, "nobody")
+    denied = client.get(path)
+    assert denied.status_code == 403 and "app-00" not in denied.text
+    login(client, "reader")
+
+    def ticket(query):
+        return client.get(path + query).text.split('<pre class="break">')[1].split("</pre>")[0]
+
+    text = ticket("?client=example+%26+co")
+    assert "Example &amp; Co · app-04 · Needs review" in text
+    assert "Example &amp; Co · app-05 · Affected" in text
+    assert "app-23" in text and "and 2 more" in text and text.count("app-") == 20
+    assert not any(word in text for word in ("Private", "Other", "app-01", "app-02", "app-03", "app-24"))
+    assert "app-" not in ticket("?client=Missing")
+    unassigned = ticket("?unassigned=yes")
+    assert "No client · app-01" in unassigned and unassigned.count("app-") == 1
+    assert "Other · app-00" in ticket("") and "and 4 more" in ticket("")
+    for route in ("/watch/events", "/watch/cves"):
+        assert path + "?client=Other" in client.get(route + "?client=Other").text
+    _insert_legacy_reports(store, identifier, 51)
+    history = client.get(path + "?client=Other&unassigned=yes").text.split('id="history"')[1]
+    link = re.search(r'href="([^"]+)">Older entries', history)[1]
+    assert "client=Other" in link and "unassigned=yes" in link
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_undated_catalog_entries_and_conflicting_reports(tmp_path):
+    from cvebeacon.watch.messages import webhook_payload
+    from cvebeacon.watch.statements import build_fields
+    from test_watch_messages import body_for, event
+    from watch_support import NOW
+
+    config = write_config(tmp_path, sources=SOURCES, enabled=False)
+    store = WatchStore(config.watch.database, clock=lambda: NOW)
+    store.upsert_nvd([WatchRecord(ID, "published", ssvc_exploitation="poc")])
+    for catalog in ("eu", "cisa"):
+        store.replace_kev(catalog, {ID: KEVFields(None)}, catalogs=SOURCES,
+                          meta={f"sync_{catalog}_kev_success_at": NOW.isoformat()})
+    store.replace_euvd_items([EUVDUpdate((ID,), "EUVD-2026-1", "2026-04-02T00:15:00+02:00")])
+    view = store.view(ID, catalogs=SOURCES)
+    fields = build_fields(view, first_seen=view.first_seen, generated_at=NOW, checked=frozenset(SOURCES))
+    assert fields["kev"] == fields["eu_kev"] == "yes"
+    item = event(current=view, cve_id=ID)
+    assert "KEV: CISA ✓ EU ✓" in body_for(item)
+    assert "active (EUVD, NVD SSVC)" not in body_for(item)
+    payload = webhook_payload((item,), {item.rule: item.rule})["events"][0]["view"]
+    assert payload["exploitation"] == {"status": "active", "sources": ["EUVD"]}
+    assert payload["kev"]["eu"]["added"] is None and payload["kev"]["cisa"]["added"] is None
+    app = dashboard.create_app(config)
+    client = app.test_client()
+    explorer = client.get("/watch/cves?kev=either").text
+    assert "EU: Not listed" not in explorer and "CISA: Not listed" not in explorer
+    assert "active (EUVD) · poc (NVD SSVC)" in explorer
+    page = client.get("/watch/cve/" + ID).text
+    assert "exploited since 2026-04-01 22:15 UTC" in page
+    assert "KEV rules require an addition date" in page
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_record_and_evidence_use_one_snapshot(page, monkeypatch):
+    store, evidence = page
+    store.upsert_nvd([WatchRecord(ID, "published", ssvc_exploitation="poc")])
+    store.replace_kev("cisa", {ID: KEVFields("2026-03-01")})
+    original = WatchStore.view
+
+    def refresh_after_read(self, *args, **kwargs):
+        view = original(self, *args, **kwargs)
+        store.replace_kev("cisa", {})
+        store.upsert_nvd([WatchRecord(ID, "published", ssvc_exploitation="active")])
+        return view
+
+    with monkeypatch.context() as patch:
+        patch.setattr(WatchStore, "view", refresh_after_read)
+        section = evidence()
+    assert "SSVC poc" in section and "Listed · 2026-03-01" in section
+    section = evidence()
+    assert "SSVC active" in section and "CISA KEV" not in section
 
 
 def test_finding_uses_listing_dates_without_watch(tmp_path):

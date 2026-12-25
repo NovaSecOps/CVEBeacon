@@ -17,7 +17,7 @@ from .watch.reported import format_timestamp
 class Signal(NamedTuple):
     source: str
     statement: str
-    date: str
+    date: str | None
     url: str
 
 
@@ -57,27 +57,28 @@ def evidence_rows(view, catalogs, presence, providers, nvd_url, cve_url, euvd_ur
     rows = []
     states = {item["source"]: item for item in presence}
 
-    def add(key, source, statement, when, url):
+    def add(key, source, statement, url, date=None):
         if states[key]["state"] == "present (last check absent)":
             statement += " (latest check found it absent)"
-        elif states[key]["error"]:
+        if states[key]["error"]:
             statement += " (latest sync failed)"
-        rows.append(Signal(source, statement, evidence_date(when), url))
+        rows.append(Signal(source, statement, date, url))
 
     # A catalog can contain a listing without an addition date. When enabled
     # it also owns removals, even if an old NVD record still mentions KEV.
-    for key, label, added, url in (
-        ("cisa_kev", "CISA KEV", view.cisa_kev_added, f"{KEV_URL}?search_api_fulltext={view.cve_id}"),
-        ("eu_kev", "EU KEV", view.eu_kev_added, EU_URL),
-    ):
-        if key in catalogs and states[key]["state"].startswith("present"):
-            add(key, label, "Listed", added, url)
-    if "cisa_kev" not in catalogs and view.cisa_kev_added:
-        add("nvd", "CISA KEV via NVD", "Listed", view.cisa_kev_added, nvd_url)
+    if view.cisa_listed:
+        if "cisa_kev" in catalogs:
+            add("cisa_kev", "CISA KEV", "Listed", f"{KEV_URL}?search_api_fulltext={view.cve_id}",
+                evidence_date(view.cisa_kev_added))
+        else:
+            add("nvd", "CISA KEV via NVD", "Listed", nvd_url, evidence_date(view.cisa_kev_added))
+    if view.eu_listed:
+        add("eu_kev", "EU KEV", "Listed", EU_URL, evidence_date(view.eu_kev_added))
 
     euvd_search = f"{SEARCH_URL}?text={view.cve_id}"
     if view.euvd_exploited_since:
-        add("euvd", "EUVD", "Exploited since", euvd_datetime(view.euvd_exploited_since), euvd_url or euvd_search)
+        add("euvd", "EUVD", "Exploited since", euvd_url or euvd_search,
+            evidence_date(euvd_datetime(view.euvd_exploited_since)))
 
     records = {item["source"]: item for item in providers}
     nvd = records.get("nvd", {})
@@ -85,12 +86,13 @@ def evidence_rows(view, catalogs, presence, providers, nvd_url, cve_url, euvd_ur
     for status in reversed(SSVC_EXPLOITATION):
         if "cve_list" in catalogs and official.get("ssvc") == status:
             dates = [when for value, when in vulnrichment_assessments(official["payload"]) if value == status]
-            add("cve_list", "CISA Vulnrichment", f"SSVC {status}", dates[0] if len(dates) == 1 else None, cve_url)
+            add("cve_list", "CISA Vulnrichment", f"SSVC {status}", cve_url,
+                evidence_date(dates[0] if len(dates) == 1 else None))
         if nvd.get("ssvc") == status:
-            add("nvd", "NVD", f"SSVC {status}", None, nvd_url)
+            add("nvd", "NVD", f"SSVC {status}", nvd_url, evidence_date(None))
 
     if view.epss is not None:
-        add("epss", "FIRST", f"EPSS {view.epss}", view.epss_date, f"{EPSS_URL}?cve={view.cve_id}")
+        add("epss", "FIRST", f"EPSS {view.epss}", f"{EPSS_URL}?cve={view.cve_id}", evidence_date(view.epss_date))
 
     nvd_scores = set(nvd.get("cvss", ()))
     for score in sorted(view.cvss_scores, key=lambda item: -item.score):
@@ -104,5 +106,5 @@ def evidence_rows(view, catalogs, presence, providers, nvd_url, cve_url, euvd_ur
             key, url = "nvd", nvd_url
         else:
             key, url = "cve_list", cve_url
-        add(key, label, f"CVSS {score.score} v{score.version}", None, url)
+        add(key, label, f"CVSS {score.score} v{score.version}", url)
     return rows

@@ -86,12 +86,12 @@ Unknown-name diagnostics list every unique unknown name up to 128 names and
 | `epss` | EPSS probability with five decimals, for example `0.62214`. |
 | `epss_percentile` | EPSS percentile with five decimals, for example `0.95421`. |
 | `epss_date` | EPSS score date, for example `2026-11-03`. |
-| `kev` | `yes` when CISA KEV or EU KEV stores an entry with a date added. `no` when both catalogs were checked without a match. `Unknown` when there is no match and either catalog is unchecked. |
-| `kev_date_added` | CISA KEV date added, or the EU KEV date added when only EU lists it, for example `2026-11-01`. |
+| `kev` | `yes` for a CISA or EU KEV listing, even without a date. `no` when both catalogs were checked without a match. Otherwise `Unknown`. A missing listing does not rule out exploitation. |
+| `kev_date_added` | CISA KEV addition date, or the EU KEV addition date if the CISA date is missing. |
 | `kev_due_date` | CISA KEV remediation due date, for example `2026-11-20`. |
 | `kev_required_action` | CISA KEV required action, for example `Apply the vendor update.` |
-| `eu_kev` | `yes` when the EU KEV catalog lists the CVE with a date added. `no` when the catalog was checked without a match. `Unknown` when the catalog is unchecked and has no match. |
-| `ssvc_exploitation` | Stored CISA-ADP SSVC exploitation value: `none`, `poc`, or `active`. |
+| `eu_kev` | `yes` for an EU KEV listing, even without a date. `no` when the catalog was checked without a match. Otherwise `Unknown`. |
+| `ssvc_exploitation` | Strongest stored SSVC assessment from NVD or CISA Vulnrichment via CVE List. Values are `none`, `poc` or `active`. |
 | `cwes` | Comma-separated CWE identifiers, for example `CWE-79, CWE-89`. |
 | `affected_products` | One line per product. When the stored view has exactly one vendor, each line is prefixed with that vendor, for example `acme widget`. With several vendors only product names are listed; with no products the vendor names are listed. |
 | `affected_clients` | Comma-separated clients affected by the CVE in the latest successful inventory scan, for example `Acme, Globex (review)`. Needs-review findings carry `(review)`. Uses `not available` when no successful scan or affected client exists. |

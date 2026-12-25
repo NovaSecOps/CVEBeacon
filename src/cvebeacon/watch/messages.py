@@ -435,7 +435,7 @@ def _link_pairs(
         values.append(
             (EUVD_URL.format(euvd_id=euvd_id), catalog["link_euvd"])
         )
-    if view.cisa_kev_added is not None or view.eu_kev_added is not None:
+    if view.cisa_listed or view.eu_listed:
         values.append((KEV_URL, catalog["link_kev"]))
     return tuple(values)
 
@@ -516,9 +516,9 @@ def _event_facts(
         kev=translate(
             catalog,
             "kev_value",
-            cisa="✓" if view.cisa_kev_added is not None else "–",
+            cisa="✓" if view.cisa_listed else "–",
             eu_name=catalog["kev_catalog_eu"],
-            eu="✓" if view.eu_kev_added is not None else "–",
+            eu="✓" if view.eu_listed else "–",
         ),
         exploitation=_exploitation_value(view, catalog),
         published=published,
@@ -1605,12 +1605,12 @@ def webhook_payload(
                                 "due": view.cisa_kev_due,
                                 "required_action": view.cisa_required_action,
                             }
-                            if view.cisa_kev_added is not None
+                            if view.cisa_listed
                             else None
                         ),
                         "eu": (
                             {"added": view.eu_kev_added}
-                            if view.eu_kev_added is not None
+                            if view.eu_listed
                             else None
                         ),
                     },
