@@ -785,7 +785,7 @@ def _read_manifest(path: Path) -> dict:
         raise BackupError("backup manifest exceeds the size limit")
     try:
         value = json.loads(raw, object_pairs_hook=_unique_pairs)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         raise BackupError("backup manifest is not valid JSON") from None
     if not isinstance(value, dict):
         raise BackupError("invalid backup manifest")
@@ -1407,7 +1407,7 @@ def _validate_restored_config(config: AppConfig, source: Path, manifest: dict, c
             stream.flush()
             os.fsync(stream.fileno())
         return load_config(validation, allow_state_only=True), copies
-    except (CVEBeaconError, ValueError, UnicodeError):
+    except (CVEBeaconError, ValueError, UnicodeError, RecursionError):
         raise BackupError("backup configuration is not compatible with this version") from None
 
 
@@ -1427,7 +1427,7 @@ def _preflight_data_folder(config, backup_id):
         path = backup_path(config, backup_id) / "config.toml"
         with os.fdopen(private_file(path, readonly=True, owner_only=False), "rb") as stream:
             database = state_database_path(config.config_path.parent, tomllib.load(stream))
-    except (OSError, CVEBeaconError, ValueError, TypeError):
+    except (OSError, CVEBeaconError, ValueError, TypeError, RecursionError):
         return  # Let the locked verifier report invalid or missing backups.
     _check_data_folder(config, database)
 

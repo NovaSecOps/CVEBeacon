@@ -201,7 +201,7 @@ def _http_call(
 def _json_body(result: HttpResult) -> Any:
     try:
         return json.loads(result.body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, TypeError):
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
         return None
 
 
