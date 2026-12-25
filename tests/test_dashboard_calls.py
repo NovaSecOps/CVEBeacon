@@ -21,7 +21,7 @@ from test_client_archive import write_client
 from test_dashboard import dashboard_config, dump, post, setup
 from test_dashboard_accounts import PASSWORD, accounts, csrf, login
 from test_dashboard_decisions import CVE, form, inventory, observation, signed_in
-from test_watch_store import KEVFields, record
+from test_watch_store import KEVFields, euvd, record
 from watch_support import write_config
 
 URL = "/findings/contact"
@@ -118,6 +118,81 @@ def test_assignment_and_spelling(team):
         scan(config, store, sample("a", name))
         page = client.get("/findings").text
         assert "Unclaimed" in page and "· admin" not in page
+
+
+def test_reusing_archived_name_in_multi_client_upload(team, tmp_path):
+    from cvebeacon.inventory import load_inventory
+    from cvebeacon.managed_inventory import client_key
+    from test_multi_client_import import general_paste, rows, split
+
+    _, store, users, _, _ = team
+    config = write_config(tmp_path, inventory=False)
+    WatchStore(config.watch.database).apply_view_policy(config.watch.sources)
+    client = signed_in(config)
+    data = rows("East", "West")
+    assert split(client, general_paste(client, data), create_clients="yes").status_code == 303
+    items = []
+    for asset in load_inventory(config.effective_inventory):
+        item = observation()
+        items.append(replace(item, asset=asset, findings=(replace(item.findings[0], asset=asset),)))
+    store.record_scan(items)
+    submit(client, "spoke", "?client=East")
+    submit(client, "taken", "?client=West")
+    old = form(client.get("/findings?client=East"), "cleared")
+    archive = delete_client(config, client_key("East"), "East", users=users, actor="admin")
+    saved = split(client, general_paste(client, data), create_clients="yes", mode="replace", reuse=archive)
+    assert saved.status_code == 303
+    assert "Spoke to client" not in client.get("/findings?client=East").text
+    assert client.post(URL, data=old).status_code == 409
+    store.record_scan(items)
+    east = client.get("/findings?client=East").text
+    assert "Unclaimed" in east and "· admin" not in east
+    assert "Calling · admin" in client.get("/findings?client=West").text
+    assert "Calling · admin" in submit(client, query="?client=East")
+
+
+@pytest.mark.parametrize("source", ["cisa_kev", "eu_kev", "euvd"])
+def test_watch_listing_before_base_record(team, source):
+    config, _, _, _, _ = team
+    sources = ("nvd", source)
+    watch = WatchStore(config.watch.database)
+    watch.apply_view_policy(sources)
+    client = signed_in(replace(config, watch=replace(config.watch, enabled=True, sources=sources)))
+    submit(client, "spoke")
+    old = form(client.get("/findings"), "cleared")
+    if source == "euvd":
+        watch.replace_euvd_items([euvd("EUVD-2026-1", (CVE,), exploited="2026-12-21")], catalogs=sources)
+    else:
+        watch.replace_kev(source.removesuffix("_kev"), {CVE: KEVFields("2026-12-21")}, catalogs=sources)
+    page = client.get("/findings").text
+    assert "Earlier call · admin" in page and "Watch changed" in page
+    assert client.post(URL, data=old).status_code == 409
+    assert "Calling · admin" in submit(client)
+
+
+def test_only_untouched_calls_use_compact_controls(team):
+    _, _, _, client, _ = team
+    page = client.get("/findings").text
+    assert "call-compact" in page and "Unclaimed" in page
+    assert "call-compact" not in submit(client)
+    assert "call-compact" not in submit(client, "spoke")
+
+
+def test_session_ends_while_checking_matches(team, monkeypatch):
+    _, _, users, client, _ = team
+    data = form(client.get("/findings"), "taken")
+    sessions = client.application.extensions["account_sessions"]
+    user_id = users.find("admin").id
+    snapshot = StateStore.dashboard_snapshot
+
+    def finish(*args, **kwargs):
+        result = snapshot(*args, **kwargs)
+        sessions.logout_all(user_id)
+        return result
+
+    monkeypatch.setattr(StateStore, "dashboard_snapshot", finish)
+    assert client.post(URL, data=data).status_code == 403
+    assert not any(e.action.startswith("contact_") for e in users.audit_entries())
 
 
 def test_watch_changes_and_unavailable(team):

@@ -890,6 +890,13 @@ details.site-item[open] > summary .chevron { transform: rotate(180deg); }
 .finding-table .client-call { margin-block: var(--space-2) var(--space-3); padding-block: var(--space-1); }
 .client-call form { margin: var(--space-2) 0 0; }
 .client-call a { display: inline-flex; align-items: center; min-height: 40px; }
+.finding-table .call-compact {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  margin: 0; padding: 0; font-size: .84rem;
+}
+.call-compact .call-summary > div { display: inline; margin-left: var(--space-2); }
+.call-compact form { margin: 0; }
+.call-compact button { min-height: 40px; padding: 2px var(--space-2); }
 .finding-table .row-details { margin: 0; }
 .finding-asset-collapse { margin-top: var(--space-3); }
 .finding-asset-collapse > summary {
@@ -1251,6 +1258,11 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
     text-transform: uppercase; color: var(--text-muted);
   }
   .finding-table tr.finding-detail-row td::before { content: none; }
+  .call-compact .call-label { display: none; }
+  .call-compact .call-summary { flex: 1 1 6rem; line-height: 1.3; }
+  .call-compact .call-summary > div { display: block; margin: 0; }
+  .call-compact .form-actions { gap: var(--space-1); }
+  .call-compact button { max-width: 7rem; }
   .finding-asset { padding: var(--space-3); }
   .finding-asset-head { display: block; }
   .finding-asset-badges { margin-top: var(--space-2); }
@@ -1280,7 +1292,7 @@ form[data-bulk-ready] .bulk-select-controls { display: flex; }
   .compact-table tbody :is(th, td) { min-width: 0; padding: 4pt; text-align: left; white-space: normal; }
   .compact-table tbody :is(th, td)::before { content: attr(data-label); display: block; font-weight: 700; }
   .compact-table .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-  .client-row details, .client-expand, .client-call { display: none; }
+  .client-row details, .client-expand, .client-call, .finding-table .client-call { display: none; }
   .client-print { display: block; white-space: pre-line; }
   .client-row { break-inside: avoid; }
   .topbar, .sidebar, .skip-link, footer { display: none; }

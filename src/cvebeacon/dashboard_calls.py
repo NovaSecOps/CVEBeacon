@@ -8,12 +8,13 @@ from flask import abort, current_app, g, redirect, render_template, request, url
 
 from . import client_calls as calls, restore_marker
 from .dashboard import _text, requires
-from .errors import ConfigurationError, StateError
+from .errors import CVEBeaconError, ConfigurationError
 from .locking import OperationLock
 from .sources.common import cve_id
 from .watch.records import canonical_json
 
 PERMISSIONS = ("view", "report")
+READ_ERRORS = (CVEBeaconError, sqlite3.Error, OSError, ValueError, TypeError)
 
 
 def attach(config, users, scan, data, rows, now):
@@ -31,7 +32,7 @@ def attach(config, users, scan, data, rows, now):
     try:
         with closing(users._connect(create=False)) as db:
             results = calls.calls(scan, data, config, db, groups, now)
-    except (StateError, sqlite3.Error, OSError, ValueError, TypeError):
+    except READ_ERRORS:
         results = {p: dict(error=calls.UNAVAILABLE) for p in groups}
     for i, (target, matches) in enumerate(groups.items()):
         call = results[target]
@@ -102,7 +103,7 @@ def register(app, config, users, store, snapshot, clock):
                     data = snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=scan)
                     try:
                         call = calls.calls(scan, data, config, db, [target], now)[target]
-                    except (StateError, sqlite3.Error, OSError, TypeError, ValueError):
+                    except READ_ERRORS:
                         return conflict(calls.UNAVAILABLE)
                 if "error" in call:
                     return conflict(call["error"])
@@ -113,6 +114,8 @@ def register(app, config, users, store, snapshot, clock):
                         name = call["entry"]["name"]
                         return conflict(f"{name} took this call. Check with {name} before calling.")
                     return conflict()
+                if app.extensions["account_sessions"].get(g.sid) is not g.entry:
+                    abort(403)
                 calls.save(db, call, actor, action, client, cve, now)
         finally:
             lock.release()

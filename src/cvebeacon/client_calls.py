@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from .client_archive import archive_versions
 from .errors import ConfigurationError, StateError
 from .finding_decisions import decision_identity
 from .sources.common import cve_id
@@ -14,6 +15,7 @@ from .watch.chain import chain_hash, decode_text
 from .watch.records import canonical_json
 from .watch.store import WatchStore
 from .watch.users import AUDIT_CHAIN_FIELDS, append_audit_row, validate_username
+from .web_assets import client_key
 
 UNAVAILABLE = "Could not check client calls. Ask your team before calling."
 CHECK_SCAN = "Check the latest scan before recording a call."
@@ -37,7 +39,7 @@ def _digest(value):
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
-def scopes(scan, data, pairs):
+def scopes(scan, data, pairs, config):
     """Match the indexed scan rows against unfiltered, source-visible summaries."""
     latest, attempt = data["latest"], data["attempt"]
     if (not latest or latest["status"] != "completed" or data["unfinished"] or data["inventory_incomplete"]
@@ -62,6 +64,7 @@ def scopes(scan, data, pairs):
                 expected[target].add(asset)
     members = defaultdict(dict)
     blocked = set()
+    archives = archive_versions(config.inventory_directory)
     rows = scan.execute(f"""SELECT f.identifier,f.asset_id,f.advisory_id,f.applicability,
            c.client_key,c.client,r.run_id,r.detail FROM scan_findings f
         LEFT JOIN scan_asset_clients c USING(run_id,asset_id)
@@ -84,6 +87,9 @@ def scopes(scan, data, pairs):
                 or decision_identity(live, {}) != identity or row["finding"].get("invalid_details")):
             blocked.add(target)
             continue
+        # A new upload can reuse a removed name and all its asset IDs without a restore.
+        if archives and (history := archives.get(client_key(label))):
+            continuity = _digest((continuity, history))
         members[target][asset] = (advisory, status, continuity)
     return {p: m for p, m in members.items() if p not in blocked and m.keys() == expected[p]}
 
@@ -160,7 +166,7 @@ def _gaps(scan, earlier, members):
 
 def calls(scan, data, config, db, pairs, now):
     result = {p: dict(error=CHECK_SCAN) for p in pairs}
-    members = scopes(scan, data, pairs)
+    members = scopes(scan, data, pairs, config)
     if not members:
         return result
     entries = _entries(db, members, now)

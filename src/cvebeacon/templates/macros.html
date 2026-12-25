@@ -97,11 +97,15 @@ path = "inventory.csv"</pre>
 {% if row.call_error %}<p class="client-call muted">Client call · {{ row.call_error }}</p>
 {% elif c %}
 {% set context = c.client ~ ' · ' ~ c.cve %}
-<div class="client-call break"{% if not row.repeat %} id="{{ c.anchor }}" tabindex="-1"{% endif %}>
-<strong>Client call</strong> · {{ c.client }} · <span class="nowrap">{{ c.cve }}</span> · {{ c.count }} matching asset{{ '' if c.count == 1 else 's' }}
+<div class="client-call break{% if not c.entry %} call-compact{% endif %}"{% if not row.repeat %} id="{{ c.anchor }}" tabindex="-1"{% endif %}>
+<div class="call-summary">
+<span class="call-label"><strong>Client call</strong> · </span>{{ c.client }}
+<span{% if row.key[1]|upper == c.cve %} class="call-label"{% endif %}> · <span class="nowrap">{{ c.cve }}</span></span>
+<span{% if c.count == 1 %} class="call-label"{% endif %}> · {{ c.count }} matching asset{{ '' if c.count == 1 else 's' }}</span>
 {% if c.more and not row.repeat %} · <a href="{{ url_for('findings', client=c.client, exact_cve=c.cve) }}">View all matches</a>{% endif %}
 <div>{% if c.state == 'empty' %}Unclaimed{% if c.entry %}<br>{{ 'Earlier claim' if c.entry.state == 'taken' else 'Earlier call' }}{% endif -%}
 {% else %}{{ 'Calling' if c.state == 'taken' else 'Spoke to client' }}{% endif %}{% if c.entry %} · {{ c.entry.name }} · <span class="nowrap">{{ watch_stamp(c.entry.at) }}</span>{% endif %}</div>
+</div>
 {% if row.repeat %}<a href="#{{ c.anchor }}">Go to client call<span class="visually-hidden"> {{ context }}</span></a>
 {% else %}
 {% if c.reason %}<div class="muted">{{ c.reason }}</div>{% endif %}
