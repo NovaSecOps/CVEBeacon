@@ -10,7 +10,7 @@ from .client_archive import archive_versions
 from .errors import ConfigurationError, StateError
 from .finding_decisions import decision_identity
 from .sources.common import cve_id
-from .state import StateStore
+from .state import _SUMMARY_FLAGS, StateStore
 from .watch.chain import chain_hash, decode_text
 from .watch.records import canonical_json
 from .watch.store import WatchStore
@@ -92,7 +92,11 @@ def scopes(scan, data, pairs, config):
             continue
         # A new upload can reuse a removed name and all its asset IDs without a restore.
         archive = archives.get(client_key(label), "") if archives else ""
-        members[target][asset] = advisory, status, continuity, archive
+        # Watch checks its own lists and scores. Add what only the scan knows.
+        vuln = row["finding"]["vulnerability"]
+        listed = [name for name in (("vulncheck_kev",) if config.watch.enabled else _SUMMARY_FLAGS) if vuln.get(name)]
+        risk = canonical_json([listed, None if config.watch.enabled else vuln.get("cvss_score")])
+        members[target][asset] = advisory, status, continuity, archive, risk
     return {p: m for p, m in members.items() if p not in blocked and m.keys() == expected[p]}
 
 
@@ -183,8 +187,8 @@ def calls(scan, data, config, db, pairs, now):
             result[p] = dict(error=UNAVAILABLE)
             continue
         archive = next(iter(assets.values()))[3]
-        proof = dict(run=run, scope=_digest(assets), archive=archive,
-                     watch=_digest(revisions[p[1]]), prior=entry.get("id", 0))
+        proof = dict(run=run, scope=_digest({a: m[:4] for a, m in assets.items()}), archive=archive,
+                     watch=_digest([revisions[p[1]], sorted({m[4] for m in assets.values()})]), prior=entry.get("id", 0))
         call = result[p] = dict(proof=proof, state="empty", count=len(assets), members=assets,
                                 check=result[p]["error"], paused=data["unfinished"])
         if not entry or entry["state"] == "cleared":
@@ -199,7 +203,7 @@ def calls(scan, data, config, db, pairs, now):
         if entry["scope"] != proof["scope"]:
             call["reason"] = "Matching assets changed."
         elif entry["watch"] != proof["watch"]:
-            call["reason"] = "Watch changed. Check the latest details."
+            call["reason"] = "The CVE details changed. Check them before contacting the client again."
         elif entry["state"] == "taken" and entry["age"] >= timedelta(days=1):
             call["reason"] = "The claim expired after 24 hours."
         else:

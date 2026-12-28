@@ -147,6 +147,45 @@ def test_history_takes_precedence_over_version_order(installed):
     assert not warning and [r["role"] for r in rows[:3]] == ["Current", "Older", "Previous"]
 
 
+def test_second_update_to_the_same_version(installed):
+    """After a manual return, the same version can be installed again. The newest record counts."""
+    worker, config, folder = installed
+    archive = worker.policy.prefix / "transactions"
+    record = json.loads((archive / ("3" * 32 + ".json")).read_text(encoding="utf-8"))
+    for key, old, day in (("a", "0.1.1", 1), ("b", "0.1.0", 2)):
+        u.atomic_json(archive / (key * 32 + ".json"),
+                      record | {"id": key * 32, "old": old, "time": f"2026-01-0{day}T12:00:00+00:00"})
+    rows, warning = versions.inventory(config.config_path)
+    assert warning is None and [r["role"] for r in rows] == ["Current", "Previous", "Older", "Kept"]
+    assert rows[0]["date"] == "2026-01-03"
+    queue(worker)
+    assert worker.apply(from_request=True)["result"] == "removed" and not folder.exists()
+
+
+def test_unreadable_history_is_not_an_empty_history(installed):
+    worker, config, folder = installed
+    archive = worker.policy.prefix / "transactions"
+    archive.chmod(0)
+    try:
+        if os.access(archive, os.R_OK):
+            pytest.skip("this account can read every folder")
+        rows, warning = versions.inventory(config.config_path)
+    finally:
+        archive.chmod(0o755)
+    assert warning == versions.UNCLEAR and not any(row["release_id"] for row in rows)
+
+
+@pytest.mark.parametrize("name", ["claimed", "archive"])
+def test_leftover_of_a_stopped_updater_does_not_block_removal(installed, name):
+    worker, config, folder = installed
+    leftover = {"claimed": config.config_path.parent / (".claimed-update-" + "0" * 32),
+                "archive": worker.policy.prefix / "transactions" / (".update-" + "0" * 32)}[name]
+    leftover.write_bytes(b"{")
+    queue(worker)
+    assert worker.apply(from_request=True)["result"] == "removed"
+    assert not folder.exists() and leftover.exists()
+
+
 @pytest.mark.parametrize("kind", ["extra", "wrong", "missing", "ambiguous", "linked", "fake-site",
                                   "adopted", "special", "hardlink", "writable", "newer"])
 def test_not_offered_even_before_review(installed, kind):
@@ -198,17 +237,17 @@ def test_link_must_have_program_owner(installed, monkeypatch):
     link = folder / ".venv/bin/python"
     link.symlink_to("python3")
     assert versions.selected(config.config_path, folder.name)
-    original = Path.lstat
+    original = os.lstat
 
-    def different_owner(path):
-        info = original(path)
-        if path != link:
+    def different_owner(path, **kwargs):
+        info = original(path, **kwargs)
+        if Path(path) != link:
             return info
         return os.stat_result((*info[:4], info.st_uid + 1, *info[5:]), vars_for_stat)
 
     details = link.lstat()
     vars_for_stat = {"st_blocks": details.st_blocks, "st_ctime_ns": details.st_ctime_ns}
-    monkeypatch.setattr(Path, "lstat", different_owner)
+    monkeypatch.setattr(os, "lstat", different_owner)
     assert not versions.selected(config.config_path, folder.name)
 
 
@@ -237,6 +276,7 @@ def test_list_and_remove_only_after_same_session_review(installed, capsys):
     assert submit(client, "/updates/remove", **form).status_code == 400 and not path.exists()
     review = submit(client, "/updates/remove", version="0.1.1")
     assert "releases/0.1.1" in review.text and "without following" in review.text
+    assert "cron entry, service or script" in review.text
     assert str(versions.selected(config.config_path, folder.name)["bytes"]) in review.text
     assert "reinstall the matching version" in review.text and not path.exists()
     assert submit(client, "/updates/remove", **form).status_code == 303
@@ -253,7 +293,7 @@ def test_list_and_remove_only_after_same_session_review(installed, capsys):
 
 
 @pytest.mark.parametrize("case", ["file", "edit", "link", "hardlink", "mount", "writable", "journal",
-                                  "invalid", "duplicate", "missing-previous", "claimed", "current", "busy", "receipt"])
+                                  "invalid", "duplicate", "missing-previous", "current", "busy", "receipt"])
 def test_service_rechecks_under_update_lock(installed, case, monkeypatch):
     worker, config, folder = installed
     prefix = worker.policy.prefix
@@ -281,8 +321,6 @@ def test_service_rechecks_under_update_lock(installed, case, monkeypatch):
         u.atomic_json(archive / ("a" * 32 + ".json"), item | {"id": "a" * 32})
     elif case == "missing-previous":
         folder.with_name("0.1.2").rename(prefix / "saved")
-    elif case == "claimed":
-        (config.config_path.parent / ".claimed-update-other").touch()
     elif case == "current":
         u.switch(prefix, folder)
     elif case == "receipt":

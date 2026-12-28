@@ -382,6 +382,8 @@ sudo ln -sT releases/0.8.0 /opt/cvebeacon/previous-link &&
   sudo mv -Tf /opt/cvebeacon/previous-link /opt/cvebeacon/current
 ```
 
+For 0.9.0 or earlier, remove `client_contacts` from `[dashboard]` in the kept configuration.
+These versions refuse to start with it, even when it is `false`.
 Confirm the selected version again (`cvebeacon --version` from 0.4.0).
 Run `cvebeacon --config CONFIG doctor` in the service environment. Expect exit `0`
 without warnings. With inventory look for `"state": "ok"`. For Watch alone check
@@ -958,12 +960,16 @@ The list shows the update date in UTC (folder date if unavailable) and estimated
 disk use in bytes. Shared storage and open files can change how much space
 you get back. **Previous** comes from the successful update to **Current**.
 If that record is absent, the updater protects the next lower installed
-version. Unreadable history blocks removal.
+version. If a version was installed twice, its latest update counts.
+Unreadable history blocks removal.
 The counts under **Current status** describe the last update.
 
 Updates never remove old versions. With updates enabled and the request
 service installed, an account administrator can choose **Review removal**
 for one **Older** version. Check the folder and size before confirming.
+Point your own cron entries, services and scripts to `/opt/cvebeacon/current` first.
+Those that name the removed folder stop working, and CVEBeacon does not look for them.
+`schedule install` writes the version folder into cron. Run it again after an update.
 The service checks the installation again under the update lock. An older
 service refuses the request. Check **Updates** and the service log for the result.
 

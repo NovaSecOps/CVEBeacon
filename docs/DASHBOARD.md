@@ -303,7 +303,8 @@ On **Findings**, refresh the page and look above **Evidence and assessment**.
    if you cannot reach the client. A claim expires after 24 hours.
 2. Choose **Client contacted** only when the client has been told, for
    example by phone or email. An attempt alone does not count. You can
-   record it later without claiming it first. The time shown is when you
+   record it later without claiming it first, while the CVE is still listed
+   for that client. The time shown is when you
    saved the entry. CVEBeacon sends nothing.
 3. Use **Undo entry** for a mistake. Only the person who claimed the contact
    can finish it. You can release your own claim or undo your own entry.
@@ -315,8 +316,10 @@ One entry covers one named client and one exact CVE across all matching
 assets, including dismissed findings. **View all matches** removes other filters.
 Unassigned assets and advisories without a single clear CVE have no buttons.
 
-A newer scan with the same matches and Watch data keeps the entry. When
-either changes, check the earlier contact under **Unclaimed** before contacting
+A newer scan with the same matches and CVE details keeps the entry. The details
+come from Watch. With Watch off they are the CVSS score and the CISA, EU and
+VulnCheck KEV listings from the scan. With Watch on, only VulnCheck comes from the scan.
+When matches or details change, check the earlier contact under **Unclaimed** before contacting
 the client again. Even a revised CISA deadline can move an entry there. Watch can also
 receive a score or an exploitation listing before the full CVE record.
 EPSS and routine timestamp changes alone leave entries in place.

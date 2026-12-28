@@ -310,9 +310,38 @@ def test_watch_listing_before_base_record(team, source):
     else:
         watch.replace_kev(source.removesuffix("_kev"), {CVE: KEVFields("2026-12-21")}, catalogs=sources)
     page = client.get("/findings").text
-    assert "Earlier contact · admin" in page and "Watch changed" in page
+    assert "Earlier contact · admin" in page and "The CVE details changed" in page
     assert client.post(URL, data=old).status_code == 409
     assert "Contacting · admin" in submit(client)
+
+
+@pytest.mark.parametrize("worse", [{"cisa_kev": True}, {"eu_kev": True}, {"vulncheck_kev": True}, {"cvss_score": 9.9}])
+def test_scan_finds_a_higher_risk_without_watch(team, monkeypatch, worse):
+    config, store, _, _, _ = team
+    monkeypatch.setenv("VULNCHECK_API_TOKEN", "test")
+    client = signed_in(config)
+    submit(client, "recorded")
+    store.record_scan([observation()])
+    assert "Contacted · admin" in client.get("/findings").text
+    store.record_scan([observation(**worse)])
+    page = client.get("/findings").text
+    assert "Earlier contact · admin" in page and "The CVE details changed" in page
+    assert "Contacted · admin" in submit(client, "recorded")
+
+
+def test_watch_and_scan_do_not_report_one_change_twice(team, monkeypatch):
+    config, store, _, _, _ = team
+    monkeypatch.setenv("VULNCHECK_API_TOKEN", "test")
+    sources = ("nvd", "cisa_kev")
+    watch = WatchStore(config.watch.database)
+    watch.apply_view_policy(sources)
+    watch.replace_kev("cisa", {CVE: KEVFields("2026-12-21")}, catalogs=sources)
+    client = signed_in(replace(config, watch=replace(config.watch, enabled=True, sources=sources)))
+    submit(client, "recorded")
+    store.record_scan([observation(cisa_kev=True)])
+    assert "Contacted · admin" in client.get("/findings").text
+    store.record_scan([observation(cisa_kev=True, vulncheck_kev=True)])  # Watch has no VulnCheck list.
+    assert "Earlier contact · admin" in client.get("/findings").text
 
 
 def test_only_untouched_calls_use_compact_controls(team):
@@ -350,7 +379,7 @@ def test_watch_changes_and_unavailable(team):
     watch.apply_view_policy(sources)
     submit(client, "recorded")
     watch.upsert_nvd([record(CVE, cvss=())], catalogs=sources)
-    assert "Watch changed" in client.get("/findings").text
+    assert "The CVE details changed" in client.get("/findings").text
     submit(client)
     watch.replace_epss([(CVE, .7, .9, date(2026, 12, 21))])
     page = client.get("/findings")
@@ -361,7 +390,7 @@ def test_watch_changes_and_unavailable(team):
     assert "Earlier claim · admin" in client.get("/findings").text
     submit(client, "recorded")
     watch.replace_kev("cisa", {CVE: KEVFields("2026-12-21")}, catalogs=sources)
-    assert "Watch changed" in client.get("/findings").text
+    assert "The CVE details changed" in client.get("/findings").text
     assert "Client contact" not in client.get("/watch/cve/" + CVE).text
     watch.apply_view_policy(("nvd",))
     assert URL not in client.get("/findings").text
