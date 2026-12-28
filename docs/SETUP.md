@@ -121,7 +121,8 @@ Create the administrator with a unique password of at least 12 characters and si
 2. Open a saved list and choose **Run a scan now for all clients**. Wait for the result. Check **Clients**
    for affected advisories and incomplete checks, then **Findings** for reasons.
 3. **Configuration → Alert channels → Guided setup**. Choose a destination,
-   review, save and send a test. Check that it arrived.
+   review, save and test it. For [Jira](WATCH.md#jira), select **Check Jira access**.
+   No ticket is created. For other channels check that the message arrived.
 4. **Configuration → Alert rules**. Name a rule, include a condition and select
    the channel. Review and save. **Operations → Watch run** sets the starting
    point. Later runs check for changes, including products outside your inventory.
@@ -183,8 +184,9 @@ before starting the dashboard. Keep the configuration the wizard wrote.
    presets cover Gmail, Microsoft 365 SMTP, Microsoft 365 Graph, and a custom
    SMTP server. Webhook URLs are checked for the right scheme and host while
    you type. ntfy suggests a random topic and warns that ntfy.sh topics are
-   public unless protected. After writing, the wizard offers a test message per
-   channel.
+   public unless protected. [Jira](WATCH.md#jira) needs an HTTPS site, project key,
+   issue type and sign-in method. After saving, the wizard offers to test each
+   channel. Jira checks access. Other channels send a message.
 8. **Schedule.** Choose fixed times (default `07:00,19:00`) or an interval in
    hours, and what the schedule runs (`scan`, `watch`, or `both`). `both` is
    scheduled as the single ordered `run` command. The exact command is shown

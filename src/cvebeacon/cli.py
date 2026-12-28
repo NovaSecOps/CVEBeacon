@@ -209,7 +209,7 @@ def _parser() -> argparse.ArgumentParser:
         help="also retry failed deliveries and reset their attempt count",
     )
     notify_sub = watch_notify.add_subparsers(dest="notify_command")
-    notify_test = notify_sub.add_parser("test", help="send one labelled test message")
+    notify_test = notify_sub.add_parser("test", help="check Jira access or send one labelled test message")
     notify_test.add_argument("channel")
     watch_sub.add_parser("status", help="show watch database cursors and counts")
     watch_events = watch_sub.add_parser("events", help="list stored watch alert events")
@@ -797,7 +797,11 @@ def _run_watch(args, config: AppConfig) -> int:
         with HttpClient(config.http) as http:
             if getattr(args, "notify_command", None) == "test":
                 outcome = send_test(config, http, args.channel)
-                from .watch.delivery import format_recipient_results
+                from .watch.delivery import format_recipient_results, jira_test_result
+
+                if outcome.type == "jira":
+                    print(jira_test_result(outcome))
+                    return 0 if outcome.ok else 3
 
                 recipient_line = format_recipient_results(outcome.recipients)
                 if outcome.ok:

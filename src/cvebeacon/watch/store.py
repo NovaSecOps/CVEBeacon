@@ -3279,8 +3279,9 @@ class WatchStore:
         include_ambiguous: bool = False,
         limit: int = DELIVERY_SELECT_LIMIT,
         event_ids: Iterable[int] | None = None,
+        include_initial: bool = False,
     ) -> tuple[DeliveryEvent, ...]:
-        """Return non-initial deliveries one channel may send now, oldest first.
+        """Return deliveries one channel may send now, oldest first.
 
         Initial rows are handled by :meth:`claim_initial_digest` and
         :meth:`claim_initial_chunk`, which keep the backlog out of memory.
@@ -3301,13 +3302,14 @@ class WatchStore:
             "SELECT e.id,e.rule,e.cve_id,e.kind,e.reasons_json,e.details_json,"
             "e.initial,e.created_at,d.status "
             "FROM watch_event e JOIN watch_delivery d ON d.event_id=e.id "
-            "WHERE d.channel=? AND e.initial=0 AND ("
+            "WHERE d.channel=? AND (e.initial=0 OR ?) AND ("
             "d.status='pending' OR "
             "(d.status='failed' AND d.attempts < ? AND " + _RETRY_DUE_SQL + ") OR "
             "(d.status='ambiguous' AND ?))"
         )
         parameters: list[Any] = [
             channel,
+            include_initial,
             DELIVERY_MAX_ATTEMPTS,
             current.isoformat(),
             current.isoformat(),
@@ -3318,7 +3320,8 @@ class WatchStore:
             parameters.extend(selected)
         with self.read() as db:
             found = db.execute(
-                base + " ORDER BY e.created_at, e.id LIMIT ?",
+                base + (" ORDER BY e.initial, e.created_at, e.id LIMIT ?" if include_initial
+                        else " ORDER BY e.created_at, e.id LIMIT ?"),
                 (*parameters, limit),
             ).fetchall()
             marks = self._reported_marks_in(
@@ -3688,12 +3691,25 @@ class WatchStore:
             )
             return cursor.rowcount == 1
 
+    def jira_key(self, cve_id: str, destination: str) -> str | None:
+        """Keep a confirmed key even while Jira's search index is catching up."""
+        with self.read() as db:
+            row = db.execute(
+                "SELECT json_extract(j.value, '$[1]') FROM watch_event e, "
+                "json_each(e.details_json, '$.jira') j WHERE e.cve_id=? "
+                "AND json_extract(j.value, '$[0]')=? ORDER BY e.id DESC LIMIT 1",
+                (cve_id, destination),
+            ).fetchone()
+        return row[0] if row else None
+
     def claim_delivery(
         self,
         event_ids: Iterable[int],
         channel: str,
         *,
         statuses: Sequence[str] = ("pending", "failed", "ambiguous"),
+        jira_cve: str | None = None,
+        jira_channels: Sequence[str] = (),
     ) -> bool:
         """Atomically move this run's rows to ``sending``.
 
@@ -3715,6 +3731,23 @@ class WatchStore:
         allowed_placeholders = ",".join("?" for _ in allowed)
         try:
             with self.transaction() as db:
+                if jira_cve:
+                    # Different rules can claim different events for the same ticket.
+                    # Don't race another sender or bypass an unresolved create.
+                    waiting = db.execute(
+                        "SELECT d.status,d.updated_at FROM watch_delivery d "
+                        "JOIN watch_event e ON e.id=d.event_id WHERE e.cve_id=? "
+                        "AND d.status IN ('sending','ambiguous') AND d.channel IN ("
+                        + ",".join("?" for _ in jira_channels) + ")",
+                        (jira_cve, *jira_channels),
+                    )
+                    current = _clock_value(self._clock)
+                    cutoff = current - timedelta(minutes=5)
+                    # A later time was saved while the clock was ahead.
+                    ahead = current + timedelta(seconds=DELIVERY_RECOVERY_SECONDS)
+                    if any(row["status"] == "sending" or "ambiguous" not in allowed
+                           or cutoff < datetime.fromisoformat(row["updated_at"]) <= ahead for row in waiting):
+                        return False
                 changed = 0
                 # Keep each statement well below SQLite's variable limit while
                 # still claiming the whole group in one transaction.
@@ -3754,6 +3787,7 @@ class WatchStore:
         *,
         error: str | None = None,
         attempts_limit: int | None = None,
+        jira_ticket: tuple[str, str] | None = None,
     ) -> int:
         """Move delivery rows through the state machine in one transaction.
 
@@ -3820,6 +3854,11 @@ class WatchStore:
                         (status, now, now, identifier, channel, *allowed),
                     )
                 changed += cursor.rowcount
+                if cursor.rowcount and status == "sent" and jira_ticket:
+                    db.execute(
+                        "UPDATE watch_event SET details_json=json_set(details_json, ?, json(?)) WHERE id=?",
+                        (f'$.jira."{channel}"', canonical_json(jira_ticket), identifier),
+                    )
         return changed
 
     def delivery_status(

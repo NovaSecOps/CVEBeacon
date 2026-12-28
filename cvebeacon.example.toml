@@ -90,6 +90,19 @@ overlap_minutes = 15
 # to = ["security@example.invalid"]
 # format = "html"               # text (default) or html
 
+# Add "tickets" to a rule to open one ticket per CVE. See docs/WATCH.md#jira.
+# [watch.channels.tickets]
+# type = "jira"
+# site = "https://jira.example.invalid/jira"
+# project = "OPS"
+# issue_type = "Task"
+# auth = "bearer"               # personal access token on Data Center or Server 8.14+
+# token_file = "secrets/jira-token"
+# labels = ["triage"]
+# comment_updates = false
+# For Cloud use auth = "cloud" and username = "alerts@example.invalid".
+# For older Server use auth = "basic", username and a password in the token file.
+
 # Optional local backups. See docs/BACKUP.md.
 [backup]
 # Relative to this configuration file; disabled to use the state database's

@@ -29,6 +29,8 @@ def enum_contracts():
             contracts[f"watch.channels.{kind}.format"] = ("enum", choices)
         if "security" in keys:
             contracts[f"watch.channels.{kind}.security"] = ("enum", channels.SMTP_SECURITY)
+        if "auth" in keys:
+            contracts[f"watch.channels.{kind}.auth"] = ("enum", channels.JIRA_AUTH)
         if "priority" in keys:
             contracts[f"watch.channels.{kind}.priority"] = ("enum", tuple(range(1, 6) if kind == "ntfy" else range(-2, 11)))
     return contracts
@@ -52,6 +54,7 @@ def test_discovered_enum_sites_have_field_contracts():
         ("channels", "_common", "MESSAGE_FORMATS"): [f"watch.channels.{kind}.format" for kind, keys in channels.TYPE_KEYS.items() if "format" in keys and kind != "teams_bot"],
         ("channels", "_common", "TEAMS_BOT_FORMATS"): ["watch.channels.teams_bot.format"],
         ("channels", "_parse_smtp", "SMTP_SECURITY"): ["watch.channels.smtp.security"],
+        ("channels", "_parse_jira", "JIRA_AUTH"): ["watch.channels.jira.auth"],
         ("channels", "parse_channels", "CHANNEL_TYPES"): [f"watch.channels.{kind}.type" for kind in channels.CHANNEL_TYPES],
         ("catalog", "canonical_language", "SUPPORTED_LANGUAGES"): ["watch.language", *[f"watch.channels.{kind}.language" for kind in channels.CHANNEL_TYPES]],
         ("rules", "_rule_old_cves", "OLD_CVES_MODES"): ["watch.rules.old_cves"],

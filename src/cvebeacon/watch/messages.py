@@ -151,7 +151,24 @@ def _teams_client(value: str) -> str:
     return _escape_markdown(html_module.escape(value, quote=True))
 
 
+# Some Jira v2 text fields still use the wiki renderer. Neutralize its
+# delimiters in untrusted values only, leaving the built-in links intact.
+# Keep a character where Jira gives it no meaning, such as my_file or "Foo: bar".
+_JIRA_MARKUP = re.compile(
+    r"[\[\]{}!*+^~|#\\`]|(?<!\w)[_@]|_(?!\w)|<(?=[A-Za-z/!?])|\?(?=\?)|(?<=\?)\?"
+    r"|:(?![\s\d]|$)|;(?=\))"
+)
+
+
+def _jira_text(value: str) -> str:
+    text = re.sub(r"(?i)\b(h[1-6]|bq)\.", r"\1．", _clean(value))
+    text = re.sub(r"\(([/xiyn]|on|off|flag|flagoff)\)", r"（\1）", text)  # Jira icons.
+    return re.sub(r"(?<!\w)-|-(?!\w)", "‐", _JIRA_MARKUP.sub(lambda match: chr(ord(match[0]) + 0xFEE0), text))
+
+
 def _client_escape(style: str):
+    if style == "jira":
+        return _jira_text
     if style == STYLE_SLACK:
         return _slack_client
     if style == STYLE_MARKDOWN:
@@ -184,6 +201,8 @@ def _unassigned_line(
 
 def _dynamic(value: Any, style: str, limit: int | None = None) -> str:
     text = _clean(value, limit)
+    if style == "jira":
+        return _jira_text(text)
     if style == STYLE_SLACK:
         return _escape_slack(text)
     if style == STYLE_DISCORD:
@@ -1378,6 +1397,26 @@ def build_messages(
     body_limit = limit - 300 if chat else limit
     with_html = format == "html" and channel_type in EMAIL_CHANNELS
     ordered = sort_events(events)
+    if channel_type == "jira":
+        by_cve = {}
+        for event in sorted(ordered, key=lambda event: event.initial):  # News before the backlog.
+            if event.kind not in NOTICE_KINDS:
+                by_cve.setdefault(event.cve_id, []).append(event)
+        tickets = []
+        for cve, group in by_cve.items():
+            lines = []
+            for block in _group_events(group, STYLE_PLAIN, catalog):
+                facts = _event_facts(block, names, catalog, language, clients, unassigned_assets)
+                lines.extend(_event_lines(facts, "jira", catalog))
+            # Jira shows the summary as plain text.
+            summary = _clean(f"{cve} {_clean(group[0].view.description, 250)}")
+            # Jira also runs on Java versions that count UTF-16 code units.
+            summary = summary.encode("utf-16-le")[:510].decode("utf-16-le", "ignore")
+            body = "\n".join(lines)
+            if len(body.encode("utf-16-le")) > 64000:
+                body = body.encode("utf-16-le")[:63998].decode("utf-16-le", "ignore") + "…"
+            tickets.append(OutgoingMessage(tuple(e.event_id for e in group), summary, body, body))
+        return tuple(tickets)
     notices = _sorted_notices(ordered)
     normal = tuple(
         event

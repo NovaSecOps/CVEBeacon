@@ -295,6 +295,7 @@ def _channel_step(config: AppConfig, jobs, viewer: Viewer) -> Step:
             _link(viewer, "view", "operations.index", "Open Operations", None),
         )
     names = {channel.name for channel in enabled}
+    jira = {channel.name for channel in enabled if channel.type == "jira"}
     latest = {}
     for job in jobs:
         if job.operation != "notify-test" or not job.argv:
@@ -319,6 +320,8 @@ def _channel_step(config: AppConfig, jobs, viewer: Viewer) -> Step:
             f'"{name}" accepted a test message on {_job_stamp(latest[name])}. '
             "Accepted means the service took it; check that it arrived."
         )
+        if name in jira:
+            detail = f'Jira access checked for "{name}" on {_job_stamp(latest[name])}. No ticket was created.'
         if len(enabled) > 1:
             detail += f" {len(tested)} of {len(enabled)} channels tested."
         if failed:
@@ -347,7 +350,7 @@ def _channel_step(config: AppConfig, jobs, viewer: Viewer) -> Step:
     return _step(
         "channel", CHANNEL_TITLE, "todo",
         f'Channel "{name}" is set up, but there is no recent test on record.',
-        _link(viewer, "test_channel", "operations.channel_test_form", "Send a test",
+        _link(viewer, "test_channel", "operations.channel_test_form", "Check Jira access" if name in jira else "Send a test",
               "Ask someone who may send tests.",
               values={"name": name}, fallback="operations.index") if config.watch.enabled else (None, None, None),
     )

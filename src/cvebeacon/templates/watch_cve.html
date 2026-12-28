@@ -182,7 +182,7 @@
   <td role="cell" data-label="Reasons">{{ row.event.reasons | join('; ') }}</td>
   <td role="cell" data-label="Published">{{ day(row.event.published) }}</td>
   <td role="cell" data-label="First stored in Watch">{{ day(row.event.first_seen) }}</td>
-  <td role="cell" data-label="Deliveries">{{ deliveries(row.deliveries) }}</td>
+  <td role="cell" data-label="Deliveries">{{ deliveries(row.deliveries, row.tickets) }}</td>
 </tr>{% else %}<tr role="row"><td role="cell" colspan="8">No stored events for this CVE.</td></tr>{% endfor %}</tbody>
 {% endcall %}
 {% endcall %}
