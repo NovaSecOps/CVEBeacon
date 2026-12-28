@@ -613,18 +613,21 @@ def client_progress():
     days = _text(request.args, "days") or "30"
     day = _date_filter("date")
     current_month = datetime.now(UTC).date().replace(day=1)
+    last_month = (current_month - timedelta(days=1)).isoformat()[:7]
+    client = _text(request.args, "client", required="client" in request.args, limit=120)
     month = None
     if "month" in request.args:
         try:
             month = date.fromisoformat(_text(request.args, "month") + "-01")
+            if month.isoformat()[:7] != request.args["month"] or month > current_month:
+                raise ValueError
         except ValueError:
-            abort(400)
-        if month.isoformat()[:7] != request.args["month"] or month > current_month:
-            abort(400)
+            return render_template("client_progress.html", report=None, selection={}, client=client,
+                                   current_month=current_month.isoformat()[:7], last_month=last_month,
+                                   month_error="Choose the current month or an earlier one (YYYY-MM)."), 400
     oldest = _text(request.args, "oldest")
     printing = _text(request.args, "print")
     excel = _text(request.args, "excel")
-    client = _text(request.args, "client", required="client" in request.args, limit=120)
     if excel and (excel != "yes" or not client or not month or month == current_month or printing):
         abort(400)
     if (days not in {"7", "30", "90"} or printing not in {"", "yes"} or oldest not in {"", "yes"}
@@ -654,7 +657,7 @@ def client_progress():
         selection = {"oldest": "yes"} if oldest else {"date": report.get("target") if report else None}
     return render_template("client_progress.html", report=report, selection=selection, count=count,
                            month_name=f"{month:%B %Y}" if month else "", in_progress=in_progress,
-                           last_month=(current_month - timedelta(days=1)).isoformat()[:7],
+                           current_month=current_month.isoformat()[:7], last_month=last_month,
                            current_counts=current_client_counts(config) if report and not month else None,
                            page=page, client=client, printable=bool(printing), vulncheck=vulncheck)
 

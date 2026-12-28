@@ -185,10 +185,14 @@ incomplete totals if it cannot read a finding's summary.
 
 **Recent changes** shows the recorded client and flags KEV listings from
 CISA and EU, plus VulnCheck and Shodan CVEDB when enabled.
-Recent changes and recent scan deliveries each show up to 20 lines from the
-latest 2,000 visible records. Larger lists show how many records were considered
-and the full total. **History** lists up to 200 events per page. **Older events**
-appears only when more events match.
+Home shows the newest scan first, then the highest risk. Consecutive changes
+of the same kind for one advisory in one scan share a row. **Shown** counts
+only the changes in that group. Open the group for individual changes.
+**Current findings** shows that advisory in today's inventory. Recent changes
+and recent scan deliveries each show up to 20 lines from the latest 2,000
+visible records. Larger lists show how many records were considered and the
+full total. **History** lists the individual events, up to 200 per page.
+**Older events** appears only when more events match.
 **Notification delivery** follows. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure total links to **Recent scan deliveries** only when the table
@@ -276,6 +280,43 @@ stored scan move to **Incomplete**. Older retained findings stay **Retained**.
 Starting a retry leaves that warning in place until the scan saves a result.
 
 An earlier **Not affected** result cannot rule out a current problem.
+
+### Who is calling the client?
+
+On **Findings**, check the call status above **Evidence and assessment**.
+Refresh an old tab before calling. **Unclaimed** means there is no current
+entry here. Someone may still have called. Check with the team if in doubt.
+
+1. Choose **I'll call** and wait for **Calling** with your name. If someone
+   else took the call, check with them. Use **Release call** after a missed
+   call or voicemail. An unfinished claim expires after 24 hours.
+   If your session ends while saving, sign in and check Findings again.
+2. Choose **I spoke to the client** after a conversation, with or without a
+   prior claim. Email, voicemail and internal checks do not count.
+3. Use **Undo entry** for a mistake. Only the caller can finish a claim.
+   The caller or an administrator can release a claim or undo an entry.
+
+Named accounts with `view` can see names and UTC times. Changes also need
+`report`. The default operator and administrator can make entries.
+One entry covers one named client and one exact CVE across all matching
+assets, including dismissed findings. **View all matches** removes other filters.
+Unassigned assets and advisories without a single clear CVE have no buttons.
+
+A newer scan with the same matches and Watch data keeps the entry. When
+either changes, check the earlier call under **Unclaimed** before calling
+again. Even a revised CISA deadline can move a call there. Watch can also
+receive a score or an exploitation listing before the full CVE record.
+EPSS and routine timestamp changes alone leave calls in place.
+
+Run a fresh scan after moving, renaming or restoring a client. Reusing an
+archived name and the same asset IDs does not transfer calls. A change in
+capitalization alone keeps the same client. If the original asset or its
+history no longer matches, look in **Audit** for earlier calls.
+
+**Audit** records **Call taken**, **Spoke to client** and **Call entry cleared**
+with the client and CVE. Audit exports include these actions. Protect the
+account database. The audit check cannot detect direct changes to the
+references that select current entries.
 
 ### Dismiss or reopen a finding
 
@@ -1201,7 +1242,9 @@ from **Latest**. If the date is too early, choose the oldest available scan.
 These views mark a client with no current assets **No longer in the inventory**
 when the inventory can be read. The counts still come from saved scans.
 
-**Last month** compares the previous calendar month in UTC. **Earlier** is
+Choose **Last month** for the previous calendar month in UTC. For another
+month, select **Report month** and choose **View month**. If there is no
+picker, enter `YYYY-MM`. Both options keep the selected client. **Earlier** is
 the last successful scan before the month began. **Later** is the last
 successful scan in the month. If there was no earlier scan, the first
 successful scan in the month serves as the starting point. Without two
@@ -1216,7 +1259,8 @@ successful scan for the month and warns if the latest attempt failed or is still
 Finished months exclude later scans and warnings about the latest attempt.
 Monthly reports omit today's inventory labels and links to current Findings.
 
-For a finished month, open a client and choose **Download Excel**. This
+For a finished month, choose **Excel** beside a client in the table
+or **Download Excel** on the client's page. This
 uses the same `view` permission, counts and limits as **Print this client**.
 The workbook contains only that client's results. **Summary** explains KEV
 when a list is enabled. Otherwise it says **No KEV lists enabled**.

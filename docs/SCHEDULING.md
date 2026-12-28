@@ -246,7 +246,8 @@ crontab outside the CVEBeacon schedule block.
 ```
 
 Check the command output. Exit `0` means the ZIP was written, even if
-**Reports with incomplete comparisons or shortened lists** lists names. Exit `4` means there was nothing to
+**Incomplete comparisons** or **Shortened lists** names clients. A client
+can appear on both lines. Exit `4` means there was nothing to
 compare and no ZIP. Exit `2` means an error.
 
 ### Systemd timer
@@ -276,7 +277,8 @@ WantedBy=timers.target
 Run `sudo systemctl daemon-reload` and
 `sudo systemctl enable --now cvebeacon-monthly.timer`.
 Check `journalctl -u cvebeacon-monthly.service` for the file path and
-**Reports with incomplete comparisons or shortened lists**. A written ZIP returns `0`. Systemd flags both
+both lists, **Incomplete comparisons** and **Shortened lists**.
+A written ZIP returns `0`. Systemd flags both
 `4` (nothing to compare, no ZIP) and `2` (error) as failed runs.
 
 ### Windows Task Scheduler

@@ -1,4 +1,4 @@
-{% from 'ui.html' import callout, table_wrap, applicability_badge, badge, term, explain, no_version_badge %}
+{% from 'ui.html' import button, callout, table_wrap, applicability_badge, badge, term, explain, no_version_badge %}
 {% macro inventory_notice() %}
 {% call callout('info') %}
 <p>No inventory is set up yet. {% if request.endpoint == 'overview' and managed_inventory_enabled and can('manage_inventory') %}<a href="{{ url_for('client_inventory.inventory_add') }}">Add inventory</a>.{% else %}Add a list on the <a href="{{ url_for('client_inventory.index') }}">Inventory page</a>.{% endif %} Client is optional. Alerts about public flaws still work without an inventory.</p>
@@ -93,6 +93,39 @@ path = "inventory.csv"</pre>
 
 {% macro asset_identity(asset) %}{% if asset.vendor %}{{ asset.vendor }}{% endif %}{% if asset.vendor and asset.product %} · {% endif %}{% if asset.product %}{{ asset.product }}{% endif %}{% if asset.version %}{% if asset.vendor or asset.product %} · {% endif %}Version {{ asset.version }}{% elif is_commit_only(asset) or request.endpoint == 'asset' %}{% if asset.vendor or asset.product %} · {% endif %}Version unknown{% else %}{% if asset.vendor or asset.product %} · {% endif %}{{ no_version_badge() }} <span class="muted">may be affected; confirm the version to be sure.</span>{% endif %}{% endmacro %}
 
+{% macro client_call(row, c) %}
+{% if row.call_error %}<p class="client-call muted">Client call · {{ row.call_error }}</p>
+{% elif c %}
+{% set context = c.client ~ ' · ' ~ c.cve %}
+<div class="client-call break{% if not c.entry %} call-compact{% endif %}"{% if not row.repeat %} id="{{ c.anchor }}" tabindex="-1"{% endif %}>
+<div class="call-summary">
+<span class="call-label"><strong>Client call</strong> · </span>{{ c.client }}
+<span{% if row.key[1]|upper == c.cve %} class="call-label"{% endif %}> · <span class="nowrap">{{ c.cve }}</span></span>
+<span{% if c.count == 1 %} class="call-label"{% endif %}> · {{ c.count }} matching asset{{ '' if c.count == 1 else 's' }}</span>
+{% if c.more and not row.repeat %} · <a href="{{ url_for('findings', client=c.client, exact_cve=c.cve) }}">View all matches</a>{% endif %}
+<div>{% if c.state == 'empty' %}Unclaimed{% if c.entry %}<br>{{ 'Earlier claim' if c.entry.state == 'taken' else 'Earlier call' }}{% endif -%}
+{% else %}{{ 'Calling' if c.state == 'taken' else 'Spoke to client' }}{% endif %}{% if c.entry %} · {{ c.entry.name }} · <span class="nowrap">{{ watch_stamp(c.entry.at) }}</span>{% endif %}</div>
+</div>
+{% if row.repeat %}<a href="#{{ c.anchor }}">Go to client call<span class="visually-hidden"> {{ context }}</span></a>
+{% else %}
+{% if c.reason %}<div class="muted">{{ c.reason }}</div>{% endif %}
+{% set back = row.back ~ '#' ~ c.anchor %}
+{% if c.actions %}<div class="form-actions">
+{% for action, label in c.actions.items() %}
+<form method="post" action="{{ url_for('contact') }}">
+<input type="hidden" name="csrf" value="{{ g.entry.csrf }}">
+<input type="hidden" name="client" value="{{ c.client }}">
+<input type="hidden" name="cve" value="{{ c.cve }}">
+<input type="hidden" name="action" value="{{ action }}">
+<input type="hidden" name="back" value="{{ back }}">
+<input type="hidden" name="token" value="{{ call_token(c, action, back) }}">
+{{ button(label, kind='secondary', context=context) }}
+</form>
+{% endfor %}</div>{% endif %}
+{% endif %}</div>
+{% endif %}
+{% endmacro %}
+
 {% macro finding_table(rows, vulncheck_on=false, table_id='findings', show_row_identity=false) %}
 {% call table_wrap('Findings and their evidence for ' ~ rows[0].finding.asset.asset_id if rows and not show_row_identity else 'Findings and their evidence', 'table-dense finding-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">
@@ -119,7 +152,7 @@ path = "inventory.csv"</pre>
 <p>{{ badge(row.observation_label, 'warning' if uncertain else 'neutral') }} {{ row.observation_reason }}</p>
 {% if row.coverage_reason %}<p class="break">{{ row.coverage_reason }}</p>{% endif %}</td>
 </tr>
-<tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed"><details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, uncertain=uncertain) }}</details></td></tr>
+<tr class="finding-detail-row" role="row"><td role="cell" colspan="5" headers="{{ table_id }}-advisory {{ table_id }}-applies {{ table_id }}-severity {{ table_id }}-exploited {{ table_id }}-observed">{{ client_call(row, row.call) }}<details class="row-details"><summary aria-label="Evidence and assessment for {{ f.asset.asset_id }} · {{ f.vulnerability.advisory_id or f.vulnerability.cve_id }}">Evidence and assessment</summary>{{ finding_detail(f, vulncheck_on, uncertain=uncertain) }}</details></td></tr>
 {% else %}<tr role="row"><td role="cell" colspan="5">No matching observations. This is not proof of complete vulnerability coverage.</td></tr>{% endfor %}
 </tbody>
 {% endcall %}

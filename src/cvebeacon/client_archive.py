@@ -400,6 +400,15 @@ def _archive_paths(directory, *, bounded=False, owner_only=True):
         raise StateError("archive storage changed during listing")
 
 
+def archive_versions(directory):
+    """Identify reused names without opening every archived inventory."""
+    names = {}
+    for path in _archive_paths(directory, bounded=True):
+        if match := ARCHIVE_NAME.fullmatch(path.name):
+            names.setdefault(match["key"], []).append(path.name)
+    return {key: hashlib.sha256("\n".join(sorted(values)).encode()).hexdigest() for key, values in names.items()}
+
+
 def has_archived_client(directory):
     """Allow dashboard startup after deletion of the last managed client."""
     for path in _archive_paths(directory, bounded=True):

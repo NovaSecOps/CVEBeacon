@@ -54,6 +54,48 @@ def values(book):
     return [list(sheet.values) for sheet in book]
 
 
+def test_month_table_links_download_only_the_named_client(page):
+    path, browser = page
+    store = StateStore(path)
+    names = ['North & "West" + 50% / #1', "東京, O'Brien"]
+    for stamp in (EARLY, LATE, "2025-01-01"):
+        scan(store, stamp, *(result(f"asset-{i}", f"PRIVATE-{i}", client=name) for i, name in enumerate(names)))
+    table = body(browser, month=MONTH).split("<tbody")[1].split("</tbody>")[0]
+    *rows, total = re.findall(r"<tr[^>]*>(.*?)</tr>", table, re.S)
+    assert len(rows) == 2 and "excel=yes" not in total
+    for i, row in enumerate(rows):
+        link, = [a for a in re.findall(r"<a [^>]+>Excel</a>", row) if "excel=yes" in a]
+        assert f'aria-label="Excel for {names[i]}"' in unescape(link)
+        response = browser.get(unescape(re.search(r'href="([^"]+)"', link)[1]))
+        book = load_workbook(BytesIO(response.data))
+        cells = "\n".join(str(cell) for sheet in book for line in sheet.values for cell in line)
+        assert names[i] in cells and f"PRIVATE-{i}" in cells
+        assert names[1 - i] not in cells and f"PRIVATE-{1 - i}" not in cells
+    for query in ({}, dict(month="2025-01"), dict(month=MONTH, print="yes")):
+        assert "excel=yes" not in body(browser, **query)
+
+
+def test_month_form_keeps_client_apart_from_date_and_explains_bad_input(page):
+    path, browser = page
+    name = 'East & "West"'
+    for stamp in (EARLY, LATE):
+        scan(StateStore(path), stamp, result("one", client=name))
+    for query in ({}, dict(month=MONTH)):
+        text = body(browser, client=name, **query)
+        forms = re.findall(r'<form [^>]*method="get".*?</form>', text, re.S)
+        month, = [form for form in forms if 'name="month"' in form]
+        assert 'type="month"' in month and 'max="2025-01"' in month and "YYYY-MM" in month
+        assert 'name="date"' not in month and "Last month" in month
+        assert f'name="client" value="{name}"' in unescape(month)
+        assert any('name="date"' in form and 'name="month"' not in form for form in forms)
+    for invalid in ("2025-02", "2024-1", "hello"):
+        response = browser.get(URL, query_string=dict(client=name, month=invalid))
+        assert response.status_code == 400
+        assert 'aria-invalid="true"' in response.text and "current month or an earlier one" in response.text
+        assert f'name="client" value="{name}"' in unescape(response.text)
+        assert "Scan history unavailable" not in response.text
+
+
 def test_closed_month_bytes_and_saved_rows_survive_scan_and_restore(page, monkeypatch):
     path, browser = page
     config = load_config(path.parent / "config.toml")
@@ -158,7 +200,8 @@ def test_moved_asset_keeps_history_but_each_client_has_its_own_gaps(page, capsys
             assert "Version not recorded" not in text and "Assets with incomplete checks 0" in text
             assert "Version not recorded" in body(browser, client="Birch", print=printing, **period)
     assert run(path) == 0
-    assert "Reports with incomplete comparisons or shortened lists: Birch" in capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    assert "Incomplete comparisons: Birch" in lines and "Shortened lists: None" in lines
     with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
         alder, birch = (contents(archive.read(n)) for n in sorted(archive.namelist()))
         assert b"Version not recorded" not in alder and b"CVSS 9.7" in alder and b"Birch" not in alder
@@ -175,7 +218,9 @@ def test_clients_to_check_only_lists_comparison_issues(page, capsys):
     scan(store, LATE, *common, result("new", client="Joined"), result("gap", version="unknown", client="Gap"),
          result("extra", *(f"ID-{n}" for n in range(101)), client="Cut"))
     status = run(path)
-    assert "Reports with incomplete comparisons or shortened lists: Cut, Gap, Held, Joined, Left" in capsys.readouterr().out.splitlines()
+    lines = capsys.readouterr().out.splitlines()
+    assert "Incomplete comparisons: Gap, Held, Joined, Left" in lines
+    assert "Shortened lists: Cut" in lines
     assert status == 0
 
 
@@ -271,7 +316,8 @@ def test_automatic_single_client_fallback_and_asset_examples(page, capsys):
     scan(store, LATE, *(result(f"a{i}", "SHARED") for i in range(4)))
     assert "Download Excel" in body(browser, month=MONTH)
     assert run(path) == 0
-    assert "Reports with incomplete comparisons or shortened lists: Alder" in capsys.readouterr().out
+    lines = capsys.readouterr().out.splitlines()
+    assert "Incomplete comparisons: Alder" in lines and "Shortened lists: Alder" in lines
     with ZipFile(next((path.parent / "out").glob("*.zip"))) as archive:
         filename, = archive.namelist()
         book = load_workbook(BytesIO(archive.read(filename)))
@@ -480,7 +526,7 @@ def test_batch_distinguishes_comparison_limits_from_findings(page, capsys):
             inventory.unlink()
         assert run(path, output=path.parent / str(readable)) == 0
         output = capsys.readouterr().out
-        assert "Reports with incomplete comparisons or shortened lists: None" in output
+        assert "Incomplete comparisons: None" in output and "Shortened lists: None" in output
         assert "Check every workbook for findings before you send it." in output
         if readable:
             assert "No longer in the current inventory: Birch" in output and "Alder" not in output
@@ -522,4 +568,15 @@ def test_shortened_asset_examples_count_as_a_shortened_list(page, capsys):
     for stamp in (EARLY, LATE):
         scan(store, stamp, *(result(f"asset-{n}", "SHARED") for n in range(4)))
     assert run(path) == 0
-    assert "Reports with incomplete comparisons or shortened lists: Alder" in capsys.readouterr().out
+    lines = capsys.readouterr().out.splitlines()
+    assert "Incomplete comparisons: None" in lines and "Shortened lists: Alder" in lines
+
+
+def test_shortened_incomplete_checks_appear_in_both_lists(page, capsys):
+    path, _ = page
+    store = StateStore(path)
+    scan(store, EARLY, result("one"))
+    scan(store, LATE, *(result(f"gap-{i}", version="unknown") for i in range(101)))
+    assert run(path) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "Incomplete comparisons: Alder" in lines and "Shortened lists: Alder" in lines
