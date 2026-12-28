@@ -278,6 +278,7 @@ def _operations_context(config: AppConfig, *, error: str | None = None) -> dict:
         "queue_details": queue_details,
         "full_history": full_history_state(config),
         "channels": channels,
+        "jira_channels": {item.name for item in config.watch.channels if item.type == "jira"},
         "watch_enabled": config.watch.enabled,
         "has_inventory": config.effective_inventory is not None,
         "operation_labels": {

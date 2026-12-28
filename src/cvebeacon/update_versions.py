@@ -39,7 +39,9 @@ def _measure(folder, mounts):
         path = stack.pop()
         info = os.lstat(path)
         link = stat.S_ISLNK(info.st_mode)
-        if path in mounts or info.st_uid != owner or (not link and info.st_mode & 0o022):
+        # venv copies the mode of the activate scripts from Python's own templates, which can
+        # be group or world writable. Only a writable directory lets others change the tree.
+        if path in mounts or info.st_uid != owner or (stat.S_ISDIR(info.st_mode) and info.st_mode & 0o022):
             raise u.UpdateError("mounted or unprotected program files")
         size += info.st_blocks * 512
         relative = path[len(root) + 1:]

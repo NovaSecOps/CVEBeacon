@@ -97,8 +97,9 @@
 {% endcall %}
 
 {% call card('Test a channel', 'A test message is marked as a test and does not change delivery state. It can run while a data-changing job is running.') %}
+{% if jira_channels %}<p>Jira tests check access without creating a ticket.</p>{% endif %}
 {% for channel in channels %}
-<form method="post" action="{{ url_for('operations.test_channel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="channel" value="{{ channel }}">{% if 'test_channel' in permissions %}{{ button('Send test to ' ~ channel, kind='secondary') }}{% else %}<span class="muted">{{ channel }} requires the test_channel permission.</span>{% endif %}</form>
+<form method="post" action="{{ url_for('operations.test_channel') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="channel" value="{{ channel }}">{% if 'test_channel' in permissions %}{{ button(('Check Jira access for ' if channel in jira_channels else 'Send test to ') ~ channel, kind='secondary') }}{% else %}<span class="muted">{{ channel }} requires the test_channel permission.</span>{% endif %}</form>
 {% else %}<p class="muted">No enabled watch channels are configured.</p>{% endfor %}
 {% endcall %}
 </div>

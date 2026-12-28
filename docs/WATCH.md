@@ -26,7 +26,7 @@ including `cve_list` on older installations. Explicit lists stay as written.
 Unknown names fail validation. See [storage](#storage-model) before moving a database.
 
 **Before sending**, check the [destinations and privacy settings](#channels).
-Choose [initial history](#initial-modes) before the first sync. The test sends a real message. Replace `soc-email` with your channel,
+Choose [initial history](#initial-modes) before the first sync. The email test sends a real message. Replace `soc-email` with your channel,
 or skip the test if you only want local history.
 
 ```console
@@ -40,6 +40,7 @@ cvebeacon --config cvebeacon.toml watch status
 loads. With Watch off, configure inventory or explicitly set `managed = true`
 under `[inventory]`. Other Watch commands
 need `enabled = true`. A test sends a labelled message outside the delivery queue.
+For [Jira](#jira), it checks access without creating a ticket.
 A first baseline sync normally stores no CVEs. **Starting point set** means
 later runs will look for changes. Zero requests means Watch did not contact
 that source. CVE List can still check its metadata.
@@ -282,7 +283,7 @@ Never paste secrets into configuration.
 **Common keys**
 
 - `type` (required): `smtp`, `graph`, `teams`, `teams_bot`, `slack`, `discord`, `telegram`,
-  `matrix`, `ntfy`, `gotify`, or `webhook`.
+  `matrix`, `ntfy`, `gotify`, `jira`, or `webhook`.
 - `enabled`: `true` by default. A disabled channel keeps its pending deliveries.
 - `grouping` defaults to `"run"` for a combined message. `"event"` separates ordinary events.
 - `max_items` limits the visible list to 1–100 entries (default 20). Use `watch events` for the rest.
@@ -423,6 +424,94 @@ server = "https://gotify.example.org"
 app_token_env = "CVEBEACON_GOTIFY_TOKEN"
 priority = 5                    # -2 to 10
 ```
+
+### Jira
+
+Open one ticket per CVE in a project. No Jira channel is set up by default.
+Choose **Configuration → Alert channels → Guided setup → Jira** or add the
+following table. Use your own account and token. No app registration is needed.
+
+```toml
+[watch.channels.tickets]
+type = "jira"
+site = "https://jira.example.org/jira"
+project = "OPS"
+auth = "bearer"
+token_file = "secrets/jira-token"
+issue_type = "Task"             # default
+labels = ["triage"]             # optional
+comment_updates = false        # default
+```
+
+Include the site path, if any. Use HTTPS without credentials, a query or a
+fragment. Set `token_file` or `token_env` as described under [Privacy](#privacy).
+
+| Site | `auth` | `username` | Secret |
+| --- | --- | --- | --- |
+| Cloud | `cloud` | Account email | API token (Basic) |
+| Data Center or Server 8.14 and later | `bearer` | Leave blank | Personal access token |
+| Older Server with Basic sign-in enabled | `basic` | User name | Password |
+
+For a [scoped Cloud token](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/),
+set `site = "https://api.atlassian.com/ex/jira/<id>"` with your Cloud ID.
+Set `link_site` to the HTTPS site where you open tickets. Only `site` receives the token.
+The token needs the scopes `read:jira-work`, `write:jira-work` and `read:jira-user`.
+The sign-in option selects the REST v2 search path. Cloud uses
+[`search/jql`](https://developer.atlassian.com/cloud/jira/platform/rest/v2/api-group-issue-search/).
+Data Center and Server use [`search`](https://docs.atlassian.com/software/jira/docs/api/REST/9.1.0/#api/2/search).
+
+1. Choose a project where everyone who can read tickets may see client names
+   and asset counts. Tickets use the usual Watch alert text, even before a scan.
+   The summary fits one line of up to 255 characters. Source text cannot add
+   wiki formatting. Extra labels may contain letters, digits, dots, underscores and hyphens.
+2. Select **Check Jira access** or run `cvebeacon watch notify test tickets`.
+   This checks sign-in, search, Browse Projects, Create Issues, the issue type
+   and its fields. **No ticket was created.** Put Summary, Description and
+   Labels on the create screen. Set defaults for other required fields.
+   Custom workflow checks can still reject a ticket.
+3. Add `"tickets"` to the rule's `channels` list. Every CVE in a group or first
+   digest gets a separate check, regardless of `grouping` or `max_items`.
+   A large backfill can open many tickets over several runs. Each run handles
+   up to ten CVEs per channel. New alerts go first and the rest stay queued.
+   There is no limit on the total. Before a backfill or `watch evaluate --all`,
+   check how many CVEs match the rule or leave Jira out of it.
+   Jira runs after the other channels.
+
+Watch searches the project for a label such as `cvebeacon-cve-2026-1234`
+before creating a ticket. Keep this reserved label on the ticket. Closed
+tickets count too. **Sent** means Watch found or created the ticket.
+Select its key in **Alerts** or **Events** on the CVE page. Links disappear
+when the channel is removed or points to a different project or API site.
+Queued deliveries still use the channel name. Choose a new name for a new destination.
+If Jira changes the project key, change `project` too. Watch then finds the existing tickets.
+If someone deletes a ticket, Watch keeps its key and does not open another one.
+
+Later matches reuse the ticket. To add a single comment for changes such as
+a higher severity, turn on `comment_updates` in the full form or file.
+Grant Add Comments and keep the update reference in the comment so a retry
+can recognise it. Comments also reach a ticket that moved to another project.
+First matches, initial digests and report notices add no
+comments. Leave `notify_reported` and `allow_insecure` off.
+
+**If the reply is lost**, the delivery stays **Unsure**. Check Jira before
+using `watch notify --channel tickets --retry-ambiguous`. Watch waits at
+least five minutes before retrying and searches again. Jira search can lag.
+Wait until a new ticket is visible, including after a backup restore.
+Later alerts for the same CVE stay **Waiting** until this retry succeeds.
+Watch reuses a saved key during indexing. A missing label, hidden ticket,
+outdated backup or two independent senders can still cause duplicates.
+Use one sender and give its account access to all matching tickets.
+
+For HTTP 401 check the token or password. For 403 check permissions and token
+access. For 404 check the site path and project key. For 400 check the named
+fields on the create screen. A 429 pauses delivery to that API site for
+`Retry-After`, at most one day, even across runs. Watch never follows a redirect.
+
+**Before going back to 0.5.0 or older**, remove the Jira channel from the
+configuration and from every rule. Save Jira-only rules separately and remove
+them too. Older versions reject the unknown type and an empty channel list.
+The [return steps](UPGRADING.md#going-back-to-050) keep the Watch database
+and its ticket keys for a later upgrade.
 
 ### Generic webhook
 
@@ -665,6 +754,7 @@ can appear under multiple rules. SQL counts the entire selection even beyond 1,0
 samples by KEV, exploitation, CVSS and EPSS and sorts the top `max_items` for display.
 “And N more” counts omitted distinct CVEs. The list command quotes rule names with spaces.
 Webhooks instead send up to 1,000 initial events per JSON document, one attempt for its rows.
+[Jira](#jira) checks each CVE separately.
 
 ### Format and language
 

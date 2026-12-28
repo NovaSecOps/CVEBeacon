@@ -13,7 +13,7 @@ Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 ## Moving to a new server or starting again after a loss
 
 Keep the original untouched. Use only a trusted copy on the same operating system.
-Install [CVEBeacon 0.8.0 or later](UPGRADING.md) for `backup import`.
+Install [CVEBeacon 0.6.0 or later](UPGRADING.md) for `backup import`.
 On both servers, stop the dashboard, timers, updater and all other writers.
 
 1. **Start empty.** Use a new private folder as the service account. Skip setup, first runs and administrator creation.
@@ -102,6 +102,10 @@ The backup contains:
 - referenced secret files only when **include secret files** is selected (or
   `--include-secrets` is passed).
 
+The Shodan account key follows the same rule as the VulnCheck token file.
+Keep a separate private copy if you omit secrets. After a restore, review
+the key and approve the chosen source again for each client.
+
 `web-exposure/`, lock files, temporary files and secret files are never
 included as managed data. An entry with an unrecognized name in the managed
 folders is skipped and counted in the manifest's `excluded` count; when that
@@ -140,7 +144,7 @@ uses gzip. The live database, other files and future backups stay as they were.
 If there is no scan history database, the backup uses the ordinary format.
 Compression is off by default. Safety copies before restore always stay uncompressed.
 
-**Keep a verified uncompressed backup for CVEBeacon 0.7.0 or earlier.** Those
+**Keep a verified uncompressed backup for CVEBeacon 0.5.0 or earlier.** Those
 versions cannot read compressed backups. Save the whole backup folder outside
 the store so pruning cannot remove your fallback. See [returning to a previous
 release](UPGRADING.md#return-to-the-previous-release).
@@ -186,7 +190,7 @@ any private `.backup-db-*` files after recovery and before removing them.
 
 ### Unfinished inventory changes
 
-If a save of several client lists stopped partway through, use 0.9.0 or later
+If a save of several client lists stopped partway through, use 0.6.0 or later
 to finish recovery. Older releases cannot read the `.inventory-pending` folder.
 Leave it in place with all its contents.
 
@@ -251,7 +255,8 @@ The `web-exposure/` directory holds informational host-exposure results and the
 restore generation, not monitoring or inventory data. It does not need to be
 copied for a complete backup and scans, findings and alerts do not use it. If
 you want to keep the stored results and last-run times, copy only its
-`<client-key>.json` files; do not copy or restore `restore-generation` or
+`<client-key>.json` (InternetDB) and `<client-key>.account.json` (Shodan account)
+files. To keep earlier approvals inactive, do not copy or restore `restore-generation` or
 `consent.lock` (see the restore note below).
 
 Restore writes to the database paths recorded in the backup and refuses
@@ -282,8 +287,8 @@ new scan. Earlier contacts stay in Audit and do not become current again.
 Restoring an archived client also requires a fresh scan.
 
 Keep a verified backup before switching versions. Remove `client_contacts`
-from `[dashboard]` before using version 0.9.0. It does not recognize the
-setting. It preserves entries and lists them as **Other recorded action**
+from `[dashboard]` before using 0.5.0 or older, even when it is `false`.
+Version 0.5.0 preserves entries and lists them as **Other recorded action**
 in Audit. When you upgrade and enable client contacts again, Findings
 checks the latest matches.
 
@@ -380,9 +385,9 @@ inclusion only when the backup location is at least as protected as the live
 secret directory, and remember to protect and dispose of those copies with the
 same care as the originals.
 
-API key files named by `sources.nvd_api_key_file` and
-`sources.vulncheck_api_key_file` follow the same rule: excluded from a default
-backup and copied under `secrets/` only when secret inclusion is selected.
+The files named by `sources.nvd_api_key_file`, `sources.vulncheck_api_key_file`
+and `sources.shodan_api_key_file` are copied under `secrets/` only when
+secret inclusion is selected.
 Configuration backups and rollback diffs contain only the file references, not
 the token or key contents.
 

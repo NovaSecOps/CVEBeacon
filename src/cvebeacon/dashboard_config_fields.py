@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .config import WATCH_INITIAL_MODES, WATCH_SOURCES, INVENTORY_FORMATS, WEB_SYNC_MODES
 from .watch.catalog import SUPPORTED_LANGUAGES
-from .watch.channels import (CHANNEL_TYPES, COMMON_KEYS, GROUPING_MODES, MESSAGE_FORMATS,
+from .watch.channels import (CHANNEL_TYPES, COMMON_KEYS, GROUPING_MODES, JIRA_AUTH, MESSAGE_FORMATS,
                              SMTP_SECURITY, SMTP_DEFAULT_PORTS, TEAMS_BOT_FORMATS, TYPE_KEYS)
 from .watch.records import CVSS_PROVIDERS
 from .watch.reported import IDENTITY_MODES
@@ -39,6 +39,7 @@ ENUMS = {
     "channel.grouping": GROUPING_MODES,
     "channel.format": MESSAGE_FORMATS,
     "channel.security": SMTP_SECURITY,
+    "channel.auth": JIRA_AUTH,
     "channel.language": SUPPORTED_LANGUAGES,
 }
 LIST_ENUMS = {"watch.sources": WATCH_SOURCES, "watch.rules.events": EVENT_KINDS,
@@ -64,7 +65,7 @@ BOUNDS = {
     "channel.min_interval_seconds": (0, 3600, "any"),
 }
 CHANNEL_DEFAULTS = {"allow_insecure": False, "security": "starttls", "port": SMTP_DEFAULT_PORTS["starttls"],
-                    "cc": (), "bcc": (),
+                    "cc": (), "bcc": (), "labels": (), "issue_type": "Task", "comment_updates": False,
                     "server": "https://ntfy.sh"}
 CHANNEL_REQUIRED = {
     "smtp": {"host", "from", "to"},
@@ -72,6 +73,7 @@ CHANNEL_REQUIRED = {
     "teams_bot": {"tenant_id", "app_id", "client_secret_file"},
     "telegram": {"chat_id"}, "matrix": {"homeserver", "room_id"},
     "ntfy": {"topic"}, "gotify": {"server"},
+    "jira": {"site", "project", "auth"},
 }
 HELP = {
     "initial": "First-run handling: baseline records existing CVEs silently; backfill covers recent days; full covers all stored CVEs.",
@@ -112,6 +114,8 @@ HELP = {
     "path": "For dashboard uploads only, leave this blank and keep “Include client lists saved in the dashboard” checked. If you enter a file, it must be readable before you can save uploads.",
 }
 EXAMPLES = {"path": "inventory.csv", "condition": {"kev": "cisa"}, "channels": ["email"],
+            "site": "https://jira.example.org/jira", "link_site": "https://jira.example.org",
+            "project": "OPS", "labels": ["triage"],
             "events": ["match"], "cvss_providers": ["nvd"], "sources": ["nvd"],
             "columns": {"asset_id": "asset_id"}, "host": "smtp.example.com",
             "from": "alerts@example.com", "sender": "alerts@example.com",
@@ -140,7 +144,9 @@ _BASE_FIELD_LABELS = {
     "sources.vulncheck_api_key_env": "VulnCheck API token (environment variable)",
     "sources.vulncheck_api_key_file": "VulnCheck API token (file)",
     "sources.shodan_cvedb_enabled": "Shodan CVE database (CVEDB)",
-    "sources.shodan_internetdb_enabled": "Shodan InternetDB host exposure lookups",
+    "sources.shodan_internetdb_enabled": "Shodan host exposure lookups",
+    "sources.shodan_account_enabled": "Allow manual lookups with your Shodan account",
+    "sources.shodan_api_key_file": "Shodan API key (file)",
     "sources.nvd_api_key_env": "NVD API key (environment variable)",
     "sources.nvd_api_key_file": "NVD API key (file)",
     "sources.minimum_request_interval": "Minimum time between requests (seconds)",
@@ -206,6 +212,14 @@ _CHANNEL_KEY_LABELS = {
     "language": "Message language",
 }
 _CHANNEL_TYPE_LABELS = {
+    "jira": {
+        "site": "Jira site address", "link_site": "Site address for ticket links",
+        "project": "Project key", "issue_type": "Issue type name", "auth": "Sign-in method",
+        "username": "Email address or user name", "labels": "Extra labels",
+        "comment_updates": "Add a comment when a CVE changes",
+        "token_env": "Token or password (environment variable)",
+        "token_file": "Token or password (file)",
+    },
     "smtp": {
         "host": "Mail server address",
         "port": "Mail server port",
@@ -307,7 +321,7 @@ def metadata(path, key, default, kind, *, channel_type=None):
     if path == "notifications.email" and key in {"sender", "recipients"}:
         requirement = "required when email notifications are enabled"
     if channel_type and key.endswith(("_env", "_file")):
-        if channel_type in {"graph", "teams", "slack", "discord", "telegram", "matrix", "gotify"} or channel_type == "webhook" and key.startswith("url_"):
+        if channel_type in {"graph", "teams", "slack", "discord", "telegram", "matrix", "gotify", "jira"} or channel_type == "webhook" and key.startswith("url_"):
             requirement = "one of the paired environment or file references is required"
     if channel_type:
         default = CHANNEL_DEFAULTS.get(key, default)
@@ -338,6 +352,19 @@ def metadata(path, key, default, kind, *, channel_type=None):
     if choices:
         kind = "enum"
     help_text = HELP.get(key, "")
+    if channel_type == "jira":
+        help_text = {
+            "auth": "Use cloud for Cloud, bearer for a personal access token or basic for a Server password.",
+            "site": "Enter the HTTPS address, including any site path. Scoped Cloud tokens use the API address.",
+            "link_site": "For scoped Cloud tokens, enter the HTTPS address where you open tickets.",
+            "username": "Use your Cloud email or Server user name. Leave blank for a personal access token.",
+            "notify_reported": "Leave off. Jira skips report notices.",
+            "allow_insecure": "Leave off. Jira requires HTTPS.",
+            "grouping": "Jira always uses one ticket per CVE.",
+            "max_items": "Jira processes each CVE separately, including the first digest.",
+            "labels": "Enter a list of labels without spaces. CVEBeacon adds the CVE label.",
+            "comment_updates": "Post later changes on the ticket. This requires Add Comments permission.",
+        }.get(key, help_text)
     if path == "dashboard" and key.endswith("_env"):
         help_text = "Environment variable name, never its secret contents. Dashboard changes require an administrator."
     elif path == "backup" and key == "directory":
@@ -353,9 +380,11 @@ def metadata(path, key, default, kind, *, channel_type=None):
     elif key.endswith("_file"):
         help_text = "Owner-only secret file reference. Path changes require an administrator; contents are never displayed."
     elif key == "shodan_internetdb_enabled":
-        help_text = ("Send the public IP addresses of allowlisted web hosts to internetdb.shodan.io "
-                     "for clients that opt in. Keep this off unless that disclosure is acceptable. "
-                     "Off by default.")
+        help_text = ("Allow lookups of public IP addresses for clients that opt in. "
+                     "InternetDB uses internetdb.shodan.io. Turning this off stops both sources.")
+    elif key == "shodan_account_enabled":
+        help_text = ("Also allow api.shodan.io with the key below and separate consent for each client. "
+                     "Check that your Shodan plan allows this use.")
     elif key.endswith("_enabled"):
         help_text = "Enable this vulnerability source."
     elif not help_text:

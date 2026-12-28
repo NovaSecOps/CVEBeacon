@@ -653,6 +653,16 @@ def test_home_cache_invalidates_when_inventory_source_is_added_replaced_or_remov
     assert calls == 4
 
 
+def test_home_cache_key_ignores_only_empty_write_ahead_logs(tmp_path):
+    config, _, _ = make_home(tmp_path)
+    wal = config.database_path.with_name(config.database_path.name + "-wal")
+    original = home_cache_key(config)
+    wal.touch()
+    assert home_cache_key(config) == original
+    wal.write_bytes(b"changed")
+    assert home_cache_key(config) != original
+
+
 def test_home_cache_key_includes_inventory_reader_settings(tmp_path):
     config, _, _ = make_home(tmp_path, web_snapshots=True)
     original_key = home_cache_key(config)

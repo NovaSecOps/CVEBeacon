@@ -803,7 +803,7 @@ def test_dashboard_compression_is_per_request_and_audited(tmp_path, monkeypatch)
     saved, = backup.list_backups(config)
     assert saved.compressed and saved.include_secrets and saved.managed == "not included"
     page = client.get("/backups/").text
-    assert "Compressed scan history" in page and "0.7.0" in page
+    assert "Compressed scan history" in page and "0.6.0 or later" in page and "0.5.0 or earlier" in page
     assert backup.space_forecast(config)["next_backup"] in page
 
 

@@ -114,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
         "create", help="create a backup of state, configuration and managed data")
     backup_create.add_argument("--include-secrets", action="store_true", help="also copy referenced secret files")
     backup_create.add_argument("--compress-state", action="store_true",
-                               help="compress scan history for this backup (requires CVEBeacon 0.8.0 or later)")
+                               help="compress scan history for this backup (requires CVEBeacon 0.6.0 or later)")
     backup_create.add_argument(
         "--no-managed", action="store_true",
         help="Leave out managed inventories, Web assets data and archived clients; "
@@ -151,8 +151,11 @@ def _parser() -> argparse.ArgumentParser:
     web = commands.add_parser("web", help="manage saved web assets and host exposure")
     web_sub = web.add_subparsers(dest="web_command", required=True)
     exposure = web_sub.add_parser(
-        "exposure-lookup", help="run one opt-in Shodan InternetDB host lookup")
+        "exposure-lookup", help="run one approved Shodan host lookup")
     exposure.add_argument("--client", required=True, metavar="LABEL")
+    exposure.add_argument("--shodan-account", action="store_true",
+                          help="use your Shodan account instead of InternetDB (separate consent required)")
+    exposure.add_argument("--consent-at", help=argparse.SUPPRESS)
     exposure.add_argument("--actor", help="account to record in the audit log")
     serve = commands.add_parser("serve", help="serve the monitoring dashboard")
     serve.add_argument("--host", default="127.0.0.1")
@@ -209,7 +212,7 @@ def _parser() -> argparse.ArgumentParser:
         help="also retry failed deliveries and reset their attempt count",
     )
     notify_sub = watch_notify.add_subparsers(dest="notify_command")
-    notify_test = notify_sub.add_parser("test", help="send one labelled test message")
+    notify_test = notify_sub.add_parser("test", help="check Jira access or send one labelled test message")
     notify_test.add_argument("channel")
     watch_sub.add_parser("status", help="show watch database cursors and counts")
     watch_events = watch_sub.add_parser("events", help="list stored watch alert events")
@@ -797,7 +800,11 @@ def _run_watch(args, config: AppConfig) -> int:
         with HttpClient(config.http) as http:
             if getattr(args, "notify_command", None) == "test":
                 outcome = send_test(config, http, args.channel)
-                from .watch.delivery import format_recipient_results
+                from .watch.delivery import format_recipient_results, jira_test_result
+
+                if outcome.type == "jira":
+                    print(jira_test_result(outcome))
+                    return 0 if outcome.ok else 3
 
                 recipient_line = format_recipient_results(outcome.recipients)
                 if outcome.ok:
@@ -1668,12 +1675,16 @@ def run(args: argparse.Namespace) -> int:
             from .web_assets import client_label
             summary = run_lookup(
                 config, client_label(args.client), actor=args.actor or "cli",
+                account=args.shodan_account, consent_at=args.consent_at,
             )
             print(
                 f"{summary.client}: {summary.status}; {summary.hosts} host(s), "
                 f"{summary.addresses} address(es), {summary.queried} queried, "
                 f"{summary.cached} cached, {summary.errors} error(s)"
             )
+            if summary.message:
+                skipped = max(0, summary.addresses - summary.queried - summary.cached)
+                print(f"{summary.message} {skipped} not queried.")
             if summary.status == "cancelled":
                 return 1
             return 4 if summary.status == "partial" else 0

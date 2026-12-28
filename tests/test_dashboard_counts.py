@@ -1,7 +1,7 @@
 """Counts describe both their unit and the observation behind each finding."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from html import unescape
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -13,7 +13,8 @@ from cvebeacon.managed_inventory import client_key
 from cvebeacon.models import Applicability as A, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 from cvebeacon.private_storage import private_directory
-from test_dashboard import setup  # noqa: F401
+from cvebeacon.state import StateStore
+from test_dashboard import dashboard_config, setup  # noqa: F401
 from test_dashboard_accounts import accounts, login  # noqa: F401
 from test_dashboard_decisions import dismiss, ready, scan_clock  # noqa: F401
 from test_dashboard_findings_fix2 import link_for
@@ -50,6 +51,125 @@ def review_link(page, count):
     link = re.search(fr'aria-label="Example · Assets needing review · {count}" href="([^"]+)"', page)
     assert link
     return unescape(link[1])
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_large_list_pages_match_full_findings(accounts, scan_clock, enabled, monkeypatch):
+    from cvebeacon import state
+    from cvebeacon.client_archive import delete_client
+    from cvebeacon.client_progress import client_progress
+    from cvebeacon.clients import client_page
+    from cvebeacon.watch.store import WatchStore
+    from test_client_archive import write_client
+    from test_dashboard_watch import _insert_legacy_reports
+
+    config, users, app, client = accounts
+    store = state.StateStore(config.database_path)
+    login(client, "admin")
+    scan_clock.instant = datetime(2030, 3, 10, 12, tzinfo=timezone.utc)
+    key, _ = write_client(config, "Former")
+    delete_client(config, key, "Former", users=users, actor="admin")
+    watch = WatchStore(config.watch.database)
+    watch.initialize()
+    _insert_legacy_reports(watch, "CVE-2026-1234", 1)
+    inventory(config, "abc")
+    results = [
+        scan_row("a", (1234, A.NEEDS_REVIEW)),
+        scan_row("b", (1234, A.NEEDS_REVIEW), (9, A.NEEDS_REVIEW)),
+        scan_row("c", (2, A.AFFECTED)),
+        scan_row("old", (1234, A.NEEDS_REVIEW), client="Former"),
+        scan_row("other", (1234, A.NEEDS_REVIEW), client=""),
+        scan_row("bad", (3, A.AFFECTED), client=""),
+    ]
+    for _ in range(2):
+        scan_clock.instant += timedelta(hours=1)
+        store.record_scan([replace(row, findings=tuple(
+            replace(f, vulnerability=replace(f.vulnerability, vulncheck_kev=False)) for f in row.findings
+        )) for row in results])
+    dismiss(client)
+    assert "Finding dismissed." in client.get("/findings").text
+    monkeypatch.setattr(type(config), "cvedb_active", lambda self: enabled)
+    monkeypatch.setattr(type(config), "vulncheck_active", lambda self: enabled)
+    with store.transaction() as db:
+        db.execute("UPDATE current_findings SET payload_json='{' WHERE asset_id='bad'")
+
+    urls = ("/", "/findings", "/findings?client=Example", "/findings?q=CVE-2026-1234",
+            "/findings?work=dismissed", DETAIL, "/watch/clients")
+
+    def pages():
+        responses = [client.get(url) for url in urls]
+        assert all(r.status_code == 200 for r in responses)
+        return [r.text.split('<main id="content"', 1)[1].split("</main>")[0] for r in responses]
+
+    expected = pages()
+    assert "Totals are incomplete" in expected[1]
+    assert len(_finding_cves(expected[2])) == 3 + enabled
+    assert "Former" in expected[3] and "No client" in expected[3]
+    assert "Dismissed by admin" in expected[4]
+    assert "Example" in expected[6] and "Former" in expected[6]
+    _, clients, total = client_page(store.path, include_cvedb_only=enabled)
+    assert total == 2
+    assert [(c.name, c.assets, c.affected, c.needs_review, c.review_assets) for c in clients] == [
+        ("Example", 3, 1, 1 + enabled, 2), ("Former", 1, 0, 1, 1)]
+    with monkeypatch.context() as patch:
+        original = state.StateStore.dashboard_snapshot
+
+        def full(self, **kwargs):
+            kwargs["summarize_findings"] = False
+            return original(self, **kwargs)
+
+        patch.setattr(state.StateStore, "dashboard_snapshot", full)
+        app.extensions.pop("dashboard_home_metrics_cache", None)
+        for actual, reference in zip(pages(), expected):
+            assert actual.splitlines() == reference.splitlines()
+
+    def totals(printable):
+        report = client_progress(store.path, oldest=True, cvedb=enabled, vulncheck=enabled, printable=printable)
+        return report["totals"], [{k: v for k, v in row.items() if k != "sections"} for row in report["clients"]]
+
+    assert totals(False) == totals(True)
+    # Damage repaired in the same scan must invalidate cached results too.
+    with store.transaction() as db:
+        db.execute("DELETE FROM current_findings WHERE asset_id='bad'")
+    assert "Totals are incomplete" not in client.get("/findings").text
+    app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_repeated_advisory_is_validated_once_per_list_and_progress_skips_unused_scores(setup, scan_clock, monkeypatch):
+    from cvebeacon import client_progress, state
+
+    config, store, client = setup
+    scan_clock.instant = datetime(2030, 3, 10, 12, tzinfo=timezone.utc)
+    rows = [scan_row(name, (1, A.NEEDS_REVIEW), client=name.upper()) for name in "abc"]
+    for _ in range(2):
+        store.record_scan(rows)
+    checked = []
+    validate = state._valid_summary
+
+    def counted(finding, *args, **kwargs):
+        if "evidence" not in finding:
+            checked.append(finding)
+        return validate(finding, *args, **kwargs)
+
+    monkeypatch.setattr(state, "_valid_summary", counted)
+    for query in ("", "?q=cve-2026", "?client=B"):
+        assert client.get("/findings" + query).status_code == 200
+    assert len(checked) == 1
+    monkeypatch.setattr(client_progress.Finding, "observe", lambda *args: pytest.fail("unused score"))
+    assert len(client_progress.client_progress(config.database_path, oldest=True)["clients"]) == 3
+
+
+def test_new_scan_replaces_shared_summaries_after_the_clock_is_set_back(tmp_path, scan_clock, monkeypatch):
+    # The files of a scan can be complete on disk just before readers see it.
+    # A page opened in between keeps the same file times as the next page.
+    monkeypatch.setattr("cvebeacon.dashboard_home._path_fingerprint", lambda path: ("same",))
+    config = dashboard_config(tmp_path)
+    store = StateStore(config.database_path)
+    client = dashboard.create_app(config).test_client()
+    for checks in [((1, A.AFFECTED),), ((1, A.AFFECTED), (2, A.AFFECTED))]:
+        store.record_scan([scan_row("a", *checks)])
+        assert len(_finding_cves(client.get("/findings").text)) == len(checks)
+        scan_clock.instant -= timedelta(hours=1)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

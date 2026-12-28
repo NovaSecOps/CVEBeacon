@@ -86,7 +86,8 @@ def _configured_paths(config: AppConfig) -> set[str]:
     paths = [config.config_path, config.database_path, config.watch.database,
              config.watch.users_database,
              config.inventory.path if config.inventory else None,
-             config.sources.nvd_api_key_file, config.sources.vulncheck_api_key_file]
+             config.sources.nvd_api_key_file, config.sources.vulncheck_api_key_file,
+             config.sources.shodan_api_key_file]
     paths.extend(option.file for channel in config.watch.channels
                  for option in channel.options.values() if isinstance(option, SecretRef))
     return {str(_absolute(path)).casefold() for path in paths if path is not None}

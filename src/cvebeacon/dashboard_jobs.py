@@ -596,6 +596,7 @@ def build_command(
     created_by: str | None = None,
     cve_id: str | None = None,
     actor: str | None = None,
+    account_consent: str | None = None,
 ) -> list[str]:
     """Build the CLI child command without a shell or any secret value."""
     if operation not in OPERATION_LABELS:
@@ -647,6 +648,8 @@ def build_command(
         from .web_assets import client_label
         label = client_label(client)
         args = [*base, "web", "exposure-lookup", f"--client={label}"]
+        if account_consent is not None:
+            args.extend(["--shodan-account", f"--consent-at={account_consent}"])
         if actor:
             args.append(f"--actor={actor}")
         return args

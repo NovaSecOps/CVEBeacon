@@ -125,6 +125,8 @@ def test_real_venv_without_installation_identity(installed, history):
     finally:
         os.umask(old)
     assert (env / "bin/python").is_symlink()
+    # Some Python installations have writable templates, and venv keeps their mode.
+    (env / "bin/activate").chmod(0o666)
     target = config.config_path
     contents = target.read_bytes()
     (env / "bin/file-link").symlink_to(target)

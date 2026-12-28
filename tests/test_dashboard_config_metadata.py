@@ -124,6 +124,8 @@ def channel_rows(tmp_path):
             secret.chmod(0o600)
     return {
         "smtp": email_channel(),
+        "jira": {"type": "jira", "site": "https://jira.example.test", "project": "OPS",
+                 "auth": "bearer", "token_env": "EXAMPLE_SECRET"},
         "graph": {"type": "graph", "tenant_id": "example", "client_id": "example", "sender": "alerts@example.com", "to": ["alerts@example.com"], "client_secret_env": "EXAMPLE_SECRET"},
         **{kind: {"type": kind, "webhook_url_env": "EXAMPLE_WEBHOOK"} for kind in ("teams", "slack", "discord")},
         "telegram": {"type": "telegram", "bot_token_env": "EXAMPLE_SECRET", "chat_id": "1234"},

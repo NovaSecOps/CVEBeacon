@@ -119,6 +119,11 @@ def _path_fingerprint(path) -> tuple:
         except OSError:
             stamps.append(None)
         else:
+            # Closing the last SQLite connection can remove an empty WAL.
+            # No transaction was lost or added in that case.
+            if candidate != path and not details.st_size:
+                stamps.append(None)
+                continue
             stamps.append((details.st_mtime_ns, details.st_size, details.st_mode,
                            details.st_uid, details.st_gid, details.st_ctime_ns))
     return tuple(stamps)

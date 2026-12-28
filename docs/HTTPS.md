@@ -403,7 +403,7 @@ path:
   5 MiB plus framing. Client inventory uploads need 32 MiB plus multipart
   framing. The samples allow 34 MB at `/inventory/upload` and
   `/watch/clients/<key>/upload` and keep other requests at 6 MB. Samples from
-  before 0.9.0 lack the first route, so **Add inventory** stops at 6 MB there.
+  before 0.6.0 lack the first route, so **Add inventory** stops at 6 MB there.
 - **Short proxy timeouts.** Manual queries and report generation can run for
   several minutes. Both samples allow 300 seconds; keep equivalent limits in any
   other proxy.

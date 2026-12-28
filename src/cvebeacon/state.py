@@ -120,8 +120,7 @@ def _valid_asset(asset) -> bool:
             and all(isinstance(v, str) for v in asset.values()))
 
 
-def _valid_summary(finding: dict) -> bool:
-    legacy = finding["asset"].keys() == _LEGACY_ASSET_FIELDS
+def _valid_summary(finding: dict, legacy: bool) -> bool:
     if (not isinstance(finding.get("applicability"), str) or finding["applicability"] not in _APPLICABILITIES
             or not isinstance(finding.get("reason"), str)):
         return False
@@ -157,7 +156,8 @@ def _stored_finding(encoded: str, *, keep_private: bool = False, review=None) ->
     """Validate the usable structure without changing the observation or its fingerprint."""
     finding = _decode(encoded)
     if (not isinstance(finding, dict) or not _valid_asset(finding.get("asset"))
-            or not _valid_summary(finding) or not _valid_details(finding)):
+            or not _valid_summary(finding, finding["asset"].keys() == _LEGACY_ASSET_FIELDS)
+            or not _valid_details(finding)):
         return None
     if "package_groups" in finding:
         groups = finding["package_groups"]
@@ -185,13 +185,13 @@ def _display_finding(encoded: str, review=None) -> dict | None:
     return display_finding(finding)
 
 
-def _list_finding(encoded, asset, decode=_decode):
-    if asset is None or not (values := decode(encoded)):
+def _list_summary(encoded, legacy):
+    if not (values := _decode(encoded)):
         return None
     vuln = {k: v for k, v in zip(_SUMMARY_FIELDS, values[3:]) if v is not None or k == "cve_id"}
     finding = {"applicability": values[0], "reason": values[1], "conflicts": values[2] or (),
-               "asset": asset, "vulnerability": vuln}
-    if not _valid_summary(finding):
+               "vulnerability": vuln}
+    if not _valid_summary(finding, legacy):
         return None
     # Most findings have no additional identifiers. Avoid keeping empty lists per row.
     for key in ("aliases", "source_ids"):
@@ -202,6 +202,12 @@ def _list_finding(encoded, asset, decode=_decode):
         if key in vuln and not isinstance(vuln[key], bool):
             vuln[key] = None
     return finding
+
+
+def _list_finding(encoded, asset):
+    if asset is not None and (summary := _list_summary(encoded, asset.keys() == _LEGACY_ASSET_FIELDS)):
+        return dict(summary, asset=asset)
+    return None
 
 
 def _payload_fingerprint(finding: dict) -> str:
@@ -1115,6 +1121,7 @@ class StateStore:
         include_coverage_weeks: bool = False,
         parts: Collection[str] = SNAPSHOT_PARTS,
         summarize_findings: bool = False,
+        summary_cache=None,
         review_keys: Collection[tuple[str, str]] = (),
         summarize_health: bool = False,
         asset_id: str | None = None,
@@ -1214,25 +1221,44 @@ class StateStore:
             retained = None
             if ("reviews" in parts or "observations" in parts) and db.execute("PRAGMA table_info(review_changes)").fetchone():
                 retained = self._tracked_run(db)
-            # The same advisory summary often occurs on many assets in one snapshot.
-            decode_summary = lru_cache(maxsize=256)(_decode)
+
+            def records():
+                # Many assets share the same advisories. Validate each distinct
+                # summary once, keeping the legacy asset rules separate.
+                summary = lru_cache(maxsize=512)(_list_summary)
+                share = lru_cache(maxsize=1024)(lambda value: value)
+                for row in read("findings", findings_sql, asset_values):
+                    if not summarize_findings:
+                        yield (row[0], row[1]), row[2], row[3], None, row[4]
+                        continue
+                    asset = list_asset(row[4])
+                    info = summary(row[5], asset.keys() == _LEGACY_ASSET_FIELDS) if asset else None
+                    yield (share(row[0]), share(row[1])), share(row[2]), share(row[3]), asset, info
+
+            reuse = summarize_findings and asset_id is None and "findings" in parts and summary_cache
+            if reuse:
+                # Each scan that changes findings adds a run, even if a clock
+                # change keeps an older run as the latest.
+                saved = one("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")
+                records_for_page = summary_cache(saved and saved["run_id"], records)
+            else:
+                records_for_page = records()
             findings = []
             incomplete = False
-            for row in read("findings", findings_sql, asset_values):
-                key = row["asset_id"], row["cve_id"]
-                item = {"key": key, "first_seen": row["first_seen"], "last_seen": row["last_seen"]}
+            for key, first, last, asset, info in records_for_page:
+                item = {"key": key, "first_seen": first, "last_seen": last}
                 if retained and key in retained:
                     item["retained"] = True
                 if not summarize_findings:
-                    finding = _display_finding(row["payload"], item if "reviews" in parts else None)
+                    finding = _display_finding(info, item if "reviews" in parts else None)
                 elif key in review_keys:
                     finding = next(self.finding_payloads(db, [item]))
                     if finding is not None:
                         item["stored"] = finding
-                    elif finding := _list_finding(row["payload"], list_asset(row["asset"])):
-                        finding["invalid_details"] = True
+                    elif info:
+                        finding = dict(info, asset=asset, invalid_details=True)
                 else:
-                    finding = _list_finding(row["payload"], list_asset(row["asset"]), decode_summary)
+                    finding = dict(info, asset=asset) if info else None
                 if finding is None:
                     incomplete = True
                     continue

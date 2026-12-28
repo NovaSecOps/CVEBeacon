@@ -64,9 +64,11 @@ The rule step checks for an enabled rule and channel. When Watch
 is off, the rule stays configured but sends no alerts.
 If you cannot open Schedule, ask an administrator for the run times.
 
-The channel step uses the latest recorded test for each enabled channel. A
-successful test means the destination service accepted the message; open the
-destination and confirm that it arrived. Failed tests need attention. Test
+The channel step uses the latest recorded test for each enabled channel.
+For [Jira](WATCH.md#jira), **Check Jira access** checks the account, project,
+permissions, issue type and required fields. No ticket is created.
+For other channels, a successful test means the service accepted the message.
+Open the destination and confirm that it arrived. Failed tests need attention. Test
 results come from dashboard job history, which retains the last 200 finished
 jobs, including failures and cancellations, so older tests eventually leave
 the history.
@@ -244,10 +246,12 @@ its result.
 ## Views and investigation
 
 - **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes count all matching channels.
+  For Jira, select the ticket key beside the delivery in **Alerts** or **Events** to open it. A closed ticket still counts as delivered.
   For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. The list shows the latest 50 alerts and up to 20 channels per alert. When more exist, it shows the totals and links to the full alert list for that CVE.
   **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. The time includes matching channels beyond the 20 shown on the CVE page. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
   Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
 - **Findings** counts matches across all pages. **CISA KEV findings** counts matches per asset and advisory. **CISA KEV CVEs** on Home counts each CVE once. A zero applies to the current filters. **Switch to Needs review**, for example, replaces the current applicability filter. The list groups findings by client and asset, with 100 results per page. Findings checks summaries for its totals and full details for the current page. Findings and asset pages show readable findings with a warning if any checked data is unreadable. An invalid score or catalog value appears as unknown and the finding stays visible.
+  Findings and client pages can reuse the same summaries for up to 30 seconds while the scan database stays unchanged. Each request checks the current inventory and applies your filters again.
 - **Coverage** lists current assets with no conclusive scan result, including assets awaiting their first scan. Only asset filters apply. **Back to findings** restores the original finding filters and page. **Clear all** removes every filter and keeps Coverage open.
 - **Assets:** search all current inventory assets, including dashboard uploads, and inspect an asset's source observations, coverage and stored findings. Each page lists 100 assets. On a phone, each asset's labelled values appear together in one block. Search covers the whole inventory. A changed version or removed asset leaves its older observations explicitly labelled as historical.
 - **History:** browse material events, filter exact asset/CVE identifiers, and open the evidence saved with an event. Older-event links provide access beyond the first page.
@@ -260,7 +264,7 @@ its result.
   the selected copy. **Status** compares uncompressed sizes and shows the
   temporary space needed for both choices. The table shows the stored size
   and marks compressed copies. Keep a verified uncompressed backup for
-  CVEBeacon 0.7.0 or earlier. See [space and compatibility](BACKUP.md#compress-scan-history).
+  CVEBeacon 0.5.0 or earlier. See [space and compatibility](BACKUP.md#compress-scan-history).
 
 ### Check when a finding was observed
 
@@ -294,6 +298,8 @@ and signs everyone out. If you edit the file instead, set
 `client_contacts = true` under `[dashboard]` and restart the dashboard.
 Turning it off hides the controls and keeps the entries in **Audit**.
 Turn it back on to see entries that still match.
+Before returning to 0.5.0 or older, remove `client_contacts` from
+`[dashboard]` even when it is `false`.
 
 On **Findings**, refresh the page and look above **Evidence and assessment**.
 **Unclaimed** means there is no current entry. Check with your team if unsure.
@@ -793,7 +799,10 @@ applies as the table below describes.
 | Review | Shows new ready products and direct detections eligible for **Add without a version**. Choose **Add** to preview or **Ignore** to skip. Single-version changes offer **Update** or **Keep**. |
 | Auto | Adds ready products with a version after a complete detection. It never adds a managed row without a version on its own. With web snapshots enabled, Auto relies on the snapshot for new products. |
 
-Auto leaves this choice to you because checking every version can save
+After the first detection, Review shows one proposal per site for each new
+directly detected product eligible for **Add without a version**. With many
+sites you may see **Review 4000 inventory changes**. Off and Auto leave
+these additions to you because checking every version can save
 hundreds of possible matches per site and send many alert lines at once.
 The warning and the manual preview are available in all three modes.
 
@@ -936,10 +945,9 @@ audit entries. If a result path is a directory, move that directory out of
 Normal scans preserve the client label in assets and
 in **Affected clients** alert lines.
 
-#### Host exposure (Shodan InternetDB)
+#### Host exposure with InternetDB or a Shodan account
 
-Shodan InternetDB host exposure lookups are optional and use two independent
-switches, both off by default:
+Host lookups are off by default. InternetDB needs two approvals.
 
 1. The operator switch `sources.shodan_internetdb_enabled` under
    **Configuration → Sources** (`view` and `edit_sources`).
@@ -951,12 +959,27 @@ switches, both off by default:
    and a checked acknowledgement box. The submitted disclosure version
    must match the one shown.
 
-Before enabling, the page shows exactly what is sent:
+Before enabling InternetDB, the page shows what is sent.
 
 > The public IP addresses of this client's allowlisted web hosts are sent to
 > internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and
 > inventory are never sent. Shodan returns open ports, product CPEs, tags and CVE
 > IDs it has recorded for each IP. Check Shodan's terms of use for your use case.
+
+**Use your Shodan account** is optional. In **Configuration → Sources**,
+leave host exposure on and turn on **Allow manual lookups with your Shodan account**
+(`shodan_account_enabled`). Set `shodan_api_key_file` to an owner-only file
+of at most 16 KiB, with one key on one line. The file field takes a path.
+Use **New secret value** for the key itself. The usual permission to manage
+secrets applies. Only an administrator can change the path. Environment
+variables can show up in process listings, so this key uses a file only.
+
+On **Host exposure**, accept the separate disclosure for this client.
+This replaces InternetDB approval. Check that your Shodan plan allows this use.
+**Run lookup with your Shodan account** sends public IP addresses and the key
+to `api.shodan.io`. No names go to Shodan. The account behind the key is
+shared across clients. There is no plan test or credit estimate.
+To return to InternetDB, disable lookups and approve InternetDB again.
 
 The hosts come only from the client's saved web-assets allowlist, and only when
 their `authorized_by`, `authorized_at` and optional `expires_at` attestation is
@@ -972,7 +995,7 @@ allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
 Successful and no-data results are cached for 24 hours per address (failed
-addresses are retried on the next run). Each lookup is a
+addresses are retried on the next run). Each source has its own cache. Each InternetDB lookup is a
 `GET https://internetdb.shodan.io/<ip>` with a generic `CVEBeacon` User-Agent
 and no cookies. Request starts are paced to at most one per second across
 addresses and retries. Each request uses the shared HTTP
@@ -983,7 +1006,15 @@ Responses must be uncompressed, are size-limited and are strictly validated.
 Shodan documents `200` and `422` responses; a `404` is treated locally as
 "no data".
 
-Run the lookup with **Run lookup now**, or let it run after a successful
+Account lookups use `GET https://api.shodan.io/shodan/host/<ip>` with
+`minify=true` and the key in the HTTPS query. They need a direct connection.
+They never retry automatically or fall back to InternetDB. A 401 or 403 means
+Shodan refused the key or your plan does not allow this use, a 402 means the plan does not allow the lookup and a
+429 means a limit was reached. Each stops the run. Finished rows keep their
+lookup times. **Not queried** marks skipped addresses. A 404 only means
+Shodan has no record for the address. It does not show that the host is safe.
+
+Run InternetDB with **Run lookup now**, or let it run after a successful
 `web-detect` web run for clients that opted in. **Run lookup now** starts a
 dashboard background job and returns at once; the Operations job history shows
 its log and exit code. The Host exposure page shows **Lookup running** while the
@@ -996,13 +1027,16 @@ lock. The same command can be run directly:
 cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
 ```
 
+For an account lookup, add `--shodan-account`. The chosen source must match
+the client's approval. Web detection never starts an account lookup.
+
 Normal inventory scans do not run host lookups. The live operator switch and the
 account-store consent are re-read before every DNS lookup and every HTTP attempt,
 including retries. If either is turned off, or the disclosure version changes,
 the run stops before the next request with status `cancelled` and the result
 code `switched-off` (shown as "stopped: switched off"). If the operator switch
-is off, the per-client control is hidden, stored results remain visible with
-their last-run time and no DNS resolution or Shodan request is made.
+is off, stored results remain visible with their last-run time and no DNS
+resolution or Shodan request is made. You can still revoke account approval.
 
 Consent is stored in the dashboard account database together with its audit
 row, in one transaction; the cached results file cannot grant or change it. A
@@ -1014,11 +1048,16 @@ restores the old consent row. The Host exposure page says when a restore reset
 consent; review the disclosure and enable the client again. The feature is
 unavailable when the account store is missing.
 
-Results are informational only and are labelled "Reported by Shodan InternetDB;
-unverified". They never create inventory rows, findings or alerts. CVE IDs link
-to the local CVE detail page when that CVE exists in the watch database.
-The page checks every ID in the saved results against that database. The
+Results say “Reported by Shodan, not verified”. They never enter inventory,
+findings, alerts or exports. The table shows the source and lookup times.
+Both sources show reported ports, tags, CVE IDs and hostnames. CVE IDs link
+to the local CVE page when the ID is in the watch database. The page checks
+every ID in the saved results. Only InternetDB
+shows CPEs. Account results show **Last seen by Shodan** beside the lookup
+time when Shodan supplies a valid date. **Not supplied** means a field was
+missing or unusable. **None reported** means the list had no entries to show. The
 latest result per client is stored in `<data>/web-exposure/<client-key>.json`
+for InternetDB or `<data>/web-exposure/<client-key>.account.json` for the account,
 with owner-only permissions, separate from the `web-assets/` allowlists. The
 reader validates the whole file; malformed content is shown as "stored results
 unreadable" and does not block a fresh permitted run. The `web-exposure/`
@@ -1198,6 +1237,7 @@ protects the next lower installed version. **Kept** versions cannot be removed h
 With updates enabled, an account administrator can choose **Review removal**
 beside one older version. Check the folder and estimated space, then choose
 **Remove version** or **Keep version**. Nothing is selected in advance.
+Removal cannot be undone. Point custom cron entries and scripts at `current` first.
 If the folder changes after review, start a new review. Removing a link
 inside the program folder leaves files outside that folder alone.
 **Audit** records who requested removal and which version. Check **Updates**
@@ -1477,7 +1517,7 @@ many assets would be added, changed or removed across all pages.
 Submitting the same preview again cannot save it twice. If the preview or
 session expires, check **Inventory** before previewing the file again.
 After an interrupted save of several lists, [finish recovery](BACKUP.md#unfinished-inventory-changes)
-with 0.9.0 or later before switching to an older version.
+with 0.6.0 or later before switching to an older version.
 The **No client** detail page lists its saved rows and version history.
 On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
@@ -1679,7 +1719,7 @@ logout, even if its role has no permissions.
 | `statement` | Generate statements from the CLI or dashboard |
 | `run` | Start scan, sync, evaluation, notification and combined run jobs; submit manual queries and inventory report exports with `view` |
 | `retry` | Retry failed deliveries or those marked Unsure as background jobs |
-| `test_channel` | Send a labelled channel test message |
+| `test_channel` | Check Jira access or send a labelled channel test message |
 | `edit_rules` | Edit rules |
 | `edit_channels` | Edit credential-free notification channels; credential-bearing channels require `manage_secrets` for any change, `*_file` paths are administrator-only, and any channel may be deleted |
 | `edit_sources` | Edit source settings |

@@ -31,7 +31,9 @@ CHANNEL_TYPES = (
     "ntfy",
     "gotify",
     "webhook",
+    "jira",
 )
+JIRA_AUTH = ("cloud", "bearer", "basic")
 GROUPING_MODES = ("run", "event")
 CHANNEL_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 ENV_NAME_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
@@ -87,6 +89,8 @@ TYPE_KEYS = {
     "matrix": {"homeserver", "room_id", "access_token_env", "access_token_file"},
     "ntfy": {"server", "topic", "token_env", "token_file", "priority"},
     "gotify": {"server", "app_token_env", "app_token_file", "priority"},
+    "jira": {"site", "link_site", "project", "issue_type", "auth", "username",
+             "token_env", "token_file", "labels", "comment_updates"},
     "webhook": {
         "url",
         "url_env",
@@ -687,6 +691,51 @@ def _parse_gotify(
     }
 
 
+def _parse_jira(table, label, base, common):
+    if common["allow_insecure"] or common["notify_reported"]:
+        _fail(label, "does not support allow_insecure or notify_reported")
+    options = dict(common)
+    for key in ("site", "link_site"):
+        url = _string(table, key, label, required=key == "site", maximum=2000)
+        if not url:
+            continue
+        _https_url(url, f"{label} {key}")
+        try:
+            parts = urlsplit(url)
+            if parts.port == 0 or re.search(r"[?#\\%\s]", url) or any(
+                item in (".", "..") for item in parts.path.split("/")
+            ):
+                raise ValueError
+        except ValueError:
+            _fail(f"{label} {key}", "must be an HTTPS address with an optional site path")
+        # One spelling per site, so that two channels share the ticket check.
+        options[key] = f"https://{parts.netloc.lower().removesuffix(':443')}{parts.path.rstrip('/')}"
+    project = _string(table, "project", label, required=True, maximum=100)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", project):
+        _fail(f"{label} project", "must be a project key such as OPS")
+    auth = _string(table, "auth", label, required=True)
+    if auth not in JIRA_AUTH:
+        _fail(f"{label} auth", "must be cloud, bearer or basic")
+    username = _string(table, "username", label, required=auth != "bearer", maximum=320)
+    if (username and ":" in username) or (auth == "cloud" and not re.fullmatch(r"[^@\s]+@[^@\s]+", username)):
+        _fail(f"{label} username", "must be a Cloud email address or a Server user name without a colon")
+    if urlsplit(options["site"]).hostname == "api.atlassian.com":
+        if auth != "cloud" or not re.fullmatch(r"/ex/jira/[\w-]+", urlsplit(options["site"]).path):
+            _fail(f"{label} site", "requires cloud sign-in and the /ex/jira/<id> path")
+        if not options.get("link_site") or urlsplit(options["link_site"]).hostname == "api.atlassian.com":
+            _fail(f"{label} link_site", "must be the site where you open tickets")
+    labels = _string_list(table, "labels", label)
+    if any(not re.fullmatch(r"[\w.-]{1,255}", item)
+           or item.lower().startswith("cvebeacon-cve-") for item in labels):
+        _fail(f"{label} labels", "must be short labels without spaces or the reserved cvebeacon-cve- prefix")
+    return {
+        **options, "project": project.upper(), "auth": auth, "username": username, "labels": labels,
+        "issue_type": _string(table, "issue_type", label, maximum=255) or "Task",
+        "comment_updates": _boolean(table, "comment_updates", label, False),
+        "token": _secret(table, "token_env", "token_file", f"{label} token", base, required=True),
+    }
+
+
 def _parse_webhook(
     table: Mapping[str, Any], label: str, base: Path, common: dict[str, Any]
 ) -> dict[str, Any]:
@@ -777,6 +826,8 @@ def parse_channels(raw: Any, *, base: Path) -> tuple[ChannelConfig, ...]:
             options = _parse_ntfy(table, label, base, common)
         elif channel_type == "gotify":
             options = _parse_gotify(table, label, base, common)
+        elif channel_type == "jira":
+            options = _parse_jira(table, label, base, common)
         else:
             options = _parse_webhook(table, label, base, common)
         output.append(

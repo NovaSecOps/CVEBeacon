@@ -417,19 +417,21 @@ def _client_page_rows(
     ).fetchone():
         # Collect the hidden findings of these clients once. The identifiers in
         # scan_findings are upper case. A plain NOT IN would search the whole
-        # set again for every visible row.
+        # set again for every visible row. LIMIT -1 keeps SQLite from
+        # repeating the JSON check for both aggregates. Start with the
+        # indexed client lookup before materializing the visible rows.
         visibility = (
             " AND (sf.applicability <> 'needs_review' OR CASE WHEN (sf.asset_id, sf.advisory_id) IN ("
             " SELECT detail.asset_id, UPPER(TRIM(detail.advisory_id)) FROM scan_finding_details detail"
             " WHERE detail.run_id = ? AND json_extract(detail.payload_json, '$.reason') = ?"
             " AND detail.asset_id IN (SELECT asset_id FROM scan_asset_clients"
-            " WHERE run_id = ? AND client_key IN (" + marks + "))) THEN 0 ELSE 1 END)"
+            " WHERE run_id = ? AND client_key IN (" + marks + "))) THEN 0 ELSE 1 END) LIMIT -1"
         )
         visibility_parameters = (run_id, CVEDB_ONLY_REASON, run_id, *names)
     cursor = db.execute(
         "WITH visible AS ("
         " SELECT sac.client_key, sf.asset_id, sf.advisory_id, sf.identifier, sf.applicability"
-        " FROM scan_findings sf JOIN scan_asset_clients sac"
+        " FROM scan_asset_clients sac CROSS JOIN scan_findings sf"
         " ON sac.run_id = sf.run_id AND sac.asset_id = sf.asset_id"
         " WHERE sf.run_id = ? AND sf.applicability IN ('affected','needs_review')"
         " AND sac.client_key IN (" + marks + ")" + visibility +
