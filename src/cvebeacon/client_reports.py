@@ -124,6 +124,17 @@ def workbook(report, row):
         line(summary, term)
 
     detail = table("Advisories", (39, 57, 38), ("Advisory", "Status and assets", "CVSS and first seen"))
+    if row.get("reminders"):
+        line(detail, "Version unknown · Ask the client for the installed version", title=True)
+        if row["reminder_count"] > len(row["reminders"]):
+            line(detail, f"Showing {len(row['reminders'])} of {row['reminder_count']} products.")
+        line(detail, "Product in later scan", "Sites and possible matches", "Check first", title=True)
+        for item in row["reminders"]:
+            total = item["site_count"]
+            sites = f"{total} site{'s' if total != 1 else ''} · " + ", ".join(item["sites"]) if total else ""
+            if total > 3:
+                sites += f" and {total - 3} more"
+            line(detail, item["product"], (sites + "\n" + item["counts"]).strip(), ", ".join(item["top"]))
     if not row["sections"]:
         line(detail, "No advisories recorded as affected or needing review for this client in the scans shown.")
     for section in row["sections"]:

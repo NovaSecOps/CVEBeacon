@@ -37,6 +37,22 @@
 {% endif %}
 
 {{ client_warning(scan_status) }}
+{% if reminders %}
+{% call card('Version unknown · ' ~ reminder_count ~ (' product' if reminder_count == 1 else ' products'), id='version-unknown') %}
+<p>Ask the client for the installed version and enter it in inventory. Possible matches need confirmation.</p>
+{% for item in reminders %}
+{% if loop.index == 4 %}<details><summary>Show {{ reminders|length - 3 }} more</summary>{% endif %}
+<p class="break"><strong>{{ item.product }}</strong>{% if item.site_count %} · {{ item.site_count }} site{{ '' if item.site_count == 1 else 's' }} · {{ item.sites|join(', ') }}{% if item.site_count > 3 %} and {{ item.site_count - 3 }} more{% endif %}{% endif %}
+<br>{{ item.counts }}{% if item.top %}. Check first
+{% for identifier in item.top %}<a href="{{ url_for('watch.cve', cve_id=identifier, client=profile.name) }}">{{ identifier }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+{% endif %}</p>
+{% if loop.last and loop.index >= 4 %}</details>{% endif %}
+{% endfor %}
+{% if reminder_count > reminders|length %}<p>Showing {{ reminders|length }} of {{ reminder_count }} products.</p>{% endif %}
+{% if reminders|selectattr('unmonitored')|first %}<p>Add a missing product to inventory and scan it to see possible CVEs. Verify inferred products first.</p>{% endif %}
+{% if web_asset_count or reminders|selectattr('unmonitored')|first %}<a href="{{ url_for('web.products', client=profile.name, version='without') }}">Review products and sites or add products without a version</a>{% endif %}
+{% endcall %}
+{% endif %}
 {% if summary %}<h2 class="section-heading">At last successful scan</h2>
 <p>{{ summary.assets }} scanned · {{ inconclusive_assets(summary.inconclusive) }}</p>{% endif %}
 <div class="card client-summary">

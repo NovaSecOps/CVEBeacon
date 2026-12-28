@@ -501,6 +501,22 @@ file evidence may also show its SHA-256 and byte count. Inferred products name
 the technology they follow. Inference alone never offers **Add**. A matching
 inventory row still counts as monitored and shows its findings.
 
+On **Overview** and **Products**, the **Version unknown** notice counts
+distinct products detected or inferred without a version. Choose **Review
+products and sites** to open Products with the version filter already set.
+Ask the client which release is installed. Enter it when adding a product
+or update the saved inventory. Use **Mark selected as reported** to record that you
+contacted the client. A report mark does not confirm the version.
+
+The client's inventory also lists products to check, including saved rows
+without a version. Before a matching scan, the possible CVEs are not known
+yet. After a successful scan, the card shows the known exploited count first
+when available, the number of distinct possible CVEs and links to up to
+three to check first. Known exploited CVEs come first, then higher CVSS
+scores. Several sites can share a CVE. A possible match needs confirmation,
+and an empty search does not rule out a problem. The card shows up to 100
+products and three site names per product. Open Products for all detections.
+
 **Monitored** means that the client's managed inventory or an enabled web
 snapshot has a matching entry. A scan may still be due. Products and the
 Technology report use enabled sources. If the managed inventory cannot be
@@ -556,6 +572,16 @@ no version, tick **Add without a version** if offered. This selects the
 product too, even without JavaScript. **Clear** resets both choices. Leaving
 the field empty alone skips a row that needs review. **Add all ready
 products** skips these rows too.
+
+To check a whole client, open **Products** and choose **Preview all eligible
+products without a version**. This includes all sites for the client, even
+outside the current filters. It skips inferred products, products already
+monitored and ignored proposals. Review the list before
+choosing **Save to inventory**. Repeat for more than 2,000 rows. The next
+inventory scan can return many possible CVEs for each site and one alert
+line per product and client. To check fewer products, use the individual
+**Add without a version** choices instead.
+
 When several starting pages show the same product and release at one site,
 **Add all** adds one row. The confirmation page lists the proposed rows and
 flags possible matches for review. Saving rebuilds the rows from the saved
@@ -688,8 +714,21 @@ applies as the table below describes.
 | Mode | What a rescan does |
 | --- | --- |
 | Off | Flags missing products. Additions and version updates are manual. |
-| Review | Shows new ready products with **Add** or **Ignore**, and single-version changes with **Update** or **Keep**. **Add** opens the normal inventory preview. An ignored product can reappear as a proposal if it changes. |
-| Auto | Adds eligible products after a complete detection and shows the last automatic changes. With web snapshots enabled, Auto relies on the snapshot for new products. |
+| Review | Shows new ready products and direct detections eligible for **Add without a version**. Choose **Add** to preview or **Ignore** to skip. Single-version changes offer **Update** or **Keep**. |
+| Auto | Adds ready products with a version after a complete detection. It never adds a managed row without a version on its own. With web snapshots enabled, Auto relies on the snapshot for new products. |
+
+Auto leaves this choice to you because checking every version can save
+hundreds of possible matches per site and send many alert lines at once.
+The warning and the manual preview are available in all three modes.
+
+If a product returns after you or Auto removed it, Review can propose it
+again and Auto can add it with a version. The same applies if you replace
+the inventory with a list that omits the product.
+
+Choose **Ignore** to skip a proposal. If the version is unknown, the
+proposal stays hidden until detection finds a version. If you ignore a
+specific version, a different version can bring the product back.
+Hiding a version never clears a saved version.
 
 Auto can update or remove an unchanged row that it wrote or that you
 explicitly handed over. Replacing or restoring an inventory puts all its
