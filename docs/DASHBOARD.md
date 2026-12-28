@@ -571,7 +571,8 @@ the technology they follow. Inference alone never offers **Add**. A matching
 inventory row still counts as monitored and shows its findings.
 
 On **Overview** and **Products**, the **Version unknown** notice counts
-distinct products detected or inferred without a version. Choose **Review
+distinct products detected or inferred without a version. A product leaves
+the notice once the saved inventory has its version. Choose **Review
 products and sites** to open Products with the version filter already set.
 Ask the client which release is installed. Enter it when adding a product
 or update the saved inventory. Use **Mark selected as reported** to record that you
@@ -582,7 +583,8 @@ without a version. Before a matching scan, the possible CVEs are not known
 yet. After a successful scan, the card shows the known exploited count first
 when available, the number of distinct possible CVEs and links to up to
 three to check first. Known exploited CVEs come first, then higher CVSS
-scores. Several sites can share a CVE. A possible match needs confirmation,
+scores. Several sites can share a CVE. If some matches have no CVE ID, the
+card counts advisories. A possible match needs confirmation,
 and an empty search does not rule out a problem. The card shows up to 100
 products and three site names per product. Open Products for all detections.
 

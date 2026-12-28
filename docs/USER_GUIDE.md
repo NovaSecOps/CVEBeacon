@@ -247,7 +247,8 @@ checks belong to the client that had the asset at the time of the scan.
 On **Advisories**, **Version unknown** lists up to 100 products without
 a version in the later scan. It shows up to three recorded sites per product,
 possible CVEs, the known exploited count when available and up to three
-CVEs to check first. Ask the client for the installed version. A detection
+CVEs to check first. Rows from web snapshots count as sites but have no site
+name here. Ask the client for the installed version. A detection
 that never entered a scan does not appear in a monthly workbook.
 
 For all clients, run this from the quick start data folder.

@@ -19,7 +19,6 @@ from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _re
 from .identity import name_key
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
-from .sources.common import cve_id
 from .sources.osv import UNSUPPORTED_IDENTITY
 from .state import _LISTS
 from .version_warnings import VersionWarnings
@@ -360,9 +359,8 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             if missing.isdisjoint(lists | CORE) and all(values[source] is False for source in lists):
                 exploited = False
         finding.observe(first, score, exploited)
-        if (warnings and asset in warnings.by_asset and reason == VERSION_UNKNOWN_REASON
-                and (identifier := cve_id(finding.cve))):
-            warnings.by_asset[asset].add_priority(identifier, exploited is True,
+        if warnings and asset in warnings.by_asset and reason == VERSION_UNKNOWN_REASON:
+            warnings.by_asset[asset].add_priority(finding.cve or finding.advisory, exploited is True,
                                                   score if score_or_none(score) is not None else -1)
 
     # Only the newest successful run keeps its details. Monthly reports use
