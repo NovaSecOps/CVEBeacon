@@ -118,6 +118,11 @@ class TestOutcome:
     recipients: tuple[RecipientResult, ...] = ()
 
 
+def jira_test_result(outcome: TestOutcome) -> str:
+    result = "Jira access checked." if outcome.ok else f"Jira check failed. {outcome.error}"
+    return f"{outcome.channel} (jira): {result} No ticket was created."
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -766,7 +771,12 @@ def _send(
     recipient_results: list[RecipientResult] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     wall_time: Callable[[], float] = time.time,
-) -> None:
+) -> tuple[str, str] | None:
+    if channel.type == "jira":
+        from .jira import Jira
+
+        assert store is not None and deadline is not None
+        return Jira(channel, http, deadline, monotonic).send(store, events, message)
     if channel.type == "teams_bot":
         from .teams_bot import send_bot
 
@@ -935,9 +945,20 @@ def deliver_pending(
                 ChannelSummary(channel.name, channel.type, skipped=True)
             )
             continue
+        jira_channels = ()
+        now = clock()
+        if channel.type == "jira":
+            from .jira import destination, retry_key
+
+            jira_channels = tuple(item.name for item in config.watch.channels
+                                  if item.type == "jira" and destination(item) == destination(channel))
+            if float(metadata.get(retry_key(channel), 0)) > now.timestamp():
+                summaries.append(ChannelSummary(channel.name, channel.type,
+                                                error="Jira is waiting for Retry-After."))
+                continue
         if retry_failed:
             store.reset_failed(channel.name)
-        now = clock()
+        jira_ticket = None
         include_ambiguous = retry_ambiguous
         messages_sent = 0
         events_sent = 0
@@ -958,6 +979,7 @@ def deliver_pending(
             client_impacts: Mapping[str, ClientImpacts] | None = None,
             unassigned_impacts: Mapping[str, UnassignedAssetImpacts] | None = None,
         ) -> tuple[int, int, DeliveryFailure | None, bool, bool]:
+            nonlocal jira_ticket
             try:
                 if channel.type == "teams_bot":
                     if messages and messages[0].initial:
@@ -1000,7 +1022,7 @@ def deliver_pending(
                     break
                 timeout = max(0.5, min(channel.timeout_seconds, remaining))
                 try:
-                    _send(
+                    jira_ticket = _send(
                         channel,
                         message,
                         covered,
@@ -1019,6 +1041,10 @@ def deliver_pending(
                     )
                 except DeliveryFailure as exc:
                     failure = exc
+                    if jira_channels and exc.retry_after:
+                        key = retry_key(channel)
+                        metadata[key] = str(clock().timestamp() + exc.retry_after)
+                        store.set_metadata({key: metadata[key]})
                     if delivered and not exc.deferred:
                         failure = DeliveryFailure(
                             exc.category,
@@ -1040,7 +1066,7 @@ def deliver_pending(
                 pace = True
             return delivered, sent, failure, expired, pace
 
-        if selected_events is None and not hold_initial and monotonic() < deadline:
+        if not jira_channels and selected_events is None and not hold_initial and monotonic() < deadline:
             if channel.type == "webhook":
                 # Initial events are JSON documents of at most 1,000 rows.
                 while (
@@ -1216,6 +1242,7 @@ def deliver_pending(
                 now=now,
                 include_ambiguous=include_ambiguous,
                 event_ids=selected_events,
+                include_initial=bool(jira_channels) and not hold_initial and selected_events is None,
             )
             notices = tuple(
                 sorted(
@@ -1343,7 +1370,9 @@ def deliver_pending(
                             else ("pending", "failed")
                         )
                         claimed = store.claim_delivery(
-                            event_ids, channel.name, statuses=claim_statuses
+                            event_ids, channel.name, statuses=claim_statuses,
+                            jira_cve=covered[0].cve_id if jira_channels else None,
+                            jira_channels=jira_channels,
                         )
                     if not claimed:
                         # Another run owns these rows, or an earlier notice
@@ -1407,7 +1436,7 @@ def deliver_pending(
                         error = failure.category
                         stop_channel = True
                         break
-                    store.mark_delivery(event_ids, channel.name, "sent")
+                    store.mark_delivery(event_ids, channel.name, "sent", jira_ticket=jira_ticket)
                     events_sent += len(event_ids)
         if channel.type == "teams_bot":
             store.prune_teams_bot_batches(channel.name, channel.options["tenant_id"], channel.options["app_id"])
@@ -1461,7 +1490,11 @@ def send_test(
     )
     recipient_results = []
     try:
-        if channel.type == "webhook":
+        if channel.type == "jira":
+            from .jira import Jira
+
+            Jira(channel, http, time.monotonic() + timeout_seconds, time.monotonic).check()
+        elif channel.type == "webhook":
             headers: dict[str, str] = {}
             header_name = channel.options.get("header_name")
             if header_name:

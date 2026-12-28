@@ -72,6 +72,7 @@
   <td role="cell" data-label="Rule">{{ row.rule }}</td>
   {% set outcome = delivery[row.id] %}
   <td role="cell" data-label="Delivery">{{ outcome.summary }}
+    {% for channel, (key, href) in tickets[row.id].items() %}<div>{{ channel }} · <a href="{{ href }}" rel="noreferrer">{{ key }}</a></div>{% endfor %}
     {% if outcome.latest %}<div>Latest recorded failure {{ stamp(outcome.latest) }}</div>{% endif %}
     {% if outcome.details %}<div><a href="{{ url_for('watch.cve', cve_id=row.cve_id, client=filters.client or none, _anchor='events') }}">Recent deliveries<span class="visually-hidden"> for {{ row.cve_id }}</span></a></div>{% endif %}
   </td>

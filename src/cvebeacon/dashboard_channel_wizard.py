@@ -28,6 +28,7 @@ from .dashboard_config import (
     redacted,
     retained_form_value,
     safe_error,
+    value,
 )
 from .dashboard_config_fields import CHANNEL_REQUIRED
 from .errors import ConfigurationError
@@ -37,8 +38,7 @@ from .watch.channels import CHANNEL_NAME_PATTERN, CHANNEL_TYPES, COMMON_KEYS, TY
 STEPS = ("Choose type", "Details", "Review", "Test")
 PAGE_TITLE = "Add an alert channel"
 PAGE_LEAD = (
-    "Choose where alerts are sent, enter a few details, then send a test "
-    "message. Nothing is saved until you confirm."
+    "Choose where alerts go, enter the details, then test the channel. Nothing is saved until you confirm."
 )
 DETAILS_LEAD = "Fields marked required must be filled in. Everything else can stay empty."
 REVIEW_LEAD = "Check the change below. Nothing is saved until you confirm."
@@ -210,6 +210,26 @@ WIZARD_TYPES = (
         ),
     ),
     WizardType(
+        "jira", "Jira", "Open one ticket per CVE in a Jira project.",
+        (
+            WizardField("site", "Jira site address", "Include any site path. For a scoped Cloud token, use the API address.",
+                        "https://jira.example.org/jira", required=True),
+            WizardField("project", "Project key", "The letters before the number in a ticket key.", "OPS", required=True),
+            WizardField("issue_type", "Issue type name", "Leave blank to use Task.", "Task"),
+            WizardField("auth", "Sign-in method", "Personal access tokens work on Data Center and Server 8.14 or newer.",
+                        control="select", required=True,
+                        options=(("cloud", "Cloud with an API token"),
+                                 ("bearer", "Personal access token"),
+                                 ("basic", "Older Server with a password"))),
+            WizardField("username", "Email address or user name",
+                        "Required for Cloud and password sign-in. Leave blank for a personal access token."),
+            WizardField("link_site", "Site address for ticket links",
+                        "For a scoped Cloud token, enter the HTTPS address where you open tickets."),
+            WizardField("labels", "Extra labels", "Separate labels with commas.", "security, triage"),
+            WizardField("token_file", "Token or password", SECRET_HELP, control="secret", required=True),
+        ),
+    ),
+    WizardType(
         "webhook",
         "Generic webhook",
         "Send alerts to any web address that accepts them.",
@@ -330,14 +350,15 @@ def _render_form(item: WizardType, version: str, *, index: int, name: str = "",
             "example": wizard_field.example,
             "error": errors.get(name_attr),
             "required": wizard_field.required,
-            "optional": not wizard_field.required,
+            "optional": not wizard_field.required and not (item.kind == "jira" and wizard_field.key in {"username", "link_site"}),
             "control": wizard_field.control,
             "options": wizard_field.options,
         })
     return render_template(
         "channel_wizard_form.html",
         title=PAGE_TITLE,
-        lead=DETAILS_LEAD,
+        lead=("Enter your project and sign-in details. Tickets can include client names and asset counts."
+              if item.kind == "jira" else DETAILS_LEAD),
         eyebrow=item.title,
         step_labels=STEPS,
         current=2,
@@ -441,6 +462,8 @@ def _synthetic_form(groups, item: WizardType, *, name: str,
             data[field_name] = name
         elif key == "type":
             data[field_name] = item.kind
+        elif key == "labels" and values.get(key):
+            data[field_name] = value([label.strip() for label in values[key].split(",")])
         else:
             data[field_name] = values.get(key, "")
         if control["secret"] and control["allow_new_secret"]:

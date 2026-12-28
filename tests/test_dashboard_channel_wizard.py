@@ -34,6 +34,7 @@ from watch_support import write_config
 
 PASSWORD = "Synthetic wizard password 123"
 SECRET_VALUES = {
+    "jira": "SyntheticJiraToken",
     "smtp": "Synthetic mail password 123",
     "graph": "Synthetic application secret 123",
     "teams": "https://example.org/teams-webhook",
@@ -134,6 +135,7 @@ def required_values(kind, name="alerts", index=0):
     item = WIZARD_TYPES_BY_KIND[kind]
     values = {f"g{index}_name": name}
     supplied = {
+        "jira": {"site": "https://jira.example.test/jira", "project": "OPS", "auth": "bearer"},
         "smtp": {"host": "smtp.example.com", "from": "alerts@example.com",
                  "to": "alerts@example.com, security@example.com", "security": "starttls"},
         "graph": {"tenant_id": "00000000-0000-0000-0000-000000000000",
@@ -239,6 +241,7 @@ def test_permissions_for_the_wizard(wizard):
     assert client.get("/config/channels/new/smtp").status_code == 200
     assert client.get("/config/channels/new/ntfy").status_code == 200
     assert client.get("/config/channels/new/slack").status_code == 403
+    assert client.get("/config/channels/new/jira").status_code == 403
     client.get("/logout")
 
     login(client)

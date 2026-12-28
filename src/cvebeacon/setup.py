@@ -32,6 +32,7 @@ from .watch.channels import (
     CHAT_NAME_PATTERN,
     ENV_NAME_PATTERN,
     HEADER_PATTERN,
+    JIRA_AUTH,
     TOPIC_PATTERN,
     validate_webhook_url,
 )
@@ -57,6 +58,7 @@ CHANNEL_INFO = (
     ("gotify", "Gotify server"),
     ("webhook", "generic JSON webhook"),
     ("teams_bot", "Microsoft Teams bot direct messages (Azure registration required)"),
+    ("jira", "Jira Cloud, Data Center or Server"),
 )
 RULE_PRESETS = (
     ("critical", "CVSS at least 9.0"),
@@ -74,6 +76,7 @@ CHANNEL_ENV_DEFAULTS = {
     "matrix": "CVEBEACON_MATRIX_ACCESS_TOKEN",
     "gotify": "CVEBEACON_GOTIFY_TOKEN",
     "ntfy": "CVEBEACON_NTFY_TOKEN",
+    "jira": "CVEBEACON_JIRA_TOKEN",
     "webhook": "CVEBEACON_HOOK_SECRET",
 }
 SOURCE_LABELS = {"cisa_kev": "CISA KEV", "eu_kev": "EU KEV"}
@@ -87,6 +90,7 @@ SECRET_LABELS = {
     ("matrix", "access_token"): "Matrix access token",
     ("ntfy", "token"): "ntfy access token",
     ("gotify", "app_token"): "Gotify app token",
+    ("jira", "token"): "Jira token or password",
     ("webhook", "header_value"): "Webhook header value",
 }
 
@@ -1027,6 +1031,26 @@ def _ask_gotify(base: Path, name: str) -> ChannelDraft:
     return draft
 
 
+def _ask_jira(base: Path, name: str) -> ChannelDraft:
+    site = _ask_validated("Jira HTTPS site or scoped Cloud API address", "", _validate_https_url)
+    values = {"type": "jira", "site": site, "project": _ask_text("Project key", required=True),
+              "issue_type": _ask_text("Issue type name", "Task")}
+    print("Use cloud for an API token, bearer for a personal access token or basic for a Server password.")
+    auth = values["auth"] = _ask_choice("Sign-in method", JIRA_AUTH, "cloud")
+    if auth != "bearer":
+        values["username"] = _ask_text("Cloud email" if auth == "cloud" else "User name", required=True)
+    if urlsplit(site).hostname == "api.atlassian.com":
+        values["link_site"] = _ask_validated("HTTPS site for ticket links", "", _validate_https_url)
+    labels = _ask_text("Extra labels, separated by commas")
+    if labels:
+        values["labels"] = [label.strip() for label in labels.split(",")]
+    draft = ChannelDraft(name, "jira", values)
+    draft.comments.append("# comment_updates = false")
+    choice = _ask_secret_choice(base, name, "token", CHANNEL_ENV_DEFAULTS["jira"], kind="jira")
+    draft.secret_fields.append(("token", choice))
+    return draft
+
+
 def _ask_webhook(base: Path, name: str) -> ChannelDraft:
     url = _ask_validated(
         "Webhook URL (e.g. https://example.org/cvebeacon)",
@@ -1082,6 +1106,8 @@ def _ask_channel(base: Path, name: str) -> ChannelDraft:
         return _ask_ntfy(base, name)
     if kind == "gotify":
         return _ask_gotify(base, name)
+    if kind == "jira":
+        return _ask_jira(base, name)
     return _ask_webhook(base, name)
 
 
@@ -1378,7 +1404,7 @@ def _backup_secret(path: Path, now: datetime) -> Path:
 
 
 def _offer_test_send(path: Path) -> None:
-    if not _ask_bool("Send a test message to each channel now?", False):
+    if not _ask_bool("Test each channel now? Jira only checks access. Other channels send a message.", False):
         return
     config = load_config(path)
     with HttpClient(config.http) as http:
@@ -1388,7 +1414,9 @@ def _offer_test_send(path: Path) -> None:
             except CVEBeaconError as exc:
                 print(f"{channel.name} ({channel.type}): test message failed; {_one_line(exc)}")
                 continue
-            if outcome.ok:
+            if outcome.type == "jira":
+                print(watch_delivery.jira_test_result(outcome))
+            elif outcome.ok:
                 print(f"{outcome.channel} ({outcome.type}): test message sent")
             else:
                 suffix = f"; {outcome.error}" if outcome.error else ""

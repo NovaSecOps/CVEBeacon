@@ -51,6 +51,7 @@ from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import RunInProgress, RunLock, run_lock_path
 from .watch.explorer import EXPLOITATION_FILTERS, KEV_FILTERS, SEVERITY_BANDS, SOURCES, _name_filter
 from .watch.messages import CVE_URL, EUVD_URL, NVD_URL
+from .watch.jira import ticket_links
 from .watch.records import CVSS_PROVIDERS, CVSS_VERSIONS, euvd_datetime
 from .watch.reported import format_timestamp, identity_label, normalize_cve_id
 from .watch.reporting import ReportService
@@ -374,6 +375,7 @@ def _cve_context(
             {
                 "event": row,
                 "deliveries": deliveries[row.id],
+                "tickets": ticket_links(config.watch.channels, row),
             }
             for row in events
         ],
@@ -588,6 +590,8 @@ def events():
     return render_template(
         "watch_events.html",
         delivery={row.id: _alert_delivery(deliveries[row.id]) for row in rows},
+        tickets={row.id: ticket_links(config.watch.channels, row, state=filters["state"],
+                                      channel=filters["channel"]) for row in rows},
         remove_urls={
             key: url_for("watch.events", **{k: v for k, v in active.items() if k != key})
             for key in active

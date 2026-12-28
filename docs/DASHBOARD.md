@@ -64,9 +64,11 @@ The rule step checks for an enabled rule and channel. When Watch
 is off, the rule stays configured but sends no alerts.
 If you cannot open Schedule, ask an administrator for the run times.
 
-The channel step uses the latest recorded test for each enabled channel. A
-successful test means the destination service accepted the message; open the
-destination and confirm that it arrived. Failed tests need attention. Test
+The channel step uses the latest recorded test for each enabled channel.
+For [Jira](WATCH.md#jira), **Check Jira access** checks the account, project,
+permissions, issue type and required fields. No ticket is created.
+For other channels, a successful test means the service accepted the message.
+Open the destination and confirm that it arrived. Failed tests need attention. Test
 results come from dashboard job history, which retains the last 200 finished
 jobs, including failures and cancellations, so older tests eventually leave
 the history.
@@ -244,6 +246,7 @@ its result.
 ## Views and investigation
 
 - **Alerts** lists the newest matches first. Delivery and the client report mark are independent. **Waiting** means queued. **Sending** means delivery is in progress. **Queued delivery** checks the selected channel. Without a channel, **Yes** means at least one delivery is waiting and **No** means none is. **Unsure** means receipt is uncertain. Mixed outcomes count all matching channels.
+  For Jira, select the ticket key beside the delivery in **Alerts** or **Events** to open it. A closed ticket still counts as delivered.
   For waiting or failed deliveries, **Recent deliveries** opens **Events** on the CVE page. The list shows the latest 50 alerts and up to 20 channels per alert. When more exist, it shows the totals and links to the full alert list for that CVE.
   **Latest recorded failure** uses the most recent recorded time among matching **Failed** and **Gave up** deliveries. The time includes matching channels beyond the 20 shown on the CVE page. A retry can replace a failure time. Waiting alone does not mean a delivery failed.
   Expand the highest CVSS score to see all scores, versions, providers and vectors. Remove a filter with its chip or use **Clear all**.
@@ -1602,7 +1605,7 @@ logout, even if its role has no permissions.
 | `statement` | Generate statements from the CLI or dashboard |
 | `run` | Start scan, sync, evaluation, notification and combined run jobs; submit manual queries and inventory report exports with `view` |
 | `retry` | Retry failed deliveries or those marked Unsure as background jobs |
-| `test_channel` | Send a labelled channel test message |
+| `test_channel` | Check Jira access or send a labelled channel test message |
 | `edit_rules` | Edit rules |
 | `edit_channels` | Edit credential-free notification channels; credential-bearing channels require `manage_secrets` for any change, `*_file` paths are administrator-only, and any channel may be deleted |
 | `edit_sources` | Edit source settings |

@@ -275,13 +275,13 @@ SECTIONS = {
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
 BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
-                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled"}
+                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled", "comment_updates"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
                  "session_lifetime_seconds", "session_idle_seconds", "retention_days", "keep_min",
                  "removal_grace_days"}
-COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns",
+COMPLEX_FIELDS = {"sources", "channels", "events", "cvss_providers", "condition", "columns", "labels",
                   "to", "cc", "bcc", "recipients", "conversation_references"}
 _PRESET_REQUIRED_COLUMNS = {key: key for key in CANONICAL_FIELDS}
 _PRESET_GENERAL_COLUMNS = {key: key for key in (*CANONICAL_FIELDS, *OPTIONAL_FIELDS)}
@@ -337,6 +337,8 @@ _SESSION_CHANNEL_TYPES = {
     "matrix": {"homeserver", "room_id", "access_token_env", "access_token_file"},
     "ntfy": {"server", "topic", "token_env", "token_file", "priority"},
     "gotify": {"server", "app_token_env", "app_token_file", "priority"},
+    "jira": {"site", "link_site", "project", "issue_type", "auth", "username",
+             "token_env", "token_file", "labels", "comment_updates"},
     "webhook": {"url", "url_env", "url_file", "header_name", "header_value_env", "header_value_file"},
 }
 _SESSION_ABSENT = object()

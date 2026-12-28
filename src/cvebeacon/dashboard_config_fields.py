@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .config import WATCH_INITIAL_MODES, WATCH_SOURCES, INVENTORY_FORMATS, WEB_SYNC_MODES
 from .watch.catalog import SUPPORTED_LANGUAGES
-from .watch.channels import (CHANNEL_TYPES, COMMON_KEYS, GROUPING_MODES, MESSAGE_FORMATS,
+from .watch.channels import (CHANNEL_TYPES, COMMON_KEYS, GROUPING_MODES, JIRA_AUTH, MESSAGE_FORMATS,
                              SMTP_SECURITY, SMTP_DEFAULT_PORTS, TEAMS_BOT_FORMATS, TYPE_KEYS)
 from .watch.records import CVSS_PROVIDERS
 from .watch.reported import IDENTITY_MODES
@@ -39,6 +39,7 @@ ENUMS = {
     "channel.grouping": GROUPING_MODES,
     "channel.format": MESSAGE_FORMATS,
     "channel.security": SMTP_SECURITY,
+    "channel.auth": JIRA_AUTH,
     "channel.language": SUPPORTED_LANGUAGES,
 }
 LIST_ENUMS = {"watch.sources": WATCH_SOURCES, "watch.rules.events": EVENT_KINDS,
@@ -64,7 +65,7 @@ BOUNDS = {
     "channel.min_interval_seconds": (0, 3600, "any"),
 }
 CHANNEL_DEFAULTS = {"allow_insecure": False, "security": "starttls", "port": SMTP_DEFAULT_PORTS["starttls"],
-                    "cc": (), "bcc": (),
+                    "cc": (), "bcc": (), "labels": (), "issue_type": "Task", "comment_updates": False,
                     "server": "https://ntfy.sh"}
 CHANNEL_REQUIRED = {
     "smtp": {"host", "from", "to"},
@@ -72,6 +73,7 @@ CHANNEL_REQUIRED = {
     "teams_bot": {"tenant_id", "app_id", "client_secret_file"},
     "telegram": {"chat_id"}, "matrix": {"homeserver", "room_id"},
     "ntfy": {"topic"}, "gotify": {"server"},
+    "jira": {"site", "project", "auth"},
 }
 HELP = {
     "initial": "First-run handling: baseline records existing CVEs silently; backfill covers recent days; full covers all stored CVEs.",
@@ -111,6 +113,8 @@ HELP = {
     "path": "For dashboard uploads only, leave this blank and keep “Include client lists saved in the dashboard” checked. If you enter a file, it must be readable before you can save uploads.",
 }
 EXAMPLES = {"path": "inventory.csv", "condition": {"kev": "cisa"}, "channels": ["email"],
+            "site": "https://jira.example.org/jira", "link_site": "https://jira.example.org",
+            "project": "OPS", "labels": ["triage"],
             "events": ["match"], "cvss_providers": ["nvd"], "sources": ["nvd"],
             "columns": {"asset_id": "asset_id"}, "host": "smtp.example.com",
             "from": "alerts@example.com", "sender": "alerts@example.com",
@@ -204,6 +208,14 @@ _CHANNEL_KEY_LABELS = {
     "language": "Message language",
 }
 _CHANNEL_TYPE_LABELS = {
+    "jira": {
+        "site": "Jira site address", "link_site": "Site address for ticket links",
+        "project": "Project key", "issue_type": "Issue type name", "auth": "Sign-in method",
+        "username": "Email address or user name", "labels": "Extra labels",
+        "comment_updates": "Add a comment when a CVE changes",
+        "token_env": "Token or password (environment variable)",
+        "token_file": "Token or password (file)",
+    },
     "smtp": {
         "host": "Mail server address",
         "port": "Mail server port",
@@ -305,7 +317,7 @@ def metadata(path, key, default, kind, *, channel_type=None):
     if path == "notifications.email" and key in {"sender", "recipients"}:
         requirement = "required when email notifications are enabled"
     if channel_type and key.endswith(("_env", "_file")):
-        if channel_type in {"graph", "teams", "slack", "discord", "telegram", "matrix", "gotify"} or channel_type == "webhook" and key.startswith("url_"):
+        if channel_type in {"graph", "teams", "slack", "discord", "telegram", "matrix", "gotify", "jira"} or channel_type == "webhook" and key.startswith("url_"):
             requirement = "one of the paired environment or file references is required"
     if channel_type:
         default = CHANNEL_DEFAULTS.get(key, default)
@@ -336,6 +348,19 @@ def metadata(path, key, default, kind, *, channel_type=None):
     if choices:
         kind = "enum"
     help_text = HELP.get(key, "")
+    if channel_type == "jira":
+        help_text = {
+            "auth": "Use cloud for Cloud, bearer for a personal access token or basic for a Server password.",
+            "site": "Enter the HTTPS address, including any site path. Scoped Cloud tokens use the API address.",
+            "link_site": "For scoped Cloud tokens, enter the HTTPS address where you open tickets.",
+            "username": "Use your Cloud email or Server user name. Leave blank for a personal access token.",
+            "notify_reported": "Leave off. Jira skips report notices.",
+            "allow_insecure": "Leave off. Jira requires HTTPS.",
+            "grouping": "Jira always uses one ticket per CVE.",
+            "max_items": "Jira processes each CVE separately, including the first digest.",
+            "labels": "Enter a list of labels without spaces. CVEBeacon adds the CVE label.",
+            "comment_updates": "Post later changes on the ticket. This requires Add Comments permission.",
+        }.get(key, help_text)
     if path == "dashboard" and key.endswith("_env"):
         help_text = "Environment variable name, never its secret contents. Dashboard changes require an administrator."
     elif path == "backup" and key == "directory":
