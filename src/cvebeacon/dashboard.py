@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from io import BytesIO
 from importlib.metadata import version as package_version
 import ipaddress
@@ -457,9 +458,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
     )
     store = StateStore(config.database_path)
     from . import dashboard_calls, dashboard_decisions as decisions
-    from .dashboard_home import HomeContextCache
+    from .dashboard_home import HomeContextCache, _path_fingerprint
     from .dashboard_watch import register_watch
     app.extensions["client_asset_counts"] = HomeContextCache()
+    finding_summaries = HomeContextCache()
     register_watch(app, config)
 
     @app.before_request
@@ -683,7 +685,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
 
     def snapshot(*, home: bool = False, inventory_config=None, inventory_resolved: bool = False,
                  parts=SNAPSHOT_PARTS, summarize_findings: bool = False,
-                 asset_id: str | None = None, now: datetime | None = None, db=None, prior=None):
+                 asset_id: str | None = None, now: datetime | None = None, db=None, prior=None,
+                 reuse_summaries=False):
         vulncheck_on = config.vulncheck_active()
         cvedb_on = config.cvedb_active()
         now = now or datetime.now(timezone.utc)
@@ -691,6 +694,18 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             parts = parts | {"reviews"}
         if "findings" in parts:
             parts = parts | {"observations"}
+        cache = None
+        if reuse_summaries and not g.restore_warning:
+            # Capture before the first read in this transaction. Never publish
+            # a snapshot if a writer changed the database while we read it.
+            stamp = _path_fingerprint(config.database_path)
+
+            def cache(run_id, records):
+                def key():
+                    return (run_id, stamp) if stamp == _path_fingerprint(config.database_path) else object()
+
+                return finding_summaries.get(key, lambda: tuple(records()))
+
         data = store.dashboard_snapshot(
             include_cvedb_only=cvedb_on,
             include_vulncheck=vulncheck_on,
@@ -698,6 +713,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             parts=parts,
             review_keys=prior or (),
             summarize_findings=summarize_findings,
+            summary_cache=cache,
             summarize_health=home,
             asset_id=asset_id,
             now=now,
@@ -891,7 +907,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         from .clients import _read
 
         def read(db):
-            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, db=db)
+            data = snapshot(parts={"findings", "assets"}, summarize_findings=True, db=db,
+                            reuse_summaries=True)
             rows = data["findings"]
             if client:
                 total = sum(row["display_client"].casefold() == client.casefold() for row in rows)
@@ -1088,6 +1105,10 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         client = filters["client"].casefold()
         search = wanted or query or client or filters["exact_asset"] or filters["exact_advisory"] or filters["exact_cve"]
 
+        @lru_cache(maxsize=512)
+        def search_ids(identifiers):
+            return (" ".join(identifiers), " ".join(value for value in identifiers if value.startswith("CVE-")))
+
         def text_matches(asset, vuln, label):
             if client and client != label.casefold():
                 return False
@@ -1095,13 +1116,13 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                 return False
             if vuln and filters["exact_advisory"] and filters["exact_advisory"] != (vuln.get("advisory_id") or vuln.get("cve_id")):
                 return False
-            identifiers = finding_ids(vuln)
-            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in identifiers}:
+            if vuln and filters["exact_cve"] and filters["exact_cve"].upper() not in {value.upper() for value in finding_ids(vuln)}:
                 return False
             if not (wanted or query):
                 return True
-            fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in ("vendor", "product", "version", "category", "system_id", "ecosystem", "purl")},
-                      "advisory": " ".join(sorted(identifiers)), "cve": " ".join(sorted(value for value in identifiers if value.startswith("CVE-")))}
+            advisory, cve = search_ids(tuple(sorted(finding_ids(vuln))))
+            fields = {"asset": asset["asset_id"], "client": label or "No client", **{key: asset.get(key, "") for key in asset_keys[1:]},
+                      "advisory": advisory, "cve": cve}
             return (all(value in str(fields[key]).casefold() for key, value in wanted.items()
                         if vuln or key in asset_keys)
                     and (not vuln and advisory_query
@@ -1132,7 +1153,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         with store.reading() as db:
             prior = decisions.latest(users)
             data = snapshot(parts={"findings", "assets"}, summarize_findings=True, now=now, db=db, prior=prior,
-                            asset_id=web_asset or None)
+                            asset_id=web_asset or None, reuse_summaries=not web_asset)
             if web_asset:
                 from .tech_report import _read_findings
 
