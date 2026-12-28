@@ -130,6 +130,7 @@
 {% call callout('info', 'Current source state') %}
 <p>VulnCheck KEV: <strong>{{ source_states.vulncheck }}</strong>. {% if source_states.vulncheck == 'off: no token' %}VulnCheck needs an API token; get a free community token at vulncheck.com and set it here or in {{ source_states.vulncheck_env }}.{% elif source_states.vulncheck == 'off: disabled' %}VulnCheck is disabled in this configuration.{% else %}VulnCheck KEV is on.{% endif %}</p>
 <p>Shodan CVE database: <strong>{{ source_states.shodan_cvedb }}</strong>. Sends product CPE identifiers and CVE IDs to cvedb.shodan.io. No client names, hostnames or IP addresses.</p>
+<p>Shodan account: <strong>{{ source_states.shodan_account }}</strong>. Manual host lookups need both host switches and an owner-only key file. The key is not tested here.</p>
 <p>Check Shodan's and VulnCheck's terms of use for your use case.</p>
 {% endcall %}
 {% endif %}

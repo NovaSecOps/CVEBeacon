@@ -937,10 +937,9 @@ audit entries. If a result path is a directory, move that directory out of
 Normal scans preserve the client label in assets and
 in **Affected clients** alert lines.
 
-#### Host exposure (Shodan InternetDB)
+#### Host exposure with InternetDB or a Shodan account
 
-Shodan InternetDB host exposure lookups are optional and use two independent
-switches, both off by default:
+Host lookups are off by default. InternetDB needs two approvals.
 
 1. The operator switch `sources.shodan_internetdb_enabled` under
    **Configuration → Sources** (`view` and `edit_sources`).
@@ -952,12 +951,27 @@ switches, both off by default:
    and a checked acknowledgement box. The submitted disclosure version
    must match the one shown.
 
-Before enabling, the page shows exactly what is sent:
+Before enabling InternetDB, the page shows what is sent.
 
 > The public IP addresses of this client's allowlisted web hosts are sent to
 > internetdb.shodan.io (Shodan). Hostnames are resolved locally; client names and
 > inventory are never sent. Shodan returns open ports, product CPEs, tags and CVE
 > IDs it has recorded for each IP. Check Shodan's terms of use for your use case.
+
+**Use your Shodan account** is optional. In **Configuration → Sources**,
+leave host exposure on and turn on **Allow manual lookups with your Shodan account**
+(`shodan_account_enabled`). Set `shodan_api_key_file` to an owner-only file
+of at most 16 KiB, with one key on one line. The file field takes a path.
+Use **New secret value** for the key itself. The usual permission to manage
+secrets applies. Only an administrator can change the path. Environment
+variables can show up in process listings, so this key uses a file only.
+
+On **Host exposure**, accept the separate disclosure for this client.
+This replaces InternetDB approval. Check that your Shodan plan allows this use.
+**Run lookup with your Shodan account** sends public IP addresses and the key
+to `api.shodan.io`. No names go to Shodan. The account behind the key is
+shared across clients. There is no plan test or credit estimate.
+To return to InternetDB, disable lookups and approve InternetDB again.
 
 The hosts come only from the client's saved web-assets allowlist, and only when
 their `authorized_by`, `authorized_at` and optional `expires_at` attestation is
@@ -973,7 +987,7 @@ allowlisted hosts are checked, up to 64 per run. Hosts behind a CDN or shared
 hosting show the provider's servers, not yours.
 
 Successful and no-data results are cached for 24 hours per address (failed
-addresses are retried on the next run). Each lookup is a
+addresses are retried on the next run). Each source has its own cache. Each InternetDB lookup is a
 `GET https://internetdb.shodan.io/<ip>` with a generic `CVEBeacon` User-Agent
 and no cookies. Request starts are paced to at most one per second across
 addresses and retries. Each request uses the shared HTTP
@@ -984,7 +998,15 @@ Responses must be uncompressed, are size-limited and are strictly validated.
 Shodan documents `200` and `422` responses; a `404` is treated locally as
 "no data".
 
-Run the lookup with **Run lookup now**, or let it run after a successful
+Account lookups use `GET https://api.shodan.io/shodan/host/<ip>` with
+`minify=true` and the key in the HTTPS query. They need a direct connection.
+They never retry automatically or fall back to InternetDB. A 401 or 403 means
+Shodan refused the key or your plan does not allow this use, a 402 means the plan does not allow the lookup and a
+429 means a limit was reached. Each stops the run. Finished rows keep their
+lookup times. **Not queried** marks skipped addresses. A 404 only means
+Shodan has no record for the address. It does not show that the host is safe.
+
+Run InternetDB with **Run lookup now**, or let it run after a successful
 `web-detect` web run for clients that opted in. **Run lookup now** starts a
 dashboard background job and returns at once; the Operations job history shows
 its log and exit code. The Host exposure page shows **Lookup running** while the
@@ -997,13 +1019,16 @@ lock. The same command can be run directly:
 cvebeacon --config CONFIG web exposure-lookup --client=CLIENT
 ```
 
+For an account lookup, add `--shodan-account`. The chosen source must match
+the client's approval. Web detection never starts an account lookup.
+
 Normal inventory scans do not run host lookups. The live operator switch and the
 account-store consent are re-read before every DNS lookup and every HTTP attempt,
 including retries. If either is turned off, or the disclosure version changes,
 the run stops before the next request with status `cancelled` and the result
 code `switched-off` (shown as "stopped: switched off"). If the operator switch
-is off, the per-client control is hidden, stored results remain visible with
-their last-run time and no DNS resolution or Shodan request is made.
+is off, stored results remain visible with their last-run time and no DNS
+resolution or Shodan request is made. You can still revoke account approval.
 
 Consent is stored in the dashboard account database together with its audit
 row, in one transaction; the cached results file cannot grant or change it. A
@@ -1015,11 +1040,16 @@ restores the old consent row. The Host exposure page says when a restore reset
 consent; review the disclosure and enable the client again. The feature is
 unavailable when the account store is missing.
 
-Results are informational only and are labelled "Reported by Shodan InternetDB;
-unverified". They never create inventory rows, findings or alerts. CVE IDs link
-to the local CVE detail page when that CVE exists in the watch database.
-The page checks every ID in the saved results against that database. The
+Results say “Reported by Shodan, not verified”. They never enter inventory,
+findings, alerts or exports. The table shows the source and lookup times.
+Both sources show reported ports, tags, CVE IDs and hostnames. CVE IDs link
+to the local CVE page when the ID is in the watch database. The page checks
+every ID in the saved results. Only InternetDB
+shows CPEs. Account results show **Last seen by Shodan** beside the lookup
+time when Shodan supplies a valid date. **Not supplied** means a field was
+missing or unusable. **None reported** means the list had no entries to show. The
 latest result per client is stored in `<data>/web-exposure/<client-key>.json`
+for InternetDB or `<data>/web-exposure/<client-key>.account.json` for the account,
 with owner-only permissions, separate from the `web-assets/` allowlists. The
 reader validates the whole file; malformed content is shown as "stored results
 unreadable" and does not block a fresh permitted run. The `web-exposure/`
