@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from cvebeacon import dashboard, dashboard_config as dc
+from cvebeacon import dashboard, dashboard_config as dc, private_storage
 from cvebeacon.config import load_config
 from cvebeacon.dashboard import create_app
 from cvebeacon.errors import ConfigurationError
@@ -26,6 +26,13 @@ from test_dashboard_config_fixes import (
     set_role,
     with_file,
 )
+
+
+@pytest.mark.parametrize("prefix", [dc.STAGE_PREFIX, dc.SECRET_PREFIX])
+def test_dashboard_secret_files_are_private(tmp_path, prefix):
+    path = dc.write_temp(tmp_path, b"example", prefix=prefix)
+    with os.fdopen(private_storage.private_file(path, readonly=True), "rb") as stream:
+        assert stream.read() == b"example"
 
 
 @pytest.fixture
