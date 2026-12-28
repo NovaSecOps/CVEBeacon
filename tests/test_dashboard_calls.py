@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import pytest
 from werkzeug.datastructures import MultiDict
 
-from cvebeacon import backup, cli, dashboard, dashboard_setup, passwords
+from cvebeacon import backup, cli, client_calls, dashboard, dashboard_setup, passwords
 from cvebeacon.client_archive import delete_client, restore_client
 from cvebeacon.client_reports import write_reports
 from cvebeacon.locking import OperationLock
@@ -106,6 +106,78 @@ def test_latest_scan_changes_and_gap(team):
     assert "Unclaimed" in page and "Earlier claim · admin" in page and "Matching assets changed" in page
     store.record_scan([observation()], inventory_incomplete=True)
     assert URL not in client.get("/findings").text
+
+
+@pytest.mark.parametrize("left", ["a", "b"])
+def test_earlier_call_survives_when_one_asset_is_fixed(team, left):
+    config, store, _, client, _ = team
+    scan(config, store, sample("a"), sample("b"))
+    submit(client, "spoke")
+    scan(config, store, sample(left))
+    page = client.get("/findings").text
+    assert "Unclaimed" in page and "Earlier call · admin" in page and "Matching assets changed" in page
+
+
+def test_entry_without_a_match_is_mentioned(team):
+    config, store, _, client, _ = team
+    page = client.get("/findings").text
+    assert "Unclaimed" in page and client_calls.EARLIER not in page
+    submit(client, "spoke")
+    scan(config, store, sample("b"))
+    page = client.get("/findings?exact_asset=b").text
+    assert "Unclaimed" in page and client_calls.EARLIER in page and "· admin" not in page
+    assert client_calls.EARLIER not in submit(client, "spoke", "?exact_asset=b")
+    store.record_scan([sample("b")], inventory_incomplete=True)
+    page = client.get("/findings?exact_asset=b").text
+    assert client_calls.EARLIER in page and URL not in page
+    store.record_scan([sample("b")])
+    submit(client, "cleared", "?exact_asset=b")
+    store.record_scan([sample("b")], inventory_incomplete=True)
+    assert client_calls.EARLIER not in client.get("/findings").text
+
+
+def test_running_scan_shows_calls_without_buttons(team):
+    _, store, _, client, _ = team
+    submit(client)
+    old = form(client.get("/findings"), "cleared")
+    attempt = store.start_scan()
+    page = client.get("/findings").text
+    assert "Calling · admin" in page and URL not in page and "buttons return after the next completed scan" in page
+    assert client.post(URL, data=old).status_code == 409
+    store.record_scan([observation()], attempt_id=attempt)
+    store.finish_scan(attempt, successful=True)
+    assert "Calling · admin" in client.get("/findings").text
+    store.finish_scan(store.start_scan(), successful=False)
+    store.start_scan()
+    assert client_calls.EARLIER in client.get("/findings").text
+
+
+def test_double_click_returns_to_the_saved_call(team):
+    _, _, users, client, _ = team
+    user = operator(client, users)
+    for action in ("taken", "spoke"):
+        data = form(user.get("/findings"), action)
+        first, second = (user.post(URL, data=data) for _ in range(2))
+        assert (first.status_code, second.status_code) == (303, 303) and first.location == second.location
+    other = dict(data, csrf=csrf(client))
+    assert client.post(URL, data=other).status_code == 409
+    assert sum(e.action.startswith("contact_") for e in users.audit_entries()) == 2
+
+
+def test_call_saved_while_the_page_is_read(team, monkeypatch):
+    _, _, users, client, clock = team
+    user = operator(client, users)
+    data = form(client.get("/findings"), "taken")
+    read, saved = StateStore.finding_payloads, []
+
+    def save_first(*args):
+        if not saved:
+            clock.instant += timedelta(seconds=1)
+            saved.append(client.post(URL, data=data).status_code)
+        return read(*args)
+
+    monkeypatch.setattr(StateStore, "finding_payloads", save_first)
+    assert "Calling · admin" in user.get("/findings").text and saved == [303]
 
 
 def test_assignment_and_spelling(team):
@@ -432,6 +504,37 @@ def test_bad_watch_record_is_local(team):
         db.execute("UPDATE watch_view SET updated_at='unknown'")
     page = client.get("/findings").text
     assert "Could not check client calls" in page and page.count(URL) == 2
+
+
+def test_earlier_scans_are_compared_once(team, monkeypatch):
+    _, store, _, client, _ = team
+    submit(client, "spoke")
+    for _ in range(3):
+        store.record_scan([observation()])
+    compared, gaps = [], client_calls._gaps
+    monkeypatch.setattr(client_calls, "_gaps", lambda db, earlier, members: (
+        compared.append([run for *_, run in earlier]) or gaps(db, earlier, members)))
+    for _ in range(2):
+        assert "A newer scan found the same matches" in client.get("/findings").text
+    assert [len(runs) for runs in compared] == [1, 0]
+    store.record_scan([replace(observation(), findings=())])
+    store.record_scan([observation()])
+    for _ in range(2):
+        assert "Earlier call · admin" in client.get("/findings").text
+    assert compared[2] == compared[3] != compared[0]
+
+
+def test_compared_scan_is_gone_after_a_restore(team, monkeypatch):
+    _, store, _, client, _ = team
+    submit(client, "spoke")
+    store.record_scan([observation()])
+    assert "A newer scan found the same matches" in client.get("/findings").text
+    # The dashboard keeps running while an older backup replaces the scan history.
+    monkeypatch.setattr(client_calls, "_compared", dict.fromkeys(client_calls._compared, "gone"))
+    store.record_scan([replace(observation(), findings=())])
+    store.record_scan([observation()])
+    page = client.get("/findings").text
+    assert "Earlier call · admin" in page and "Matching assets changed." in page
 
 
 def test_reused_name_does_not_grant_ownership(team):

@@ -299,8 +299,13 @@ EPSS and routine timestamp changes alone leave calls in place.
 
 Run a fresh scan after moving, renaming or restoring a client. Reusing an
 archived name and the same asset IDs does not transfer calls. A change in
-capitalization alone keeps the same client. If the original asset or its
-history no longer matches, look in **Audit** for earlier calls.
+capitalization alone keeps the same client. When some assets change, the
+earlier name and time stay visible under **Unclaimed**. If no asset has stayed
+the same, or the scan is incomplete, the page only says that an earlier entry
+cannot be matched. Ask your team. Its name and time are in **Audit**.
+
+While a scan runs, or after one was interrupted, you can see who is calling.
+The buttons return after the next completed scan.
 
 **Audit** records **Call taken**, **Spoke to client** and **Call entry cleared**
 with the client and CVE. Audit exports include these actions. Protect the

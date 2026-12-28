@@ -1194,7 +1194,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             mark_findings(page_rows, data, now, db)
             call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
                          if web_asset and page_rows and g.accounts else data)
-            dashboard_calls.attach(config, users, db, call_data, page_rows, now)
+            # Another person can save a call while this page is read. Take the time again.
+            dashboard_calls.attach(config, users, db, call_data, page_rows, datetime.now(timezone.utc))
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         # Older Coverage links use applicability. Keep the finding filter separate on round trips.

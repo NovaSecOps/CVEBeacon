@@ -97,7 +97,7 @@ path = "inventory.csv"</pre>
 {% if row.call_error %}<p class="client-call muted">Client call · {{ row.call_error }}</p>
 {% elif c %}
 {% set context = c.client ~ ' · ' ~ c.cve %}
-<div class="client-call break{% if not c.entry %} call-compact{% endif %}"{% if not row.repeat %} id="{{ c.anchor }}" tabindex="-1"{% endif %}>
+<div class="client-call break{% if not (c.entry or c.reason) %} call-compact{% endif %}"{% if not row.repeat %} id="{{ c.anchor }}" tabindex="-1"{% endif %}>
 <div class="call-summary">
 <span class="call-label"><strong>Client call</strong> · </span>{{ c.client }}
 <span{% if row.key[1]|upper == c.cve %} class="call-label"{% endif %}> · <span class="nowrap">{{ c.cve }}</span></span>
