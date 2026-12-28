@@ -367,7 +367,9 @@ def create_blueprint(config):
         from .web_inventory_actions import snapshot_index
 
         try:
-            _, output = web_assets.read_paths(config, client)
+            allowlist, output = web_assets.read_paths(config, client)
+            # The saved sites can spell the client with other capitals than the inventory.
+            owner = web_assets.read_allowlist(allowlist, client)[0]["client"]
         except (CVEBeaconError, OSError, ValueError):
             return inventory_warnings(config, client, assets, [], {}, scan)
         review = output.with_name(output.name + ".review.json")
@@ -375,23 +377,23 @@ def create_blueprint(config):
         snapshots_on = config.inventory is not None and config.inventory.web_snapshots
 
         def stamp():
-            return (client, revision, scan and scan.run_id, config.vulncheck_active(), config.cvedb_active(),
+            return (client, owner, revision, scan and scan.run_id, config.vulncheck_active(), config.cvedb_active(),
                     _file_revision(review), snapshots_on and (_file_revision(output), _file_revision(manifest)))
 
         def build():
             products, targets = [], {}
             try:
-                products, _, _ = _review_metadata(decode_json(read_bytes(review)), client)
+                products, _, _ = _review_metadata(decode_json(read_bytes(review)), owner)
             except (CVEBeaconError, OSError, TypeError, ValueError, KeyError):
                 pass
             if products:
                 snapshots = {}
                 if snapshots_on:
                     try:
-                        snapshots = snapshot_index(client, *read_web_snapshot(output, preserve_client=True))
+                        snapshots = snapshot_index(owner, *read_web_snapshot(output, preserve_client=True))
                     except (CVEBeaconError, OSError, ValueError):
                         pass
-                targets = match_products(client, products, snapshots, assets)
+                targets = match_products(owner, products, snapshots, assets)
             return inventory_warnings(config, client, assets, products, targets, scan)
 
         try:

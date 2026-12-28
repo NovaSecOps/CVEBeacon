@@ -42,9 +42,9 @@
 <p>Ask the client for the installed version and enter it in inventory. Possible matches need confirmation.</p>
 {% for item in reminders %}
 {% if loop.index == 4 %}<details><summary>Show {{ reminders|length - 3 }} more</summary>{% endif %}
-<p class="break"><strong>{{ item.product }}</strong>{% if item.site_count %} · {{ item.site_count }} site{{ '' if item.site_count == 1 else 's' }} · {{ item.sites|join(', ') }}{% if item.site_count > 3 %} and {{ item.site_count - 3 }} more{% endif %}{% endif %}
+<p class="break"><strong>{{ item.product }}</strong>{% if item.sites %} · {{ item.sites }}{% endif %}
 <br>{{ item.counts }}{% if item.top %}. Check first
-{% for identifier in item.top %}<a href="{{ url_for('watch.cve', cve_id=identifier, client=profile.name) }}">{{ identifier }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+{% for identifier in item.top %}<a href="{{ url_for('watch.cve', cve_id=identifier, client=profile.name) if identifier.startswith('CVE-') else url_for('findings', exact_advisory=identifier, client=profile.name) }}">{{ identifier }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
 {% endif %}</p>
 {% if loop.last and loop.index >= 4 %}</details>{% endif %}
 {% endfor %}

@@ -38,7 +38,7 @@ from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
 from .web_inventory import (WebCoverage, decode_json, inferred_only, read_bytes, read_web_snapshot,
-                            technology_key, valid_npm_name, valid_web_text, web_decision)
+                            technology_key, unknown_release, valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -1365,7 +1365,10 @@ def create_web_blueprint(config):
             reviews=reviews)
         if page in {"overview", "products"}:
             missing = [item for item in products if not item["releases"]
-                       and (inferred_only(item) or actions.can_add_without_version(item))]
+                       and (inferred_only(item) or actions.can_add_without_version(item))
+                       # A version saved in inventory answers the question.
+                       and (not item["covered_ids"]
+                            or any(unknown_release(targets[key]) for key in item["covered_ids"]))]
             tab_counts["unknown"] = len({technology_key(item) for item in missing})
             tab_counts["unmonitored"] = any(not item["covered_ids"] for item in missing)
             tab_counts["blank_candidates"] = any(item["status"] == "review" and actions.blank_candidate(item)
