@@ -13,7 +13,8 @@ from cvebeacon.managed_inventory import client_key
 from cvebeacon.models import Applicability as A, Asset, Finding, HealthStatus, QueryResult, SourceHealth, Vulnerability
 from cvebeacon.optional_sources import CVEDB_ONLY_REASON
 from cvebeacon.private_storage import private_directory
-from test_dashboard import setup  # noqa: F401
+from cvebeacon.state import StateStore
+from test_dashboard import dashboard_config, setup  # noqa: F401
 from test_dashboard_accounts import accounts, login  # noqa: F401
 from test_dashboard_decisions import dismiss, ready, scan_clock  # noqa: F401
 from test_dashboard_findings_fix2 import link_for
@@ -156,6 +157,19 @@ def test_repeated_advisory_is_validated_once_per_list_and_progress_skips_unused_
     assert len(checked) == 1
     monkeypatch.setattr(client_progress.Finding, "observe", lambda *args: pytest.fail("unused score"))
     assert len(client_progress.client_progress(config.database_path, oldest=True)["clients"]) == 3
+
+
+def test_new_scan_replaces_shared_summaries_after_the_clock_is_set_back(tmp_path, scan_clock, monkeypatch):
+    # The files of a scan can be complete on disk just before readers see it.
+    # A page opened in between keeps the same file times as the next page.
+    monkeypatch.setattr("cvebeacon.dashboard_home._path_fingerprint", lambda path: ("same",))
+    config = dashboard_config(tmp_path)
+    store = StateStore(config.database_path)
+    client = dashboard.create_app(config).test_client()
+    for checks in [((1, A.AFFECTED),), ((1, A.AFFECTED), (2, A.AFFECTED))]:
+        store.record_scan([scan_row("a", *checks)])
+        assert len(_finding_cves(client.get("/findings").text)) == len(checks)
+        scan_clock.instant -= timedelta(hours=1)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
