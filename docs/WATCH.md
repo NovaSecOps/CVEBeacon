@@ -507,9 +507,11 @@ access. For 404 check the site path and project key. For 400 check the named
 fields on the create screen. A 429 pauses delivery to that API site for
 `Retry-After`, at most one day, even across runs. Watch never follows a redirect.
 
-**Before going back to 0.10.0 or older**, remove the Jira channel from the
-configuration and from every rule. Older versions stop at the unknown type.
-The database needs no change and keeps the ticket keys for a later upgrade.
+**Before going back to 0.5.0 or older**, remove the Jira channel from the
+configuration and from every rule. Save Jira-only rules separately and remove
+them too. Older versions reject the unknown type and an empty channel list.
+The [return steps](UPGRADING.md#going-back-to-050) keep the Watch database
+and its ticket keys for a later upgrade.
 
 ### Generic webhook
 

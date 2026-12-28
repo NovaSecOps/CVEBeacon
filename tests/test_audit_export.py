@@ -40,7 +40,7 @@ def test_audit_summaries_keep_the_original_details_and_export(accounts):
         ("backup_create_requested", "new:secrets:omit-managed:compress-state", "Compressed scan history"),
         ("backup_verify_requested backup_restore_requested backup_download_requested backup_download", "backup-1", "backup-1"),
         ("backup_prune", "removed=1", "1 backup"),
-        ("update_request", "0.7.0", "0.7.0"),
+        ("update_request", "0.6.0", "0.6.0"),
         ("cve_refresh_requested", "CVE-2026-1234", "CVE-2026-1234"),
         ("client_added web_snapshot_remove", '{"client":"Acme"}', "Acme"),
         ("client_deleted client_restored", '{"client":"Acme","files":1,"key":"abc"}', "Acme · 1 file"),

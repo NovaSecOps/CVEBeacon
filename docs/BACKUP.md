@@ -13,7 +13,7 @@ Keep it outside `inventories/`, `web-assets/`, `web-inventory/` and
 ## Moving to a new server or starting again after a loss
 
 Keep the original untouched. Use only a trusted copy on the same operating system.
-Install [CVEBeacon 0.8.0 or later](UPGRADING.md) for `backup import`.
+Install [CVEBeacon 0.6.0 or later](UPGRADING.md) for `backup import`.
 On both servers, stop the dashboard, timers, updater and all other writers.
 
 1. **Start empty.** Use a new private folder as the service account. Skip setup, first runs and administrator creation.
@@ -144,7 +144,7 @@ uses gzip. The live database, other files and future backups stay as they were.
 If there is no scan history database, the backup uses the ordinary format.
 Compression is off by default. Safety copies before restore always stay uncompressed.
 
-**Keep a verified uncompressed backup for CVEBeacon 0.7.0 or earlier.** Those
+**Keep a verified uncompressed backup for CVEBeacon 0.5.0 or earlier.** Those
 versions cannot read compressed backups. Save the whole backup folder outside
 the store so pruning cannot remove your fallback. See [returning to a previous
 release](UPGRADING.md#return-to-the-previous-release).
@@ -190,7 +190,7 @@ any private `.backup-db-*` files after recovery and before removing them.
 
 ### Unfinished inventory changes
 
-If a save of several client lists stopped partway through, use 0.9.0 or later
+If a save of several client lists stopped partway through, use 0.6.0 or later
 to finish recovery. Older releases cannot read the `.inventory-pending` folder.
 Leave it in place with all its contents.
 
@@ -287,8 +287,8 @@ new scan. Earlier contacts stay in Audit and do not become current again.
 Restoring an archived client also requires a fresh scan.
 
 Keep a verified backup before switching versions. Remove `client_contacts`
-from `[dashboard]` before using 0.9.0 or older, even when it is `false`.
-Version 0.9.0 preserves entries and lists them as **Other recorded action**
+from `[dashboard]` before using 0.5.0 or older, even when it is `false`.
+Version 0.5.0 preserves entries and lists them as **Other recorded action**
 in Audit. When you upgrade and enable client contacts again, Findings
 checks the latest matches.
 

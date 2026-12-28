@@ -7,7 +7,7 @@ User-Agent. An explicit `[http]` setting such as `user_agent = "CVEBeacon/0.1"`
 keeps sending that value. Remove the setting to follow installed versions.
 If you set `user_agent`, use printable ASCII characters.
 
-Web detection sends `CVEBeacon-web-detect/<version>`. From 0.10.0,
+Web detection sends `CVEBeacon-web-detect/<version>`. From 0.6.0,
 Automation sends `CVEBeacon-Automation/<version>` by default. These clients
 use their own package versions independently of Core's `[http]` setting.
 
