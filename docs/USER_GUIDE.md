@@ -505,7 +505,7 @@ host is safe. Results are unverified and never enter inventory, findings,
 alerts or exports.
 
 For account lookups, a refused key
-(401 or 403), plan restriction (402) or limit (429) stops the run. Finished
+(401 or 403, which can also mean your plan does not allow this use), plan restriction (402) or limit (429) stops the run. Finished
 rows keep their times. **Not queried** marks skipped addresses. Check the
 message before starting another run. There is no switch to InternetDB.
 Enabling, disabling and each run are recorded in the chained audit log with the

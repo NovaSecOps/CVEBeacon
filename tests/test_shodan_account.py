@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import logging
 import os
+import ssl
 import tarfile
 from urllib.parse import parse_qs, quote, quote_plus, urlsplit
 from zipfile import ZipFile
@@ -528,3 +529,85 @@ def test_account_run_discloses_destination_and_plan_again(account):
     page = client.get(URL)
     assert "api.shodan.io" in page.text and "Check that your Shodan plan allows this use." in page.text
     assert "run-account" in page.text and "synthetic secret" not in page.text
+
+
+IPV6 = "2606:4700:4700::1111"
+
+
+@pytest.mark.parametrize("names", [
+    {"ip_str": IPV6}, {"ip_str": IPV6, "ip": IPV6}, {"ipv6": IPV6, "ip": None, "ip_str": None},
+    {"ip_str": "2606:4700:4700:0:0:0:0:1111"},
+], ids=["compressed", "text-number", "ipv6-field", "long"])
+def test_ipv6_answer_names_the_address_in_any_form(account, monkeypatch, names):
+    config, users, app, client = account
+    approve(client)
+    fake_https(monkeypatch, [answer(body=json.dumps({"ports": [443], **names}).encode())])
+    assert run(config, (IPV6,)).status == "ok"
+    row, = exposure.read_state(config, "Acme", account=True)["results"]
+    assert row["ip"] == IPV6 and row["ports"] == [443]
+
+
+@pytest.mark.parametrize("ip,names", [
+    (IPV6, {"ipv6": "2606:4700:4700::1001"}), (IPV6, {"ip_str": IPV6, "ipv6": "2606:4700:4700::1001"}),
+    (IPV6, {"ip": 1}), (PUBLIC, {"ip_str": PUBLIC, "ip": 1}), (PUBLIC, {"ip": 134744072}),
+], ids=["other", "conflict", "number-only", "other-number", "no-text"])
+def test_answer_for_another_address_stays_refused(account, monkeypatch, ip, names):
+    config, users, app, client = account
+    approve(client)
+    fake_https(monkeypatch, [answer(body=json.dumps({"ports": [443], **names}).encode())])
+    assert run(config, (ip,)).status == "partial"
+    row, = exposure.read_state(config, "Acme", account=True)["results"]
+    assert row["detail"] == "invalid-response" and not row["ports"]
+
+
+def test_host_with_many_ports_and_names_is_kept(account, monkeypatch):
+    config, users, app, client = account
+    approve(client)
+    names = [f"customer-{n}.shared.example.invalid" for n in range(1000)]
+    ports = list(range(1, 5001))
+    fake_https(monkeypatch, [answer(ports=ports, hostnames=names, domains=names)])
+    assert run(config, (PUBLIC,)).status == "ok"
+    row, = exposure.read_state(config, "Acme", account=True)["results"]
+    assert row["ports"] == ports and row["hostnames"] == names
+    assert "<summary>5000 ports</summary>" in client.get(URL).text
+
+
+@pytest.mark.parametrize("as_object", [False, True])
+def test_other_vulnerability_ids_do_not_hide_cve_ids(account, monkeypatch, as_object):
+    config, users, app, client = account
+    approve(client)
+    ids = ["MS17-010", "CVE-2017-0144"]
+    fake_https(monkeypatch, [answer(vulns=dict.fromkeys(ids, {"verified": False}) if as_object else ids)])
+    assert run(config, (PUBLIC,)).status == "ok"
+    row, = exposure.read_state(config, "Acme", account=True)["results"]
+    assert row["vulns"] == ["CVE-2017-0144"]
+
+
+def test_refusal_also_names_the_plan(account, monkeypatch):
+    config, users, app, client = account
+    approve(client)
+    fake_https(monkeypatch, [answer(403)])
+    assert "what your Shodan plan allows" in run(config, (PUBLIC,)).message
+
+
+def test_certificates_match_other_sources_without_key_log(account, monkeypatch, tmp_path):
+    config, users, app, client = account
+    approve(client)
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "tls.log"))
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    # A computer whose own certificate store is empty.
+    monkeypatch.setattr(ssl.SSLContext, "load_default_certs", lambda self, *args: None)
+    contexts = []
+    fake_https(monkeypatch, [answer()])
+    connect = http.client.HTTPSConnection.connect
+
+    def record(self):
+        contexts.append(self._context)
+        connect(self)
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", record)
+    assert run(config, (PUBLIC,)).status == "ok"
+    context, = contexts
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    assert context.cert_store_stats()["x509_ca"] and context.keylog_filename is None

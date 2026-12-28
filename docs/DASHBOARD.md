@@ -885,7 +885,7 @@ Shodan documents `200` and `422` responses; a `404` is treated locally as
 Account lookups use `GET https://api.shodan.io/shodan/host/<ip>` with
 `minify=true` and the key in the HTTPS query. They need a direct connection.
 They never retry automatically or fall back to InternetDB. A 401 or 403 means
-Shodan refused the key, a 402 means the plan does not allow the lookup and a
+Shodan refused the key or your plan does not allow this use, a 402 means the plan does not allow the lookup and a
 429 means a limit was reached. Each stops the run. Finished rows keep their
 lookup times. **Not queried** marks skipped addresses. A 404 only means
 Shodan has no record for the address. It does not show that the host is safe.

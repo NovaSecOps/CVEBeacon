@@ -19,11 +19,12 @@ from pathlib import Path
 import re
 import secrets
 import socket
-import ssl
 import threading
 import time
 from urllib.parse import quote, unquote, unquote_plus, urlencode
 from urllib.request import getproxies_environment, proxy_bypass_environment
+
+import httpx
 
 from .config import AppConfig, load_config
 from .errors import CVEBeaconError, ConfigurationError, SourceError
@@ -43,7 +44,7 @@ DISCLOSURE_VERSION = "1"
 ACCOUNT_VERSION = "account-1"
 ACCOUNT_STOPS = {401: "key-refused", 403: "key-refused", 402: "plan-refused", 429: "limit-reached"}
 ACCOUNT_MESSAGES = {
-    "key-refused": "Shodan refused the key. Check the key in Sources.",
+    "key-refused": "Shodan refused the key. Check the key in Sources and what your Shodan plan allows.",
     "plan-refused": "Your Shodan plan does not allow this lookup. Check your plan.",
     "limit-reached": "Shodan limit reached. Try again later.",
     "proxy-required": "Account lookups need a direct HTTPS connection. Check your proxy settings.",
@@ -71,6 +72,8 @@ PACE_SECONDS = 1.0
 MAX_RETRIES = 1
 CACHE_AGE = timedelta(hours=24)
 MAX_RESPONSE_BYTES = 64 * 1024
+# A minified account answer repeats names and can list thousands of ports.
+MAX_ACCOUNT_BYTES = 256 * 1024
 MAX_RESPONSE_ITEMS = 20_000
 EXPOSURE_DIRECTORY = "web-exposure"
 RESTORE_GENERATION_FILE = "restore-generation"
@@ -85,6 +88,7 @@ EXPOSURE_METADATA_BYTES = 1 * 1024 * 1024
 MAX_RESULT_BYTES = (EXPOSURE_FILE_LIMIT - EXPOSURE_METADATA_BYTES) // MAX_ADDRESSES
 RESPONSE_FIELDS = {"ip", "ports", "cpes", "hostnames", "tags", "vulns"}
 MAX_PORTS = 1024
+MAX_ACCOUNT_PORTS = 65535
 MAX_CPES = 1024
 MAX_HOSTNAMES = 1024
 MAX_TAGS = 1024
@@ -365,7 +369,8 @@ def _valid_result(item, *, account=False) -> bool:
     elif item["detail"]:
         return False
     if not (
-        _unique_valid(item["ports"], lambda value: type(value) is int and 1 <= value <= 65535, MAX_PORTS)
+        _unique_valid(item["ports"], lambda value: type(value) is int and 1 <= value <= 65535,
+                      MAX_ACCOUNT_PORTS if account else MAX_PORTS)
         and _unique_valid(item["cpes"], _valid_cpe, MAX_CPES)
         and _unique_valid(item["hostnames"], lambda value: _valid_text(value, 253), MAX_HOSTNAMES)
         and _unique_valid(item["tags"], lambda value: _valid_text(value, 64), MAX_TAGS)
@@ -888,6 +893,14 @@ def _echoes_key(value, key):
     return isinstance(value, str) and (key in value or key in unquote(value) or key in unquote_plus(value))
 
 
+def _answers_for(data, ip) -> bool:
+    """IPv6 answers may name the address in ``ipv6`` and write it in another form."""
+    want = ipaddress.ip_address(ip)
+    names = [data[field] for field in ("ip_str", "ipv6") if data.get(field) is not None]
+    return (bool(names) and all(isinstance(name, str) and ipaddress.ip_address(name) == want for name in names)
+            and (want.version == 6 or data.get("ip") in (None, int(want))))
+
+
 def _account_fetch(config, ip, key, before_attempt, counter):
     """Keep the secret request target out of URL logs and transport diagnostics."""
     host = "api.shodan.io"
@@ -897,8 +910,9 @@ def _account_fetch(config, ip, key, before_attempt, counter):
     empty = dict(ports=[], cpes=[], hostnames=[], tags=[], vulns=[], detail="")
     failure = "request-failed"
     try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.load_default_certs()
+        # Trust the same certificates as every other source, but never log TLS secrets.
+        context = httpx.create_ssl_context()
+        context.keylog_filename = None
         connection = HTTPSConnection(host, timeout=config.http.connect_timeout, context=context)
         connection.set_debuglevel(0)
         try:
@@ -916,8 +930,8 @@ def _account_fetch(config, ip, key, before_attempt, counter):
                     raise _LookupFailure("unsupported-encoding")
                 if response.length is None and not response.chunked:
                     raise _LookupFailure(failure)
-                body = response.read(MAX_RESPONSE_BYTES + 1)
-                if len(body) > MAX_RESPONSE_BYTES:
+                body = response.read(MAX_ACCOUNT_BYTES + 1)
+                if len(body) > MAX_ACCOUNT_BYTES:
                     raise _LookupFailure("response-too-large")
                 if response.length:
                     raise _LookupFailure(failure)
@@ -927,11 +941,9 @@ def _account_fetch(config, ip, key, before_attempt, counter):
         data = decode_json(body, max_items=MAX_RESPONSE_ITEMS)
         # Check the whole wire body and JSON escapes, including unused fields.
         if (_echoes_key(body.decode("utf-8"), key) or _echoes_key(data, key)
-                or not isinstance(data, dict) or data.get("ip_str") != ip
-                or ("ip" in data and (type(data["ip"]) is not int
-                                      or data["ip"] != int(ipaddress.ip_address(ip))))):
+                or not isinstance(data, dict) or not _answers_for(data, ip)):
             raise _LookupFailure(failure)
-        ports = _bounded_list(data, "ports", MAX_PORTS, lambda p: type(p) is int and 1 <= p <= 65535)
+        ports = _bounded_list(data, "ports", MAX_ACCOUNT_PORTS, lambda p: type(p) is int and 1 <= p <= 65535)
         result = dict(empty, status="ok", ports=sorted(ports))
         if seen := _seen_date(data.get("last_update")):
             result["last_update"] = seen
@@ -943,6 +955,8 @@ def _account_fetch(config, ip, key, before_attempt, counter):
             value = data.get(name)
             if name == "vulns" and isinstance(value, (list, dict)) and len(value) <= limit:
                 value = [v for v in value if not (isinstance(v, str) and v.startswith("!"))]
+                # Shodan also uses other IDs, such as MS17-010. They must not hide the CVE IDs.
+                value = [v for v in value if _valid_vuln(v)] or value
             try:
                 result[name] = _bounded_list({name: value}, name, limit, validator)
             except SourceError:

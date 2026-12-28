@@ -121,7 +121,7 @@
       {% if account and entry.result.last_update %}<div class="help">Last seen by Shodan {{ entry.result.last_update }}</div>{% endif %}{% endif %}</th>
     {% if entry.result and entry.result.status == 'ok' %}
     <td role="cell" data-label="Status">{{ badge('Reported', 'info') }}</td>
-    <td role="cell" data-label="Open ports">{% if entry.result.ports %}{{ entry.result.ports|join(', ') }}{% else %}<span class="muted">None reported</span>{% endif %}</td>
+    <td role="cell" data-label="Open ports">{% if account and entry.result.ports|length > 100 %}<details><summary>{{ entry.result.ports|length }} ports</summary>{{ entry.result.ports|join(', ') }}</details>{% elif entry.result.ports %}{{ entry.result.ports|join(', ') }}{% else %}<span class="muted">None reported</span>{% endif %}</td>
     {% if not account %}
     <td role="cell" data-label="CPEs">{% if entry.result.cpes %}<ul>{% for cpe in entry.result.cpes %}<li class="break"><code>{{ cpe }}</code></li>{% endfor %}</ul>{% else %}<span class="muted">None reported</span>{% endif %}</td>
     {% endif %}
