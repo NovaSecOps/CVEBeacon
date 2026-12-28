@@ -175,6 +175,32 @@ def test_ticket_only_includes_visible_matching_assets_for_selected_clients(tmp_p
     app.extensions["dashboard_jobs"].shutdown()
 
 
+def test_ticket_counts_every_matching_asset_of_the_selected_client(tmp_path):
+    from test_dashboard_watch import login, seeded
+
+    config, _, _, app, client = seeded(tmp_path)
+    identifier = "CVE-2026-0001"
+    results = []
+    for i in range(145):
+        asset = Asset(f"app-{i:03}", "Vendor", "Product", "1", client="Zeta" if i >= 120 else "Acme" if i else " ")
+        finding = Finding(asset, Vulnerability(identifier), Applicability.AFFECTED, "high", "Match")
+        results.append(QueryResult(asset, (finding,), ()))
+    StateStore(config.database_path).record_scan(results)
+    login(client, "reader")
+
+    def ticket(query):
+        page = client.get(f"/watch/cve/{identifier}{query}").text
+        return page.split('<pre class="break">')[1].split("</pre>")[0]
+
+    text = ticket("?client=zeta")
+    assert "Zeta · app-120 · Affected" in text and text.count("app-") == 20
+    assert "Acme" not in text and "and 5 more" in text
+    assert "and 125 more" in ticket("")
+    unassigned = ticket("?unassigned=yes")
+    assert "No client · app-000" in unassigned and unassigned.count("app-") == 1
+    app.extensions["dashboard_jobs"].shutdown()
+
+
 def test_undated_catalog_entries_and_conflicting_reports(tmp_path):
     from cvebeacon.watch.messages import webhook_payload
     from cvebeacon.watch.statements import build_fields

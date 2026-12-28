@@ -336,14 +336,9 @@ def _cve_context(
         per_notice=20,
     )
     mark = store.reported_marks((identifier,)).get(identifier)
-    scan, attempt, impacts, findings = cve_scan(config.database_path, identifier)
     clients, unassigned = _client_selection()
-    selected = {name.casefold() for name in clients}
-    if unassigned:
-        selected.add("")
-    ticket_assets = [item for item in findings
-                     if item["applicability"] in ("affected", "needs_review")
-                     and (not selected or item["client"].strip().casefold() in selected)]
+    scan, attempt, impacts, findings, ticket_assets = cve_scan(
+        config.database_path, identifier, clients=clients, unassigned=bool(unassigned))
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:

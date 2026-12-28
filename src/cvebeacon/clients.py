@@ -768,8 +768,10 @@ def unassigned_impacts_for(
     )
 
 
-def cve_scan(path: str | Path, identifier: str, *, limit: int = 100):
-    """Keep the scan time, newer attempt and both lists on one snapshot."""
+def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False):
+    """Keep the scan time, newer attempt and all lists on one snapshot."""
+    keys = [*(name.casefold() for name in clients), *([""] if unassigned else ())]
+
     def read(db):
         scan = _latest_successful_scan(db)
         attempt = db.execute("""
@@ -778,7 +780,7 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100):
                 UNION ALL SELECT status, completed_at FROM runs
             ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
         if scan is None:
-            return scan, attempt, (), ()
+            return scan, attempt, (), (), ()
         impacts = _affected_from_run(db, scan.run_id, {identifier: identifier}).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
@@ -787,8 +789,17 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100):
             "WHERE sf.run_id=? AND sf.identifier=? ORDER BY sf.asset_id LIMIT ?",
             (scan.run_id, identifier, max(1, min(int(limit), 100))),
         ).fetchall()
-        return scan, attempt, impacts, tuple(dict(row) for row in rows)
-    return _read(path, read, (None, None, (), ()))
+        # Select the clients here. The list above can end before their first asset.
+        matching = db.execute(
+            "SELECT sf.asset_id,sf.applicability,coalesce(sac.client,'') AS client,COUNT(*) OVER () AS total "
+            "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "
+            "ON sac.run_id=sf.run_id AND sac.asset_id=sf.asset_id "
+            "WHERE sf.run_id=? AND sf.identifier=? AND sf.applicability IN ('affected','needs_review') "
+            + ("AND trim(coalesce(sac.client_key,'')) IN (" + ",".join("?" for _ in keys) + ") " if keys else "")
+            + "ORDER BY sf.asset_id LIMIT 20", (scan.run_id, identifier, *keys),
+        ).fetchall()
+        return scan, attempt, impacts, tuple(map(dict, rows)), tuple(map(dict, matching))
+    return _read(path, read, (None, None, (), (), ()))
 
 
 def cve_findings(path: str | Path, identifier: str, *, limit: int = 100):

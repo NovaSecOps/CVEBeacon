@@ -13,6 +13,10 @@ import pytest
 
 from cvebeacon import backup, backup_restore, cli, dashboard, inventory_journal, update_state, web_assets, web_inventory_sync
 from cvebeacon.dashboard_jobs import build_command
+from cvebeacon.managed_inventory import client_key, encode_records
+from cvebeacon.models import Asset
+from cvebeacon.private_storage import private_directory
+from cvebeacon.watch.users import UserStore
 from test_backup import _accounts, _login, _submit, _wait, _job_id, seed, values
 from test_backup_create_managed import CLIENT, CURRENT, KEY, expected_sources, populate_managed, write
 from test_backup_managed_safety import _stage_pending_change
@@ -105,6 +109,39 @@ def test_pending_is_preserved(tmp_path, mode):
     assert all((kept / name).read_bytes() == content for name, content in pending.items())
     assert marker.exists() == (mode != "included")
     assert not current.exists()
+
+
+@pytest.mark.parametrize("mode", ["included", "legacy", "opt-out", "update"])
+def test_pending_save_of_several_clients_is_preserved(tmp_path, mode):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    cfg = write_config(data_dir, inventory=False)
+    seed(cfg)
+    _accounts(cfg)
+    snapshot = tmp_path / "snapshot"
+    if mode == "update":
+        snapshot.mkdir(mode=0o700)
+        update_state.backup(cfg, data_dir, snapshot)
+    else:
+        saved = backup.create(cfg, include_managed=mode != "legacy")
+    directory = cfg.inventory_directory
+    private_directory(directory, owner_only=True)
+    users = UserStore(cfg.watch.users_database)
+    with users.transaction() as db:
+        for name in ("East", "West"):
+            key = client_key(name)
+            rows = encode_records([Asset("asset-" + name, "Example", "Widget", "1", client=name)])
+            inventory_journal.stage_change(directory, db, users, "admin", "inventory_saved", key, {"client": name},
+                                           {"current": (directory / f"{key}.json", rows)}, batch=True)
+    pending = directory / inventory_journal.MARKER
+    files = {p.relative_to(directory): p.read_bytes() for p in pending.rglob("*") if p.is_file()}
+    assert len(files) == 4
+    if mode == "update":
+        update_state.restore(cfg, data_dir, snapshot)
+    else:
+        backup.restore(cfg, saved.id, include_managed=mode != "opt-out")
+    kept = next((data_dir / "restore-kept").iterdir()) / "inventories"
+    assert {p.relative_to(kept): p.read_bytes() for p in kept.rglob("*") if p.is_file()} == files
 
 
 @pytest.mark.parametrize("uppercase", [False, True] if os.name == "nt" else [False])
