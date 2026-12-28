@@ -299,7 +299,8 @@ def _past_events(db, snapshot, key, group, recorded):
         yield finding, asset, first, score, cisa, eu, None, reason, origin
 
 
-def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False, warnings=None):
+def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False, warnings=None,
+                  totals_only=False):
     """Use the client and asset indexes to process just one client at a time."""
     group = {}
     excluded = set()
@@ -323,6 +324,24 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             if finding.aliases is None:
                 finding.aliases = set()
             finding.aliases.add(identifier)
+
+    # Review-only totals need no dates, scores or KEV flags. The only
+    # evidence that can hide a row is a Shodan-only reason. If present,
+    # let the normal history rules resolve aliases and later changes.
+    has_details = not monthly and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone()
+    if totals_only and not cvedb and not any(f.affected for f in group.values()):
+        def hidden(source):
+            return db.execute(
+                f"""SELECT 1 FROM scan_asset_clients c CROSS JOIN {source}
+                    WHERE c.run_id=? AND c.client_key=? AND CASE WHEN json_valid(d.payload_json)
+                    THEN json_extract(d.payload_json,'$.reason') END=? LIMIT 1""",
+                (run_id, key, CVEDB_ONLY_REASON),
+            ).fetchone()
+
+        if not (has_details and hidden("scan_finding_details d USING(run_id,asset_id)")
+                or (earlier or monthly) and hidden("events d ON d.asset_id=c.asset_id")):
+            return group, excluded
 
     @lru_cache(maxsize=128)
     def unanswered(origin, asset):
@@ -375,7 +394,7 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
                     '$.vulnerability.vulncheck_kev','$.reason') END
            FROM scan_asset_clients c CROSS JOIN scan_finding_details d USING(run_id,asset_id)
            WHERE c.run_id=? AND c.client_key=?""", (run_id, key),
-    ) if not monthly and db.execute("SELECT 1 FROM sqlite_master WHERE name='scan_finding_details'").fetchone() else ()
+    ) if has_details else ()
     for asset, original, first, fields in details:
         primary = original.strip().upper()
         finding = group.get(primary)
@@ -468,7 +487,8 @@ def _reason(asset, old, new):
 
 
 def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
-    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly)
+    before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly,
+                                        totals_only=not limit)
     reminders = VersionWarnings()
     if monthly and limit and key in new.names:
         for identity, payload in db.execute(
@@ -482,7 +502,8 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
                 if (isinstance(asset, dict) and asset.get("asset_id") == identity
                         and isinstance(asset.get("client"), str) and asset["client"].casefold() == key):
                     reminders.register(asset, empty=item.empty)
-    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly, warnings=reminders)
+    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly, warnings=reminders,
+                                      totals_only=not limit)
     end = "later" if monthly else "latest"
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still found": [], "No longer found": [], "Not compared": []}
