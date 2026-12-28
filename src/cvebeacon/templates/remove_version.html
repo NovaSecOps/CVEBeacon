@@ -7,6 +7,7 @@
 {% call callout('danger', 'This cannot be undone') %}
 <p>The updater will remove the program folder <code class="break">releases/{{ row.version }}</code> and everything in it. Estimated space freed: {{ row.bytes|filesizeformat(true) }} ({{ row.bytes }} bytes).</p>
 <p>The updater checks the folder again before removal. It removes links without following them to files outside the folder.</p>
+<p>A cron entry, service or script of your own that names this folder stops working. Point it to <code>current</code> first.</p>
 <p>Client data, backups and update snapshots stay in place. To go back with a snapshot, reinstall the matching version first.</p>
 {% endcall %}
 <form method="post" class="stack">

@@ -31,22 +31,25 @@ def _measure(folder, mounts):
     size = 0
     metadata = []
     owner = folder.parent.stat().st_uid
-    stack = [folder]
+    # Every visit to Updates walks all versions. Plain strings keep that short.
+    root = os.fspath(folder)
+    mounts = {os.fspath(p) for p in mounts}
+    stack = [root]
     while stack:
         path = stack.pop()
-        info = path.lstat()
+        info = os.lstat(path)
         link = stat.S_ISLNK(info.st_mode)
         if path in mounts or info.st_uid != owner or (not link and info.st_mode & 0o022):
             raise u.UpdateError("mounted or unprotected program files")
         size += info.st_blocks * 512
-        relative = str(path.relative_to(folder))
+        relative = path[len(root) + 1:]
         if stat.S_ISDIR(info.st_mode):
-            children = sorted(path.iterdir())
-            if path == folder and children != [folder / ".venv"]:
+            children = sorted(os.listdir(path))
+            if path == root and children != [".venv"]:
                 raise u.UpdateError("unexpected release contents")
-            stack.extend(children)
+            stack.extend(os.path.join(path, name) for name in children)
             if re.fullmatch(r"\.venv/lib(?:64)?/python3\.\d+t?/site-packages/cvebeacon-.*\.dist-info", relative):
-                metadata.append(path.name)
+                metadata.append(os.path.basename(path))
         elif info.st_nlink != 1 or not (link or stat.S_ISREG(info.st_mode)):
             raise u.UpdateError("unexpected program file")
         identity = (folder.name, relative, info.st_ino, info.st_ctime_ns, info.st_mode,
@@ -62,26 +65,30 @@ def _history(prefix):
         return records
     u.protected(archive, directory=True)
     for path in archive.iterdir():
+        if path.name.startswith(".update-"):
+            continue  # A stopped updater can leave its temporary file.
         u.protected(path)
         record = update_transaction.read_record(archive, filename=path.name)
         if not record or path.name != record["id"] + ".json" or record["phase"] != "complete":
             raise u.UpdateError(UNCLEAR)
         if record["result"] == "rolled-back":
             continue
-        name = record["new"]
-        if (name in records or not u.status_time(record)
+        name, when = record["new"], u.status_time(record)
+        # After a manual return the same version can be installed again. The newest record counts.
+        other = u.status_time(records[name]) if name in records else None
+        if (not when or when == other
                 or (record["result"] == "adopted" and (record["kind"] != "adopt" or name != record["old"]))
                 or (record["result"] == "updated" and (record["kind"] != "apply" or not record["snapshot_ready"]
                     or u.release_version(name) <= u.release_version(record["old"])))):
             raise u.UpdateError(UNCLEAR)
-        records[name] = record
+        if not other or when > other:
+            records[name] = record
     return records
 
 
 def _pending(config_path, prefix):
     return (any(p.name == u.JOURNAL for p in prefix.iterdir())
-            or any(p.name == u.REQUEST or p.name.startswith(".claimed-update-")
-                   for p in Path(config_path).parent.iterdir()))
+            or any(p.name == u.REQUEST for p in Path(config_path).parent.iterdir()))
 
 
 def inventory(config_path):
