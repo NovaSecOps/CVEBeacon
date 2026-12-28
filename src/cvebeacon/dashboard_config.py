@@ -35,9 +35,10 @@ from .config import (CANONICAL_FIELDS, CREDENTIAL_TEXT as _CREDENTIAL_TEXT,
                      TeamsConfig, WatchConfig, WATCH_SOURCES, WebConfig, load_config,
                      notification_recipients)
 from .dashboard_config_fields import metadata
-from .errors import CVEBeaconError, ConfigurationError
+from .errors import CVEBeaconError, ConfigurationError, StateError
 from .locking import (LOCK_NAME, run_lock_path, owner_storage_paths,
                       is_owner_record_path, validate_lock_storage)
+from .private_storage import private_file
 from .watch.channels import (CREDENTIAL_FIELDS, ChannelConfig, COMMON_KEYS, TYPE_KEYS,
                              ENV_NAME_PATTERN, SECRET_FILE_LIMIT, SecretRef, SMTP_DEFAULT_PORTS, _email_addresses)
 from .watch.directories import ensure_private_directory
@@ -850,8 +851,16 @@ def read_regular(path, *, private=False):
 
 
 def write_temp(directory, content, *, info=None, prefix=".config-"):
-    fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
-    path = Path(name)
+    if os.name == "nt" and prefix in (STAGE_PREFIX, SECRET_PREFIX):
+        # A renamed file retains its ACL. Protect the contents from the first write.
+        path = Path(directory) / (prefix + secrets.token_hex(8))
+        try:
+            fd = private_file(path, create=True, exclusive=True)
+        except StateError as exc:
+            raise OSError("Cannot create a private settings file") from exc
+    else:
+        fd, name = tempfile.mkstemp(prefix=prefix, dir=directory)
+        path = Path(name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)

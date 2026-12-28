@@ -21,4 +21,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m pip install ".[dev]" ./extensions ./automation
-      - run: python tools/test_offline.py -q tests/test_dashboard_config_review_fixes.py::test_dashboard_secret_files_are_private tests/test_shodan_account.py::test_settings_preview_and_secret_replacement
+      - run: python tools/test_offline.py -q tests/test_dashboard_config_review_fixes.py tests/test_dashboard_config_fixes.py tests/test_dashboard_config_structured.py tests/test_dashboard_config.py tests/test_shodan_account.py
