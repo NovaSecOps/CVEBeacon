@@ -629,15 +629,17 @@ def test_040_upgrade_setting_checks_come_before_downtime():
         assert guidance in preflight
 
 
-def test_release_notes_include_the_090_operator_notes():
+def test_release_notes_include_the_0100_operator_notes():
     root = Path(__file__).resolve().parents[1]
     notes = (root / ".github/release-notes.md").read_text(encoding="utf-8")
-    assert "## What's new in 0.9.0" in notes
+    assert "## What's new in 0.10.0" in notes
     backup = (root / "docs/BACKUP.md").read_text(encoding="utf-8")
     assert "CVEBeacon 0.8.0 or later" in backup.split("## What a backup contains")[0]
     for fact in (
-        "several clients", "preview", "Evidence", "Plain text for a ticket", "`inventory validate`",
-        "Listed in CISA or EU KEV", "Known exploited", "failed sync", "0.8.0 and older",
+        "Review 4000 inventory changes", "Off", "Auto", "Client progress", "Excel", "Home",
+        "Findings", "update versions", "cannot be undone", "cron", "`current`",
+        "`client_contacts`", "`[dashboard]`", "`false`", "0.9.0 or older",
+        "docs/UPGRADING.md#upgrading-from-09x-to-0100",
         "docs/UPGRADING.md#upgrading-from-08x-to-090",
         "docs/UPGRADING.md#upgrading-from-07x-to-080", "docs/UPGRADING.md#upgrading-from-06x-to-070",
         "docs/UPGRADING.md#upgrading-from-05x-to-060",
@@ -646,6 +648,15 @@ def test_release_notes_include_the_090_operator_notes():
     ):
         assert fact in notes
     upgrading = (root / "docs/UPGRADING.md").read_text(encoding="utf-8")
+    assert "| 0.9.x |" in upgrading.split("## Native updater")[0]
+    target = " ".join(upgrading.split("## Upgrading from 0.9.x to 0.10.0")[1]
+                      .split("## Upgrading from 0.8.x to 0.9.0")[0].split())
+    for fact in (
+        ">=0.10.0,<0.11", "Review 4000 inventory changes", "Off", "Auto", "Going back to 0.9.0",
+        "`client_contacts`", "`[dashboard]`", "`client_contacts = false`", "cannot be undone", "cron", "`current`",
+        "Incomplete comparisons:", "Shortened lists:", "Advisories", "source-status", "update versions",
+    ):
+        assert fact in target
     assert "| 0.8.x |" in upgrading.split("## Native updater")[0]
     release = " ".join(upgrading.split("## Upgrading from 0.8.x to 0.9.0")[1]
                        .split("## Upgrading from 0.7.x to 0.8.0")[0].split())
