@@ -1049,7 +1049,7 @@ def test_cve_detail_deliveries_survive_notice_history(watch):
     assert response.status_code == 200
     assert "No deliveries recorded." not in response.text
     assert "hook: Waiting" in response.text
-    assert "Additional channel deliveries are not shown." not in response.text
+    assert "channel deliveries." not in response.text
 
 
 def test_cve_detail_bounds_channel_overflow(watch):
@@ -1069,7 +1069,7 @@ def test_cve_detail_bounds_channel_overflow(watch):
     assert response.status_code == 200
     assert "channel-19: Sent" in response.text
     assert "channel-20: Sent" not in response.text
-    assert "Additional channel deliveries are not shown." in response.text
+    assert "Showing 20 of 26 channel deliveries." in response.text
 
 
 def test_cve_detail_notice_query_is_bounded_by_the_rendered_trail(
@@ -1351,11 +1351,11 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
     with store.transaction() as db:
         db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
                        [(event.id, str(i), "sent", NOW.isoformat()) for i in range(21)])
-    assert "Additional channel deliveries are not shown." in cell() and "Sent" not in cell()
+    assert "Sent" in cell() and "Unsure" not in cell()
     assert "Latest recorded failure" not in cell()
     with store.transaction() as db:
         db.execute("UPDATE watch_delivery SET status='failed' WHERE event_id=? AND channel='0'", (event.id,))
-    assert "Latest recorded failure in partial results 2026-11-03 12:00 UTC" in cell()
+    assert "1 of 21 failed" in cell() and "Latest recorded failure 2026-11-03 12:00 UTC" in cell()
 
 
 def test_alert_failure_time_uses_only_matching_channel_states(watch):
@@ -1595,3 +1595,35 @@ def test_watch_off_hides_unavailable_jobs(watch, monkeypatch):
         assert "Source presence" in text
         assert "Fetch or refresh" not in text and "Deliver now" not in text
     app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_cve_event_sample_counts_only_alerts_and_links_to_all_pages(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    cve = "CVE-2026-0001"
+    with store.transaction() as db:
+        db.executemany("INSERT INTO watch_event(rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+                       "VALUES(?,?,'match','[]',?,0,?)",
+                       [(f"sample-{n}", cve, str(n), NOW.isoformat()) for n in range(50)])
+    detail = client.get(f"/watch/cve/{cve}").text
+    assert "Showing the latest 50 of 51 alerts." in detail
+    assert f'href="/watch/events?cve={cve}"' in detail
+    pages = [client.get(f"/watch/events?cve={cve}&page={page}").text for page in (1, 2)]
+    assert re.findall('data-label="Rule">(.*?)<', "".join(pages)) == [
+        *(f"sample-{n}" for n in reversed(range(50))), "all"]
+
+
+def test_alert_summary_includes_failure_after_twenty_channels(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    cve = "CVE-2026-0001"
+    event = store.events(cve=cve)[0]
+    with store.transaction() as db:
+        db.execute("DELETE FROM watch_delivery WHERE event_id=?", (event.id,))
+        db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
+                       [(event.id, f"mail-{n:02}", "failed" if n == 20 else "sent", NOW.isoformat())
+                        for n in range(21)])
+    text = client.get(f"/watch/events?cve={cve}").text
+    assert "1 of 21 failed" in text and "20 of 21 sent" in text
+    assert "Latest recorded failure 2026-11-03 12:00 UTC" in text
+    assert "Showing 20 of 21 channel deliveries." in client.get(f"/watch/cve/{cve}").text

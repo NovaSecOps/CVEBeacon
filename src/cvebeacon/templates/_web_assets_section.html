@@ -28,7 +28,7 @@
 {% if clients %}
 <p class="help">Saved clients</p>
 <ul>{% for name in clients[:8] %}<li><a href="{{ url_for(section.endpoint, client=name) }}"{% if name == client %} aria-current="true"{% endif %}>{{ name }}</a></li>{% endfor %}</ul>
-{% if clients | length > 8 %}<p class="help"><a href="{{ url_for('watch.clients') }}">All clients</a></p>{% endif %}
+{% if clients | length > 8 %}<p class="help">Showing 8 of {{ clients|length }} saved clients. <a href="{{ url_for('watch.clients') }}">All clients</a></p>{% endif %}
 {% endif %}
 </div>
 </details>

@@ -3398,3 +3398,19 @@ def test_oversized_ambiguous_retry_keeps_prior_ambiguity(
     assert summary.ambiguous_total == 1
     assert summary.error == MESSAGE_TOO_LARGE
     assert rows(store) == [("mail", "ambiguous", 2, MESSAGE_TOO_LARGE)]
+
+
+def test_backoff_does_not_hide_the_next_due_delivery(tmp_path):
+    config = make_config(tmp_path)
+    identifiers = tuple(f"CVE-2026-{n}" for n in range(1000, 2001))
+    store = seed(config, identifiers=identifiers)
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed', attempts=1, updated_at=? "
+                   "WHERE event_id < (SELECT max(id) FROM watch_event)", (NOW.isoformat(),))
+    requests = []
+    deliver(config, store, size_capped_handler(requests))
+    assert len(requests) == 1
+    assert identifiers[-1].encode() in requests[0] and identifiers[0].encode() not in requests[0]
+    assert [row[1] for row in rows(store)].count("sent") == 1
+    due = store.delivery_events("hook", now=NOW + timedelta(minutes=5), limit=2)
+    assert [event.cve_id for event in due] == list(identifiers[:2])

@@ -46,7 +46,7 @@ ACTION_ERROR = "The host lookup action could not be completed. Review the settin
 
 def known_cves(config, identifiers):
     """Return the CVE IDs that already exist in the local watch database."""
-    identifiers = sorted(set(identifiers))[:5000]
+    identifiers = sorted(set(identifiers))
     if not identifiers:
         return set()
     found = set()

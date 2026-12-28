@@ -105,10 +105,16 @@
 {% for item in home.secondary %}<{% if item.filter %}a class="home-secondary-item" href="{{ url_for('findings', current='yes', **{item.filter: 'yes'}) }}"{% else %}div class="home-secondary-item"{% endif %}><strong class="home-secondary-value">{{ item.value }}</strong><span class="home-secondary-label">{{ item.title }}</span><span class="home-secondary-help">{{ item.help }}</span></{{ 'a' if item.filter else 'div' }}>{% endfor %}
 </section>
 {% endif %}
+{% macro recent_note(part, label) %}
+{% if data.recent_counts and data.recent_counts.get(part) %}
+{% set sample, total = data.recent_counts[part] %}
+<p class="muted">Up to 20 lines from {% if sample < total %}the latest {{ sample }} of {% endif %}{{ total }} {{ label }}.</p>
+{% endif %}
+{% endmacro %}
 {% if data.latest or home.scan_error or data.events %}
 {% set event_times = scan_stamps(data.events|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}{% endif %} · {{ event_times[row.occurred_at] }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}{{ recent_note('events', 'changes') }}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}{% endif %} · {{ event_times[row.occurred_at] }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}
@@ -122,6 +128,7 @@
 {% endif %}
 {% if data.deliveries %}
 <h3 id="recent-deliveries">Recent scan deliveries</h3>
+{{ recent_note('deliveries', 'deliveries') }}
 <p class="help">Totals count individual findings. A recent row can group several findings.</p>
 {% call table_wrap('Recent notification deliveries', 'table-dense review-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row">{% for label in ['Updated','Asset / advisory','Channel','State','Attempts'] %}<th role="columnheader" scope="col">{{ label }}</th>{% endfor %}</tr></thead>

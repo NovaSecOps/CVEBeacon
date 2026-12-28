@@ -307,9 +307,8 @@ def operational(config, state, previous, *, transport_factory=HTTPS, clock=time.
         for item in list(state["discovery"].values())[:16]:
             if not isinstance(item, dict) or item.get("status") != "success" or item.get("changed") is not True:
                 continue
-            count = sum(min(value, 10000) for key in ("added", "not_observed", "service_changes")
-                        if type(value := item.get(key)) is int and 0 <= value <= 10**12)
-            changes = min(10000, changes + count)
+            changes += sum(value for key in ("added", "not_observed", "service_changes")
+                           if type(value := item.get(key)) is int and 0 <= value <= 10**12)
             changed_jobs += 1
             scope_changes += item.get("scope_changed") is True
         if changed_jobs:

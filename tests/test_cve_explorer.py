@@ -702,3 +702,14 @@ def test_explorer_indexes_backfill_and_follow_source_updates(tmp_path):
     result = store.search(exploitation="none", cvss_version="4.0", cvss_max=5.0)
     assert result.total == 1
     assert store.search(cvss_version="2.0", cvss_provider="nvd").total == 1
+
+
+def test_search_checks_every_word_and_breaks_score_ties_across_pages(tmp_path):
+    store = WatchStore(tmp_path / "watch.db")
+    prefix = " ".join(f"w{n}" for n in range(32))
+    identifiers = [f"CVE-2026-{n}" for n in range(1000, 1051)]
+    store.upsert_nvd([WatchRecord(key, "published", description=prefix + " tail") for key in identifiers]
+                     + [WatchRecord("CVE-2026-2000", "published", description=prefix)])
+    pages = [store.search(query=prefix + " tail", sort="cvss", offset=i) for i in (0, 50)]
+    assert [page.total for page in pages] == [len(identifiers)] * 2
+    assert [row.cve_id for page in pages for row in page.records] == identifiers[::-1]

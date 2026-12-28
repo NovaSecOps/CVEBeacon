@@ -103,14 +103,16 @@ def test_idle_or_unsuccessful_discovery_does_not_emit_change_notice(tmp_path, mo
     assert not any("DISCOVERY" in text for _, text in captured)
 
 
-def test_discovery_change_count_is_capped(tmp_path, monkeypatch):
+def test_discovery_counts_up_to_the_validated_field_limit(tmp_path, monkeypatch):
     cfg = replace(config(tmp_path), operations={"enabled": True, "discovery": True, "interval_seconds": 60})
     captured = []
     monkeypatch.setattr(service, "_deliver", lambda _, *, messages, **kwargs: captured.extend(messages))
     service.operational(cfg, {"status": "operational", "discovery": {"synthetic": {
         "status": "success", "changed": True, "added": 10**12,
-        "not_observed": 10**12, "service_changes": 10**12}}}, {}, clock=lambda: 2000000000.0)
-    assert "observation changes: 10000" in captured[-1][1]
+        "not_observed": 10**12, "service_changes": 10**12},
+        "invalid": {"status": "success", "changed": True, "added": 10**12 + 1,
+                    "not_observed": -1, "service_changes": True}}}, {}, clock=lambda: 2000000000.0)
+    assert "observation changes: 3000000000000\n" in captured[-1][1]
 
 
 @pytest.mark.parametrize("declaration,composite", [("INTEGER", False), ("INT PRIMARY KEY", False),
@@ -197,3 +199,15 @@ def test_telegram_distinct_threads_remain_distinct_destinations(tmp_path, secret
     parsed = validate_channels((channel("telegram", "a", chat_id=-10077, message_thread_id=7),
                                channel("telegram", "b", chat_id="-10077", message_thread_id=8)), tmp_path)
     assert bind(parsed[0]).destination != bind(parsed[1]).destination
+
+
+def test_operational_digest_counts_all_valid_changes(tmp_path, monkeypatch):
+    cfg = replace(config(tmp_path), operations={"enabled": True, "discovery": True})
+    captured = []
+    monkeypatch.setattr(service, "_deliver", lambda _, *, messages, **kwargs: captured.extend(messages))
+    state = {"status": "operational", "discovery": {
+        "one": {"status": "success", "changed": True, "added": 10001},
+        "two": {"status": "success", "changed": True, "service_changes": 1},
+    }}
+    service.operational(cfg, state, {}, clock=lambda: 2000000000.0)
+    assert "observation changes: 10002\nChanged jobs: 2" in captured[-1][1]

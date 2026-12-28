@@ -59,7 +59,7 @@ from .watch.statements import (
     template_kind,
     write_statement,
 )
-from .watch.store import DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, EventDeliveries, WatchStore
+from .watch.store import DELIVERY_MAX_ATTEMPTS, EventDeliveries, WatchStore
 from .watch.sync import BASELINE_MESSAGE, euvd_progress, kev_counts, last_sync_was_baseline
 
 STATE_KEY = "dashboard_watch"
@@ -313,12 +313,12 @@ def _cve_context(
         presence = store.source_presence(identifier, db=db)
         if view is not None:
             providers = store.provider_records(identifier, db=db)
+            events, event_count = store.cve_events(db, identifier, EVENT_PAGE_SIZE)
     if view is None:
         return render_template(
             "watch_missing.html", cve_id=identifier, presence=presence,
             client=_text(request.args, "client"),
         ), 404 if status == 200 else status
-    events = store.events(limit=EVENT_PAGE_SIZE, cve=identifier)
     trail_page = _page_number("trail_page")
     trail = store.report_trail(
         identifier,
@@ -368,6 +368,7 @@ def _cve_context(
         rule_matches=[{"name": rule.name, "matched": evaluate_condition(view, rule.condition, rule)[0],
                        "enabled": rule.enabled} for rule in config.watch.rules],
         view=view,
+        event_count=event_count,
         event_rows=[
             {
                 "event": row,
@@ -459,27 +460,20 @@ def _delivery_label(status: str, attempts: int = 0) -> str:
     return _DELIVERY_LABELS.get(status, "Unsure")
 
 
-def _delivery_summary(bundle: EventDeliveries) -> str:
-    if bundle.truncated:
-        return "Unsure. Additional channel deliveries are not shown."
-    if not bundle.rows:
-        return "No deliveries recorded."
-    counts = Counter(_delivery_label(row.status, row.attempts) for row in bundle.rows)
-    if len(counts) == 1:
-        return next(iter(counts))
-    return " · ".join(
-        f"{counts[label]} of {len(bundle.rows)} {label.lower()}"
-        for label in _DELIVERY_LABELS.values() if counts[label]
-    )
-
-
-def _alert_delivery(bundle: EventDeliveries):
-    # Each channel keeps only its current state. An explicit retry resets its timestamp.
-    failed = [row for row in bundle.rows if row.status == "failed"]
-    latest = max((row.updated_at for row in failed if row.updated_at and row.updated_at != DELIVERY_RETRY_FLOOR),
-                 default=None)
-    return dict(summary=_delivery_summary(bundle), latest=latest, truncated=bundle.truncated,
-                details=bool(failed) or any(row.status == "pending" for row in bundle.rows))
+def _alert_delivery(groups):
+    counts = {row["outcome"]: row["total"] for row in groups}
+    total = sum(counts.values())
+    if not counts:
+        summary = "No deliveries recorded."
+    elif len(counts) == 1:
+        summary = _delivery_label(next(iter(counts)))
+    else:
+        summary = " · ".join(
+            f"{counts[key]} of {total} {label.lower()}"
+            for key, label in _DELIVERY_LABELS.items() if key in counts
+        )
+    latest = max((row["latest"] for row in groups if row["latest"]), default=None)
+    return dict(summary=summary, latest=latest, details=bool({"failed", "given_up", "pending"} & counts.keys()))
 
 
 @bp.get("/events")
@@ -583,8 +577,8 @@ def events():
     has_next = len(rows) > EVENT_PAGE_SIZE
     rows = rows[:EVENT_PAGE_SIZE]
     with store.read() as db:
-        deliveries = store.event_deliveries(
-            (row.id for row in rows), db=db, state=filters["state"], channel=filters["channel"],
+        deliveries = store.delivery_counts(
+            db, (row.id for row in rows), state=filters["state"], channel=filters["channel"],
         )
         marks = store.reported_marks({row.cve_id for row in rows}, db=db)
     active = {key: value for key, value in filters.items() if value}
