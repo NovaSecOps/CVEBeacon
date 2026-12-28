@@ -105,19 +105,32 @@ Dismissed findings are included.</p>
 {% endif %}
 {% if report and report.clients %}{{ link_button('Print this client' if report.single else 'Printable view · all clients', url_for(endpoint, print='yes', client=client or none, **selection)) }}{% endif %}
 {% endcall %}
-{% if report is not none and (month or report.latest) %}
+{% if month_error or (report is not none and (month or report.latest)) %}
+{% if not month_error %}
 <form class="filters progress-filter" method="get" action="{{ url_for(endpoint) }}">
   {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
-  {% set date_help = 'Dates and day shortcuts use the last successful scan.' if month else 'A date or day shortcut always ends at the latest successful scan.' %}
+  {% set date_help = 'Compare with the most recent successful scan.' if month else 'A date or day shortcut always ends at the latest successful scan.' %}
   {{ field('Compare on or before (UTC)', 'date', type='date', value='' if month else report.target, required=true, help=date_help) }}
   {{ button('Compare') }}
   <div class="form-actions">
     {% for days in (7, 30, 90) %}{{ link_button(days ~ ' days', url_for(endpoint, days=days, client=client or none), 'secondary') }}{% endfor %}
-    {{ link_button('Last month', url_for(endpoint, month=last_month, client=client or none), 'secondary') }}
   </div>
 </form>
-{% if report.latest and not report.no_pair %}{{ times() }}{% endif %}
 {% endif %}
+<form class="filters progress-filter" method="get" action="{{ url_for(endpoint) }}">
+  {% if client %}<input type="hidden" name="client" value="{{ client }}">{% endif %}
+  <div class="field">
+    <label for="f-month">Report month (UTC)</label>
+    <input id="f-month" name="month" type="month" value="{{ month or '' }}" max="{{ current_month }}"
+           placeholder="YYYY-MM" required aria-describedby="month-help{% if month_error %} month-error{% endif %}"{% if month_error %} aria-invalid="true"{% endif %}>
+    <p class="help" id="month-help">End at the last successful scan in that month.</p>
+    {% if month_error %}<p class="field-error" id="month-error" role="alert">{{ month_error }}</p>{% endif %}
+  </div>
+  {{ button('View month') }}
+  {{ link_button('Last month', url_for(endpoint, month=last_month, client=client or none), 'secondary') }}
+</form>
+{% endif %}
+{% if report and report.latest and not report.no_pair %}{{ times() }}{% endif %}
 {% endif %}
 </div>
 
@@ -128,7 +141,9 @@ Dismissed findings are included.</p>
 {% call callout('warning') %}The latest attempt {{ 'is still running' if report.running else 'failed' }}. Current coverage is unknown. Only successful scans are shown.{% endcall %}
 {% endif %}
 {% if report is none %}
+{% if not month_error %}
 {% call callout('warning', 'Scan history unavailable') %}The stored scans could not be read. Ask an administrator to check the scan database.{% endcall %}
+{% endif %}
 {% elif month and (not report or report.no_pair) %}
 {{ empty_state('Nothing to compare for ' ~ month_name, 'Only one scan succeeded in the selected month and none succeeded before it.' if report.latest else 'No scan succeeded in the selected month. Choose another period.') }}
 {% elif not report.latest %}
@@ -169,7 +184,9 @@ Dismissed findings are included.</p>
     <tr role="row"{% if loop.last %} class="progress-total"{% endif %}>
       <td role="cell" data-label="Client">
         {% if loop.last or printable %}{{ row.name }}
-        {% else %}<a href="{{ url_for(endpoint, client=row.name, **selection) }}">{{ row.name }}</a>{% endif %}
+        {% else %}<a href="{{ url_for(endpoint, client=row.name, **selection) }}">{{ row.name }}</a>
+        {% if month and not in_progress %}<a class="progress-screen progress-excel" href="{{ url_for(endpoint, excel='yes', client=row.name, **selection) }}" aria-label="Excel for {{ row.name }}">Excel</a>{% endif %}
+        {% endif %}
         {% if not loop.last %}{{ inventory_status(row) }}{% endif %}
         {% if row.gaps and not loop.last %}<br><span class="muted">Partial checks</span>{% endif %}
         {% if row.held and not loop.last %}<br><span class="muted">{{ row.held }} not compared</span>{% endif %}

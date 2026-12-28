@@ -108,7 +108,30 @@
 {% if data.latest or home.scan_error or data.events %}
 {% set event_times = scan_stamps(data.events|unique(attribute='run_id')|map(attribute='occurred_at')) %}
 {% set changes_title %}<a href="{{ url_for('history') }}">Recent changes</a>{% endset %}
-{% call card(changes_title, 'Newest scan first, then highest risk. Select a change for details.') %}{% if home.scan_error %}<p>Could not check.</p>{% else %}<ul class="break">{% for row in data.events %}<li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}<a href="{{ url_for('event', event_id=row.event_id) }}">{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}</a> · {{ row.client or 'No client' }}{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}{% endif %} · {{ event_times[row.occurred_at] }}</li>{% else %}<li>No changes recorded.</li>{% endfor %}</ul>{% endif %}{% endcall %}
+{% macro change(row, grouped=false) -%}
+<a href="{{ url_for('event', event_id=row.event_id) }}">{% if grouped %}{{ row.asset_id }} · {{ row.client or 'No client' }}{% else %}{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.asset_id }} · {{ row.cve_id }}{% endif %}</a>{% if not grouped %} · {{ row.client or 'No client' }}{% endif %}
+{% if row.exploited %} · {{ kev_badge('CISA / EU' ~ (' / VulnCheck' if data.vulncheck_on else '') ~ (' / Shodan CVEDB' if data.cvedb_on else '') ~ ' KEV') }}{% endif %}
+{%- endmacro %}
+{% call card(changes_title, 'Newest scan first, then highest risk. Open a group to see individual changes.') %}
+{% if home.scan_error %}<p>Could not check.</p>{% else %}
+<ul class="break home-changes">
+{% for row in data.events %}
+  {% if row.changes %}
+  <li class="home-change-group">
+    <details>
+      <summary>{{ change_labels.get(row.event_type, 'Other change') }} · {{ row.cve_id }} · <span class="nowrap">{{ row.changes|length }} shown</span>{% if row.exploited %} {{ kev_badge() }}{% endif %}</summary>
+      <ul>{% for item in row.changes %}<li>{{ change(item, grouped=true) }}</li>{% endfor %}</ul>
+    </details>
+    <a href="{{ url_for('findings', current='yes', exact_advisory=row.cve_id) }}" aria-label="Current findings for {{ row.cve_id }}">Current findings</a>
+    <span class="muted">{{ event_times[row.occurred_at] }}</span>
+  </li>
+  {% else %}
+  <li>{% if row.summary %}<a href="{{ url_for('findings', review_event=row.event_id) }}">{{ row.summary }}</a>{% else %}{{ change(row) }}{% endif %} · {{ event_times[row.occurred_at] }}</li>
+  {% endif %}
+{% else %}<li>No changes recorded.</li>{% endfor %}
+</ul>
+{% endif %}
+{% endcall %}
 {% endif %}
 {% if inventory_configured or data.delivery_counts or home.watch_enabled or data.deliveries %}
 {% call card('Notification delivery', 'Accepted by the service does not confirm that a person received it.') %}

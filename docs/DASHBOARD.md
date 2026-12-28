@@ -182,6 +182,11 @@ incomplete totals if it cannot read a finding's summary.
 
 **Recent changes** shows the recorded client and flags KEV listings from
 CISA and EU, plus VulnCheck and Shodan CVEDB when enabled.
+Home shows the newest scan first, then the highest risk. Consecutive changes
+of the same kind for one advisory in one scan share a row. **Shown** counts
+only the changes in that group among the 2,000 most recent events checked.
+Open the group for individual changes. **Current findings** shows that
+advisory in today's inventory. **History** lists the individual events.
 **Notification delivery** follows. Scan alerts
 and CVE watch alerts have separate totals by channel and state, failures first.
 A scan failure total links to **Recent scan deliveries** only when the table
@@ -1216,7 +1221,9 @@ from **Latest**. If the date is too early, choose the oldest available scan.
 These views mark a client with no current assets **No longer in the inventory**
 when the inventory can be read. The counts still come from saved scans.
 
-**Last month** compares the previous calendar month in UTC. **Earlier** is
+Choose **Last month** for the previous calendar month in UTC. For another
+month, select **Report month** and choose **View month**. If there is no
+picker, enter `YYYY-MM`. Both options keep the selected client. **Earlier** is
 the last successful scan before the month began. **Later** is the last
 successful scan in the month. If there was no earlier scan, the first
 successful scan in the month serves as the starting point. Without two
@@ -1231,7 +1238,8 @@ successful scan for the month and warns if the latest attempt failed or is still
 Finished months exclude later scans and warnings about the latest attempt.
 Monthly reports omit today's inventory labels and links to current Findings.
 
-For a finished month, open a client and choose **Download Excel**. This
+For a finished month, choose **Excel** beside a client in the table
+or **Download Excel** on the client's page. This
 uses the same `view` permission, counts and limits as **Print this client**.
 The workbook contains only that client's results. **Summary** explains KEV
 when a list is enabled. Otherwise it says **No KEV lists enabled**.
