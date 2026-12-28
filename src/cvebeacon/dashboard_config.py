@@ -275,7 +275,7 @@ SECTIONS = {
 RULE_FIELDS = defaults(Rule)
 MAPPING_FIELDS = dict.fromkeys(("vendor", "product", "cpe"))
 BOOLEAN_FIELDS = {"managed", "web_snapshots", "enabled", "secure_cookie", "allow_insecure", "notify_reported",
-                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled"}
+                  "compress", "inventory_auto_remove", "shodan_internetdb_enabled", "client_contacts"}
 NUMBER_FIELDS = {"port", "max_items", "priority", "min_interval_seconds", "timeout_seconds",
                  "connect_timeout", "read_timeout", "retries", "backoff_seconds", "header_row",
                  "minimum_request_interval", "backfill_days", "overlap_minutes",
@@ -2887,7 +2887,7 @@ def groups_for(section, document, *, new_type="smtp", row_types=None, count=None
                            "This channel carries a credential or secret reference. "
                            "Editing or replacing it requires manage_secrets; you may delete it."
                            if readonly_channel else
-                           ("Dashboard sign-in and session settings are administrator-only."
+                           ("Dashboard settings are administrator-only."
                             if readonly_dashboard else
                             ("Legacy notification channels are credential-bearing; "
                              "changing them requires manage_secrets."

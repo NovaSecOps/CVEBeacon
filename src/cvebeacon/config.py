@@ -192,6 +192,7 @@ class DashboardConfig:
     session_lifetime_seconds: int = 3600
     secure_cookie: bool = False
     session_idle_seconds: int = 900
+    client_contacts: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -511,7 +512,8 @@ def load_config(
     repository = update_data.get("repository", "NovaSecOps/CVEBeacon")
     if not valid_repository(repository):
         raise ConfigurationError("update.repository must be an owner/repository name")
-    if set(dashboard_data) - {"password_hash_env", "session_lifetime_seconds", "secure_cookie", "session_idle_seconds"}:
+    if set(dashboard_data) - {"password_hash_env", "session_lifetime_seconds", "secure_cookie",
+                              "session_idle_seconds", "client_contacts"}:
         raise ConfigurationError("unknown dashboard setting; supply the password hash only through its environment variable")
     hash_env = dashboard_data.get("password_hash_env", "CVEBEACON_DASHBOARD_PASSWORD_HASH")
     if not isinstance(hash_env, str) or not hash_env.strip():
@@ -664,7 +666,8 @@ def load_config(
         dashboard=DashboardConfig(
             hash_env.strip(), lifetime,
             _boolean(dashboard_data, "secure_cookie", False,
-                     "dashboard.secure_cookie"), idle),
+                     "dashboard.secure_cookie"), idle,
+            _boolean(dashboard_data, "client_contacts", False, "dashboard.client_contacts")),
         update=UpdateConfig(
             _boolean(update_data, "enabled", False, "update.enabled"),
             _boolean(update_data, "daily", False, "update.daily"), repository,

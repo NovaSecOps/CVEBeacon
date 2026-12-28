@@ -172,6 +172,8 @@ from = "alerts@example.com"
 to = ["reader@example.com"]
 """
 SETTINGS = """
+[dashboard]
+client_contacts = true
 [sources]
 cisa_kev_enabled = false
 eu_kev_enabled = false

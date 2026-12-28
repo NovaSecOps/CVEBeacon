@@ -270,20 +270,32 @@ Starting a retry leaves that warning in place until the scan saves a result.
 
 An earlier **Not affected** result cannot rule out a current problem.
 
-### Who is calling the client?
+### Client contacts
 
-On **Findings**, check the call status above **Evidence and assessment**.
-Refresh an old tab before calling. **Unclaimed** means there is no current
-entry here. Someone may still have called. Check with the team if in doubt.
+Client contacts are off by default. Turn them on to see who plans to contact
+a client and who has already done so. For each CVE, **Contacted** covers one
+client and **Reported** covers all clients.
 
-1. Choose **I'll call** and wait for **Calling** with your name. If someone
-   else took the call, check with them. Use **Release call** after a missed
-   call or voicemail. An unfinished claim expires after 24 hours.
-   If your session ends while saving, sign in and check Findings again.
-2. Choose **I spoke to the client** after a conversation, with or without a
-   prior claim. Email, voicemail and internal checks do not count.
-3. Use **Undo entry** for a mistake. Only the caller can finish a claim.
-   The caller or an administrator can release a claim or undo an entry.
+An administrator can enable **Client contacts on Findings** under
+**Configuration → Dashboard and sign-in**. Saving reloads the dashboard
+and signs everyone out. If you edit the file instead, set
+`client_contacts = true` under `[dashboard]` and restart the dashboard.
+Turning it off hides the controls and keeps the entries in **Audit**.
+Turn it back on to see entries that still match.
+
+On **Findings**, refresh the page and look above **Evidence and assessment**.
+**Unclaimed** means there is no current entry. Check with your team if unsure.
+
+1. Choose **I'll contact the client** and wait for **Contacting** with your
+   name. If someone else claimed it, check with them. Choose **Release claim**
+   if you cannot reach the client. A claim expires after 24 hours.
+2. Choose **Client contacted** only when the client has been told, for
+   example by phone or email. An attempt alone does not count. You can
+   record it later without claiming it first. The time shown is when you
+   saved the entry. CVEBeacon sends nothing.
+3. Use **Undo entry** for a mistake. Only the person who claimed the contact
+   can finish it. You can release your own claim or undo your own entry.
+   Administrators can do either for anyone.
 
 Named accounts with `view` can see names and UTC times. Changes also need
 `report`. The default operator and administrator can make entries.
@@ -292,22 +304,23 @@ assets, including dismissed findings. **View all matches** removes other filters
 Unassigned assets and advisories without a single clear CVE have no buttons.
 
 A newer scan with the same matches and Watch data keeps the entry. When
-either changes, check the earlier call under **Unclaimed** before calling
-again. Even a revised CISA deadline can move a call there. Watch can also
+either changes, check the earlier contact under **Unclaimed** before contacting
+the client again. Even a revised CISA deadline can move an entry there. Watch can also
 receive a score or an exploitation listing before the full CVE record.
-EPSS and routine timestamp changes alone leave calls in place.
+EPSS and routine timestamp changes alone leave entries in place.
 
 Run a fresh scan after moving, renaming or restoring a client. Reusing an
-archived name and the same asset IDs does not transfer calls. A change in
+archived name and the same asset IDs does not transfer entries. A change in
 capitalization alone keeps the same client. When some assets change, the
 earlier name and time stay visible under **Unclaimed**. If no asset has stayed
 the same, or the scan is incomplete, the page only says that an earlier entry
 cannot be matched. Ask your team. Its name and time are in **Audit**.
 
-While a scan runs, or after one was interrupted, you can see who is calling.
-The buttons return after the next completed scan.
+While a scan runs, or after one was interrupted, you can see who is contacting
+the client. The buttons return after the next completed scan.
+If your session ends while saving, sign in and check Findings again.
 
-**Audit** records **Call taken**, **Spoke to client** and **Call entry cleared**
+**Audit** records **Contact claimed**, **Client contacted** and **Contact entry cleared**
 with the client and CVE. Audit exports include these actions. Protect the
 account database. The audit check cannot detect direct changes to the
 references that select current entries.
@@ -1750,7 +1763,7 @@ container layout.
 | Legacy Teams and email notifications | `edit_channels` (view; changes require `manage_secrets`) |
 | Watch reporting identity | `edit_reporting` |
 | Inventory and exact product mappings | `edit_inventory` |
-| Dashboard sessions and cookies | `edit_dashboard` (view; changes administrator-only) |
+| Dashboard sessions, cookies and client contacts | `edit_dashboard` (view; changes administrator-only) |
 | HTTP client | `edit_http` |
 | State database and report output paths | `edit_system` (view; changes administrator-only) |
 | Backup directory and retention | `edit_system` (view; path changes administrator-only) |

@@ -4,7 +4,7 @@
 {% block content %}
 {{ page_header('This request could not be completed') }}
 {% if call_error %}
-{% call callout('warning', 'Call entry not saved') %}<p>{{ call_error }}</p><a href="{{ url_for('findings') }}">Reload Findings</a>{% endcall %}
+{% call callout('warning', 'Contact entry not saved') %}<p>{{ call_error }}</p><a href="{{ url_for('findings') }}">Reload Findings</a>{% endcall %}
 {% elif restore_blocked %}
 <p>Changes are paused until the restore finishes.</p>
 {% elif code == 404 and request.args.web %}

@@ -1,4 +1,4 @@
-"""A client conversation belongs to one verified scan scope and Watch revision."""
+"""A client contact belongs to one verified scan scope and Watch revision."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -17,9 +17,9 @@ from .watch.store import WatchStore
 from .watch.users import AUDIT_CHAIN_FIELDS, append_audit_row, validate_username
 from .web_assets import client_key
 
-UNAVAILABLE = "Could not check client calls. Ask your team before calling."
-CHECK_SCAN = "Check the latest scan before recording a call."
-EARLIER = "An earlier entry for this client and CVE cannot be matched to the latest scan. Ask your team before calling."
+UNAVAILABLE = "Could not check client contacts. Ask your team before contacting the client."
+CHECK_SCAN = "Check the latest scan before recording a contact."
+EARLIER = "An earlier entry for this client and CVE cannot be matched to the latest scan. Ask your team before contacting the client."
 
 _compared = {}  # The newest scan already compared for each entry. Saved scans never change.
 
@@ -113,7 +113,7 @@ def _entry(row, target, now):
     at = datetime.fromisoformat(row["at"])
     fields = {k: row[k] for k in (*AUDIT_CHAIN_FIELDS, "actor")}
     if (row["pointer"] != str(row["id"]) or row["id"] <= 0
-            or action not in {"contact_taken", "contact_spoke", "contact_cleared"}
+            or action not in {"contact_taken", "contact_recorded", "contact_cleared"}
             or validate_username(row["actor"]) != row["username"]
             or at.utcoffset() != timedelta() or at > now
             or detail["v"] != 1 or (detail["client"].casefold(), detail["cve"]) != target
@@ -228,15 +228,15 @@ def own(entry, user):
 def actions(call, user):
     if call["paused"]:
         return {}
-    spoke = "I spoke to the client"
+    recorded = "Client contacted"
     if call["state"] == "empty":
-        return {"taken": "I'll call", "spoke": spoke}
+        return {"taken": "I'll contact the client", "recorded": recorded}
     mine = own(call["entry"], user)
     allowed = {}
     if mine and call["state"] == "taken":
-        allowed["spoke"] = spoke
+        allowed["recorded"] = recorded
     if mine or user.is_admin:
-        allowed["cleared"] = "Release call" if call["state"] == "taken" else "Undo entry"
+        allowed["cleared"] = "Release claim" if call["state"] == "taken" else "Undo entry"
     return allowed
 
 
@@ -244,7 +244,7 @@ def save(db, call, user, action, client, cve, now):
     detail = dict(call["proof"], v=1, client=client, cve=cve, user=user.id, created=user.created_at)
     label = "contact_" + action + ":" + canonical_json(detail)
     if len(label) > 16384:
-        raise StateError("Client call entry too large")
+        raise StateError("Client contact entry too large")
     pointer = append_audit_row(db, label, user.username, now.isoformat(), actor=user.username)
     db.execute("INSERT INTO cb_user_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (_key((client.casefold(), cve)), str(pointer)))
