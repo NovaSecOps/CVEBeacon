@@ -1066,6 +1066,21 @@ Leave an unreadable `update-request.json` in place and check the updater log.
 Starting the service or watcher can install a pending update. See the
 [upgrade guide](UPGRADING.md#enable-checking-and-applying).
 
+On a native updater installation, **Installed versions** lists program folders,
+their dates and estimated sizes. **Current** is running. Keep **Previous** to
+go back. If there is no update record for the current version, the updater
+protects the next lower installed version. **Kept** versions cannot be removed here.
+
+With updates enabled, an account administrator can choose **Review removal**
+beside one older version. Check the folder and estimated space, then choose
+**Remove version** or **Keep version**. Nothing is selected in advance.
+If the folder changes after review, start a new review. Removing a link
+inside the program folder leaves files outside that folder alone.
+**Audit** records who requested removal and which version. Check **Updates**
+for the result before requesting another removal. Client data, backups and
+update snapshots stay in place. To go back with a snapshot, you need its
+matching program version. See [removing old versions](UPGRADING.md#remove-an-old-version).
+
 Schedule changes require an audited intent before installation, update, pause, resume or removal. Timer schedule edits also require a separate review step. An outcome audit failure returns an error and retains the pending audit for retry; check schedule status before repeating the action. Audit history is append-only and grows independently of job retention.
 
 Operation storage accepts existing shared POSIX and Windows parent directories; the path itself and each ancestor must be a directory, not a link or reparse point. New directories use 0700 on POSIX and a protected owner-only ACL on Windows. The `dashboard-jobs/` directory is always private even under a shared parent: on POSIX it must be owned by the service account and have no group or other permission bits, and on Windows it must have a protected owner-only ACL. The run-lock file carries no state and may be owned by another service account, so only its regular-file shape, link count and non-truncating open are checked. A new POSIX lock file is created under the process umask instead of a forced mode, so in a cross-account setup both accounts need write access to the lock file. Job history and log files still require service-account ownership, private permissions and no links; new POSIX files use 0600. Use a single dashboard process per state directory. Every account that can write the state directory is trusted with the SQLite databases in it and their sidecar files; keep it writable only by trusted accounts.

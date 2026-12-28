@@ -134,6 +134,7 @@ ROUTES = {
     "/updates/": (VIEW, None),
     "/updates/check": (None, "admin"),
     "/updates/request": (None, "admin"),
+    "/updates/remove": (None, "admin"),
     "/backups/": (VIEW, None),
     "/backups/create": (None, "admin"),
     "/backups/verify": (None, "admin"),
@@ -375,6 +376,7 @@ def post_form(rule, url, client, config, index, backup_id):
         "/operations/channels/<name>/test": {},
         "/updates/check": {},
         "/updates/request": {"version": "1.2.3"},
+        "/updates/remove": {"version": "1.2.3"},
     }[rule]
 
 
@@ -391,6 +393,8 @@ def actors(policy):
 
 
 def expected_post(rule, config):
+    if rule == "/updates/remove":
+        return 400, ""  # These installations have no old program folder.
     if rule == "/bootstrap":
         return 403, ""
     if rule == "/reports" and not config.inventory:

@@ -4,11 +4,11 @@ import os
 
 from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, url_for
 
-from . import update_transaction
+from . import update_transaction, update_versions
 from .dashboard_ops import _text, requires, require_accounts
 from .errors import CVEBeaconError
 from .updater import (
-    ADVICE, DISK_HINT, EARLIEST, MAX_NOTES, check, control_paths, diagnostic_version, read_request,
+    ADVICE, DISK_HINT, EARLIEST, MAX_NOTES, Removal, check, control_paths, diagnostic_version, read_request,
     read_status, release_version, request_update, space_message, status_time, unsupported_reason,
 )
 
@@ -169,18 +169,52 @@ def create_blueprint(config):
         if status["available"] and release_version(status["available"]) <= release_version(current):
             status.update(available=None, notes="")
         waiting = None
+        removal = None
         damaged = False
         if g.accounts and g.user.is_admin and config.update.enabled:
             try:
                 waiting = read_request(control_paths(config.config_path)[0])
-                if release_version(waiting) <= release_version(current):
+                if isinstance(waiting, Removal):
+                    removal, waiting = waiting.version, None
+                elif release_version(waiting) <= release_version(current):
                     waiting = None
             except FileNotFoundError:
                 pass
             except (CVEBeaconError, OSError):
                 damaged = True
+        versions, warning = update_versions.inventory(config.config_path)
         return render_template("updates.html", status=status, current=current, damaged=damaged,
+                               versions=versions, versions_warning=warning, removal=removal,
                                enabled=config.update.enabled, notice=unsupported_reason(), waiting=waiting)
+
+    @bp.post("/remove")
+    @requires("admin")
+    def remove():
+        require_accounts()
+        name = diagnostic_version(request.form.get("version"))
+        if not config.update.enabled or unsupported_reason() or request.form.getlist("version") != [name]:
+            abort(400)
+        row = update_versions.selected(config.config_path, name)
+        if not row:
+            abort(400)
+        review = "remove:" + row["release_id"]
+        with current_app.extensions["account_sessions"].lock:
+            if "confirm" not in request.form:
+                g.entry.pending_update = review
+            elif g.entry.pending_update == review and request.form.getlist("confirm") == [name]:
+                g.entry.pending_update = None
+            else:
+                abort(400)
+        if "confirm" not in request.form:
+            return render_template("remove_version.html", row=row)
+        try:
+            waiting = request_update(config, Removal(name, row["release_id"]), g.entry.proof,
+                                     current_app.extensions["dashboard_users"])
+            if waiting:
+                flash("Another request is waiting. Check its result first.", "update_request_failed")
+        except (CVEBeaconError, OSError):
+            flash("Check Updates and the updater log before retrying removal.", "update_request_failed")
+        return redirect(url_for("updates.index"), code=303)
 
     @bp.post("/check")
     @requires("admin")
