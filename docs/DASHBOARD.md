@@ -264,7 +264,7 @@ its result.
   the selected copy. **Status** compares uncompressed sizes and shows the
   temporary space needed for both choices. The table shows the stored size
   and marks compressed copies. Keep a verified uncompressed backup for
-  CVEBeacon 0.7.0 or earlier. See [space and compatibility](BACKUP.md#compress-scan-history).
+  CVEBeacon 0.5.0 or earlier. See [space and compatibility](BACKUP.md#compress-scan-history).
 
 ### Check when a finding was observed
 
@@ -298,7 +298,7 @@ and signs everyone out. If you edit the file instead, set
 `client_contacts = true` under `[dashboard]` and restart the dashboard.
 Turning it off hides the controls and keeps the entries in **Audit**.
 Turn it back on to see entries that still match.
-Before returning to 0.9.0 or older, remove `client_contacts` from
+Before returning to 0.5.0 or older, remove `client_contacts` from
 `[dashboard]` even when it is `false`.
 
 On **Findings**, refresh the page and look above **Evidence and assessment**.
@@ -1517,7 +1517,7 @@ many assets would be added, changed or removed across all pages.
 Submitting the same preview again cannot save it twice. If the preview or
 session expires, check **Inventory** before previewing the file again.
 After an interrupted save of several lists, [finish recovery](BACKUP.md#unfinished-inventory-changes)
-with 0.9.0 or later before switching to an older version.
+with 0.6.0 or later before switching to an older version.
 The **No client** detail page lists its saved rows and version history.
 On a client page choose **Show assets** to expand the saved rows. On either page you can
 download the canonical JSON, restore one of five prior versions, or remove the
