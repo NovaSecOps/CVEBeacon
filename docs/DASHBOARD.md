@@ -127,7 +127,9 @@ Open **Operations** to retry. With run permission, choose **Scan inventory**
 to retry scan alerts or **Deliver pending alerts** for Watch alerts due for
 another attempt. If Watch shows **Gave up**, fix the channel first. Someone
 with retry permission can then choose **Retry failed deliveries**. This
-retries all failed Watch deliveries on enabled channels.
+retries all failed Watch deliveries on enabled channels. Either retry can
+cover several CVEs. Check the destination before choosing **Retry Unsure
+deliveries**. A message may arrive twice.
 
 When a schedule is paused, Home shows the pause time if the timer saved it.
 Home skips missed-start warnings while paused. Anyone with `manage_schedule`
@@ -1096,6 +1098,8 @@ change scan or delivery state.
   if the list was empty. A list that is off or not synced yet shows **Unknown** unless NVD supplies positive
   CISA evidence. Missing CISA details stay unknown when membership is unknown.
   **Alert and report notice delivery** includes both kinds of messages.
+  Each channel shows **Enabled**, **Disabled** or **No longer configured**.
+  Past failures still count when you disable or remove a channel.
   **Waiting** means queued. For **Unsure**, check the destination before retrying.
   Home and Alerts exclude report notices.
   CVE details show each delivery's state and update time.
@@ -1417,7 +1421,10 @@ update** form, and only when watch mode is enabled and managed inventory is on
 or an inventory source is configured. A monitoring timer's editor changes
 timing only. To start a scan from **Operations**, you need `run`.
 **Clients with matching assets** on the CVE page shows the latest successful
-scan. Choose **View stored findings for all clients** to open Findings for
+scan. Select a client to see its findings for this exact CVE in that scan.
+Use **Next clients** after the first 100 matches. In Findings, select the
+client heading to open its profile and check the contact details.
+Choose **View stored findings for all clients** to open Findings for
 that exact CVE, including aliases and older observations. For format details, see the
 [user guide](USER_GUIDE.md#inventory-and-clients).
 
@@ -1531,7 +1538,7 @@ logout, even if its role has no permissions.
 | `report` | Mark or unmark a CVE as reported from the CLI or dashboard |
 | `statement` | Generate statements from the CLI or dashboard |
 | `run` | Start scan, sync, evaluation, notification and combined run jobs; submit manual queries and inventory report exports with `view` |
-| `retry` | Retry failed or ambiguous deliveries as background jobs |
+| `retry` | Retry failed deliveries or those marked Unsure as background jobs |
 | `test_channel` | Send a labelled channel test message |
 | `edit_rules` | Edit rules |
 | `edit_channels` | Edit credential-free notification channels; credential-bearing channels require `manage_secrets` for any change, `*_file` paths are administrator-only, and any channel may be deleted |
@@ -2178,11 +2185,12 @@ Times are in UTC. Dates without a time zone keep the source day.
 have no date. Finding details use the dates saved with the scan.
 Missing evidence cannot rule out exploitation.
 
-Expand **Plain text for a ticket** to copy the evidence and public links.
-The text includes up to 20 matching assets from the findings shown here.
-It gives the client, asset ID and whether each is affected or needs review.
-Client filters from Alerts and CVE explorer limit this list. Check the names
-before sharing the text. The rest of the CVE page covers all clients.
+Expand **Plain text for a ticket** to copy the client selection, last
+successful scan time in UTC and matching assets, followed by evidence and
+public links. The text lists up to 20 affected or needs-review matches and
+counts any others. An empty list cannot rule out exposure.
+Client filters limit this list. Other clients may also be affected.
+Check the names before sharing the text. The rest of the CVE page covers all clients.
 
 The existing detail page adds presence (present, absent or not synced), source
 update and check times, retained provider containers, current rule matches and

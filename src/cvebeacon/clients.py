@@ -182,7 +182,7 @@ def _requested_names(cve_ids: Iterable[str]) -> dict[str, str]:
 
 
 def _impact_rows(
-    db: sqlite3.Connection, run_id: str, names: Sequence[str]
+    db: sqlite3.Connection, run_id: str, names: Sequence[str], offset: int = 0
 ) -> list[sqlite3.Row]:
     marks = ",".join("?" for _ in names)
     cursor = db.execute(
@@ -201,8 +201,8 @@ def _impact_rows(
         " AND sf.applicability IN ('affected','needs_review')"
         " AND sf.identifier IN (" + marks + ")"
         " GROUP BY sf.identifier, sac.client_key"
-        ") WHERE rn <= ? ORDER BY identifier, rn",
-        (run_id, *names, MAX_IMPACT_CLIENTS),
+        ") WHERE rn > ? AND rn <= ? ORDER BY identifier, rn",
+        (run_id, *names, offset, offset + MAX_IMPACT_CLIENTS),
     )
     return _fetch(cursor, MAX_IMPACT_ROWS)
 
@@ -250,14 +250,14 @@ def _unassigned_impact_rows(
 
 
 def _affected_from_run(
-    db: sqlite3.Connection, run_id: str, requested: Mapping[str, str]
+    db: sqlite3.Connection, run_id: str, requested: Mapping[str, str], *, offset: int = 0
 ) -> dict[str, ClientImpacts]:
     names = tuple(requested)
     collected: dict[str, dict[str, object]] = {}
     totals: dict[str, int] = {}
     for start in range(0, len(names), MAX_REQUESTED_CVES):
         chunk = names[start : start + MAX_REQUESTED_CVES]
-        for row in _impact_rows(db, run_id, chunk):
+        for row in _impact_rows(db, run_id, chunk, offset):
             cve_id = str(row["identifier"])
             key = str(row["client"]).casefold()
             entry = collected.setdefault(
@@ -768,7 +768,8 @@ def unassigned_impacts_for(
     )
 
 
-def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False):
+def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(), unassigned=False,
+             client_offset: int = 0):
     """Keep the scan time, newer attempt and all lists on one snapshot."""
     keys = [*(name.casefold() for name in clients), *([""] if unassigned else ())]
 
@@ -781,7 +782,7 @@ def cve_scan(path: str | Path, identifier: str, *, limit: int = 100, clients=(),
             ) WHERE stamp > ? ORDER BY stamp DESC LIMIT 1""", (scan.completed_at if scan else "",)).fetchone()
         if scan is None:
             return scan, attempt, (), (), ()
-        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier}).get(identifier, ())
+        impacts = _affected_from_run(db, scan.run_id, {identifier: identifier}, offset=client_offset).get(identifier, ())
         rows = db.execute(
             "SELECT sf.asset_id,sf.advisory_id,sf.applicability,coalesce(sac.client,'') AS client "
             "FROM scan_findings sf LEFT JOIN scan_asset_clients sac "

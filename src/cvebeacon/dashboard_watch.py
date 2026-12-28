@@ -34,6 +34,7 @@ from flask import (
 
 from .config import AppConfig
 from .clients import (
+    MAX_IMPACT_CLIENTS,
     affected_clients_and_unassigned,
     cve_scan,
     client_cve_filter,
@@ -337,8 +338,13 @@ def _cve_context(
     )
     mark = store.reported_marks((identifier,)).get(identifier)
     clients, unassigned = _client_selection()
+    clients_page = _page_number("clients_page")
+    client_offset = (clients_page - 1) * MAX_IMPACT_CLIENTS
     scan, attempt, impacts, findings, ticket_assets = cve_scan(
-        config.database_path, identifier, clients=clients, unassigned=bool(unassigned))
+        config.database_path, identifier, clients=clients, unassigned=bool(unassigned),
+        client_offset=client_offset)
+    if client_offset and not impacts:
+        abort(404)
     banner_key = _text(request.args, "mark")
     banner = MARKS.get(banner_key)
     if banner_key in {"reported", "already"} and mark is None:
@@ -381,6 +387,8 @@ def _cve_context(
         ],
         mark_entry=mark,
         affected_clients=impacts,
+        clients_page=clients_page,
+        more_clients=impacts.omitted - client_offset if impacts else 0,
         inventory_scan=scan, scan_attempt=attempt,
         trail_page=trail_page,
         trail_page_size=TRAIL_PAGE_SIZE,
@@ -416,14 +424,14 @@ def overview():
             }
         )
     initial_mode = meta.get("initial_mode", "")
+    channels = {channel.name: channel.enabled for channel in config.watch.channels}
     return render_template(
         "watch_overview.html",
         status=status,
         meta=meta,
         sources=sources,
-        deliveries=store.delivery_status(
-            channel.name for channel in config.watch.channels
-        ),
+        deliveries=store.delivery_status(channels),
+        channels=channels,
         euvd_progress=euvd_progress(meta),
         initial={
             "mode": initial_mode or "not initialized",

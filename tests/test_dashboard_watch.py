@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
-from html import escape
+from html import escape, unescape
 from io import BytesIO
 import json
 from pathlib import Path
@@ -227,6 +227,40 @@ def test_known_cve_links_to_exact_stored_findings_for_all_clients(watch):
     forbidden = app.test_client()
     login(forbidden, "nobody")
     assert forbidden.get("/watch/cve/" + cve).status_code == forbidden.get(link[1]).status_code == 403
+
+
+def test_matching_clients_link_to_one_scan_and_exact_cve_then_profile(watch):
+    from test_client_progress import result
+
+    config, _, _, app, client = watch
+    cve = "CVE-2026-0001"
+    name = "Zürich / A+B & 室 #1?"
+    state = StateStore(config.database_path)
+    state.record_scan([result("previous", cve, client=name)])
+    state.record_scan([*(result(f"box-{n}", cve, client=f"Studio {n:03}") for n in range(100)),
+                       result("target", "?" + cve, cve + "0", client=name)])
+    login(client, "reader")
+    path = "/watch/cve/" + cve + "?client=Studio+001&unassigned=yes"
+    first = client.get(path).text.split('id="clients"')[1].split("</section>")[0]
+    assert first.count('href="/findings?') == 101  # All clients and the first 100 matches.
+    more = unescape(re.search(r'href="([^"]+)">Next clients', first)[1])
+    assert "client=Studio+001" in more and "unassigned=yes" in more
+    second = client.get(more).text.split('id="clients"')[1].split("</section>")[0]
+    assert escape(name) in second and "Next clients" not in second
+    back = unescape(re.search(r'href="([^"]+)">Previous clients', second)[1])
+    assert "Studio 099" in client.get(back).text
+    link = unescape(re.search(r'<li>.*?href="([^"]+)"', second, re.S)[1])
+    findings = client.get(link).text
+    assert "of 1 matching finding" in findings and "target" in findings and "Needs review" in findings
+    assert "box-0" not in findings and "previous</" not in findings and cve + "0" not in findings
+    heading = findings.split('class="product-group finding-group"')[1].split("</summary>")[0]
+    profile = unescape(re.search(r'href="([^"]+)"', heading)[1])
+    page = client.get(profile)
+    assert page.status_code == 200 and escape(name) in page.text
+    denied = app.test_client()
+    login(denied, "nobody")
+    for url in (path, more, link, profile):
+        assert denied.get(url).status_code == 403
 
 
 def seed_explorer_clients(config):
@@ -1569,6 +1603,23 @@ def test_delivery_table_includes_report_notices(watch):
     text = client.get("/watch").text
     assert "Alert and report notice delivery" in text and ">Waiting</th>" in text
     assert "Home and Alerts exclude report notices." in text
+
+
+def test_delivery_channels_show_current_state_alongside_failed_history(watch):
+    config, _, store, app, client = watch
+    channel, = config.watch.channels
+    channels = (channel, replace(channel, name="weekend", enabled=False))
+    app.extensions[dashboard_watch.STATE_KEY]["config"] = replace(config, watch=replace(config.watch, channels=channels))
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed', channel='former'")
+    login(client, "reader")
+    table = client.get("/watch").text.split("Channel delivery health", 1)[1].split("</table>")[0]
+    rows = {name: row for row in table.split("</tr>") for name in ("hook", "weekend", "former")
+            if f'data-label="Channel">{name}' in row}
+    assert "Enabled" in rows["hook"] and "Disabled" in rows["weekend"]
+    assert "No longer configured" in rows["former"]
+    assert 'data-label="Failed">0<' in rows["weekend"]
+    assert f'data-label="Failed">{store.delivery_status()[0].failed}<' in rows["former"]
 
 
 def test_watch_off_hides_unavailable_jobs(watch, monkeypatch):

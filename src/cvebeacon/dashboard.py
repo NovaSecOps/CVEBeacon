@@ -25,11 +25,12 @@ from . import restore_marker
 from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
 from .applicability import VERSION_UNKNOWN_REASON
+from .clients import scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
 from .inventory import has_control_characters, load_inventory, validate_records
-from .managed_inventory import ManagedInventoryCollision, inventory_files
+from .managed_inventory import ManagedInventoryCollision, client_key, inventory_files
 from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
     filter_health,
@@ -344,18 +345,15 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client = row["display_client"]
-        client_key = client or None
-        client_group = clients.setdefault(
-            client_key, {"label": client or "No client", "assets": {}})
+        client_group = clients.setdefault(row["display_client"] or None, {"assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})
         asset_group["rows"].append(row)
     groups = []
-    for client_key in sorted(
+    for name in sorted(
             clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
-        source = clients[client_key]
+        source = clients[name]
         assets = []
         counts: Counter = Counter()
         for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
@@ -384,7 +382,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             asset_group["badges"] = _finding_badges(asset_counts)
             assets.append(asset_group)
         groups.append({
-            "label": source["label"],
+            "name": name,
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
@@ -1318,6 +1316,22 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             )
         page = min(page, total_pages)
         groups = _finding_groups(page_rows, data["inventory"])
+        # A retained finding can outlive both the scanned client and its profile.
+        names = [group["name"] for group in groups if group["name"]]
+        scanned = (scanned_client_keys(config.database_path, data["successful"]["run_id"], names)
+                   if names and data["successful"] else set())
+        for group in groups:
+            name = group["name"]
+            if not name:
+                continue
+            try:
+                key = client_key(name)
+            except ConfigurationError:
+                continue
+            if name.casefold() in scanned or (
+                config.managed_inventory and (config.inventory_directory / f"{key}.client").is_file()
+            ):
+                group["profile"] = url_for("client_inventory.detail", key=key, name=name)
         previous_url = findings_url(page=str(page - 1)) if page > 1 else None
         next_url = findings_url(page=str(page + 1)) if page < total_pages else None
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])

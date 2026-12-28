@@ -728,6 +728,16 @@ def test_operations_page_and_job_history_are_visible_with_view(ops):
     assert client.get("/operations/jobs").status_code == 200
 
 
+def test_retry_explains_scope_and_duplicate_risk_before_controls(ops):
+    _, _, _, client = ops
+    login(client, "retrier")
+    card = client.get("/operations/").text.split("Retry deliveries")[1].split("</section>")[0]
+    warning, forms = card.split("<form", 1)
+    assert "several CVEs" in warning and "may arrive twice" in warning
+    assert 'value="watch-retry-ambiguous"' in forms and "Retry Unsure deliveries" in forms
+    assert "Retry failed deliveries" in forms
+
+
 def test_each_operation_uses_its_declared_permission(ops):
     _, _, app, client = ops
 

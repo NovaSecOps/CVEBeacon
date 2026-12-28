@@ -76,7 +76,7 @@ OPERATION_LABELS = {
     "watch-evaluate": "Evaluate every stored CVE",
     "watch-notify": "Deliver pending alerts",
     "watch-retry-failed": "Retry failed deliveries",
-    "watch-retry-ambiguous": "Retry ambiguous deliveries",
+    "watch-retry-ambiguous": "Retry Unsure deliveries",
     "watch-run": "Watch run",
     "run": "Run scan and watch together",
     "notify-test": "Send channel test",

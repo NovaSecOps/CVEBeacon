@@ -53,8 +53,18 @@
 {% endif %}
 {% if inventory_configured %}<p><a href="{{ url_for('history', cve=cve_id) }}">See when findings first appeared in History</a></p>{% endif %}
 {% if affected_clients %}
-<ul>{% for item in affected_clients %}<li>{{ item.name if item.name | trim else 'No client' }} · {{ item.assets }} matching asset{{ '' if item.assets == 1 else 's' }}{% if item.status == 'needs_review' %} {{ badge('Needs review', 'warning') }}{% endif %}</li>{% endfor %}</ul>
-{% if affected_clients.omitted %}<p class="muted">and {{ affected_clients.omitted }} more client{{ '' if affected_clients.omitted == 1 else 's' }}. Use the Clients page for the full list.</p>{% endif %}
+<ul>{% for item in affected_clients %}<li>
+{% set label = item.name ~ ' · ' ~ item.assets ~ ' matching asset' ~ ('' if item.assets == 1 else 's') %}
+{% if nav_can.view %}<a class="client-findings" href="{{ url_for('findings', scan_client=item.name, exact_cve=cve_id) }}">{{ label }}<span class="visually-hidden"> · Findings for {{ cve_id }}</span></a>{% else %}{{ label }}{% endif %}
+{% if item.status == 'needs_review' %}{{ badge('Needs review', 'warning') }}{% endif %}
+</li>{% endfor %}</ul>
+{% if nav_can.view and (clients_page > 1 or more_clients) %}
+<div class="pagination" role="group" aria-label="Matching clients">
+  {% if clients_page > 1 %}<a class="btn btn-secondary" href="{{ url_for('watch.cve', cve_id=cve_id, clients_page=clients_page - 1, trail_page=trail_page, _anchor='clients', **ticket_filters) }}">Previous clients</a>{% endif %}
+  {% if more_clients %}<span>{{ more_clients }} more client{{ '' if more_clients == 1 else 's' }}</span>
+  <a class="btn btn-secondary" href="{{ url_for('watch.cve', cve_id=cve_id, clients_page=clients_page + 1, trail_page=trail_page, _anchor='clients', **ticket_filters) }}">Next clients</a>{% endif %}
+</div>
+{% endif %}
 <p class="help">“Needs review” means a person still has to decide whether this CVE applies. It is not a clean result.</p>
 {% elif inventory_scan %}
 <p>No client matched in the last successful scan. Exposure is still possible.</p>
@@ -83,11 +93,18 @@
 <p class="help">{% if view.ssvc_exploitation %}{{ term('SSVC', 'a decision guide that rates urgency') }} uses “poc” for proof of concept. {% endif %}{{ caution }}</p>
 <details class="disclosure"><summary>Plain text for a ticket</summary>
 <pre class="break">{{ cve_id }} · {{ view.status | capitalize }} · {{ stored }}
-{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
-{% endfor %}{% if nav_can.view and ticket_assets %}Matching assets from the last successful scan
+{% if nav_can.view %}{% if ticket_filters.client %}Selected clients only · {% for name in ticket_filters.client %}“{{ name }}”{{ ', ' if not loop.last }}{% endfor %}
+{% if ticket_filters.unassigned %}Includes assets without a client
+{% endif %}{% elif ticket_filters.unassigned %}Only assets without a client
+{% else %}All clients and assets without a client
+{% endif %}{% if ticket_filters.client or ticket_filters.unassigned %}Clients outside this selection may also be affected.
+{% endif %}{% if inventory_scan %}Last successful scan · {{ stamp(inventory_scan.completed_at) }}
 {% for item in ticket_assets %}{{ item.client | trim or 'No client' }} · {{ item.asset_id }} · {{ 'Affected' if item.applicability == 'affected' else 'Needs review' }}
-{% endfor %}{% if ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
-{% endif %}{% endif %}{{ caution }}</pre>
+{% else %}No matching assets. Exposure is still possible.
+{% endfor %}{% if ticket_assets and ticket_assets[0].total > 20 %}and {{ ticket_assets[0].total - 20 }} more
+{% endif %}{% else %}No successful inventory scan is available.
+{% endif %}{% endif %}{% for row in evidence %}{{ row.source }} · {{ row.statement }}{% if row.date %} · {{ row.date }}{% endif %} · {{ row.url }}
+{% endfor %}{{ caution }}</pre>
 </details>
 {% endcall %}
 
