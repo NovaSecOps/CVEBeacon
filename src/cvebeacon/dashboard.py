@@ -1661,7 +1661,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return f"{n} {noun}{'' if n == 1 else 's'}"
 
         try:
-            if action in {"client_restore_started", "role_delete", "update_request", "cve_refresh_requested",
+            if action in {"client_restore_started", "role_delete", "update_request", "remove_version", "cve_refresh_requested",
                           "finding_dismissed", "finding_reopened", "backup_download", "backup_download_requested"}:
                 return detail
             if action == "audit_export":

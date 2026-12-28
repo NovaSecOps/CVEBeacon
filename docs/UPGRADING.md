@@ -945,6 +945,45 @@ Updates and `cvebeacon update check` show the last counts of snapshots with
 manifests and release directories with environments, including partial
 installations. Retention is unchanged.
 
+## Remove an old version
+
+On Linux, open **Updates → Installed versions** or run the current program
+as the service account. Listing needs no administrator policy or network access.
+
+```console
+cvebeacon --config /var/lib/cvebeacon/cvebeacon.toml update versions
+```
+
+The list shows the update date in UTC (folder date if unavailable) and estimated
+disk use in bytes. Shared storage and open files can change how much space
+you get back. **Previous** comes from the successful update to **Current**.
+If that record is absent, the updater protects the next lower installed
+version. Unreadable history blocks removal.
+The counts under **Current status** describe the last update.
+
+Updates never remove old versions. With updates enabled and the request
+service installed, an account administrator can choose **Review removal**
+for one **Older** version. Check the folder and size before confirming.
+The service checks the installation again under the update lock. An older
+service refuses the request. Check **Updates** and the service log for the result.
+
+Installations from earlier updaters can qualify. The version folder must
+contain only a real `.venv` directory with a matching CVEBeacon package.
+The updater removes links inside it without following them. It keeps adopted
+environments, mounted folders, special files, hard links and folders with
+unsafe ownership or permissions. If the folder changes after review, review
+it again. Wait for any pending request or [recovery](#transaction-and-rollback)
+to finish.
+
+Removal leaves regular backups, client data and update snapshots alone.
+A snapshot contains data, not the program. Before a [manual return](#return-to-the-previous-release),
+reinstall the matching verified release if you removed it.
+
+If removal stops, the original version is intact or its folder has moved
+under `releases/.removing-VERSION`. Wait for the service to stop. Have an
+administrator inspect that private folder and the log. It may be incomplete.
+Never start it or move it back. Further removals wait for administrator review.
+
 ## Adopt an existing single-venv install
 
 Start with a **fresh administrator-owned** `/opt/cvebeacon/.venv` from [verified wheels](#verify-the-release).
@@ -1136,7 +1175,8 @@ record and warns. Retention and status errors cannot reverse the outcome.
 Keep application paths outside service-owned `update-status/` (`0750`) under policy data.
 Older status files remain readable. With read-only config, service checks can cache beside
 Watch. Root checks print results without caching. Private snapshots contain password hashes.
-Policy `retention` defaults to seven. Pending snapshots are protected. Environments remain until removed manually.
+Policy `retention` defaults to seven. Pending snapshots are protected. Program folders remain until you
+[request removal](#remove-an-old-version).
 
 **Disposable checks.** With binary dependencies run
 `.venv/bin/python tools/updater_smoke.py --wheelhouse /path/to/wheelhouse`.
