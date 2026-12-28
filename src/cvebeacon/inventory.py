@@ -316,7 +316,7 @@ def _csv_rows(config: InventoryConfig, *, unmapped: bool = False) -> Iterable[tu
         handle = config.path.open("r", encoding=config.encoding, newline="")
     except (FileNotFoundError, PermissionError) as exc:
         raise InventoryValidationError([ValidationIssue(f"cannot read CSV: {exc}. {FILE_HINT}")]) from exc
-    except (OSError, LookupError) as exc:
+    except (OSError, LookupError, ValueError) as exc:
         raise InventoryValidationError([ValidationIssue(f"cannot read CSV: {exc}")]) from exc
     with handle:
         try:

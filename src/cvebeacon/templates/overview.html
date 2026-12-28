@@ -64,7 +64,7 @@
 {% if timer and timer.paused %}
 <div class="home-run"><strong>Schedule is paused</strong>{% if timer.since %} since {{ timer.since }}{% endif %} · {% if nav_can.schedule %}<a href="{{ url_for('operations.schedule') }}">Open Schedule</a>{% else %}Ask an administrator to resume it.{% endif %}</div>
 {% elif timer and (timer.start or timer.last_trigger) %}
-{% if timer.clock_error %}<div class="home-run"><strong>{{ 'Timer runs' if timer.cron_notice else 'Scheduled runs' }} are skipped.</strong> The server clock is more than five minutes behind the schedule history. Check the server time.</div>{% endif %}
+{% if timer.clock_error %}<div class="home-run"><strong>{{ 'Timer runs' if timer.cron_notice else 'Scheduled runs' }} are skipped.</strong> The server clock is more than five minutes behind the schedule history. Check the server time. If it is correct, save the schedule again.</div>{% endif %}
 <div class="home-run">{% if timer.running %}<strong>A run is in progress</strong>
 {% elif timer.overdue and timer.cron_notice %}<strong>No run started by the timer since {{ timer.overdue }}</strong>
 {% elif timer.overdue %}<strong>No scheduled {{ 'scan' if inventory_configured else 'run' }}{{ ' recorded' if timer.start == 'Never' }} since {{ timer.overdue }}</strong>

@@ -386,6 +386,24 @@ def test_saved_late_appointment_catches_up_on_its_first_tick(tmp_path, monkeypat
     assert scheduling.should_run_scheduled(tmp_path, saved_at + timedelta(minutes=5))
 
 
+@pytest.mark.parametrize("cadence", [{"every_hours": 4}, {"times": "07:00"}])
+def test_saving_the_schedule_ends_the_block_after_a_clock_error(tmp_path, monkeypatch, cadence):
+    now = datetime(2026, 11, 26, 7, 15, tzinfo=timezone.utc)
+    monkeypatch.setattr(scheduling, "local_now", lambda: now)
+    schedule = scheduling.build_timer_schedule(**cadence)
+    ahead = now + timedelta(days=60)
+    scheduling.save_timer_schedule(tmp_path, scheduling.replace(schedule, last_start=ahead, eligible_since=ahead))
+    with pytest.raises(scheduling.ScheduleClockError):
+        scheduling.should_run_scheduled(tmp_path, now)
+    scheduling.change_timer_schedule(tmp_path, schedule)
+    assert scheduling.should_run_scheduled(tmp_path, now)
+    assert not scheduling.should_run_scheduled(tmp_path, now + timedelta(minutes=15))
+    # A start within the allowed difference still prevents a second run.
+    scheduling.save_timer_schedule(tmp_path, scheduling.replace(schedule, last_start=now + timedelta(minutes=5)))
+    scheduling.change_timer_schedule(tmp_path, schedule)
+    assert not scheduling.should_run_scheduled(tmp_path, now)
+
+
 def test_future_history_rejects_large_skew_and_blocks_small_skew(tmp_path):
     now = datetime(2026, 11, 26, 7, 15, tzinfo=timezone.utc)
     schedule = scheduling.build_timer_schedule(
@@ -900,6 +918,32 @@ def test_pause_explains_hand_edited_cron_without_writing(tmp_path, line):
 
     with pytest.raises(SchedulingError, match="changed by hand.*crontab -e.*schedule install"):
         scheduling.set_paused(config, True, run=read)
+
+
+def test_partly_paused_cron_can_be_installed_again(tmp_path, monkeypatch, capsys):
+    config = write_config(tmp_path, inventory=False)
+    monkeypatch.setattr(scheduling.platform, "system", lambda: "Linux")
+    plan = scheduling.make_plan(config.config_path, times="07:00,19:15", command="watch")
+    first, second = scheduling._cron_lines(plan)
+    text = "\n".join((scheduling.CRON_BEGIN, scheduling.CRON_PAUSED + first, second, scheduling.CRON_END, "")).encode()
+
+    def runner(args, **kw):
+        nonlocal text
+        if args[0] == "systemctl":
+            return subprocess.CompletedProcess(args, 1, "", "")
+        if args == ["crontab", "-"]:
+            text = kw["input"]
+        return subprocess.CompletedProcess(args, 0, text, b"")
+
+    monkeypatch.setattr(cli.subprocess, "run", runner)
+    monkeypatch.setattr(cli, "status", lambda **kw: scheduling.status(run=runner))
+    monkeypatch.setattr(cli, "install", lambda plan: scheduling.install(plan, run=runner))
+    args = ["--config", str(config.config_path), "schedule"]
+    assert cli.main([*args, "pause", "--yes"]) == 2
+    assert "changed by hand" in capsys.readouterr().err
+    assert cli.main([*args, "install", "--times", "07:00,19:15", "--command", "watch", "--yes"]) == 0
+    assert "Installing will replace" in capsys.readouterr().out
+    assert b"PAUSED" not in text and text.count(b"watch run") == 2
 
 
 @posix_only
