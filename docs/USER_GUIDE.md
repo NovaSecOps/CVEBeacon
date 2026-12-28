@@ -244,6 +244,12 @@ the asset. The saved CVSS score and KEV status stay with the advisory
 when you assign an asset, rename a client or move the asset. Incomplete
 checks belong to the client that had the asset at the time of the scan.
 
+On **Advisories**, **Version unknown** lists up to 100 products without
+a version in the later scan. It shows up to three recorded sites per product,
+possible CVEs, the known exploited count when available and up to three
+CVEs to check first. Ask the client for the installed version. A detection
+that never entered a scan does not appear in a monthly workbook.
+
 For all clients, run this from the quick start data folder.
 
 ```console
@@ -809,6 +815,27 @@ the events counted as omitted. If a message fails, the next scan retries
 the failed and unsent events. Open **History** for individual details.
 
 ### Products without a version
+
+Open a client's inventory and look for **Version unknown**. It includes
+detected products before the first scan and distinguishes inferences.
+After a matching scan, follow the CVE links to check possible matches.
+Ask for the installed version, record it in inventory and scan again.
+In **Web assets**, the **Version unknown** notice appears on **Overview**
+and **Products**. Choose **Review products and sites** to see where versions
+are missing. Review mode can propose adding a product named directly
+without a version. Inference alone never offers an addition.
+
+In Off, Review or Auto, choose **Preview all eligible products without a
+version** on Products to check all sites for that client. Check the list,
+choose **Save to inventory**, then run an inventory scan. Auto can add
+products with a detected version. It leaves new unversioned managed rows
+to you because each site can add hundreds of possible matches to the scan
+database. Adding them can produce one alert line per product and client.
+
+After a manual or automatic removal, the next detection can bring a product
+back. This also applies if a replacement inventory omits it. Choose **Ignore**
+in Review to skip a proposal. If the version was unknown, finding a version
+allows Review to propose the product again or Auto to add it.
 
 When a missing version is the only reason for review, each product and client
 gets one summary line. Unassigned assets appear under **No client**. A

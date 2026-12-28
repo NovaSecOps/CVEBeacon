@@ -60,6 +60,19 @@
   {'label': 'Report', 'url': url_for('tech_report.index', client=client), 'current': section.page == 'report'}
 ] %}
 {{ section_tabs(tabs, 'Web assets') }}
+{% if counts.get('unknown') %}
+{% call callout('warning', 'Version unknown · ' ~ counts.unknown ~ (' product' if counts.unknown == 1 else ' products')) %}
+<p><a href="{{ url_for('web.products', client=client, version='without') }}">Review products and sites</a>. Ask the client for the installed version. Enter it in inventory or mark the product as reported.</p>
+{% if counts.unmonitored %}<p>Add a missing product to inventory and scan it to see possible CVEs. Verify inferred products first.</p>{% endif %}
+{% if section.page == 'products' and versions_hidden %}<p>{% if can_add and counts.blank_candidates %}Choosing <strong>Add without a version</strong> also selects the product. {% endif %}Possible matches need review.</p>{% endif %}
+{% if section.page == 'products' and can_add and counts.blank_candidates %}
+<form method="post" class="form-actions" action="{{ url_for('web.inventory_preview') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="client" value="{{ client }}">
+<button type="submit" class="btn btn-small btn-secondary" name="action" value="without-version">Preview all eligible products without a version</button>
+</form>
+{% endif %}
+{% endcall %}
+{% endif %}
 {% endif %}
 
 {% if error %}{% call callout('danger', 'The change was not saved') %}<p>{{ error }}</p>{% endcall %}{% endif %}

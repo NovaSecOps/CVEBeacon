@@ -1363,6 +1363,13 @@ def create_web_blueprint(config):
         tab_counts = section_tab_counts(
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)
+        if page in {"overview", "products"}:
+            missing = [item for item in products if not item["releases"]
+                       and (inferred_only(item) or actions.can_add_without_version(item))]
+            tab_counts["unknown"] = len({technology_key(item) for item in missing})
+            tab_counts["unmonitored"] = any(not item["covered_ids"] for item in missing)
+            tab_counts["blank_candidates"] = any(item["status"] == "review" and actions.blank_candidate(item)
+                                                 for item in missing)
         key, has_client_inventory = _managed_client(config, client)
         archive = None
         if (page == "products" and can_add and (ready_total or add_selected) and not has_client_inventory
@@ -1797,7 +1804,7 @@ def create_web_blueprint(config):
         from .tech_report import match_products
 
         mode = _text(request.form, "action", required=True)
-        if mode not in {"selected", "all", "filtered"}:
+        if mode not in {"selected", "all", "filtered", "without-version"}:
             abort(400)
         picks = request.form.getlist("pick")
         blank_picks = request.form.getlist("without_version") if mode == "selected" else []
@@ -1819,6 +1826,10 @@ def create_web_blueprint(config):
                 raise ConfigurationError("No ready products match those filters.")
         elif mode == "all":
             picks = actions.ready_picks(products)
+        elif mode == "without-version":
+            ignored = sync.ignored_products(config, client)
+            picks = blank_picks = actions.blank_picks(products, ignored)
+            versions = {}
         batch = picks[:actions.MAX_PICKS]
         rows, skipped, unknown = actions.plan_rows(
             products, batch, versions, profile["name"], coverage=WebCoverage(client, assets),
@@ -1829,7 +1840,10 @@ def create_web_blueprint(config):
             # so the confirmation form still submits versions entered by hand.
             projected = [item.copy() for item in products]
             match_products(client, projected, snapshots, assets + [asset for _, asset in rows])
-            remaining = actions.ready_count(item for item in projected if not flt or _matches(item, flt))
+            if mode == "without-version":
+                remaining = len(actions.blank_picks(projected, ignored))
+            else:
+                remaining = actions.ready_count(item for item in projected if not flt or _matches(item, flt))
         return profile, data, assets, rows, skipped, unknown, flt, remaining
 
     def form_client():
