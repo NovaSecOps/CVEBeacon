@@ -410,6 +410,11 @@ def change_timer_schedule(data_directory: str | Path, schedule: TimerSchedule) -
     """Update the cadence without overwriting a concurrently admitted start."""
     with _schedule_directory(data_directory) as directory, _schedule_lock(directory):
         previous, _ = _read_timer_schedule(directory)
+        latest = _history_instant(local_now()) + _HISTORY_SKEW
+        if any(value and _history_instant(value) > latest
+               for value in (previous.last_start, previous.eligible_since)):
+            # Written while the clock was ahead. Keeping it would block every run until then.
+            previous = replace(previous, last_start=None, eligible_since=None)
         baseline = previous.eligible_since if previous.times == schedule.times else None
         if schedule.every_hours is None and baseline is None:
             baseline = _start_of_local_day(local_now())
@@ -1274,7 +1279,7 @@ def _cron_status(text):
     block = match.group()
     paused = "\n" + CRON_PAUSED in block
     if paused and re.search(r"^[ \t]*[^#\s]", block, re.M):
-        raise SchedulingError("managed cron block is only partly paused")
+        return block, match  # Partly paused by hand. Only a new installation can replace it.
     summary = _describe_cron_block(re.sub("^" + CRON_PAUSED, "", block, flags=re.M))
     label = "Paused\n" if paused else ""
     return (f"{label}{summary}\n\nManaged cron block:\n{block}" if summary else block), match

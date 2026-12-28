@@ -5,6 +5,7 @@ Released {{DATE}}.
 ## What's new in 0.7.0
 
 - **Watch keeps checking other sources during an NVD outage.** After a baseline or a completed NVD import, enabled KEV lists, EUVD and EPSS can still update. Watch can alert on changes to stored CVEs. Home shows which sources failed and which updated. The next sync picks up where NVD stopped. Inventory scans also keep the EPSS scores of known findings current.
+- **A wrong server clock no longer holds back alerts.** Alerts and lookups saved while the clock was ahead are due again once it is corrected. If the last check is dated in the future, Watch reports NVD and EUVD as not checked and asks you to check the clock. To clear a future start that blocks scheduled runs, save the schedule again.
 - **Dashboard pages use the same labels and counts.** Missing data shows as unknown or unavailable. When you use a keyboard, focus moves to errors and jump targets. Tables and row actions have names a screen reader can announce.
 - **See how long your disk space lasts.** **Backups** and `doctor` show the size and monthly growth of the scan history. They warn when the next full backup does not fit. The estimate needs two backups at least seven days apart.
 - **The [first scan](https://github.com/novasecops/cvebeacon#quick-start) fits on one page.** The shorter [upgrade](https://github.com/novasecops/cvebeacon/blob/main/docs/UPGRADING.md) and [Watch](https://github.com/novasecops/cvebeacon/blob/main/docs/WATCH.md) guides start with the steps to follow.

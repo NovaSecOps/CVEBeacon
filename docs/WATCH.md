@@ -88,9 +88,13 @@ of `run` check those changes against stored NVD data and try new and pending ale
 If the first backfill or full NVD import fails, Watch stops the sync and leaves initialization open.
 If that download stops partway through, even
 `watch notify` holds the first digest until the NVD download finishes.
-During an NVD outage, that digest waits for NVD to recover. If the clock moves
-back and leaves no time window to retry, check the system clock and run Watch
-again. The error stays until Watch can retry the download.
+During an NVD outage, that digest waits for NVD to recover.
+
+If the last check is dated in the future, NVD and EUVD are not checked and Watch
+reports them as failed. Check the system clock and run Watch again. The error stays
+until the clock passes that date. If Watch first ran while the clock was ahead, stop
+CVEBeacon, move the Watch database with any `-wal` and `-shm` files away and run
+Watch again to set a new starting point.
 
 Earlier ambiguous or given-up rows alone do not cause exit `3`. Check the destination
 before retrying. Combined `run` returns the first applicable code in order `2`, `3`, `4`, `1`, `0`.
@@ -458,7 +462,8 @@ Each event gets a durable row per channel. Watch retries definite failures.
 A delivery run reports and marks `sending` rows older than ten minutes ambiguous.
 It leaves newer claims alone. A definite failure waits five minutes, doubling to six hours.
 Automatic attempts stop at ten, or three for authentication failures such as SMTP 535
-and Graph 401/403. Capped rows stay failed.
+and Graph 401/403. Capped rows stay failed. A failure saved while the clock was ahead
+is tried again on the first run after the clock is corrected.
 
 - `cvebeacon watch notify --channel NAME` limits delivery to one channel.
   `--retry-failed` resets failed attempts and overrides backoff. `--retry-ambiguous` includes uncertain outcomes.
@@ -918,7 +923,8 @@ For IDs absent from `watch_cve`, `watch_lookup` queues exploited EUVD aliases an
 configured KEV additions dated on or after the initial window start (no KEV lookups in full mode).
 After a successful NVD sync, Watch tries up to 25 lookups, oldest due first.
 If an NVD window fails, lookups keep their attempt counts and retry dates.
-A failed lookup waits one hour, doubling to seven days.
+A failed lookup waits one hour, doubling to seven days. A later date was saved while
+the clock was ahead, so Watch tries that lookup at once.
 New catalog downloads preserve attempts. Discovery or removal of the trigger drops the row.
 NVD reports `N lookup(s) failed` without changing the exit code.
 Status shows `lookups pending/backing off: N`.

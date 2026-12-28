@@ -141,7 +141,8 @@ overdue. While another run holds the lock, Home shows **A run is in progress**
 instead. The timer tries again at the next check. After you save a schedule,
 Home allows 30 minutes for the first check. If the server clock falls more
 than five minutes behind the saved schedule history, Home explains why
-scheduled runs are skipped. It flags failed timer checks
+scheduled runs are skipped. Check the server time. If it is correct, save
+the schedule again. Home flags failed timer checks
 separately. An idle check can succeed without starting a scan. Check the
 scan and Watch results separately. For a direct systemd timer, Home shows
 the timer start, service result and next run in server time.

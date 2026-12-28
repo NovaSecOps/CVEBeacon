@@ -150,6 +150,8 @@ report an error when history is more than five minutes ahead. In that case,
 `run --if-due` exits with code 2 and leaves the schedule unchanged. **Home**
 warns while the clock is behind by more than five minutes. Check the server
 time and clock synchronisation. The timer checks again at the next tick.
+If the clock was ahead earlier and is correct now, save the schedule again. This
+clears the future start.
 
 An account that can edit the file also has authority to start monitoring
 directly. Systemd unit changes require an administrator.

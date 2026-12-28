@@ -23,6 +23,7 @@ NVD_REQUEST_ESTIMATE = 400
 EUVD_REQUEST_ESTIMATE = 4200
 LOOKUP_LIMIT = 25
 LONG_GAP = timedelta(days=feeds.NVD_WINDOW_DAYS)
+CLOCK_BEHIND = "not checked. The last check is dated in the future. Check the system clock."
 
 
 def _utc_now() -> datetime:
@@ -428,9 +429,9 @@ def sync_watch(
         touched.update(identifiers)
     nvd_before = http.requests
     pending_windows = list(reversed(feeds.nvd_windows(nvd_start, nvd_end)))
-    if not pending_windows and (initial_run or metadata.get("sync_nvd_error")):
-        # A clock correction can leave no window to retry. It cannot prove recovery.
-        error = SourceError("nvd", "no window to retry yet. Check the system clock.")
+    if not pending_windows:
+        # The saved cursor is ahead of the clock, so nothing was checked.
+        error = SourceError("nvd", CLOCK_BEHIND)
         nvd_error = str(error)
         if initial_run:
             _record_sync_status(store, (SourceSummary("nvd", error=nvd_error), *summaries), now)
@@ -568,6 +569,8 @@ def sync_watch(
             )
         else:
             windows = list(feeds.euvd_chunks(euvd_start, today))
+            if not windows:
+                euvd_error = str(SourceError("euvd", CLOCK_BEHIND))
         pending_chunks = list(reversed(windows))
 
         def add_euvd_counts(feed, counts) -> None:
