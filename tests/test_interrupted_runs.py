@@ -204,6 +204,7 @@ def test_home_explains_clock_guard_until_within_five_minutes(monitor, monkeypatc
     client = app.test_client()
     home = client.get("/").text
     assert "Scheduled runs are skipped" in home and "five minutes" in home and "clock" in home
+    assert "If it is correct, save the schedule again." in home
     now = FUTURE - timedelta(minutes=5)
     assert "Scheduled runs are skipped" not in client.get("/").text
     assert not runner.actions

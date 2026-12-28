@@ -76,8 +76,7 @@ KEV_CATALOGS = ("cisa", "eu")
 VIEW_POLICY_SOURCES = ("cisa_kev", "eu_kev", "euvd", "epss", "cve_list")
 VIEW_POLICY_BATCH = 5000
 EVALUATION_BATCH = 5000
-DELIVERY_RETRY_BASE_SECONDS = 300
-DELIVERY_RETRY_CAP_SECONDS = 6 * 3600
+LOOKUP_RETRY_CAP_HOURS = 168
 DELIVERY_MAX_ATTEMPTS = 10
 DELIVERY_STATE_SQL = "CASE WHEN d.status='failed' AND d.attempts >= ? THEN 'given_up' ELSE d.status END"
 DELIVERY_SELECT_LIMIT = 1000
@@ -102,6 +101,12 @@ _RETRY_SECONDS_SQL = (
     "WHEN d.attempts = 6 THEN 9600 "
     "WHEN d.attempts = 7 THEN 19200 "
     "ELSE 21600 END"
+)
+# A failure dated well ahead was saved while the clock was ahead. It is due now.
+# The margin keeps the wait for a failure that another run saved after this one started.
+_RETRY_DUE_SQL = (
+    "(julianday(d.updated_at) + (" + _RETRY_SECONDS_SQL + ")/86400.0 <= julianday(?) "
+    f"OR julianday(d.updated_at) > julianday(?) + {DELIVERY_RECOVERY_SECONDS}/86400.0)"
 )
 
 # Previous statuses from which each target is allowed. ``sent`` is final and an
@@ -2892,16 +2897,6 @@ class WatchStore:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
-    @staticmethod
-    def delivery_retry_delay(attempts: int) -> timedelta:
-        exponent = max(0, attempts - 1)
-        return timedelta(
-            seconds=min(
-                DELIVERY_RETRY_BASE_SECONDS * (2**exponent),
-                DELIVERY_RETRY_CAP_SECONDS,
-            )
-        )
-
     def teams_bot_conversation(
         self, tenant: str, app: str, recipient: str, service_url: str,
         conversation_id: str | None = None,
@@ -3023,15 +3018,15 @@ class WatchStore:
                 "VALUES (?,?,?,?,?,'pending',?)", (*key, _timestamp(self._clock)),
             )
             row = db.execute(
-                "SELECT status,not_before FROM watch_teams_bot_delivery WHERE "
+                "SELECT status,not_before,updated_at FROM watch_teams_bot_delivery WHERE "
                 "channel=? AND tenant_id=? AND app_id=? AND recipient=? AND message_key=?", key,
             ).fetchone()
             if row["status"] == "sent":
                 return "sent"
             if row["status"] == "sending" or (row["status"] == "ambiguous" and not retry_ambiguous):
                 return "ambiguous"
-            if row["not_before"] > now:
-                return "deferred"
+            if row["not_before"] > now and row["updated_at"] <= _timestamp(self._clock):
+                return "deferred"  # A later save time means the clock was ahead.
             db.execute(
                 "UPDATE watch_teams_bot_delivery SET status='sending', attempts=attempts+1, "
                 "updated_at=? WHERE channel=? AND tenant_id=? AND app_id=? AND recipient=? "
@@ -3057,25 +3052,25 @@ class WatchStore:
         """Treat deliveries left in ``sending`` by a crash as ambiguous.
 
         A newer ``sending`` row belongs to a live run and is left alone.
+        A row dated further ahead was saved while the clock was ahead.
         """
         self.initialize()
         current = _clock_value(self._clock)
-        cutoff = (
-            current - timedelta(seconds=max(0.0, older_than_seconds))
-        ).isoformat()
+        age = timedelta(seconds=max(0.0, older_than_seconds))
+        limits = (current - age).isoformat(), (current + age).isoformat()
         with self.transaction() as db:
             db.execute(
                 "UPDATE watch_teams_bot_delivery SET status='ambiguous', "
                 "last_error='interrupted before confirmation', updated_at=? "
-                "WHERE status='sending' AND updated_at < ?",
-                (_timestamp(self._clock), cutoff),
+                "WHERE status='sending' AND (updated_at < ? OR updated_at > ?)",
+                (_timestamp(self._clock), *limits),
             )
             cursor = db.execute(
                 "UPDATE watch_delivery SET status='ambiguous', "
                 "first_attempt_at=COALESCE(first_attempt_at, updated_at), "
                 "updated_at=?, last_error='interrupted before confirmation' "
-                "WHERE status='sending' AND updated_at < ?",
-                (_timestamp(self._clock), cutoff),
+                "WHERE status='sending' AND (updated_at < ? OR updated_at > ?)",
+                (_timestamp(self._clock), *limits),
             )
             return cursor.rowcount
 
@@ -3087,11 +3082,9 @@ class WatchStore:
         return (
             "d.channel=? AND e.initial=1 AND ("
             "d.status='pending' OR "
-            "(d.status='failed' AND d.attempts < ? AND "
-            "julianday(d.updated_at) + (" + _RETRY_SECONDS_SQL + ")/86400.0 "
-            "<= julianday(?)) OR "
+            "(d.status='failed' AND d.attempts < ? AND " + _RETRY_DUE_SQL + ") OR "
             "(d.status='ambiguous' AND ?))",
-            (channel, DELIVERY_MAX_ATTEMPTS, now, 1 if include_ambiguous else 0),
+            (channel, DELIVERY_MAX_ATTEMPTS, now, now, 1 if include_ambiguous else 0),
         )
 
     @staticmethod
@@ -3243,12 +3236,14 @@ class WatchStore:
             "FROM watch_event e JOIN watch_delivery d ON d.event_id=e.id "
             "WHERE d.channel=? AND e.initial=0 AND ("
             "d.status='pending' OR "
-            "(d.status='failed' AND d.attempts < ?) OR "
+            "(d.status='failed' AND d.attempts < ? AND " + _RETRY_DUE_SQL + ") OR "
             "(d.status='ambiguous' AND ?))"
         )
         parameters: list[Any] = [
             channel,
             DELIVERY_MAX_ATTEMPTS,
+            current.isoformat(),
+            current.isoformat(),
             1 if include_ambiguous else 0,
         ]
         if selected is not None:
@@ -3264,11 +3259,6 @@ class WatchStore:
             )
             output: list[DeliveryEvent] = []
             for row in found:
-                if row["status"] == "failed":
-                    updated = self._parse_timestamp(row["updated_at"])
-                    delay = self.delivery_retry_delay(int(row["attempts"]))
-                    if updated is not None and updated + delay > current:
-                        continue
                 event = self._delivery_event(db, row, catalogs, marks)
                 if event is not None:
                     output.append(event)
@@ -3895,12 +3885,14 @@ class WatchStore:
             return len(candidates)
 
     def due_lookups(self, *, now: datetime, limit: int = 25) -> tuple[LookupRow, ...]:
-        stamp = _timestamp(lambda: now)
+        # No retry waits longer than this. A later one was saved while the clock was ahead.
+        latest = _timestamp(lambda: now + timedelta(hours=LOOKUP_RETRY_CAP_HOURS))
         with self.read() as db:
             rows = db.execute(
                 "SELECT cve_id,attempts,next_attempt_at,last_error FROM watch_lookup "
-                "WHERE next_attempt_at <= ? ORDER BY next_attempt_at, cve_id LIMIT ?",
-                (stamp, limit),
+                "WHERE next_attempt_at <= ? OR next_attempt_at > ? "
+                "ORDER BY next_attempt_at, cve_id LIMIT ?",
+                (_timestamp(lambda: now), latest, limit),
             ).fetchall()
         return tuple(
             LookupRow(
@@ -3922,7 +3914,7 @@ class WatchStore:
             if row is None:
                 return
             attempts = row["attempts"] + 1
-            hours = min(2 ** min(attempts - 1, 10), 168)
+            hours = min(2 ** min(attempts - 1, 10), LOOKUP_RETRY_CAP_HOURS)
             following = _timestamp(lambda: now + timedelta(hours=hours))
             db.execute(
                 "UPDATE watch_lookup SET attempts=?,next_attempt_at=?,last_error=? "
