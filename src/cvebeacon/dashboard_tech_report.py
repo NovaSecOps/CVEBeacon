@@ -251,7 +251,8 @@ def _xlsx(report, vulncheck):
         ("Filters", json.dumps(report["filters"], ensure_ascii=False)),
     ]
     if report["cves_capped"]:
-        metadata.append(("CVE details", "Capped at 50,000 CVE rows"))
+        retained = sum(len(row["cves"]) for row in report["technologies"])
+        metadata.append(("CVE details", f"Capped at {retained:,} CVE rows"))
     if report["notices"]:
         metadata.append(("Notices", " ".join(report["notices"])))
     columns = TECHNOLOGY_COLUMNS + _columns(SUMMARY_COLUMNS, vulncheck) + (("coverage", "Findings coverage"),)

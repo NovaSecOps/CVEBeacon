@@ -124,6 +124,13 @@ def workbook(report, row):
         line(summary, term)
 
     detail = table("Advisories", (39, 57, 38), ("Advisory", "Status and assets", "CVSS and first seen"))
+    if row.get("reminders"):
+        line(detail, "Version unknown · Ask the client for the installed version", title=True)
+        if row["reminder_count"] > len(row["reminders"]):
+            line(detail, f"Showing {len(row['reminders'])} of {row['reminder_count']} products.")
+        line(detail, "Product in later scan", "Sites and possible matches", "Check first", title=True)
+        for item in row["reminders"]:
+            line(detail, item["product"], (item["sites"] + "\n" + item["counts"]).strip(), ", ".join(item["top"]))
     if not row["sections"]:
         line(detail, "No advisories recorded as affected or needing review for this client in the scans shown.")
     for section in row["sections"]:
@@ -179,7 +186,8 @@ def write_reports(config, directory, month, today):
     directory = directory.absolute()
     destination = directory / f"cvebeacon-clients-{month}.zip"
     temporary = directory / f".{secrets.token_hex(12)}.tmp"
-    check = []
+    incomplete = []
+    shortened = []
     clients = []
 
     def write(report, row):
@@ -191,11 +199,13 @@ def write_reports(config, directory, month, today):
             archive.writestr(filename, data)
         except OSError:
             raise ReportingError(f"Cannot write the ZIP in {directory}. Check free space and write permissions.") from None
-        if (report["fallback"] or not row["comparable"] or row["held"] or row["gaps"]
+        if report["fallback"] or not row["comparable"] or row["held"] or row["gaps"]:
+            incomplete.append(row["name"])
+        if (row["gaps"] > len(row["unchecked"])
                 or any(s["total"] > len(s["rows"]) for s in row["sections"])
                 or any(total > len(assets) for section in row["sections"] for entry in section["rows"]
                        for _, total, assets in entry["groups"])):
-            check.append(row["name"])
+            shortened.append(row["name"])
 
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -235,7 +245,8 @@ def write_reports(config, directory, month, today):
         raise ReportingError(f"Cannot save the ZIP in {directory} ({exc.strerror or exc}). "
                              "Check write and rename permissions or choose another output directory.") from None
     print(f"{month} · {report['total']} workbook{'s' if report['total'] != 1 else ''} · {destination}")
-    print("Reports with incomplete comparisons or shortened lists:", ", ".join(check) or "None")
+    print("Incomplete comparisons:", ", ".join(incomplete) or "None")
+    print("Shortened lists:", ", ".join(shortened) or "None")
     try:
         if config.managed_inventory and pending_exists(config.inventory_directory):
             raise StateError("Inventory change pending")

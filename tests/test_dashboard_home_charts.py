@@ -1033,3 +1033,13 @@ def test_coverage_chart_data_uses_the_cached_home_snapshot(tmp_path, monkeypatch
     assert calls == [True]
     assert "home-coverage-chart" in first.text
     assert "home-coverage-chart" in second.text
+
+
+def test_coverage_week_uses_scan_order_for_equal_timestamps(tmp_path):
+    database = tmp_path / "state.db"
+    for name, count in (("z", 1), ("a", 2)):
+        insert_run(database, run_id=name, completed_at="2026-11-18T08:00:00+00:00",
+                   coverage_unknown_count=count)
+    snapshot = StateStore(database).dashboard_snapshot(
+        include_coverage_weeks=True, now=datetime(2026, 11, 19, tzinfo=timezone.utc))
+    assert snapshot["coverage_weeks"][0]["coverage_unknown_count"] == 2

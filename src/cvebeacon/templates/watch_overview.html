@@ -56,7 +56,10 @@
 {% call table_wrap('Channel delivery health', 'compact-table', stacked=true) %}
 <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Channel</th><th scope="col" class="num" role="columnheader">Waiting</th><th scope="col" class="num" role="columnheader">Sending</th><th scope="col" class="num" role="columnheader">Failed</th><th scope="col" class="num" role="columnheader">Gave up</th><th scope="col" class="num" role="columnheader">Unsure</th><th scope="col" role="columnheader">Last success</th></tr></thead>
 <tbody role="rowgroup">{% for row in deliveries %}<tr role="row">
-  <td role="cell" data-label="Channel">{{ row.channel }}</td>
+  <td role="cell" data-label="Channel">{{ row.channel }}<br>
+    {% if row.channel not in channels %}{{ badge('No longer configured') }}
+    {% elif channels[row.channel] %}{{ badge('Enabled', 'success') }}
+    {% else %}{{ badge('Disabled') }}{% endif %}</td>
   <td role="cell" class="num" data-label="Waiting">{{ row.pending }}</td>
   <td role="cell" class="num" data-label="Sending">{{ row.sending }}</td>
   <td role="cell" class="num" data-label="Failed">{{ row.failed }}</td>

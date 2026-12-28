@@ -66,7 +66,8 @@ def test_evidence_keeps_assessments_and_dates_together(page):
     assert "NVD · CVSS 6.0 v3.1 · https://nvd.nist.gov/" in ticket
     links = re.findall(r'<a href="([^"]+)"', section)
     assert len(links) == 9
-    assert [line.rsplit(" · ", 1)[-1] for line in ticket.splitlines()[1:-1]] == links
+    assert ticket.splitlines()[1:3] == ["All clients and assets without a client", "No successful inventory scan is available."]
+    assert [line.rsplit(" · ", 1)[-1] for line in ticket.splitlines()[3:-1]] == links
     assert section.count("date not given") == 4  # EU KEV and NVD SSVC, twice each
 
 
@@ -132,6 +133,36 @@ def test_newer_feed_failure_is_visible_after_a_targeted_lookup(page):
     assert "SSVC active (latest sync failed)" in evidence()
     store.set_metadata({"sync_nvd_at": "2026-11-02T00:00:00+00:00"})
     assert "latest sync failed" not in evidence()
+
+
+def test_ticket_names_scope_and_scan_before_sources(tmp_path):
+    from test_client_progress import result, scan
+    from test_dashboard_watch import login, seeded
+
+    config, _, _, app, client = seeded(tmp_path)
+    cve = "CVE-2026-0001"
+    scan(StateStore(config.database_path), "2026-02-03T11:25:00+01:00",
+         result("first", cve, client="Été & Co"), result("second", cve, client=""),
+         result("third", cve, client="Elsewhere"))
+    login(client, "reader")
+
+    def ticket(**query):
+        page = client.get("/watch/cve/" + cve, query_string=query).text
+        return page.split('<pre class="break">')[1].split("</pre>")[0]
+
+    text = ticket(client=["Été & Co", "Missing"], unassigned="yes")
+    assert "Selected clients only · “Été &amp; Co”, “Missing”" in text
+    assert "Includes assets without a client" in text
+    assert "Clients outside this selection may also be affected" in text
+    assert text.index("2026-02-03 10:25 UTC") < text.index("first") < text.index("second") < text.index("https://")
+    assert "Elsewhere" not in text
+    assert "Only assets without a client" in ticket(unassigned="yes")
+    empty = ticket(client="Missing")
+    assert "“Missing”" in empty and "No matching assets. Exposure is still possible." in empty
+    assert "Clients outside this selection" in empty
+    all_clients = ticket()
+    assert all_clients.index("All clients and assets without a client") < all_clients.index("third") < all_clients.index("https://")
+    app.extensions["dashboard_jobs"].shutdown()
 
 
 def test_ticket_only_includes_visible_matching_assets_for_selected_clients(tmp_path):

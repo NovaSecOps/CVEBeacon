@@ -56,6 +56,7 @@ ROUTES = {
     "/findings": (VIEW, None),
     "/findings/dismissal": (VIEW, None),
     "/findings/decision": (None, "view dismiss_findings"),
+    "/findings/contact": (None, "view report"),
     "/assets": (VIEW, None),
     "/asset": (VIEW, None),
     "/history": (VIEW, None),
@@ -134,6 +135,7 @@ ROUTES = {
     "/updates/": (VIEW, None),
     "/updates/check": (None, "admin"),
     "/updates/request": (None, "admin"),
+    "/updates/remove": (None, "admin"),
     "/backups/": (VIEW, None),
     "/backups/create": (None, "admin"),
     "/backups/verify": (None, "admin"),
@@ -171,6 +173,8 @@ from = "alerts@example.com"
 to = ["reader@example.com"]
 """
 SETTINGS = """
+[dashboard]
+client_contacts = true
 [sources]
 cisa_kev_enabled = false
 eu_kev_enabled = false
@@ -242,6 +246,7 @@ def make_app(tmp_path, monkeypatch, mode):
 
 def seed_observations(config):
     state.StateStore(config.database_path).record_scan([observation()], channels=("canaryscan",))
+    WatchStore(config.watch.database).apply_view_policy(config.watch.sources)
     WatchStore(config.watch.database).upsert_nvd(
         [record(CVE, description="Canarycatalog")], catalogs=config.watch.sources)
 
@@ -297,6 +302,13 @@ def post_form(rule, url, client, config, index, backup_id):
         return url, page_form(page.text) if rule == "/config/rules" else form(page.text)
     if rule == "/findings/decision":
         return url, request_data(client)
+    if rule == "/findings/contact":
+        from test_dashboard_decisions import form as finding_form
+        take = finding_form(client.get("/findings"), "taken")
+        if index:
+            return url, take
+        assert client.post(url, data=take).status_code == 303
+        return url, finding_form(client.get("/findings"), "cleared")
     if rule.endswith("/review"):
         page = general_upload(client) if rule == "/inventory/review" else upload(client, url.removesuffix("/review"))
         return url, _review_form(page, "preview", "add", "2", {})
@@ -375,6 +387,7 @@ def post_form(rule, url, client, config, index, backup_id):
         "/operations/channels/<name>/test": {},
         "/updates/check": {},
         "/updates/request": {"version": "1.2.3"},
+        "/updates/remove": {"version": "1.2.3"},
     }[rule]
 
 
@@ -391,6 +404,8 @@ def actors(policy):
 
 
 def expected_post(rule, config):
+    if rule == "/updates/remove":
+        return 400, ""  # These installations have no old program folder.
     if rule == "/bootstrap":
         return 403, ""
     if rule == "/reports" and not config.inventory:
@@ -490,7 +505,7 @@ def test_dashboard_permissions(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(web_assets, "subprocess", SimpleNamespace(
         run=plan, DEVNULL=subprocess.DEVNULL, TimeoutExpired=subprocess.TimeoutExpired))
     # Create active lists only for the actions that need one, after testing Watch alone.
-    needs_list = {"/findings/decision", "/watch/clients/<key>/download", "/watch/clients/<key>/inventory",
+    needs_list = {"/findings/decision", "/findings/contact", "/watch/clients/<key>/download", "/watch/clients/<key>/inventory",
                   "/inventory/unassigned/download", "/inventory/unassigned/inventory", "/web-assets/inventory/save"}
     write_client(config, "Sample", current=False, history=0, sync=0)
     for rule in sorted(ROUTES, key=lambda path: path in needs_list):

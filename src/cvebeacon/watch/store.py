@@ -431,7 +431,11 @@ class DeliveryRow:
 @dataclass(frozen=True, slots=True)
 class EventDeliveries:
     rows: tuple[DeliveryRow, ...] = ()
-    truncated: bool = False
+    total: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return self.total > len(self.rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1056,11 +1060,40 @@ class WatchStore:
                 ((identifier,) for identifier in sorted(set(identifiers))),
             )
 
+    @staticmethod
+    def _view_policy(catalogs):
+        return ",".join(sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES)))
+
+    def view_revisions(self, identifiers, catalogs):
+        """Only a synchronized policy can distinguish a scan-only CVE from missing data."""
+        with self.read() as db:
+            db.text_factory = decode_text
+            rows = db.execute("""SELECT j.value,c.cve_id,v.fingerprint,v.updated_at
+                FROM json_each(?) j JOIN watch_meta m ON m.key='view_policy' AND m.value=?
+                LEFT JOIN watch_cve c ON c.cve_id=j.value LEFT JOIN watch_view v ON v.cve_id=j.value""",
+                (canonical_json(list(identifiers)), self._view_policy(catalogs)))
+            revisions, missing = {}, []
+            sources = sorted(catalogs)
+            for key, known, fingerprint, stamp in rows:
+                if known is None and fingerprint is None:
+                    missing.append(key)
+                elif (known and isinstance(fingerprint, str) and len(fingerprint) == 64
+                      and all(c in "0123456789abcdef" for c in fingerprint) and self._parse_timestamp(stamp)):
+                    revisions[key] = sources, fingerprint, stamp
+            # KEV and EUVD can arrive before a CVE has a stored view. Use the same
+            # batch merge, preserving the scan-only revision when it adds nothing.
+            if missing:
+                # Identifiers are excluded from fingerprints.
+                base = WatchRecord("", "published")
+                records = dict.fromkeys(missing, (base, _nvd_content(base)))
+                empty = build_view(base).fingerprint()
+                for key, value in self._nvd_fingerprints(db, records, catalogs).items():
+                    revisions[key] = sources, None if value == empty else value
+            return revisions
+
     def apply_view_policy(self, catalogs: Sequence[str]) -> tuple[str, ...]:
         """Recompute stored views when the configured source selection changes."""
-        policy = ",".join(
-            sorted(set(catalogs).intersection(VIEW_POLICY_SOURCES))
-        )
+        policy = self._view_policy(catalogs)
         self.initialize()
         now = _timestamp(self._clock)
         touched_ids: list[str] = []
@@ -2188,6 +2221,7 @@ class WatchStore:
         until: date | None = None,
         offset: int = 0,
         catalogs: Sequence[str] | None = None,
+        db: sqlite3.Connection | None = None,
     ) -> tuple[WatchEventRow, ...]:
         if limit < 1:
             raise StateError("event limit must be positive")
@@ -2245,7 +2279,7 @@ class WatchStore:
             parameters.append(upper)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         parameters.extend((limit, offset))
-        with self.read() as db:
+        with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT e.id,e.rule,e.cve_id,e.kind,e.reasons_json,"
                 "e.details_json,e.initial,e.created_at,"
@@ -2282,6 +2316,34 @@ class WatchStore:
             )
         return tuple(output)
 
+    def cve_events(self, db, identifier, limit):
+        """Return the recent alerts and count for one CVE, excluding report notices."""
+        rows = self.events(cve=identifier, limit=limit, db=db)
+        total = len(rows)
+        if total == limit:
+            marks = ",".join("?" for _ in NOTICE_KINDS)
+            total = db.execute(
+                f"SELECT count(*) FROM watch_event WHERE cve_id=? AND kind NOT IN ({marks})",
+                (identifier, *NOTICE_KINDS),
+            ).fetchone()[0]
+        return rows, total
+
+    def delivery_counts(self, db, event_ids, *, state=None, channel=None):
+        """Group every matching channel for each alert without loading error details."""
+        identifiers = sorted(set(event_ids))
+        groups = {key: [] for key in identifiers}
+        if identifiers:
+            marks = ",".join("?" for _ in identifiers)
+            match, values = self._delivery_filter(state, channel)
+            for row in db.execute(
+                f"SELECT event_id, {DELIVERY_STATE_SQL} AS outcome, count(*) AS total, "
+                "max(CASE WHEN status='failed' THEN nullif(updated_at,?) END) AS latest "
+                f"FROM watch_delivery d WHERE event_id IN ({marks}){match} GROUP BY event_id, outcome",
+                (DELIVERY_MAX_ATTEMPTS, DELIVERY_RETRY_FLOOR, *identifiers, *values),
+            ):
+                groups[row["event_id"]].append(row)
+        return groups
+
     def event_deliveries(
         self, event_ids: Iterable[int], *, per_event: int = 20, db: sqlite3.Connection | None = None,
         state: str | None = None, channel: str | None = None,
@@ -2304,13 +2366,13 @@ class WatchStore:
         with self.read() if db is None else nullcontext(db) as db:
             rows = db.execute(
                 "SELECT event_id,channel,status,attempts,last_error,updated_at,"
-                "row_number FROM ("
+                "total FROM ("
                 "SELECT d.event_id,d.channel,d.status,d.attempts,d.last_error,"
-                "d.updated_at,ROW_NUMBER() OVER ("
+                "d.updated_at,COUNT(*) OVER (PARTITION BY d.event_id) AS total,ROW_NUMBER() OVER ("
                 "PARTITION BY d.event_id ORDER BY d.channel) AS row_number "
                 "FROM watch_delivery d WHERE d.event_id IN (" + marks + ")" + match +
                 ") WHERE row_number <= ? ORDER BY event_id, channel",
-                (*identifiers, *values, per_event + 1),
+                (*identifiers, *values, per_event),
             ).fetchall()
         output = {
             identifier: EventDeliveries() for identifier in identifiers
@@ -2318,12 +2380,10 @@ class WatchStore:
         grouped: dict[int, list[DeliveryRow]] = {
             identifier: [] for identifier in identifiers
         }
-        truncated: set[int] = set()
+        totals = {}
         for row in rows:
             event_id = int(row["event_id"])
-            if int(row["row_number"]) > per_event:
-                truncated.add(event_id)
-                continue
+            totals[event_id] = row["total"]
             grouped[event_id].append(
                 DeliveryRow(
                     event_id,
@@ -2336,7 +2396,7 @@ class WatchStore:
             )
         for identifier in identifiers:
             output[identifier] = EventDeliveries(
-                tuple(grouped[identifier]), identifier in truncated
+                tuple(grouped[identifier]), totals.get(identifier, 0)
             )
         return output
 
@@ -3239,7 +3299,7 @@ class WatchStore:
         current = _clock_value(lambda: now) if now is not None else _clock_value(self._clock)
         base = (
             "SELECT e.id,e.rule,e.cve_id,e.kind,e.reasons_json,e.details_json,"
-            "e.initial,e.created_at,d.status,d.attempts,d.updated_at,d.first_attempt_at "
+            "e.initial,e.created_at,d.status "
             "FROM watch_event e JOIN watch_delivery d ON d.event_id=e.id "
             "WHERE d.channel=? AND e.initial=0 AND ("
             "d.status='pending' OR "

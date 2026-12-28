@@ -90,7 +90,7 @@
 
 {% if watch_enabled %}
 <div class="card-grid">
-{% call card('Retry deliveries', 'Failed deliveries are retried by the normal notify job. Use these only when a delivery definitely failed or its outcome is unknown.') %}
+{% call card('Retry deliveries', 'One retry can send messages for several CVEs on enabled channels. Check the destination first. A message marked Unsure may arrive twice.') %}
 {% for operation, label in retry_labels.items() %}
 <form method="post" action="{{ url_for('operations.retry_jobs') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">{% if 'retry' in permissions %}{{ button(label, kind='secondary') }}{% else %}<span class="muted">{{ label }} requires the retry permission.</span>{% endif %}</form>
 {% endfor %}

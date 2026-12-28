@@ -131,6 +131,73 @@ def test_recent_changes_keep_new_run_ahead_of_older_high_risk_rows(results):
     assert 'href="/history">Recent changes</a>' in page
 
 
+def observation(name, cve, client="Studio"):
+    asset = Asset(name, "Acme", "Example", "1", client=client)
+    return QueryResult(asset, (Finding(asset, Vulnerability(cve), A.AFFECTED, "high", "Match"),), ())
+
+
+@pytest.mark.parametrize("limit", [22, 2000])
+def test_home_groups_before_display_limit_and_links_only_sampled_changes(results, monkeypatch, limit):
+    monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", limit)
+    path, store, client = results
+    with path.open("a", encoding="utf-8", newline="\n") as inventory:
+        for i in range(24):
+            inventory.write(f"item-{i},Acme,Example,1,Studio {i}\n")
+    cve = "CVE-2026-7777"
+    _, ids = store.record_scan([observation("older", "CVE-2026-8888"),
+                                *(observation(f"item-{i}", cve, client=f"Studio {i}") for i in range(24))],
+                               channels=("mail",))
+
+    recent = client.get("/").text.split("Recent changes", 1)[1].split("</section>", 1)[0]
+    shown = min(limit, 24)
+    assert f"{shown} shown" in recent and ("CVE-2026-8888" in recent) == (limit > 24)
+    assert len(store.dashboard_snapshot()["deliveries"]) == 20
+    link = re.search(r'href="(/findings\?[^"]+)"[^>]*>Current findings', recent)
+    assert link and "current=yes" in link[1] and _finding_cves(client.get(unescape(link[1])).text) == [cve] * 24
+    details = recent.split("<details", 1)[1].split("</details>", 1)[0]
+    assert [int(i) for i in re.findall(r'href="/event/(\d+)"', details)] == ids[-shown:][::-1]
+    assert "Studio 23" in details and ("Studio 0" in details) == (shown == 24)
+
+
+def test_home_only_joins_clear_changes_of_one_kind_and_scan(results):
+    _, store, client = results
+
+    cve = "CVE-2026-7777"
+    store.record_scan([observation("first", cve)])
+    _, ids = store.record_scan([observation(f"item-{i}", cve if i != 2 else "CVE-2026-8888")
+                                for i in range(10)])
+    with store.transaction() as db:
+        db.executemany("UPDATE events SET event_type='changed' WHERE event_id=?", [(i,) for i in ids[5:7]])
+        db.execute("UPDATE events SET payload_json=json_set(payload_json, '$.vulnerability.aliases', "
+                   "json_array('CVE-2026-9999')) WHERE event_id=?", (ids[8],))
+    recent = client.get("/").text.split("Recent changes", 1)[1].split("</section>", 1)[0]
+    groups = re.findall(r"<details.*?</details>", recent, re.S)
+    assert [[int(i) for i in re.findall(r'href="/event/(\d+)"', group)] for group in groups] == [
+        [ids[i] for i in (9, 7, 4, 3, 1, 0)], ids[6:4:-1]]
+    assert "New finding" in groups[0] and "Finding changed" in groups[1]
+    for i in ids:
+        assert recent.count(f'href="/event/{i}"') == 1
+
+
+def test_home_groups_changes_of_the_same_risk(results):
+    """A scan stores its changes asset by asset, so equal scores alternate."""
+    _, store, client = results
+    rows = []
+    for i in range(30):
+        asset = Asset(f"box-{i}", "Acme", "Example", "1", client=f"Studio {i}")
+        rows.append(QueryResult(asset, tuple(
+            Finding(asset, Vulnerability(cve, cvss_score=score), kind, "high", "Match")
+            for cve, score, kind in (("CVE-2026-7001", 9.8, A.AFFECTED), ("CVE-2026-7002", 9.8, A.AFFECTED),
+                                     ("CVE-2026-7003", 9.9, A.AFFECTED), ("CVE-2026-7004", 5, A.NEEDS_REVIEW),
+                                     ("CVE-2026-7005", 5, A.NEEDS_REVIEW))), ()))
+    _, ids = store.record_scan(rows)
+    recent = client.get("/").text.split("Recent changes", 1)[1].split("</section>", 1)[0]
+    groups = re.findall(r"<details.*?</details>", recent, re.S)
+    assert [re.search(r"CVE-[0-9-]+", group)[0][-1] for group in groups] == ["3", "2", "1", "5", "4"]
+    assert all("30 shown" in group for group in groups)
+    assert sorted(int(i) for i in re.findall(r'href="/event/(\d+)"', "".join(groups))) == sorted(ids)
+
+
 def test_home_totals_exclude_historical_rows_before_filtering(results):
     path, _, client = results
     change(path, "a1,Acme,Widget,1", "a1,Acme,Widget,2")

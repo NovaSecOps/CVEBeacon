@@ -1647,3 +1647,17 @@ def test_rule_builder_error_has_no_link_when_directory_becomes_read_only(tmp_pat
     assert 'id="b0_cvss_min_value"' in response.text
     assert "The rule was not saved" in response.text
     assert 'href="#b0_cvss_min_value"' not in response.text
+
+
+def test_recent_check_shows_how_many_matching_ids_were_left_out(tmp_path):
+    _, app, client = write_app(tmp_path, [model_rule({"cvss_min": 9.0})])
+    store = app.extensions["dashboard_watch"]["store"]
+    store.upsert_nvd([WatchRecord(f"CVE-2026-{n}", "published",
+                                 cvss=(CVSSEntry("nvd", "nvd", "3.1", 9.8),))
+                      for n in range(1000, 1101)])
+    fields = page_form(client.get("/config/rules").text)
+    fields["match_rule"] = "0"
+    text = client.post("/config/rules", data=fields).text
+    assert "100 of the 100 most recently changed stored CVEs match this rule." in text
+    assert "Showing the first 10 of 100 matches." in text
+    assert "CVE-2026-1091" in text and "CVE-2026-1090" not in text

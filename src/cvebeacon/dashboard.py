@@ -25,11 +25,13 @@ from . import restore_marker
 from .inventory_journal import InventoryUnavailable, pending_exists
 from .alert_groups import VersionSummary, version_group, version_product
 from .applicability import VERSION_UNKNOWN_REASON
+from .client_calls import finding_ids
+from .clients import scanned_client_keys
 from .config import AppConfig
 from .dashboard_auth import AccountLoginThrottle, AccountSessions, DashboardAuth, password_hash
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, PasswordCheckUnavailable, StateError
 from .inventory import has_control_characters, load_inventory, validate_records
-from .managed_inventory import ManagedInventoryCollision, inventory_files
+from .managed_inventory import ManagedInventoryCollision, client_key, inventory_files
 from .models import Applicability, Asset, QueryCVE, QueryResult
 from .optional_sources import (
     filter_health,
@@ -344,18 +346,15 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
     clients: dict[str | None, dict] = {}
     for row in rows:
         asset = row["finding"]["asset"]
-        client = row["display_client"]
-        client_key = client or None
-        client_group = clients.setdefault(
-            client_key, {"label": client or "No client", "assets": {}})
+        client_group = clients.setdefault(row["display_client"] or None, {"assets": {}})
         asset_id = str(asset.get("asset_id") or "")
         asset_group = client_group["assets"].setdefault(
             asset_id, {"rows": []})
         asset_group["rows"].append(row)
     groups = []
-    for client_key in sorted(
+    for name in sorted(
             clients, key=lambda value: (value is None, (value or "").casefold(), value or "")):
-        source = clients[client_key]
+        source = clients[name]
         assets = []
         counts: Counter = Counter()
         for asset_id in sorted(source["assets"], key=lambda value: (value.casefold(), value)):
@@ -384,7 +383,7 @@ def _finding_groups(rows: list[dict], inventory: dict[str, Asset] | None = None)
             asset_group["badges"] = _finding_badges(asset_counts)
             assets.append(asset_group)
         groups.append({
-            "label": source["label"],
+            "name": name,
             "assets": assets,
             "asset_count": len(assets),
             "finding_count": sum(asset["count"] for asset in assets),
@@ -457,7 +456,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         TRUSTED_HOSTS=None if wildcard else list({host, "localhost", "127.0.0.1", "[::1]"}),
     )
     store = StateStore(config.database_path)
-    from . import dashboard_decisions as decisions
+    from . import dashboard_calls, dashboard_decisions as decisions
     from .dashboard_home import HomeContextCache
     from .dashboard_watch import register_watch
     app.extensions["client_asset_counts"] = HomeContextCache()
@@ -886,10 +885,6 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             data["assets"] = []
         return data
 
-    def finding_ids(vuln):
-        return {value for value in (vuln.get("advisory_id"), vuln.get("cve_id"),
-                                    *vuln.get("aliases", []), *vuln.get("source_ids", [])) if value}
-
     @app.template_global()
     def finding_counts(*, cve=None, client=None):
         """Use the same visible rows and client assignments as the two Findings links."""
@@ -917,6 +912,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return None
 
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
+    if config.dashboard.client_contacts:
+        dashboard_calls.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now, db):
         """Say which findings are for the current inventory and the latest scan."""
@@ -1194,6 +1191,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
             mark_findings(page_rows, data, now, db)
+            if config.dashboard.client_contacts and g.accounts and page_rows:
+                call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
+                             if web_asset else data)
+                # Another person can save an entry while this page is read. Take the time again.
+                dashboard_calls.attach(config, users, db, call_data, page_rows, datetime.now(timezone.utc))
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         # Older Coverage links use applicability. Keep the finding filter separate on round trips.
@@ -1318,6 +1320,22 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             )
         page = min(page, total_pages)
         groups = _finding_groups(page_rows, data["inventory"])
+        # A retained finding can outlive both the scanned client and its profile.
+        names = [group["name"] for group in groups if group["name"]]
+        scanned = (scanned_client_keys(config.database_path, data["successful"]["run_id"], names)
+                   if names and data["successful"] else set())
+        for group in groups:
+            name = group["name"]
+            if not name:
+                continue
+            try:
+                key = client_key(name)
+            except ConfigurationError:
+                continue
+            if name.casefold() in scanned or (
+                config.managed_inventory and (config.inventory_directory / f"{key}.client").is_file()
+            ):
+                group["profile"] = url_for("client_inventory.detail", key=key, name=name)
         previous_url = findings_url(page=str(page - 1)) if page > 1 else None
         next_url = findings_url(page=str(page + 1)) if page < total_pages else None
         coverage_counts = Counter(row["coverage"] for row in data["coverage"])
@@ -1353,9 +1371,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
         cursor = _text(request.args, "before")
         if cursor and (not cursor.isascii() or not cursor.isdigit() or not 1 <= int(cursor) <= 2**63 - 1):
             abort(400)
-        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=200, before_event_id=int(cursor) if cursor else None)
-        return render_template("history.html", rows=rows, asset_id=asset_id, cve_id=cve_id,
-                               next_cursor=rows[-1]["event_id"] if len(rows) == 200 else None)
+        rows = store.history(asset_id=asset_id or None, cve_id=cve_id or None, limit=201, before_event_id=int(cursor) if cursor else None)
+        return render_template("history.html", rows=rows[:200], asset_id=asset_id, cve_id=cve_id,
+                               next_cursor=rows[199]["event_id"] if len(rows) > 200 else None)
 
     @app.get("/event/<int:event_id>")
     @requires("view")
@@ -1643,7 +1661,7 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return f"{n} {noun}{'' if n == 1 else 's'}"
 
         try:
-            if action in {"client_restore_started", "role_delete", "update_request", "cve_refresh_requested",
+            if action in {"client_restore_started", "role_delete", "update_request", "remove_version", "cve_refresh_requested",
                           "finding_dismissed", "finding_reopened", "backup_download", "backup_download_requested"}:
                 return detail
             if action == "audit_export":
@@ -1689,7 +1707,9 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
                     parts.extend((count(data["results"], "result"), count(data["errors"], "error")))
             else:
                 parts = [data["client"] or "Unassigned"]
-                if action in {"client_deleted", "client_restored"}:
+                if action.startswith("contact_"):
+                    parts.append(data["cve"])
+                elif action in {"client_deleted", "client_restored"}:
                     parts.append(count(data["files"], "file"))
                 elif action in {"inventory_saved", "inventory_removed"}:
                     rows = count(data["row_count"], "row")

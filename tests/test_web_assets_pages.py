@@ -1229,3 +1229,38 @@ def test_bulk_controls_are_revealed_only_by_the_bulk_script(web):
     assert ".js .bulk-select-controls" not in css
     script = (static / "web-assets.js").read_text(encoding="utf-8")
     assert re.search(r'update\(\);\s*\n\s*form\.dataset\.bulkReady\s*=\s*"true";\s*\n\s*\}', script)
+
+
+def test_review_total_counts_all_saved_entries_on_every_tab(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    seed_detection(config, run=RUN, reviews=[{"asset_id": f"entry-{i}"} for i in range(1001)])
+    for path in ("", "/sites", "/products", "/detection", "/report"):
+        text = client.get(f"/web-assets{path}?client=Acme").text
+        assert "1001 to review" in tab_markup(text)
+        if not path:
+            assert "Review 1001 detection entries" in text
+        if path == "/detection":
+            assert "No detection job in recent history." in text
+            assert "1001 entries need review" in text
+            assert "Showing the first 1,000 of 1,001 saved entries." in text
+            assert "entry-999" in review_table(text) and "entry-1000" not in text
+
+
+def test_switcher_states_how_many_saved_clients_are_shown(web):
+    config, _, _, client = web
+    assert save(client).status_code == 303
+    for number in range(8):
+        name = f"Site {number}"
+        web_assets.save_allowlist(paths(config, name)[0], {"client": name, "assets": []})
+    text = client.get("/web-assets/sites?client=Acme").text
+    assert "Showing 8 of 9 saved clients." in text
+
+
+def test_confidence_choices_count_valid_values_after_repeats(web):
+    from werkzeug.datastructures import MultiDict
+
+    query = MultiDict([("conf", "low")] * 8 + [("conf", "high")])
+    assert dashboard_web._filter_args(query, set(), set())["conf"] == {"low", "high"}
+    for redirect in (dashboard_web._legacy_product_params, dashboard_web._passthrough_query):
+        assert redirect(query)["conf"] == ["low", "high"]

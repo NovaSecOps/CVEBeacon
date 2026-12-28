@@ -273,6 +273,20 @@ and people's decisions remain in their respective databases. Run a fresh
 scan and make a new decision to dismiss a finding again. An automatic
 rollback preserves the previous work lists.
 
+[Client contacts](DASHBOARD.md#client-contacts) are off by default. They show
+who contacted each client about a CVE. Entries travel with the account database,
+including in compressed and imported backups. Dashboard restore keeps live
+entries. Command-line restore can replace them with the saved copy and lose
+newer entries. Keep the safety backup. After restoring scan history, run a
+new scan. Earlier contacts stay in Audit and do not become current again.
+Restoring an archived client also requires a fresh scan.
+
+Keep a verified backup before switching versions. Remove `client_contacts`
+from `[dashboard]` before using version 0.9.0. It does not recognize the
+setting. It preserves entries and lists them as **Other recorded action**
+in Audit. When you upgrade and enable client contacts again, Findings
+checks the latest matches.
+
 ### What happens to managed files
 
 The restore command and the Backups page replace the private `inventories/` directory

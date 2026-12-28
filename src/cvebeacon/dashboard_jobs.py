@@ -76,7 +76,7 @@ OPERATION_LABELS = {
     "watch-evaluate": "Evaluate every stored CVE",
     "watch-notify": "Deliver pending alerts",
     "watch-retry-failed": "Retry failed deliveries",
-    "watch-retry-ambiguous": "Retry ambiguous deliveries",
+    "watch-retry-ambiguous": "Retry Unsure deliveries",
     "watch-run": "Watch run",
     "run": "Run scan and watch together",
     "notify-test": "Send channel test",
@@ -342,12 +342,15 @@ class JobStore:
     def recent(self, limit: int = MAX_HISTORY) -> tuple[Job, ...]:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_JOBS:
             raise ValueError("invalid job history limit")
-        return tuple(
-            self._job(row)
-            for row in self._rows(
-                "SELECT * FROM dashboard_job ORDER BY id DESC LIMIT ?", (limit,)
-            )
-        )
+        if limit == MAX_HISTORY:
+            # Retention applies to completed jobs. Active jobs have their own slots.
+            sql = """SELECT * FROM dashboard_job WHERE status IN ('queued','running')
+                     OR id IN (SELECT id FROM dashboard_job
+                               WHERE status IN ('succeeded','failed','cancelled')
+                               ORDER BY id DESC LIMIT ?) ORDER BY id DESC"""
+        else:
+            sql = "SELECT * FROM dashboard_job ORDER BY id DESC LIMIT ?"
+        return tuple(self._job(row) for row in self._rows(sql, (limit,)))
 
     def active(self) -> tuple[Job, ...]:
         return tuple(

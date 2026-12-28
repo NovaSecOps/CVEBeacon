@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% set nav_active = 'updates.index' %}
+{% from 'ui.html' import page_header, button, link_button, callout %}
+{% block title %}Remove version {{ row.version }} · CVEBeacon{% endblock %}
+{% block content %}
+{{ page_header('Remove version ' ~ row.version ~ '?') }}
+{% call callout('danger', 'This cannot be undone') %}
+<p>The updater will remove the program folder <code class="break">releases/{{ row.version }}</code> and everything in it. Estimated space freed: {{ row.bytes|filesizeformat(true) }} ({{ row.bytes }} bytes).</p>
+<p>The updater checks the folder again before removal. It removes links without following them to files outside the folder.</p>
+<p>A cron entry, service or script of your own that names this folder stops working. Point it to <code>current</code> first.</p>
+<p>Client data, backups and update snapshots stay in place. To go back with a snapshot, reinstall the matching version first.</p>
+{% endcall %}
+<form method="post" class="stack">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ row.version }}">
+<div class="form-actions">{{ button('Remove version ' ~ row.version, kind='danger', name='confirm', value=row.version) }}
+{{ link_button('Keep version', url_for('updates.index'), kind='secondary') }}</div>
+</form>
+{% endblock %}

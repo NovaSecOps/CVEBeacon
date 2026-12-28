@@ -566,7 +566,7 @@ def test_report_stops_at_the_scoped_findings_cap(seeded, monkeypatch):
         return original(record)
 
     monkeypatch.setattr(tech_report, "_finding", record_decode)
-    notice = "Results were truncated at 2 findings; narrow the window or filters."
+    notice = "Showing results from 2 of 6 findings. Narrow the site or technology filters."
     assert notice in page(seeded, window="all").text
     assert decoded == [id_for(1), id_for(1)]
     result = export(seeded, window="all")
@@ -2379,3 +2379,33 @@ def test_report_with_unreadable_managed_inventory(seeded, printable):
     for claim in ("Not monitored ·", " not monitored", "Ready to add", "not covered by CVE scans",
                   "add technologies to inventory"):
         assert claim not in text
+
+
+@pytest.mark.parametrize("view", ["site", "tech"])
+def test_scoped_limit_is_inclusive_for_reports_and_products(seeded, monkeypatch, view):
+    two_technologies(seeded[0])
+    full = export(seeded, window="all")
+    total = sum(row["current_count"] for row in full.json["technologies"])
+    monkeypatch.setattr(tech_report, "FINDINGS_CAP", total)
+    result = export(seeded, window="all")
+    assert "X-CVEBeacon-Report-Truncated" not in result.headers
+    assert result.json["technologies"] == full.json["technologies"]
+    assert "Coverage unknown" not in products_page(seeded, view=view)
+    monkeypatch.setattr(tech_report, "FINDINGS_CAP", total - 1)
+    expected = f"Showing results from {total - 1} of {total} findings."
+    assert expected in products_page(seeded, view=view)
+    assert expected in page(seeded, window="all", view=view).text
+    assert expected in export(seeded, "csv", window="all").headers["X-CVEBeacon-Report-Notices"]
+
+
+def test_export_detail_limit_is_counted_in_every_format(seeded, monkeypatch):
+    monkeypatch.setattr(tech_report, "EXPORT_CVES", 2)
+    assert "Exports include the first 2 of 3 matching CVE entries." in page(seeded).text
+    notice = "Showing 2 of 3 matching CVE entries."
+    assert notice in export(seeded).json["notices"]
+    assert notice in export(seeded, "csv").headers["X-CVEBeacon-Report-Notices"]
+    book = load_workbook(BytesIO(export(seeded, "xlsx").data))
+    try:
+        assert ("Notices", notice) in book["Technologies"].iter_rows(max_col=2, values_only=True)
+    finally:
+        book.close()

@@ -14,13 +14,14 @@ from operator import itemgetter
 from pathlib import Path
 import sqlite3
 
-from .applicability import UNIDENTIFIED_REASON, known_version
+from .applicability import UNIDENTIFIED_REASON, VERSION_UNKNOWN_REASON, known_version
 from .clients import MAX_CLIENT_FINDINGS, ScanInfo, _latest_successful_scan, _read
 from .identity import name_key
 from .models import score_or_none
 from .optional_sources import CVEDB_ONLY_REASON, OPTIONAL_SOURCES
 from .sources.osv import UNSUPPORTED_IDENTITY
 from .state import _LISTS
+from .version_warnings import VersionWarnings
 from .web_inventory import WEB_ASSET_ID
 
 PAGE_SIZE = 50
@@ -297,7 +298,7 @@ def _past_events(db, snapshot, key, group, recorded):
         yield finding, asset, first, score, cisa, eu, None, reason, origin
 
 
-def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False):
+def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=False, warnings=None):
     """Use the client and asset indexes to process just one client at a time."""
     group = {}
     excluded = set()
@@ -358,6 +359,9 @@ def _observations(db, snapshot, key, cvedb, lists, *, earlier=False, monthly=Fal
             if missing.isdisjoint(lists | CORE) and all(values[source] is False for source in lists):
                 exploited = False
         finding.observe(first, score, exploited)
+        if warnings and asset in warnings.by_asset and reason == VERSION_UNKNOWN_REASON:
+            warnings.by_asset[asset].add_priority(finding.cve or finding.advisory, exploited is True,
+                                                  score if score_or_none(score) is not None else -1)
 
     # Only the newest successful run keeps its details. Monthly reports use
     # durable events on both sides, even before the next scan drops those rows.
@@ -463,7 +467,20 @@ def _reason(asset, old, new):
 
 def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
     before, hidden_then = _observations(db, old, key, cvedb, lists, earlier=True, monthly=monthly)
-    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly)
+    reminders = VersionWarnings()
+    if monthly and limit and key in new.names:
+        for identity, payload in db.execute(
+            """SELECT a.asset_id,a.payload_json FROM scan_asset_clients c
+               CROSS JOIN scan_assets a USING(run_id,asset_id)
+               WHERE c.run_id=? AND c.client_key=? AND json_valid(a.payload_json)""", (new.run.run_id, key)
+        ):
+            item = new.assets[identity]
+            if not item.commit and not known_version(item.version):
+                asset = json.loads(payload).get("asset")
+                if (isinstance(asset, dict) and asset.get("asset_id") == identity
+                        and isinstance(asset.get("client"), str) and asset["client"].casefold() == key):
+                    reminders.register(asset, empty=item.empty)
+    after, hidden_now = _observations(db, new, key, cvedb, lists, monthly=monthly, warnings=reminders)
     end = "later" if monthly else "latest"
     then, now = key in old.names, key in new.names
     groups = {"New": [], "Still found": [], "No longer found": [], "Not compared": []}
@@ -524,6 +541,7 @@ def _compare(db, key, old, new, gaps, limit, cvedb, lists, exclusions, monthly):
         if items:
             sections.append(dict(title=title, total=len(items), rows=rows))
     return dict(name=new.names.get(key) or old.names[key], sections=sections,
+                reminders=reminders.rows(), reminder_count=len(reminders.groups),
                 then=_counts(before, old, key) if then else None, now=_counts(after, new, key) if now else None,
                 added=added, gone=gone, held=held, comparable=then and now,
                 gaps=len(gaps), unchecked=nsmallest(limit, gaps.items()))

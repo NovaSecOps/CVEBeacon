@@ -762,3 +762,40 @@ def test_pending_inventory_renders_home_error_after_account_database_disappears(
     assert response.status_code == 503
     assert "This request could not be completed" in response.text
     assert marker.exists()
+
+
+def test_history_only_links_to_nonempty_pages_with_tied_times(setup):
+    _, store, client = setup
+    item = result()
+    identifiers = [f"CVE-2026-{n}" for n in range(1000, 1201)]
+    store.record_scan([replace(item, findings=tuple(
+        replace(item.findings[0], vulnerability=Vulnerability(identifier)) for identifier in identifiers
+    ))])
+    first = client.get("/history?asset=a").text
+    second = client.get("/history?asset=a&before=2").text
+    assert "Older events" in first and "Older events" not in second
+    assert re.findall(r'data-label="Advisory">(.*?)<', first + second) == identifiers[::-1]
+    assert "Older events" not in client.get("/history?asset=a&before=201").text
+
+
+def test_source_status_uses_latest_run_when_completion_times_tie(setup):
+    _, store, _ = setup
+    first = result(text="First")
+    second = result(text="Second")
+    store.record_scan([first])
+    store.record_scan([second])
+    with store.transaction() as db:
+        db.execute("UPDATE runs SET completed_at='2026-02-01T10:00:00+00:00'")
+    assert [row["message"] for row in cli._source_status(store)] == ["Second"]
+
+
+def test_home_discloses_recent_sample_and_line_limits(setup, monkeypatch):
+    _, store, client = setup
+    monkeypatch.setattr("cvebeacon.state.RECENT_ROW_LIMIT", 21)
+    item = result()
+    store.record_scan([replace(item, findings=tuple(
+        replace(item.findings[0], vulnerability=Vulnerability(f"CVE-2026-{n}")) for n in range(1000, 1022)
+    ))], channels=("mail",))
+    text = client.get("/").text
+    assert "Up to 20 lines from the latest 21 of 22 changes." in text
+    assert "Up to 20 lines from the latest 21 of 22 deliveries." in text

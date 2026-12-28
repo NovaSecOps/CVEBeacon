@@ -160,11 +160,14 @@ From **Home** or **Clients**, open **Client progress**. For yesterday, enter
 yesterday's UTC date and choose **Compare**. Check both times. The earlier
 scan is the last successful one on or before that date. The default is 30 days.
 Open a client with **New** entries. Check affected versions, known exploitation
-and severity before calling. [Dismiss](#keep-a-checked-finding-off-the-work-list)
+and severity before contacting the client. [Dismiss](#keep-a-checked-finding-off-the-work-list)
 only after checking the finding. On the command line, match `cvebeacon history`
 asset IDs to the **Findings** sheet in the scan workbook.
 
 Choose **Last month** to report on the previous calendar month in UTC.
+For another month, select **Report month** or type `YYYY-MM`, then choose
+**View month**. This keeps the selected client. **Compare on or before**
+instead compares the chosen date with the most recent successful scan.
 **Earlier** is the last successful scan before the month began. **Later**
 is the last successful scan in the month. If there was no earlier scan,
 the report starts with the month's first successful scan. It shows no
@@ -229,8 +232,9 @@ Use the browser's Print command to print or save as PDF.
 
 ### Monthly client workbooks
 
-In **Client progress**, choose **Last month**, open a client and choose
-**Download Excel**. The **Summary** fits on one printed page. **Advisories**
+In **Client progress**, choose a finished month. Select **Excel** beside a
+client or **Download Excel** on the client's page. Each file covers one client.
+The **Summary** fits on one printed page. **Advisories**
 shows up to 100 entries per group and three asset examples per status.
 Each example includes the product and installed version when recorded,
 as on the page and in print. Earlier-only findings show the earlier software.
@@ -239,6 +243,13 @@ as on the page and in print. Earlier-only findings show the earlier software.
 the asset. The saved CVSS score and KEV status stay with the advisory
 when you assign an asset, rename a client or move the asset. Incomplete
 checks belong to the client that had the asset at the time of the scan.
+
+On **Advisories**, **Version unknown** lists up to 100 products without
+a version in the later scan. It shows up to three recorded sites per product,
+possible CVEs, the known exploited count when available and up to three
+CVEs to check first. Rows from web snapshots count as sites but have no site
+name here. Ask the client for the installed version. A detection
+that never entered a scan does not appear in a monthly workbook.
 
 For all clients, run this from the quick start data folder.
 
@@ -261,10 +272,11 @@ sharing that file alone. Nothing is sent automatically.
 `cvebeacon-clients-YYYY-MM.zip` contains one workbook per named client in
 either scan, even with no findings. Check the list against your clients.
 Exit `0` means the ZIP was written. Check every workbook for findings before
-you send it. **Reports with incomplete comparisons or shortened lists** flags
-a comparison starting within the month, a client in only one scan,
-incomplete checks, **Not compared** entries or
-shortened advisory or asset lists. **None** says nothing about exposure.
+you send it. **Incomplete comparisons** names clients with incomplete checks,
+**Not compared** entries, results in only one scan or a comparison starting
+within the month. **Shortened lists** names clients whose advisory, asset
+or incomplete check lists were cut short. A client can appear on both lines.
+**None** says nothing about exposure.
 When the current inventory can be read, the command also names clients
 in the ZIP who are no longer in that inventory. Exit `4` means there were too
 few successful scans or no named clients, so no ZIP was written. Exit `2` means the command failed.
@@ -553,6 +565,15 @@ cvebeacon asset asset-001
 
 These commands print JSON and do not mutate scheduled finding fingerprints or notification delivery state. Manual investigation therefore cannot suppress a later monitoring alert.
 
+### Coordinate client contacts
+
+[Client contacts](DASHBOARD.md#client-contacts) are off by default. Enable them
+to see who is contacting each client on **Findings**. Choose **Client contacted**
+once the client has been told by phone or email. You can record it later.
+For each CVE, **Contacted** covers one client and **Reported** covers all clients.
+A contact does not confirm a fix. It leaves alerts, work lists, risk totals,
+ticket text and client reports unchanged.
+
 ### Keep a checked finding off the work list
 
 On **Findings**, select **Dismiss**. Give a reason, explain it in one line
@@ -721,7 +742,7 @@ cvebeacon source-status
 
 With an inventory, `doctor` shows scan history size, free disk space and estimated monthly growth under `space`. The time left covers history alone. Free up space if the next full backup cannot fit or less than a month remains. This warning leaves the exit code unchanged.
 
-`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
+`doctor --live` also performs a bounded query against enabled public sources without committing scan state and returns a nonzero status if any check fails. Without an inventory, `doctor` checks the watch deployment instead: configuration, the watch and state data directories, watch database, channels, sources and the native schedule; it says that inventory checks are skipped and exits nonzero only for a real problem. `doctor` also stops with code `2` when an installed Extensions or Automation package does not match the Core version. `source-status` reports the latest persisted scan’s per-asset source outcome, including failed refreshes. When completion times tie, source status and the weekly coverage chart use the scan recorded last. An incomplete scan is recorded with run status `failed` and retains its source-health evidence and useful partial findings. Use `--verbose` for additional local diagnostics. Secrets and full webhook URLs are not printed.
 
 Common failures:
 
@@ -796,6 +817,27 @@ the failed and unsent events. Open **History** for individual details.
 
 ### Products without a version
 
+Open a client's inventory and look for **Version unknown**. It includes
+detected products before the first scan and distinguishes inferences.
+After a matching scan, follow the CVE links to check possible matches.
+Ask for the installed version, record it in inventory and scan again.
+In **Web assets**, the **Version unknown** notice appears on **Overview**
+and **Products**. Choose **Review products and sites** to see where versions
+are missing. Review mode can propose adding a product named directly
+without a version. Inference alone never offers an addition.
+
+In Off, Review or Auto, choose **Preview all eligible products without a
+version** on Products to check all sites for that client. Check the list,
+choose **Save to inventory**, then run an inventory scan. Auto can add
+products with a detected version. It leaves new unversioned managed rows
+to you because each site can add hundreds of possible matches to the scan
+database. Adding them can produce one alert line per product and client.
+
+After a manual or automatic removal, the next detection can bring a product
+back. This also applies if a replacement inventory omits it. Choose **Ignore**
+in Review to skip a proposal. If the version was unknown, finding a version
+allows Review to propose the product again or Auto to add it.
+
 When a missing version is the only reason for review, each product and client
 gets one summary line. Unassigned assets appear under **No client**. A
 summary might read
@@ -812,8 +854,12 @@ Later alerts cover new or materially changed findings and any outstanding
 delivery work. Other review reasons keep individual lines. The dashboard’s
 **Recent changes** and **Recent scan deliveries** link each summary
 to matching **Findings**. Each list examines up to 2,000 recent events or
-deliveries and displays up to 20 lines. At the limit, “at least” means the
-count covers only the records examined. **History** retains every event
+deliveries and displays up to 20 lines. On longer lists, Home shows the
+sample size and the total. At the limit, “at least” means the
+count covers only the records examined. On Home, changes of
+the same kind and risk for one advisory in one scan share a row. Open it for individual
+changes or choose **Current findings** for today's inventory. **Shown** counts
+only the changes in that group. **History** retains every event
 and delivery totals still count events. Watch rules and single-CVE statements are independent.
 
 ## 13. Automatic scheduling

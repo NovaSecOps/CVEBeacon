@@ -610,7 +610,7 @@ def test_pages_leave_missing_job_history_unavailable(ops, route, monkeypatch):
         assert response.status_code == (503 if route.endswith("/1") else 200)
     message = "Test history could not be read." if route == "/" else "Job history is unavailable"
     assert (message in response.text) == (not no_history)
-    assert "No detection job recorded yet" not in response.text
+    assert "No detection job" not in response.text
 
 
 def leave_hot_journal(path):
@@ -726,6 +726,16 @@ def test_operations_page_and_job_history_are_visible_with_view(ops):
     assert response.status_code == 200
     assert "Operations" in response.text
     assert client.get("/operations/jobs").status_code == 200
+
+
+def test_retry_explains_scope_and_duplicate_risk_before_controls(ops):
+    _, _, _, client = ops
+    login(client, "retrier")
+    card = client.get("/operations/").text.split("Retry deliveries")[1].split("</section>")[0]
+    warning, forms = card.split("<form", 1)
+    assert "several CVEs" in warning and "may arrive twice" in warning
+    assert 'value="watch-retry-ambiguous"' in forms and "Retry Unsure deliveries" in forms
+    assert "Retry failed deliveries" in forms
 
 
 def test_each_operation_uses_its_declared_permission(ops):
@@ -1936,3 +1946,19 @@ def test_pause_wrong_configuration_or_direct_timer_is_refused(ops, monkeypatch):
     assert ">Pause</button>" not in page
     assert submit(client, url + "/pause").status_code == 400
     assert not direct.actions and not (config.database_path.parent / "schedule.json").exists()
+
+
+def test_active_jobs_do_not_displace_finished_history(tmp_path):
+    store = JobStore(tmp_path / "dashboard-jobs")
+    first = store.create("notify-test", "admin", ["notify-test", "mail"])
+    store.finish(first.id, "failed", exit_code=3)
+    store.clear_audit(first.id)
+    with closing(store._connect()) as db, db:
+        db.executemany(
+            """INSERT INTO dashboard_job(operation,status,started_by,created_at,log_path,argv)
+               VALUES('scan','succeeded','admin','2026-02-01T10:00:00Z',?,'[]')""",
+            [(f"job-{i}.log",) for i in range(2, 201)],
+        )
+    active = store.create("scan", "admin", ["scan"])
+    assert [job.id for job in store.recent()] == list(range(active.id, first.id - 1, -1))
+    assert store.recent(1) == (active,)

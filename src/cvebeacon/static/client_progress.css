@@ -1,4 +1,7 @@
 .progress-paper { display: none; }
+.progress-filter { align-items: center; }
+.progress-filter .field { flex: 0 1 21rem; min-width: 0; }
+.progress-excel { display: inline-flex; align-items: center; min-height: 40px; padding-inline: var(--space-2); }
 .progress-times, .progress-heading {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5);
 }
@@ -37,8 +40,7 @@
   .progress-table.review-table tbody td:first-child { display: block; text-align: left; }
   .progress-table.review-table tbody td:first-child::before { display: none; }
   .progress-table.review-table tbody td::before { align-self: center; max-width: 60%; overflow-wrap: normal; }
-  .progress-filter .field { flex: 1 1 10rem; min-width: 0; }
-  .progress-filter .form-actions { width: 100%; }
+  .progress-filter .field { flex-basis: 100%; }
   .progress-numbers dd { font-size: .9rem; }
 }
 @media print {

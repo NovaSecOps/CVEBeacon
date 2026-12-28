@@ -25,6 +25,7 @@ from .client_archive import (
 )
 from .clients import client_name, client_page
 from .dashboard import _old, _query_form, _report_inventory_stamp, _text, requires
+from .dashboard_home import HomeContextCache
 from .dashboard_ops import require_accounts, schedule_scan_state
 from .errors import CVEBeaconError, ConfigurationError, InventoryValidationError, StateError
 from .inventory import SUPPORTED_FORMATS, load_inventory
@@ -38,7 +39,8 @@ from .managed_inventory import (
     read_profiles, read_unassigned_inventory, versions,
 )
 from .private_storage import private_directory
-from .web_inventory import MAX_BYTES, _unreadable_snapshot, read_bytes, read_web_snapshot
+from .version_warnings import inventory_warnings
+from .web_inventory import MAX_BYTES, _unreadable_snapshot, decode_json, read_bytes, read_web_snapshot
 from .watch.users import UserStore
 
 UPLOAD_REQUEST_BYTES = MAX_BYTES + 64 * 1024
@@ -307,6 +309,7 @@ def create_blueprint(config):
     bp.add_app_template_filter(inventory_owner)
 
     pending_uploads = PendingPreviews()
+    warning_cache = HomeContextCache()
     saving = set()
     saved_results = OrderedDict()
     pending_restores = PendingPreviews()
@@ -358,6 +361,46 @@ def create_blueprint(config):
     def detail_url(key, profile, **kwargs):
         return url_for(".detail", key=key, name=profile["name"], **kwargs)
 
+    def version_warnings(client, assets, revision, scan):
+        from .dashboard_web import _file_revision, _review_metadata
+        from .tech_report import match_products
+        from .web_inventory_actions import snapshot_index
+
+        try:
+            allowlist, output = web_assets.read_paths(config, client)
+            # The saved sites can spell the client with other capitals than the inventory.
+            owner = web_assets.read_allowlist(allowlist, client)[0]["client"]
+        except (CVEBeaconError, OSError, ValueError):
+            return inventory_warnings(config, client, assets, [], {}, scan)
+        review = output.with_name(output.name + ".review.json")
+        manifest = output.with_name(output.name + ".manifest.json")
+        snapshots_on = config.inventory is not None and config.inventory.web_snapshots
+
+        def stamp():
+            return (client, owner, revision, scan and scan.run_id, config.vulncheck_active(), config.cvedb_active(),
+                    _file_revision(review), snapshots_on and (_file_revision(output), _file_revision(manifest)))
+
+        def build():
+            products, targets = [], {}
+            try:
+                products, _, _ = _review_metadata(decode_json(read_bytes(review)), owner)
+            except (CVEBeaconError, OSError, TypeError, ValueError, KeyError):
+                pass
+            if products:
+                snapshots = {}
+                if snapshots_on:
+                    try:
+                        snapshots = snapshot_index(owner, *read_web_snapshot(output, preserve_client=True))
+                    except (CVEBeaconError, OSError, ValueError):
+                        pass
+                targets = match_products(owner, products, snapshots, assets)
+            return inventory_warnings(config, client, assets, products, targets, scan)
+
+        try:
+            return warning_cache.get(stamp, build)
+        except (CVEBeaconError, OSError, TypeError, ValueError, KeyError):
+            return inventory_warnings(config, client, assets, [], {}, scan)
+
     def render_detail(
         key, profile, *, error=None, notice=None, status=200, pasted_text="", paste_format="csv",
         unassigned=False,
@@ -407,8 +450,11 @@ def create_blueprint(config):
             scan, summaries, status_info, counts = None, (), {}, None
         else:
             scan, summaries, _, status_info, counts = client_results(config, limit=1, name=profile["name"])
+        revision = _revision(data)
+        reminders, reminder_count = ([], 0) if unassigned else version_warnings(
+            profile["name"], assets, revision, scan)
         last_saved = _saved_at(path) if count is not None else None
-        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"], _revision(data))
+        upload = (_users().latest_inventory_upload(key, "" if unassigned else profile["name"], revision)
                   if last_saved and g.accounts else None)
         # A backup restore rewrites managed files but can preserve the live account audit.
         generation = _saved_at(shodan_internetdb.restore_generation_path(config)) if last_saved else None
@@ -462,7 +508,7 @@ def create_blueprint(config):
             current_count=counts[profile["name"].casefold()] if counts is not None else None,
             summary=summaries[0] if summaries else None, count=count, assets=display_assets, upload=upload,
             last_saved=upload[1] if upload else last_saved, restored=restored or (upload and upload[2]),
-            web_asset_count=web_asset_count,
+            web_asset_count=web_asset_count, reminders=reminders, reminder_count=reminder_count,
             web_key=web_assets.client_key(profile["name"]),
             exposure_link=bool(
                 shodan_internetdb.live_global_enabled(config)
@@ -475,7 +521,7 @@ def create_blueprint(config):
             upload_open=count is None or "update" in request.args or request.endpoint in {
                 "client_inventory.upload", "client_inventory.review", "client_inventory.inventory_review",
             },
-            revision=_revision(data), present=data is not None and not read_only, read_only=read_only,
+            revision=revision, present=data is not None and not read_only, read_only=read_only,
             is_unassigned=unassigned, detail_href=detail_href, download_href=download_href,
             change_href=change_href, upload_href=upload_href, all_inventory_url=url_for(".index"),
             row_page=row_page, row_pages=row_pages,

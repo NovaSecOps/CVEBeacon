@@ -1004,7 +1004,8 @@ def test_checkbox_edits_survive_a_preset_with_an_unfinished_mapping(accounts, pr
     assert retry["g0_web_snapshots"] == "true" and retry["g0_web_snapshots_on"] == "yes"
 
 
-def test_locked_boolean_cannot_be_checked_by_a_forged_form(accounts):
+@pytest.mark.parametrize("key", ["secure_cookie", "client_contacts"])
+def test_locked_boolean_cannot_be_checked_by_a_forged_form(accounts, key):
     from cvebeacon import dashboard
 
     path = _write_config(accounts)
@@ -1012,8 +1013,8 @@ def test_locked_boolean_cannot_be_checked_by_a_forged_form(accounts):
     set_role(accounts[1], "dashboard-editor", {"view", "edit_dashboard"})
     login(client)
     data = _form_data(client.get("/config/dashboard").text)
-    assert "g0_secure_cookie_on" not in data
-    data["g0_secure_cookie_on"] = "yes"
+    assert f"g0_{key}_on" not in data
+    data[f"g0_{key}_on"] = "yes"
     assert client.post("/config/dashboard", data=data).status_code == 403
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
-from html import escape
+from html import escape, unescape
 from io import BytesIO
 import json
 from pathlib import Path
@@ -227,6 +227,40 @@ def test_known_cve_links_to_exact_stored_findings_for_all_clients(watch):
     forbidden = app.test_client()
     login(forbidden, "nobody")
     assert forbidden.get("/watch/cve/" + cve).status_code == forbidden.get(link[1]).status_code == 403
+
+
+def test_matching_clients_link_to_one_scan_and_exact_cve_then_profile(watch):
+    from test_client_progress import result
+
+    config, _, _, app, client = watch
+    cve = "CVE-2026-0001"
+    name = "Zürich / A+B & 室 #1?"
+    state = StateStore(config.database_path)
+    state.record_scan([result("previous", cve, client=name)])
+    state.record_scan([*(result(f"box-{n}", cve, client=f"Studio {n:03}") for n in range(100)),
+                       result("target", "?" + cve, cve + "0", client=name)])
+    login(client, "reader")
+    path = "/watch/cve/" + cve + "?client=Studio+001&unassigned=yes"
+    first = client.get(path).text.split('id="clients"')[1].split("</section>")[0]
+    assert first.count('href="/findings?') == 101  # All clients and the first 100 matches.
+    more = unescape(re.search(r'href="([^"]+)">Next clients', first)[1])
+    assert "client=Studio+001" in more and "unassigned=yes" in more
+    second = client.get(more).text.split('id="clients"')[1].split("</section>")[0]
+    assert escape(name) in second and "Next clients" not in second
+    back = unescape(re.search(r'href="([^"]+)">Previous clients', second)[1])
+    assert "Studio 099" in client.get(back).text
+    link = unescape(re.search(r'<li>.*?href="([^"]+)"', second, re.S)[1])
+    findings = client.get(link).text
+    assert "of 1 matching finding" in findings and "target" in findings and "Needs review" in findings
+    assert "box-0" not in findings and "previous</" not in findings and cve + "0" not in findings
+    heading = findings.split('class="product-group finding-group"')[1].split("</summary>")[0]
+    profile = unescape(re.search(r'href="([^"]+)"', heading)[1])
+    page = client.get(profile)
+    assert page.status_code == 200 and escape(name) in page.text
+    denied = app.test_client()
+    login(denied, "nobody")
+    for url in (path, more, link, profile):
+        assert denied.get(url).status_code == 403
 
 
 def seed_explorer_clients(config):
@@ -1049,7 +1083,7 @@ def test_cve_detail_deliveries_survive_notice_history(watch):
     assert response.status_code == 200
     assert "No deliveries recorded." not in response.text
     assert "hook: Waiting" in response.text
-    assert "Additional channel deliveries are not shown." not in response.text
+    assert "channel deliveries." not in response.text
 
 
 def test_cve_detail_bounds_channel_overflow(watch):
@@ -1069,7 +1103,7 @@ def test_cve_detail_bounds_channel_overflow(watch):
     assert response.status_code == 200
     assert "channel-19: Sent" in response.text
     assert "channel-20: Sent" not in response.text
-    assert "Additional channel deliveries are not shown." in response.text
+    assert "Showing 20 of 26 channel deliveries." in response.text
 
 
 def test_cve_detail_notice_query_is_bounded_by_the_rendered_trail(
@@ -1351,11 +1385,11 @@ def test_alert_delivery_states_are_independent_of_report_marks(watch, monkeypatc
     with store.transaction() as db:
         db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
                        [(event.id, str(i), "sent", NOW.isoformat()) for i in range(21)])
-    assert "Additional channel deliveries are not shown." in cell() and "Sent" not in cell()
+    assert "Sent" in cell() and "Unsure" not in cell()
     assert "Latest recorded failure" not in cell()
     with store.transaction() as db:
         db.execute("UPDATE watch_delivery SET status='failed' WHERE event_id=? AND channel='0'", (event.id,))
-    assert "Latest recorded failure in partial results 2026-11-03 12:00 UTC" in cell()
+    assert "1 of 21 failed" in cell() and "Latest recorded failure 2026-11-03 12:00 UTC" in cell()
 
 
 def test_alert_failure_time_uses_only_matching_channel_states(watch):
@@ -1571,6 +1605,23 @@ def test_delivery_table_includes_report_notices(watch):
     assert "Home and Alerts exclude report notices." in text
 
 
+def test_delivery_channels_show_current_state_alongside_failed_history(watch):
+    config, _, store, app, client = watch
+    channel, = config.watch.channels
+    channels = (channel, replace(channel, name="weekend", enabled=False))
+    app.extensions[dashboard_watch.STATE_KEY]["config"] = replace(config, watch=replace(config.watch, channels=channels))
+    with store.transaction() as db:
+        db.execute("UPDATE watch_delivery SET status='failed', channel='former'")
+    login(client, "reader")
+    table = client.get("/watch").text.split("Channel delivery health", 1)[1].split("</table>")[0]
+    rows = {name: row for row in table.split("</tr>") for name in ("hook", "weekend", "former")
+            if f'data-label="Channel">{name}' in row}
+    assert "Enabled" in rows["hook"] and "Disabled" in rows["weekend"]
+    assert "No longer configured" in rows["former"]
+    assert 'data-label="Failed">0<' in rows["weekend"]
+    assert f'data-label="Failed">{store.delivery_status()[0].failed}<' in rows["former"]
+
+
 def test_watch_off_hides_unavailable_jobs(watch, monkeypatch):
     from cvebeacon import scheduling
     from test_dashboard_operations import fake_scheduler
@@ -1595,3 +1646,35 @@ def test_watch_off_hides_unavailable_jobs(watch, monkeypatch):
         assert "Source presence" in text
         assert "Fetch or refresh" not in text and "Deliver now" not in text
     app.extensions["dashboard_jobs"].shutdown()
+
+
+def test_cve_event_sample_counts_only_alerts_and_links_to_all_pages(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    cve = "CVE-2026-0001"
+    with store.transaction() as db:
+        db.executemany("INSERT INTO watch_event(rule,cve_id,kind,reasons_json,occurrence,initial,created_at) "
+                       "VALUES(?,?,'match','[]',?,0,?)",
+                       [(f"sample-{n}", cve, str(n), NOW.isoformat()) for n in range(50)])
+    detail = client.get(f"/watch/cve/{cve}").text
+    assert "Showing the latest 50 of 51 alerts." in detail
+    assert f'href="/watch/events?cve={cve}"' in detail
+    pages = [client.get(f"/watch/events?cve={cve}&page={page}").text for page in (1, 2)]
+    assert re.findall('data-label="Rule">(.*?)<', "".join(pages)) == [
+        *(f"sample-{n}" for n in reversed(range(50))), "all"]
+
+
+def test_alert_summary_includes_failure_after_twenty_channels(watch):
+    _, _, store, _, client = watch
+    login(client, "reader")
+    cve = "CVE-2026-0001"
+    event = store.events(cve=cve)[0]
+    with store.transaction() as db:
+        db.execute("DELETE FROM watch_delivery WHERE event_id=?", (event.id,))
+        db.executemany("INSERT INTO watch_delivery(event_id,channel,status,updated_at) VALUES(?,?,?,?)",
+                       [(event.id, f"mail-{n:02}", "failed" if n == 20 else "sent", NOW.isoformat())
+                        for n in range(21)])
+    text = client.get(f"/watch/events?cve={cve}").text
+    assert "1 of 21 failed" in text and "20 of 21 sent" in text
+    assert "Latest recorded failure 2026-11-03 12:00 UTC" in text
+    assert "Showing 20 of 21 channel deliveries." in client.get(f"/watch/cve/{cve}").text

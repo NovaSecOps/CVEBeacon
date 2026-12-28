@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from 'ui.html' import page_header, card, callout, button %}
+{% from 'ui.html' import page_header, card, callout, button, table_wrap %}
 {% macro recovery_advice() %}<p>If the updater is running, wait. Run <code>cvebeacon update recover</code> only if no updater is running. You need administrator access.</p>{% endmacro %}
 {% block title %}Updates · CVEBeacon{% endblock %}
 {% block content %}
@@ -12,7 +12,7 @@
 {% if notice %}{% call callout('warning', 'This installation cannot use the updater') %}<p>{{ notice }} See the <a href="https://github.com/NovaSecOps/CVEBeacon/blob/main/docs/UPGRADING.md">upgrade instructions</a>.</p>{% endcall %}{% endif %}
 {% call card('Current status', 'The version this installation runs and what the last release check found.') %}
 <p>Current version: <strong>{{ current }}</strong></p>
-{% if status.last_update %}{% for key, label in [('snapshots', 'Snapshots kept'), ('releases', 'Release directories')] %}{% if key in status.last_update %}<p>{{ label }}: {{ status.last_update[key] }}</p>{% endif %}{% endfor %}{% endif %}
+{% if status.last_update %}{% for key, label in [('snapshots', 'Snapshots kept'), ('releases', 'Release directories')] %}{% if key in status.last_update %}<p>{{ label }}: {{ status.last_update[key] }} (at last update)</p>{% endif %}{% endfor %}{% endif %}
 {% if status.disk_hint %}<p>{{ status.disk_hint }}</p>{% endif %}
 {% if status.generic %}<p>{{ status.generic }}</p>{% endif %}
 <p>Available version: {{ status.available or 'No newer version found yet' }}</p>
@@ -34,7 +34,9 @@
 {% if accounts and current_user.is_admin and enabled %}
 {% call card('Administrator actions') %}
 <form method="post" action="{{ url_for('updates.check_now') }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="form-actions">{{ button('Check for updates', kind='secondary') }}</div></form>
-{% if damaged %}
+{% if removal %}
+{% call callout('info', 'Removal of ' ~ removal ~ ' is waiting') %}<p>Check the update service log if this request stays here.</p>{% endcall %}
+{% elif damaged %}
 {% call callout('warning', 'Check the update request') %}
 <p>CVEBeacon cannot read a valid request from <code>update-request.json</code> beside the configuration file. Leave it in place.</p>
 <p>Check the updater log. Starting the service can install a valid pending request. If no updater is running, an administrator can run <code>sudo systemctl start cvebeacon-update.service</code> to process the file. Check the result here before trying again.</p>
@@ -51,4 +53,25 @@
 {% endif %}
 {% endcall %}
 {% endif %}
+{% call card('Installed versions') %}
+{% if status.last_request and status.last_request.result == 'removed' and status.last_request.version %}<p>Last request: removed version {{ status.last_request.version }}.</p>{% endif %}
+{% if versions_warning %}<p>{{ versions_warning }}</p>{% endif %}
+{% if versions %}
+<p>{{ versions|length }} installed{% if not versions|selectattr('bytes', 'none')|list %} · {{ versions|sum(attribute='bytes')|filesizeformat(true) }} estimated disk use{% endif %}. Updates keep old program folders. You need the previous version to go back.</p>
+{% set can_remove = accounts and current_user.is_admin and enabled and not notice and not versions_warning %}
+{% call table_wrap('Installed program folders', 'compact-table', stacked=true) %}
+<thead role="rowgroup"><tr role="row">{% for label in ['Version', 'Date (UTC)', 'Size', 'Use'] + (['Action'] if can_remove else []) %}
+<th role="columnheader" scope="col"{% if label == 'Size' %} class="num"{% endif %}>{{ label }}</th>{% endfor %}</tr></thead>
+<tbody role="rowgroup">{% for row in versions %}
+<tr role="row"><td role="cell" data-label="Version" class="break">{{ row.version }}</td><td role="cell" data-label="Date (UTC)">{{ row.date }}</td>
+<td role="cell" data-label="Size" class="num">{{ row.bytes|filesizeformat(true) if row.bytes is not none else 'Unknown' }}</td><td role="cell" data-label="Use">{{ row.role }}</td>
+{% if can_remove %}<td role="cell" class="wide-cell">{% if row.release_id %}
+<form method="post" action="{{ url_for('updates.remove') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ row.version }}">
+{{ button('Review removal', kind='secondary', context=row.version) }}</form>
+{% endif %}</td>{% endif %}</tr>
+{% endfor %}</tbody>
+{% endcall %}
+<p class="muted">Kept includes adopted versions and folders that fail the removal checks. Removing a version keeps its snapshots. To go back with a snapshot, reinstall the matching version first.</p>
+{% endif %}
+{% endcall %}
 {% endblock %}

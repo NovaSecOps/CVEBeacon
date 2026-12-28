@@ -38,7 +38,7 @@ from .web_assets import (COMPANION_NOTICE, client_label,
                          paths, read_allowlist, read_paths, save_allowlist, validate_allowlist)
 from .web_assets_import import register as register_import
 from .web_inventory import (WebCoverage, decode_json, inferred_only, read_bytes, read_web_snapshot,
-                            technology_key, valid_npm_name, valid_web_text, web_decision)
+                            technology_key, unknown_release, valid_npm_name, valid_web_text, web_decision)
 
 _RUN_STATUSES = {"success", "partial", "failed", "no-usable-versions"}
 _RUN_STATE_LABELS = {
@@ -141,7 +141,7 @@ def section_tab_counts(config, client, *, output=None, document=None, ready_coun
         if ready_count is None:
             ready_count = _ready_product_count(
                 config, document.get("client", client), output, products)
-    counts["detection"] = len((reviews or [])[:1000])
+    counts["detection"] = len(reviews or [])
     counts["products"] = ready_count
     return counts
 
@@ -187,7 +187,7 @@ def _passthrough_query(values):
         if not value or len(value) > limit or any(ord(char) < 32 for char in value):
             continue
         result[name] = value
-    confidence = [value for value in values.getlist("conf")[:8] if value in _CONFIDENCE_CHOICES]
+    confidence = _confidence_choices(values)
     if confidence:
         result["conf"] = confidence
     return result
@@ -220,7 +220,7 @@ def _legacy_product_params(values):
         value = _first_query_value(values, name, _LEGACY_QUERY_LIMITS[name])
         if value:
             params[name] = value
-    confidence = [value for value in values.getlist("conf")[:8] if value in _CONFIDENCE_CHOICES]
+    confidence = _confidence_choices(values)
     if confidence:
         params["conf"] = confidence
     return params
@@ -302,6 +302,10 @@ def _site_label(item):
     return item.get("hostname") or _NO_SITE
 
 
+def _confidence_choices(values):
+    return list(dict.fromkeys(value for value in values.getlist("conf") if value in _CONFIDENCE_CHOICES))
+
+
 def _filter_args(args, categories, sites):
     """Read the product filters from the query string; invalid values reset to the default."""
     def single(name, limit=80):
@@ -310,7 +314,7 @@ def _filter_args(args, categories, sites):
             return ""
         return value.strip()
 
-    chosen = [value for value in args.getlist("conf")[:8] if value in _CONFIDENCE_CHOICES]
+    chosen = _confidence_choices(args)
     conf = set(chosen) if chosen else set(_CONFIDENCE_CHOICES)
     version = single("version", 16)
     inventory = single("inv", 16)
@@ -1028,7 +1032,6 @@ def create_web_blueprint(config):
                                     counts[reason] = counts.get(reason, 0) + 1
                             reason_counts = [(reason, _REASON_LABELS[reason], counts[reason])
                                              for reason in _REASON_LABELS if reason in counts]
-                    reviews = reviews[:1000]
                 if page == "detection":
                     last_job = next((job for job in manager().store.recent(200)
                                      if job.operation in {"web-detect", "web-plan"}
@@ -1102,8 +1105,9 @@ def create_web_blueprint(config):
         tech_rows, product_groups, visible = [], [], []
         group_count = matched_sites = 0
         product_page = product_pages = 1
+        findings_notice = None
         if page == "products" and matched:
-            from .tech_report import read_results
+            from .tech_report import findings_limit_notice, read_results
 
             by_category = flt["view"] == "category"
             by_tech = flt["view"] == "tech"
@@ -1166,7 +1170,9 @@ def create_web_blueprint(config):
                 if can_check and item["status"] in {"ready", "review"} and _check_fields(item):
                     item["check_key"] = _check_key(client, item)
                     item["check_url"] = url_for("query", client=client, web=item["check_key"])
-            findings, _ = read_results(config, visible, targets, summary=True)
+            findings, overflow_total = read_results(config, visible, targets, summary=True)
+            if overflow_total:
+                findings_notice = findings_limit_notice(overflow_total)
             for row in tech_rows or visible:
                 row["cve"] = _cve_cell(row["items"] if by_tech else [row], findings,
                                        inventory_unavailable=bool(managed_warning))
@@ -1357,6 +1363,16 @@ def create_web_blueprint(config):
         tab_counts = section_tab_counts(
             config, client, output=output, document=document, ready_count=ready_total,
             reviews=reviews)
+        if page in {"overview", "products"}:
+            missing = [item for item in products if not item["releases"]
+                       and (inferred_only(item) or actions.can_add_without_version(item))
+                       # A version saved in inventory answers the question.
+                       and (not item["covered_ids"]
+                            or any(unknown_release(targets[key]) for key in item["covered_ids"]))]
+            tab_counts["unknown"] = len({technology_key(item) for item in missing})
+            tab_counts["unmonitored"] = any(not item["covered_ids"] for item in missing)
+            tab_counts["blank_candidates"] = any(item["status"] == "review" and actions.blank_candidate(item)
+                                                 for item in missing)
         key, has_client_inventory = _managed_client(config, client)
         archive = None
         if (page == "products" and can_add and (ready_total or add_selected) and not has_client_inventory
@@ -1386,7 +1402,7 @@ def create_web_blueprint(config):
                                categories=categories, site_names=site_names, matched_count=len(matched),
                                total_products=len(products), tech_rows=tech_rows, row_limit=_ROW_LIMIT, visible_count=len(visible),
                                product_page=product_page, product_pages=product_pages, product_url=_product_url,
-                               confidence_choices=_CONFIDENCE_CHOICES,
+                               confidence_choices=_CONFIDENCE_CHOICES, findings_notice=findings_notice,
                                can_add=can_add, can_report=can_report, ready_shown=ready_shown,
                                quick_actions=quick, reported_warning=reported_warning,
                                product_groups=product_groups, group_count=group_count, matched_sites=matched_sites,
@@ -1791,7 +1807,7 @@ def create_web_blueprint(config):
         from .tech_report import match_products
 
         mode = _text(request.form, "action", required=True)
-        if mode not in {"selected", "all", "filtered"}:
+        if mode not in {"selected", "all", "filtered", "without-version"}:
             abort(400)
         picks = request.form.getlist("pick")
         blank_picks = request.form.getlist("without_version") if mode == "selected" else []
@@ -1813,6 +1829,10 @@ def create_web_blueprint(config):
                 raise ConfigurationError("No ready products match those filters.")
         elif mode == "all":
             picks = actions.ready_picks(products)
+        elif mode == "without-version":
+            ignored = sync.ignored_products(config, client)
+            picks = blank_picks = actions.blank_picks(products, ignored)
+            versions = {}
         batch = picks[:actions.MAX_PICKS]
         rows, skipped, unknown = actions.plan_rows(
             products, batch, versions, profile["name"], coverage=WebCoverage(client, assets),
@@ -1823,7 +1843,10 @@ def create_web_blueprint(config):
             # so the confirmation form still submits versions entered by hand.
             projected = [item.copy() for item in products]
             match_products(client, projected, snapshots, assets + [asset for _, asset in rows])
-            remaining = actions.ready_count(item for item in projected if not flt or _matches(item, flt))
+            if mode == "without-version":
+                remaining = len(actions.blank_picks(projected, ignored))
+            else:
+                remaining = actions.ready_count(item for item in projected if not flt or _matches(item, flt))
         return profile, data, assets, rows, skipped, unknown, flt, remaining
 
     def form_client():

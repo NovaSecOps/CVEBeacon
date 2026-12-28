@@ -132,6 +132,7 @@ def _parser() -> argparse.ArgumentParser:
     backup_sub.add_parser("prune", help="apply backup retention while keeping the minimum")
     update = commands.add_parser("update", help="check or apply signed GitHub releases")
     update_sub = update.add_subparsers(dest="update_command", required=True)
+    update_sub.add_parser("versions", help="list installed versions and space used")
     check_update = update_sub.add_parser("check")
     check_update.add_argument("--daily", action="store_true", help="check only when daily checks are enabled and due")
     guard_update = update_sub.add_parser("guard", help="refuse writer startup while update recovery is pending")
@@ -1020,7 +1021,7 @@ def _run_stix_export(args, config: AppConfig) -> int:
 
 def _source_status(store: StateStore) -> list[dict[str, object]]:
     with store.reading() as db:
-        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT run_id FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1").fetchone()
         return [] if row is None else [dict(x) for x in db.execute("SELECT asset_id,source,status,checked_at,message,freshness_at FROM source_health WHERE run_id=? ORDER BY asset_id,source", (row[0],))]
 
 
@@ -1511,7 +1512,7 @@ def run(args: argparse.Namespace) -> int:
         path = getattr(args, "setup_config", None) or args.config
         readonly = (args.command == "schedule" and (args.schedule_command == "status"
                     or getattr(args, "action", None) == "status")
-                    or args.command == "update" and args.update_command == "guard")
+                    or args.command == "update" and args.update_command in ("guard", "versions"))
         if not readonly and Path(path).is_file():
             try:
                 current = load_config(path, allow_state_only=True)

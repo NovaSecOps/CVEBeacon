@@ -634,8 +634,14 @@ def _version_update(item, old):
         return None
 
 
-def _addition(observation, identity, item, client, coverage, decision):
-    if coverage.classify(item, decision)[0] != "ready":
+def ignored_products(config, client):
+    state, _ = _load_state(state_path(config, client), client)
+    return {key for key, entry in state["entries"].items() if entry["decision"] == "ignore"}
+
+
+def _addition(observation, identity, item, client, coverage, decision, *, review=False):
+    status = coverage.classify(item, decision)[0]
+    if status != "ready" and not (review and status == "review" and actions.blank_candidate(item)):
         return None
     try:
         new = actions.build_row(item, client, decision.version)
@@ -676,14 +682,16 @@ def _product_changes(observation, entries, profile, coverage, web_rows, automati
             decision = "keep-version"
         else:
             observed = web_decision(item)
-            proposal = _addition(observation, identity, item, profile["name"], coverage, observed)
+            proposal = _addition(observation, identity, item, profile["name"], coverage, observed,
+                                 review=not automatic)
             if proposal is None:
                 if existing := item["plain_match"]:
                     conflicts.add(existing)
                 continue
             decision = "ignore"
         if entry and entry["decision"]:
-            if not observation.complete or (entry["decision"], entry["signature"]) == (decision, proposal.signature):
+            if (not observation.complete or (entry["decision"], entry["signature"]) == (decision, proposal.signature)
+                    or decision == entry["decision"] == "ignore" and not proposal.new.version):
                 continue
         proposals[identity] = proposal
 

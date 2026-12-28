@@ -254,8 +254,9 @@ discovery = false
 Operational messages are disabled by default. The interval is an integer from 60
 to 604800 seconds. A digest/heartbeat uses one stable time bucket per interval and
 channel. Failure and recovery messages require their explicit flags. Discovery
-messages report only bounded aggregate change counts when enabled; observations
-are not authoritative vulnerability inventory. Digests report fixed pipeline
+messages count additions, missing observations and service changes across all
+successful jobs marked as changed, including totals over 10,000. They contain
+only aggregate counts. Observations are not authoritative vulnerability inventory. Digests report fixed pipeline
 status, source counts and Core completion/coverage status without source identities
 or error details. Every digest states that pipeline operational does not mean
 vulnerability-free. Operational delivery is isolated from the vulnerability queue,

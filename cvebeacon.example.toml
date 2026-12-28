@@ -15,6 +15,10 @@ product = "product"
 version = "version"
 client = "client"
 
+[dashboard]
+# Coordinate who contacts each client about a CVE on Findings.
+client_contacts = false
+
 [web]
 inventory_sync = "off"
 inventory_auto_remove = false

@@ -38,8 +38,12 @@ INTERRUPTED_SCAN = "Scan interrupted. Completion time records when the interrupt
 COVERAGE_WEEKS = 12
 RECENT_ROW_LIMIT = 2_000
 _RECENT_VULN_FIELDS = ("cve_id", "cvss_score", "cisa_kev", "eu_kev", "vulncheck_kev", "shodan_cvedb_kev")
-_RECENT_FIELDS = ", ".join(f"'$.vulnerability.{name}'" for name in _RECENT_VULN_FIELDS)
-_RECENT_PAYLOAD = f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {_RECENT_FIELDS})"
+_EVENT_FIELDS = _RECENT_VULN_FIELDS + ("advisory_id", "aliases", "source_ids")
+
+
+def _recent_payload(fields):
+    paths = ", ".join(f"'$.vulnerability.{name}'" for name in fields)
+    return f"json_extract(e.payload_json, '$.asset', '$.applicability', '$.reason', {paths})"
 
 
 def _timestamp() -> str:
@@ -465,20 +469,52 @@ def _recent_alerts(rows, *, vulncheck: bool, cvedb: bool, newest_scan_first: boo
     batches = groupby(sample, lambda row: row["run_id"]) if newest_scan_first else [(None, sample)]
     result = []
     for _, batch in batches:
-        result.extend(_rank_alerts(batch, truncated=truncated, vulncheck=vulncheck, cvedb=cvedb))
+        ranked = _rank_alerts(batch, truncated=truncated, vulncheck=vulncheck, cvedb=cvedb)
+        if newest_scan_first:
+            ranked = _group_changes(ranked)
+        result.extend(islice(ranked, 20 - len(result)))
         if len(result) >= 20:
             break
-    return result[:20]
+    return result
 
 
-def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list[dict]:
-    confirmed, other, groups = [], [], {}
+def _change_key(item, vuln):
+    """Keep uncertain identities separate, even when they share an alias."""
+    primary = item["cve_id"]
+    if (not isinstance(primary, str) or not primary or primary != (vuln["advisory_id"] or vuln["cve_id"])
+            or primary != primary.strip() or len(primary) > 256 or any(ord(c) < 32 for c in primary)
+            or (vuln["cve_id"] is not None and not isinstance(vuln["cve_id"], str))
+            or not _strings(vuln["aliases"]) or not _strings(vuln["source_ids"])):
+        return None
+    names = (primary, vuln["cve_id"], *vuln["aliases"], *vuln["source_ids"])
+    cves = frozenset(key for name in names if (key := cve_id(name)))
+    if len(cves) > 1:
+        return None
+    return primary, item["event_type"], cves
+
+
+def _group_changes(rows) -> Iterator[dict]:
+    """Fold consecutive changes in one ranked scan before the display cap."""
+    for key, batch in groupby(rows, lambda row: row.pop("change_key", None)):
+        if key is None:
+            yield from batch
+            continue
+        changes = list(batch)
+        if len(changes) == 1:
+            yield changes[0]
+        else:
+            yield dict(changes[0], changes=changes, exploited=any(c["exploited"] for c in changes))
+
+
+def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iterator[dict]:
+    confirmed, other, groups, places = [], [], {}, {}
     for row in rows:
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
-        vuln = dict(zip(_RECENT_VULN_FIELDS, values))
+        event = "event_type" in item
+        vuln = dict(zip(_EVENT_FIELDS if event else _RECENT_VULN_FIELDS, values))
         priority = risk(vuln, vulncheck=vulncheck, cvedb=cvedb)
-        if "event_type" in item:
+        if event:
             item.update(client=(asset.get("client") or "").strip(), exploited=priority[0])
         key = version_group({"asset": asset, "applicability": applicability, "reason": reason})
         if key is not None:
@@ -486,23 +522,31 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> list
             if key not in groups:
                 groups[key] = (item, VersionSummary.from_asset(asset))
             groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
-        elif applicability == "affected":
-            confirmed.append((priority, item))
-        elif len(other) < 20:
-            other.append(item)
-    confirmed.sort(key=lambda pair: pair[0], reverse=True)
-    result = [item for _, item in confirmed[:20]]
+        else:
+            place = 0
+            if event:
+                # A scan stores its changes by asset. Keep one advisory together
+                # among changes of the same risk, so that they can share a row.
+                key = item["change_key"] = _change_key(item, vuln)
+                place = -places.setdefault(key or item["event_id"], len(places))
+            if applicability == "affected":
+                confirmed.append((priority, place, item))
+            else:
+                other.append((place, item))
+    confirmed.sort(key=lambda row: row[:2], reverse=True)
+    for *_, item in confirmed:
+        yield item
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
-        if len(result) == 20:
-            break
         lists = ["CISA", "EU"]
         if vulncheck:
             lists.append("VulnCheck")
         if cvedb:
             lists.append("Shodan CVEDB")
         item["summary"] = summary.text(at_least=truncated, kev_label="on " + " / ".join(lists) + " KEV")
-        result.append(item)
-    return (result + other)[:20]
+        yield item
+    other.sort(key=lambda row: row[0], reverse=True)
+    for _, item in other:
+        yield item
 
 
 class AliasCollision(StateError):
@@ -1091,19 +1135,38 @@ class StateStore:
             visible = ""
             counts_filter = ""
             params = ()
+            hidden = """json_extract(e.payload_json, '$.reason') IS ?
+                        AND json_extract(e.payload_json, '$.applicability') IS 'needs_review'"""
             if not include_cvedb_only:
-                visible = """WHERE NOT (json_extract(e.payload_json, '$.reason') IS ?
-                                  AND json_extract(e.payload_json, '$.applicability') IS 'needs_review')"""
+                visible = f"WHERE NOT ({hidden})"
                 params = (CVEDB_ONLY_REASON,)
                 # Accepted totals are historical. Only check the payload of outstanding deliveries.
                 counts_filter = f"""WHERE d.state='accepted' OR EXISTS (
                     SELECT 1 FROM events e {visible} AND e.event_id=d.event_id)"""
 
+            @lru_cache(maxsize=1)
+            def hidden_counts():
+                # Scan historical payloads only once for both lists. Look up
+                # channels only for the events excluded by the source filter.
+                return db.execute(
+                    "SELECT COUNT(*) AS events, COALESCE(SUM((SELECT COUNT(*) FROM deliveries d "
+                    f"WHERE d.event_id=e.event_id)), 0) AS deliveries FROM events e WHERE {hidden}", params,
+                ).fetchone()
+
+            recent_counts = {}
+
             def recent(part, sql):
                 if part not in parts:
                     return []
-                return _recent_alerts(db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)),
-                                      vulncheck=include_vulncheck, cvedb=include_cvedb_only,
+                rows = db.execute(sql, (*params, RECENT_ROW_LIMIT + 1)).fetchall()
+                total = len(rows)
+                if total > RECENT_ROW_LIMIT:
+                    total = db.execute(f"SELECT COUNT(*) FROM {part}").fetchone()[0]
+                    if visible:
+                        total -= hidden_counts()[part]
+                if total > 20:
+                    recent_counts[part] = (min(total, RECENT_ROW_LIMIT), total)
+                return _recent_alerts(iter(rows), vulncheck=include_vulncheck, cvedb=include_cvedb_only,
                                       newest_scan_first=part == "events")
 
             latest = one("SELECT * FROM runs ORDER BY completed_at DESC, rowid DESC LIMIT 1")
@@ -1189,14 +1252,15 @@ class StateStore:
                     asset_values)} if retained is not None and "reviews" in parts else {},
                 "assets": list(asset_checks()),
                 "health": [dict(row) for row in read("health", health_sql, (run_id, *asset_values))],
+                "recent_counts": recent_counts,
                 "events": recent("events", f"""
-                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_RECENT_PAYLOAD} AS payload_json
+                    SELECT event_id,run_id,occurred_at,asset_id,cve_id,event_type,{_recent_payload(_EVENT_FIELDS)} AS payload_json
                     FROM events e {visible} ORDER BY event_id DESC LIMIT ?"""),
                 # Sort narrow delivery rows before reading event JSON. LIMIT -1
                 # keeps SQLite from flattening this sort without cutting any rows.
                 "deliveries": recent("deliveries", f"""
                     SELECT d.event_id,d.channel,d.state,d.attempts,d.updated_at,
-                           e.run_id,e.asset_id,e.cve_id,{_RECENT_PAYLOAD} AS payload_json
+                           e.run_id,e.asset_id,e.cve_id,{_recent_payload(_RECENT_VULN_FIELDS)} AS payload_json
                     FROM (SELECT event_id,channel,state,attempts,updated_at FROM deliveries
                           ORDER BY updated_at DESC,event_id DESC,channel LIMIT -1) d
                     JOIN events e ON e.event_id=d.event_id
@@ -1222,7 +1286,7 @@ class StateStore:
                                    completed_at, status, asset_count, coverage_unknown_count,
                                    ROW_NUMBER() OVER (
                                        PARTITION BY {week_start}
-                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, run_id DESC
+                                       ORDER BY strftime('%Y-%m-%d %H:%M:%f', completed_at) DESC, rowid DESC
                                    ) AS week_position
                             FROM runs
                             WHERE strftime('%Y-%m-%d %H:%M:%f', completed_at) >= strftime('%Y-%m-%d %H:%M:%f', ?)
