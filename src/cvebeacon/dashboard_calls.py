@@ -1,4 +1,4 @@
-"""Read and update client calls on Findings."""
+"""Read and update client contacts on Findings."""
 
 from contextlib import closing
 import hmac
@@ -18,22 +18,20 @@ READ_ERRORS = (CVEBeaconError, sqlite3.Error, OSError, ValueError, TypeError)
 
 
 def attach(config, users, scan, data, rows, now):
-    if not g.accounts:
-        return
     groups = {}
     for row in rows:
         if target := calls.pair(row):
-            if g.restore_warning or not row["current_inventory"] or row["observation"] != "latest":
-                row["call_error"] = calls.CHECK_SCAN
-            else:
-                groups.setdefault(target, []).append(row)
+            groups.setdefault(target, []).append(row)
     if not groups:
         return
-    try:
-        with closing(users._connect(create=False)) as db:
-            results = calls.calls(scan, data, config, db, groups, now)
-    except READ_ERRORS:
-        results = {p: dict(error=calls.UNAVAILABLE) for p in groups}
+    if g.restore_warning:
+        results = {p: dict(error=calls.CHECK_SCAN) for p in groups}
+    else:
+        try:
+            with closing(users._connect(create=False)) as db:
+                results = calls.calls(scan, data, config, db, groups, now)
+        except READ_ERRORS:
+            results = {p: dict(error=calls.UNAVAILABLE) for p in groups}
     for i, (target, matches) in enumerate(groups.items()):
         call = results[target]
         if "error" in call:
@@ -44,8 +42,9 @@ def attach(config, users, scan, data, rows, now):
         call.update(cve=target[1], anchor=f"call-{i}", actions={})
         for row in matches:
             asset, advisory = row["key"]
-            if call["members"].get(asset, (None,))[0] != advisory.strip().upper():
-                row["call_error"] = calls.CHECK_SCAN
+            if (not row["current_inventory"] or row["observation"] != "latest"
+                    or call["members"].get(asset, (None,))[0] != advisory.strip().upper()):
+                row["call_error"] = call["check"]
                 continue
             if not shown:
                 call["client"] = row["finding"]["asset"]["client"]
@@ -78,11 +77,11 @@ def register(app, config, users, store, snapshot, clock):
         back = _text(form, "back", required=True, limit=8192)
         token = _text(form, "token", required=True, limit=64)
         path = url_for("findings")
-        if (action not in {"taken", "spoke", "cleared"} or cve != cve_id(cve)
+        if (action not in {"taken", "recorded", "cleared"} or cve != cve_id(cve)
                 or not back.startswith((path + "?", path + "#"))):
             abort(400)
 
-        def conflict(message="The call or scan changed. Reload Findings."):
+        def conflict(message="The contact entry or scan changed. Reload Findings."):
             return render_template("error.html", code=409, call_error=message), 409
 
         lock = OperationLock(config, "run")
@@ -110,9 +109,11 @@ def register(app, config, users, store, snapshot, clock):
                 call.update(client=client, cve=cve)
                 if (action not in calls.actions(call, actor)
                         or not hmac.compare_digest(token.encode(), _token(call, action, back).encode())):
+                    if call["state"] == action and calls.own(call["entry"], actor):
+                        return redirect(back, code=303)  # A double click. The first one saved this entry.
                     if call["state"] == "taken":
                         name = call["entry"]["name"]
-                        return conflict(f"{name} took this call. Check with {name} before calling.")
+                        return conflict(f"{name} is contacting the client. Check with {name} first.")
                     return conflict()
                 if app.extensions["account_sessions"].get(g.sid) is not g.entry:
                     abort(403)

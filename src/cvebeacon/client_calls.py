@@ -1,4 +1,4 @@
-"""A client conversation belongs to one verified scan scope and Watch revision."""
+"""A client contact belongs to one verified scan scope and Watch revision."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -17,8 +17,11 @@ from .watch.store import WatchStore
 from .watch.users import AUDIT_CHAIN_FIELDS, append_audit_row, validate_username
 from .web_assets import client_key
 
-UNAVAILABLE = "Could not check client calls. Ask your team before calling."
-CHECK_SCAN = "Check the latest scan before recording a call."
+UNAVAILABLE = "Could not check client contacts. Ask your team before contacting the client."
+CHECK_SCAN = "Check the latest scan before recording a contact."
+EARLIER = "An earlier entry for this client and CVE cannot be matched to the latest scan. Ask your team before contacting the client."
+
+_compared = {}  # The newest scan already compared for each entry. Saved scans never change.
 
 
 def finding_ids(vuln):
@@ -42,7 +45,7 @@ def _digest(value):
 def scopes(scan, data, pairs, config):
     """Match the indexed scan rows against unfiltered, source-visible summaries."""
     latest, attempt = data["latest"], data["attempt"]
-    if (not latest or latest["status"] != "completed" or data["unfinished"] or data["inventory_incomplete"]
+    if (not latest or latest["status"] != "completed" or data["inventory_incomplete"]
             or data["findings_incomplete"] or StateStore._tracked_run(scan) is None
             or (attempt and attempt["status"] == "failed" and not attempt["run_id"]
                 and attempt["completed_at"] >= latest["completed_at"])):
@@ -88,9 +91,8 @@ def scopes(scan, data, pairs, config):
             blocked.add(target)
             continue
         # A new upload can reuse a removed name and all its asset IDs without a restore.
-        if archives and (history := archives.get(client_key(label))):
-            continuity = _digest((continuity, history))
-        members[target][asset] = (advisory, status, continuity)
+        archive = archives.get(client_key(label), "") if archives else ""
+        members[target][asset] = advisory, status, continuity, archive
     return {p: m for p, m in members.items() if p not in blocked and m.keys() == expected[p]}
 
 
@@ -111,13 +113,13 @@ def _entry(row, target, now):
     at = datetime.fromisoformat(row["at"])
     fields = {k: row[k] for k in (*AUDIT_CHAIN_FIELDS, "actor")}
     if (row["pointer"] != str(row["id"]) or row["id"] <= 0
-            or action not in {"contact_taken", "contact_spoke", "contact_cleared"}
+            or action not in {"contact_taken", "contact_recorded", "contact_cleared"}
             or validate_username(row["actor"]) != row["username"]
             or at.utcoffset() != timedelta() or at > now
             or detail["v"] != 1 or (detail["client"].casefold(), detail["cve"]) != target
             or type(detail["user"]) is not int or not datetime.fromisoformat(detail["created"]).tzinfo
             or not 0 <= detail["prior"] < row["id"]
-            or not all(isinstance(detail[k], str) and detail[k] for k in ("run", "first", "since"))
+            or not all(isinstance(detail[k], str) for k in ("run", "archive"))
             or not all(re.fullmatch("[a-f0-9]{64}", detail[k]) for k in ("scope", "watch"))
             or chain_hash(row["previous"], fields) != row["chain"]):
         raise ValueError
@@ -165,27 +167,34 @@ def _gaps(scan, earlier, members):
 
 
 def calls(scan, data, config, db, pairs, now):
-    result = {p: dict(error=CHECK_SCAN) for p in pairs}
+    entries = _entries(db, pairs, now)
+    # Say that an entry exists even while the scan cannot confirm its matches.
+    result = {p: dict(error=EARLIER if (e := entries.get(p)) and e["state"] != "cleared" else CHECK_SCAN) for p in pairs}
     members = scopes(scan, data, pairs, config)
     if not members:
         return result
-    entries = _entries(db, members, now)
     revisions = _revisions(config, {cve for _, cve in members})
     run = data["latest"]["run_id"]
+    order = dict(tuple(row) for row in scan.execute("SELECT run_id,rowid FROM runs"))
     earlier = []
     for p, assets in members.items():
         entry = entries.get(p, {})
         if entry is None or p[1] not in revisions:
             result[p] = dict(error=UNAVAILABLE)
             continue
-        first = min(assets)
-        proof = dict(run=run, scope=_digest(assets), first=first, since=assets[first][2],
+        archive = next(iter(assets.values()))[3]
+        proof = dict(run=run, scope=_digest(assets), archive=archive,
                      watch=_digest(revisions[p[1]]), prior=entry.get("id", 0))
-        call = result[p] = dict(proof=proof, state="empty", count=len(assets), members=assets)
+        call = result[p] = dict(proof=proof, state="empty", count=len(assets), members=assets,
+                                check=result[p]["error"], paused=data["unfinished"])
         if not entry or entry["state"] == "cleared":
             continue
-        if entry["since"] != assets.get(entry["first"], (None,))[-1]:
-            continue  # Assignment or restore broke continuity. Leave the attribution in Audit.
+        # One asset kept since the entry shows that this is still the same client.
+        # Otherwise a name was reused or restored. Leave the attribution in Audit.
+        then = order.get(entry["run"], 0)
+        if entry["archive"] != archive or not any(order.get(a[2], then + 1) <= then for a in assets.values()):
+            call["reason"] = EARLIER
+            continue
         call["entry"] = entry
         if entry["scope"] != proof["scope"]:
             call["reason"] = "Matching assets changed."
@@ -196,24 +205,38 @@ def calls(scan, data, config, db, pairs, now):
         else:
             call["state"] = entry["state"]
             if entry["run"] != run:
-                earlier.append((*p, entry["run"]))
                 call["reason"] = "A newer scan found the same matches."
-    for p in _gaps(scan, earlier, members):
-        result[p].update(state="empty", reason="Matching assets changed.")
+                since = _compared.get((p, entry["id"], entry["scope"]), entry["run"])
+                if since not in order:  # A restore replaced the scan history.
+                    since = entry["run"]
+                if since != run:
+                    earlier.append((*p, since))
+    gaps = _gaps(scan, earlier, members)
+    for key, cve, _ in earlier:
+        p, entry = (key, cve), result[key, cve]["entry"]
+        if p in gaps:
+            result[p].update(state="empty", reason="Matching assets changed.")
+        else:
+            _compared[p, entry["id"], entry["scope"]] = run
     return result
 
 
+def own(entry, user):
+    return (entry["user"], entry["created"]) == (user.id, user.created_at)
+
+
 def actions(call, user):
-    spoke = "I spoke to the client"
+    if call["paused"]:
+        return {}
+    recorded = "Client contacted"
     if call["state"] == "empty":
-        return {"taken": "I'll call", "spoke": spoke}
-    entry = call["entry"]
-    own = (entry["user"], entry["created"]) == (user.id, user.created_at)
+        return {"taken": "I'll contact the client", "recorded": recorded}
+    mine = own(call["entry"], user)
     allowed = {}
-    if own and call["state"] == "taken":
-        allowed["spoke"] = spoke
-    if own or user.is_admin:
-        allowed["cleared"] = "Release call" if call["state"] == "taken" else "Undo entry"
+    if mine and call["state"] == "taken":
+        allowed["recorded"] = recorded
+    if mine or user.is_admin:
+        allowed["cleared"] = "Release claim" if call["state"] == "taken" else "Undo entry"
     return allowed
 
 
@@ -221,7 +244,7 @@ def save(db, call, user, action, client, cve, now):
     detail = dict(call["proof"], v=1, client=client, cve=cve, user=user.id, created=user.created_at)
     label = "contact_" + action + ":" + canonical_json(detail)
     if len(label) > 16384:
-        raise StateError("Client call entry too large")
+        raise StateError("Client contact entry too large")
     pointer = append_audit_row(db, label, user.username, now.isoformat(), actor=user.username)
     db.execute("INSERT INTO cb_user_meta VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (_key((client.casefold(), cve)), str(pointer)))

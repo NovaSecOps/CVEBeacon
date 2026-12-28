@@ -912,7 +912,8 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             return None
 
     decisions.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
-    dashboard_calls.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
+    if config.dashboard.client_contacts:
+        dashboard_calls.register(app, config, users, store, snapshot, lambda: datetime.now(timezone.utc))
 
     def mark_findings(rows, data, now, db):
         """Say which findings are for the current inventory and the latest scan."""
@@ -1190,9 +1191,11 @@ def create_app(config: AppConfig, *, host: str = "127.0.0.1", jobs=None, session
             if len(page_rows) != len(selected):
                 rows[start:start + len(selected)] = page_rows
             mark_findings(page_rows, data, now, db)
-            call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
-                         if web_asset and page_rows and g.accounts else data)
-            dashboard_calls.attach(config, users, db, call_data, page_rows, now)
+            if config.dashboard.client_contacts and g.accounts and page_rows:
+                call_data = (snapshot(parts={"assets", "findings"}, summarize_findings=True, now=now, db=db)
+                             if web_asset else data)
+                # Another person can save an entry while this page is read. Take the time again.
+                dashboard_calls.attach(config, users, db, call_data, page_rows, datetime.now(timezone.utc))
         summary_counts = Counter(row["finding"]["applicability"] for row in exposure)
         cisa = Counter(row["finding"]["vulnerability"].get("cisa_kev") for row in exposure)
         # Older Coverage links use applicability. Keep the finding filter separate on round trips.

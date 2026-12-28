@@ -160,7 +160,7 @@ From **Home** or **Clients**, open **Client progress**. For yesterday, enter
 yesterday's UTC date and choose **Compare**. Check both times. The earlier
 scan is the last successful one on or before that date. The default is 30 days.
 Open a client with **New** entries. Check affected versions, known exploitation
-and severity before calling. [Dismiss](#keep-a-checked-finding-off-the-work-list)
+and severity before contacting the client. [Dismiss](#keep-a-checked-finding-off-the-work-list)
 only after checking the finding. On the command line, match `cvebeacon history`
 asset IDs to the **Findings** sheet in the scan workbook.
 
@@ -558,12 +558,14 @@ cvebeacon asset asset-001
 
 These commands print JSON and do not mutate scheduled finding fingerprints or notification delivery state. Manual investigation therefore cannot suppress a later monitoring alert.
 
-### Coordinate a client call
+### Coordinate client contacts
 
-On **Findings**, use [Client call](DASHBOARD.md#who-is-calling-the-client)
-to see who will call about one CVE or who spoke to that client. A conversation
-does not confirm a fix or mark the CVE as **Reported to clients**. It leaves
-alerts, work lists, risk totals, ticket text and client reports unchanged.
+[Client contacts](DASHBOARD.md#client-contacts) are off by default. Enable them
+to see who is contacting each client on **Findings**. Choose **Client contacted**
+once the client has been told by phone or email. You can record it later.
+For each CVE, **Contacted** covers one client and **Reported** covers all clients.
+A contact does not confirm a fix. It leaves alerts, work lists, risk totals,
+ticket text and client reports unchanged.
 
 ### Keep a checked finding off the work list
 
