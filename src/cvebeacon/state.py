@@ -1236,7 +1236,13 @@ class StateStore:
                     yield (share(row[0]), share(row[1])), share(row[2]), share(row[3]), asset, info
 
             reuse = summarize_findings and asset_id is None and "findings" in parts and summary_cache
-            records_for_page = summary_cache(run_id, records) if reuse else records()
+            if reuse:
+                # Each scan that changes findings adds a run, even if a clock
+                # change keeps an older run as the latest.
+                saved = one("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1")
+                records_for_page = summary_cache(saved and saved["run_id"], records)
+            else:
+                records_for_page = records()
             findings = []
             incomplete = False
             for key, first, last, asset, info in records_for_page:
