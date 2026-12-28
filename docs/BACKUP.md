@@ -282,8 +282,8 @@ new scan. Earlier contacts stay in Audit and do not become current again.
 Restoring an archived client also requires a fresh scan.
 
 Keep a verified backup before switching versions. Remove `client_contacts`
-from `[dashboard]` before using version 0.9.0. It does not recognize the
-setting. It preserves entries and lists them as **Other recorded action**
+from `[dashboard]` before using 0.9.0 or older, even when it is `false`.
+Version 0.9.0 preserves entries and lists them as **Other recorded action**
 in Audit. When you upgrade and enable client contacts again, Findings
 checks the latest matches.
 

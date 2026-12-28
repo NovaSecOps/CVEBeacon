@@ -294,6 +294,8 @@ and signs everyone out. If you edit the file instead, set
 `client_contacts = true` under `[dashboard]` and restart the dashboard.
 Turning it off hides the controls and keeps the entries in **Audit**.
 Turn it back on to see entries that still match.
+Before returning to 0.9.0 or older, remove `client_contacts` from
+`[dashboard]` even when it is `false`.
 
 On **Findings**, refresh the page and look above **Evidence and assessment**.
 **Unclaimed** means there is no current entry. Check with your team if unsure.
@@ -793,7 +795,10 @@ applies as the table below describes.
 | Review | Shows new ready products and direct detections eligible for **Add without a version**. Choose **Add** to preview or **Ignore** to skip. Single-version changes offer **Update** or **Keep**. |
 | Auto | Adds ready products with a version after a complete detection. It never adds a managed row without a version on its own. With web snapshots enabled, Auto relies on the snapshot for new products. |
 
-Auto leaves this choice to you because checking every version can save
+After the first detection, Review shows one proposal per site for each new
+directly detected product eligible for **Add without a version**. With many
+sites you may see **Review 4000 inventory changes**. Off and Auto leave
+these additions to you because checking every version can save
 hundreds of possible matches per site and send many alert lines at once.
 The warning and the manual preview are available in all three modes.
 
@@ -1198,6 +1203,7 @@ protects the next lower installed version. **Kept** versions cannot be removed h
 With updates enabled, an account administrator can choose **Review removal**
 beside one older version. Check the folder and estimated space, then choose
 **Remove version** or **Keep version**. Nothing is selected in advance.
+Removal cannot be undone. Point custom cron entries and scripts at `current` first.
 If the folder changes after review, start a new review. Removing a link
 inside the program folder leaves files outside that folder alone.
 **Audit** records who requested removal and which version. Check **Updates**

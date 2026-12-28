@@ -246,8 +246,8 @@ checks belong to the client that had the asset at the time of the scan.
 
 On **Advisories**, **Version unknown** lists up to 100 products without
 a version in the later scan. It shows up to three recorded sites per product,
-possible CVEs, the known exploited count when available and up to three
-CVEs to check first. Rows from web snapshots count as sites but have no site
+possible matches, the known exploited count when available and up to three
+advisories to check first. Rows from web snapshots count as sites but have no site
 name here. Ask the client for the installed version. A detection
 that never entered a scan does not appear in a monthly workbook.
 
@@ -823,8 +823,10 @@ After a matching scan, follow the CVE links to check possible matches.
 Ask for the installed version, record it in inventory and scan again.
 In **Web assets**, the **Version unknown** notice appears on **Overview**
 and **Products**. Choose **Review products and sites** to see where versions
-are missing. Review mode can propose adding a product named directly
-without a version. Inference alone never offers an addition.
+are missing. After the first detection, Review proposes each eligible new
+product found directly without a version at each site. With many sites you
+may see **Review 4000 inventory changes**. Off and Auto leave these additions
+to you. Inference alone never offers an addition.
 
 In Off, Review or Auto, choose **Preview all eligible products without a
 version** on Products to check all sites for that client. Check the list,
