@@ -487,7 +487,7 @@ def _change_key(item, vuln):
             or not _strings(vuln["aliases"]) or not _strings(vuln["source_ids"])):
         return None
     names = (primary, vuln["cve_id"], *vuln["aliases"], *vuln["source_ids"])
-    cves = {key for name in names if (key := cve_id(name))}
+    cves = frozenset(key for name in names if (key := cve_id(name)))
     if len(cves) > 1:
         return None
     return primary, item["event_type"], cves
@@ -507,7 +507,7 @@ def _group_changes(rows) -> Iterator[dict]:
 
 
 def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iterator[dict]:
-    confirmed, other, groups = [], [], {}
+    confirmed, other, groups, places = [], [], {}, {}
     for row in rows:
         item = dict(row)
         asset, applicability, reason, *values = json.loads(item.pop("payload_json"))
@@ -523,14 +523,18 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iter
                 groups[key] = (item, VersionSummary.from_asset(asset))
             groups[key][1].add(item["cve_id"], vuln, vulncheck=vulncheck, cvedb=cvedb)
         else:
+            place = 0
             if event:
-                item["change_key"] = _change_key(item, vuln)
+                # A scan stores its changes by asset. Keep one advisory together
+                # among changes of the same risk, so that they can share a row.
+                key = item["change_key"] = _change_key(item, vuln)
+                place = -places.setdefault(key or item["event_id"], len(places))
             if applicability == "affected":
-                confirmed.append((priority, item))
+                confirmed.append((priority, place, item))
             else:
-                other.append(item)
-    confirmed.sort(key=lambda pair: pair[0], reverse=True)
-    for _, item in confirmed:
+                other.append((place, item))
+    confirmed.sort(key=lambda row: row[:2], reverse=True)
+    for *_, item in confirmed:
         yield item
     for item, summary in sorted(groups.values(), key=lambda pair: not pair[1].exploited):
         lists = ["CISA", "EU"]
@@ -540,7 +544,9 @@ def _rank_alerts(rows, *, truncated: bool, vulncheck: bool, cvedb: bool) -> Iter
             lists.append("Shodan CVEDB")
         item["summary"] = summary.text(at_least=truncated, kev_label="on " + " / ".join(lists) + " KEV")
         yield item
-    yield from other
+    other.sort(key=lambda row: row[0], reverse=True)
+    for _, item in other:
+        yield item
 
 
 class AliasCollision(StateError):
