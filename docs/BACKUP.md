@@ -489,6 +489,12 @@ previous files are restored automatically from that safety backup and the
 safety identifier is reported. If automatic rollback itself fails, the error
 names the safety backup for manual recovery.
 
+If restore stops with `DatabaseError` and names no safety backup, a live database
+may be damaged and could not be copied first. Stop all writers. Move that database
+and its `-wal` and `-shm` files to a private folder outside the data folder, then
+restore again. The new safety backup does not contain the moved files. Keep them
+until you have checked the result.
+
 After validation and before replacing live files, restore writes a new
 host-exposure restore generation
 in the data directory. That private file is not part of any backup, so a

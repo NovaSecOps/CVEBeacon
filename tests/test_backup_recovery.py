@@ -1876,3 +1876,25 @@ def test_pending_restore_offers_only_recovery(tmp_path):
         assert f'action="/backups/{action}"' not in page
     denied = admin.post("/backups/verify")
     assert denied.status_code == 503 and "account-menu" in denied.text and "Finish restore" in denied.text
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("role", ["state", "watch"])
+def test_restore_after_moving_a_damaged_live_database_away(tmp_path, role, compressed):
+    root = tmp_path / "app"
+    root.mkdir(mode=0o700)
+    cfg = write_config(root, inventory=False)
+    seed(cfg)
+    saved = backup.create(cfg, compress_state=compressed)
+    live = cfg.database_path if role == "state" else cfg.watch.database
+    live.write_bytes(b"damaged " * 4096)
+    with pytest.raises(backup.BackupError, match="DatabaseError"):
+        backup.restore(cfg, saved.id)
+    assert live.read_bytes() == b"damaged " * 4096
+    for suffix in ("", "-wal", "-shm"):
+        path = Path(f"{live}{suffix}")
+        if path.exists():
+            path.rename(tmp_path / path.name)
+    backup.restore(cfg, saved.id)
+    assert values(live) == [f"{role} original"]
+    assert (tmp_path / live.name).read_bytes() == b"damaged " * 4096

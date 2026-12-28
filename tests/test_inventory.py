@@ -101,6 +101,15 @@ def test_a_legacy_version_containing_a_null_character_is_still_rejected(tmp_path
         load_inventory(InventoryConfig(path=path))
 
 
+@pytest.mark.parametrize("kind", ["csv", "json", "yaml"])
+@pytest.mark.parametrize("encoding", ["utf-8\0", "no-such-encoding"])
+def test_an_unusable_encoding_is_reported(tmp_path, kind, encoding):
+    path = tmp_path / f"inventory.{kind}"
+    path.write_text("asset_id,vendor,product\na,v,p\n", encoding="utf-8", newline="\n")
+    with pytest.raises(InventoryValidationError):
+        load_inventory(InventoryConfig(path=path, encoding=encoding))
+
+
 @pytest.mark.parametrize("kind", ["json", "csv"])
 def test_padded_versions_load_without_the_padding(tmp_path, kind):
     path = tmp_path / f"inventory.{kind}"
