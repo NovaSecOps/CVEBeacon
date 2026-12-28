@@ -828,8 +828,8 @@ delivery work. Other review reasons keep individual lines. The dashboard’s
 to matching **Findings**. Each list examines up to 2,000 recent events or
 deliveries and displays up to 20 lines. On longer lists, Home shows the
 sample size and the total. At the limit, “at least” means the
-count covers only the records examined. On Home, consecutive changes of
-the same kind for one advisory in one scan share a row. Open it for individual
+count covers only the records examined. On Home, changes of
+the same kind and risk for one advisory in one scan share a row. Open it for individual
 changes or choose **Current findings** for today's inventory. **Shown** counts
 only the changes in that group. **History** retains every event
 and delivery totals still count events. Watch rules and single-CVE statements are independent.

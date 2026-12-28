@@ -186,8 +186,8 @@ incomplete totals if it cannot read a finding's summary.
 
 **Recent changes** shows the recorded client and flags KEV listings from
 CISA and EU, plus VulnCheck and Shodan CVEDB when enabled.
-Home shows the newest scan first, then the highest risk. Consecutive changes
-of the same kind for one advisory in one scan share a row. **Shown** counts
+Home shows the newest scan first, then the highest risk. Within one scan,
+changes of the same kind and risk for one advisory share a row. **Shown** counts
 only the changes in that group. Open the group for individual changes.
 **Current findings** shows that advisory in today's inventory. Recent changes
 and recent scan deliveries each show up to 20 lines from the latest 2,000
